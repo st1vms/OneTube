@@ -1,0 +1,186 @@
+import type {
+  ActivityLogEntry,
+  CacheStats,
+  CaptionCue,
+  CaptionTrackInfo,
+  ExtensionSettings,
+  ModelPackId,
+  ModelStatus,
+  Rule,
+  RuleMatch,
+  SessionStats,
+  VideoCardInput,
+  VideoEvaluationResult,
+  WatchCaptionMatch,
+  WatchContext,
+} from './types';
+
+export const PORT_NAMES = {
+  CONTENT: 'ytai-content',
+  OFFSCREEN: 'ytai-offscreen',
+} as const;
+
+export const MAIN_WORLD_CHANNEL = 'ytai-main-world-bridge-v1';
+
+// Messages from Content Script -> Service Worker (over Port)
+export type ContentToSwMessage =
+  | { type: 'EVALUATE_VIDEOS'; requestId: string; videos: VideoCardInput[] }
+  | { type: 'PAGE_NAVIGATED'; url: string; surface: string }
+  | { type: 'WATCH_CONTEXT'; context: WatchContext | null }
+  | { type: 'WATCH_CAPTIONS_TRACKS'; videoId: string; tracks: CaptionTrackInfo[] }
+  | {
+      type: 'WATCH_CAPTIONS_PAYLOAD';
+      videoId: string;
+      rawPayload: string;
+      format: 'json3' | 'xml';
+    }
+  | { type: 'WATCH_CAPTIONS_CUES'; videoId: string; cues: CaptionCue[] }
+  | { type: 'WATCH_RECHECK_CAPTIONS'; videoId: string }
+  | { type: 'WATCH_LIVE_CAPTION'; videoId: string; text: string; timestampSec: number }
+  | {
+      type: 'WATCH_FRAME';
+      videoId: string;
+      timestampSec: number;
+      frameBase64: string; // Downscaled JPEG base64 for reliable Chrome Port transport
+    }
+  | {
+      type: 'RECORD_WATCH_PAUSE';
+      videoId: string;
+      title: string;
+      channelName: string;
+      match: RuleMatch;
+    };
+
+// Messages from Service Worker -> Content Script (over Port)
+export type SwToContentMessage =
+  | { type: 'VIDEO_EVALUATED'; result: VideoEvaluationResult }
+  | { type: 'WATCH_CAPTION_MATCHES'; videoId: string; matches: WatchCaptionMatch[] }
+  | { type: 'WATCH_FRAME_MATCH'; videoId: string; timestampSec: number; match: RuleMatch | null }
+  | { type: 'RULES_OR_SETTINGS_UPDATED'; rules: Rule[]; settings: ExtensionSettings; ruleSetHash: string };
+
+// Messages from Service Worker -> Offscreen Document (over Port)
+export type SwToOffscreenMessage =
+  | {
+      type: 'INIT_ENGINE';
+      settings: ExtensionSettings;
+      rules: Rule[];
+      downloadIfMissing: boolean;
+    }
+  | { type: 'UPDATE_RULES'; rules: Rule[]; ruleSetHash: string }
+  | { type: 'UPDATE_SETTINGS'; settings: ExtensionSettings }
+  | { type: 'CANCEL_TAB_JOBS'; tabId: number }
+  | { type: 'CANCEL_ALL_VIDEO_JOBS' }
+  | {
+      type: 'EVALUATE_VIDEO_JOB';
+      tabId: number;
+      ruleSetHash: string;
+      video: VideoCardInput;
+      thumbnailBase64?: string;
+    }
+  | {
+      type: 'EVALUATE_CAPTIONS_JOB';
+      tabId: number;
+      videoId: string;
+      rawCaptionPayload?: string;
+      format?: 'json3' | 'xml';
+      cues?: CaptionCue[];
+    }
+  | {
+      type: 'EVALUATE_LIVE_CAPTION_JOB';
+      tabId: number;
+      videoId: string;
+      timestampSec: number;
+      text: string;
+    }
+  | {
+      type: 'EVALUATE_FRAME_JOB';
+      tabId: number;
+      videoId: string;
+      timestampSec: number;
+      frameBase64: string;
+    }
+  | {
+      type: 'TEST_RULE_PREVIEW';
+      requestId: string;
+      rule: Rule;
+      sampleText: string;
+      sampleImageBase64?: string;
+    }
+  | { type: 'DOWNLOAD_MODEL_PACK'; modelPack: ModelPackId }
+  | { type: 'CLEAR_MODEL_CACHE' }
+  | { type: 'CLEAR_EMBEDDING_CACHE' }
+  | { type: 'GET_STATUS' };
+
+// Messages from Offscreen Document -> Service Worker (over Port)
+export type OffscreenToSwMessage =
+  | { type: 'OFFSCREEN_READY' }
+  | { type: 'MODEL_STATUS'; status: ModelStatus }
+  | { type: 'VIDEO_RESULT'; tabId: number; result: VideoEvaluationResult }
+  | { type: 'CAPTIONS_RESULT'; tabId: number; videoId: string; matches: WatchCaptionMatch[] }
+  | {
+      type: 'FRAME_RESULT';
+      tabId: number;
+      videoId: string;
+      timestampSec: number;
+      match: RuleMatch | null;
+      inferenceMs: number;
+    }
+  | {
+      type: 'TEST_RULE_RESULT';
+      requestId: string;
+      match: RuleMatch | null;
+      textScore: number;
+      imageScore: number | null;
+      inferenceMs: number;
+    };
+
+// One-shot runtime messages from Popup / Dashboard -> Service Worker
+export type UiRequestMessage =
+  | { type: 'UI_GET_SNAPSHOT' }
+  | { type: 'UI_GET_LOGS'; limit?: number }
+  | { type: 'UI_CLEAR_LOGS' }
+  | { type: 'UI_CLEAR_EMBEDDINGS' }
+  | { type: 'UI_DOWNLOAD_MODELS'; modelPack: ModelPackId }
+  | { type: 'UI_CLEAR_MODEL_CACHE' }
+  | { type: 'UI_TEST_RULE'; rule: Rule; sampleText: string; sampleImageBase64?: string };
+
+export interface UiSnapshotResponse {
+  rules: Rule[];
+  settings: ExtensionSettings;
+  stats: SessionStats;
+  pageStats: SessionStats | null;
+  modelStatus: ModelStatus;
+  cacheStats: CacheStats;
+  activeWatchContext: WatchContext | null;
+}
+
+export type UiLogsResponse = {
+  logs: ActivityLogEntry[];
+};
+
+export type MainWorldBridgePayload =
+  | {
+      channel: typeof MAIN_WORLD_CHANNEL;
+      type: 'CAPTION_TRACKS';
+      videoId: string;
+      tracks: CaptionTrackInfo[];
+    }
+  | {
+      channel: typeof MAIN_WORLD_CHANNEL;
+      type: 'CAPTION_PAYLOAD';
+      videoId: string;
+      rawPayload: string;
+      format: 'json3' | 'xml';
+    }
+  | {
+      channel: typeof MAIN_WORLD_CHANNEL;
+      type: 'CAPTION_CUES';
+      videoId: string;
+      cues: CaptionCue[];
+    };
+
+export interface MainWorldRequestPayload {
+  channel: typeof MAIN_WORLD_CHANNEL;
+  type: 'REQUEST_WATCH_CAPTIONS';
+  videoId: string;
+}

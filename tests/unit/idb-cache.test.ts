@@ -1,0 +1,93 @@
+import 'fake-indexeddb/auto';
+import { beforeEach, describe, expect, it } from 'vitest';
+import {
+  appendActivityLog,
+  clearActivityLogs,
+  clearEmbeddingCache,
+  getActivityLogs,
+  getCacheStats,
+  getRuleEmbedding,
+  getVideoEmbedding,
+  putRuleEmbedding,
+  putVideoEmbedding,
+  resetDbConnectionForTests,
+} from '../../src/shared/idb';
+
+describe('IndexedDB Embedding Cache & Activity Log', () => {
+  beforeEach(async () => {
+    resetDbConnectionForTests();
+    await clearEmbeddingCache();
+    await clearActivityLogs();
+  });
+
+  it('stores, retrieves, and isolates video embeddings by modelId', async () => {
+    const vec = new Float32Array([0.1, 0.2, 0.3, 0.4]);
+    await putVideoEmbedding({
+      videoId: 'vid00000001',
+      modelId: 'siglip2-lite',
+      textVec: vec,
+      updatedAt: 1000,
+    });
+
+    const hit = await getVideoEmbedding('vid00000001', 'siglip2-lite');
+    expect(hit).not.toBeNull();
+    expect(Array.from(hit!.textVec!)).toEqual(Array.from(vec));
+
+    const wrongModel = await getVideoEmbedding('vid00000001', 'other-model');
+    expect(wrongModel).toBeNull();
+  });
+
+  it('prunes oldest cached videos when exceeding maxCachedVideos LRU limit', async () => {
+    for (let i = 1; i <= 5; i++) {
+      await putVideoEmbedding(
+        {
+          videoId: `vid0000000${i}`,
+          modelId: 'm1',
+          textVec: new Float32Array([i]),
+          updatedAt: i * 100,
+        },
+        3
+      );
+    }
+
+    const stats = await getCacheStats();
+    expect(stats.cachedVideos).toBe(3);
+    expect(await getVideoEmbedding('vid00000001', 'm1')).toBeNull();
+    expect(await getVideoEmbedding('vid00000005', 'm1')).not.toBeNull();
+  });
+
+  it('caches rule keyword embeddings and caps activity logs newest-first', async () => {
+    await putRuleEmbedding({
+      cacheKey: 'r1:abc:m1',
+      ruleId: 'r1',
+      modelId: 'm1',
+      vectors: [new Float32Array([0.5, 0.5])],
+      updatedAt: Date.now(),
+    });
+    const ruleRec = await getRuleEmbedding('r1:abc:m1');
+    expect(ruleRec?.vectors).toHaveLength(1);
+
+    for (let i = 1; i <= 4; i++) {
+      await appendActivityLog(
+        {
+          timestamp: i * 1000,
+          videoId: `vid0000000${i}`,
+          title: `Video ${i}`,
+          channelName: 'Channel',
+          surface: 'feed',
+          action: 'blocked',
+          ruleId: 'r1',
+          ruleName: 'Rule 1',
+          modality: 'exact_text',
+          score: 0.95,
+        },
+        2
+      );
+    }
+
+    const logs = await getActivityLogs(10);
+    expect(logs).toHaveLength(2);
+    expect(logs[0].videoId).toBe('vid00000004');
+    expect(logs[1].videoId).toBe('vid00000003');
+  });
+});

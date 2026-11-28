@@ -1,0 +1,8 @@
+node_modules/
+dist/
+dist-cws/
+dist-bundled/
+models/
+*.zip
+*.crx
+.DS_Store

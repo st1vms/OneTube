@@ -1,0 +1,166 @@
+import { DEFAULT_SETTINGS, type ExtensionSettings, type Rule } from './types';
+
+export const STORAGE_KEYS = {
+  RULES: 'ytai_rules',
+  SETTINGS: 'ytai_settings',
+  TOTAL_STATS: 'ytai_total_stats',
+} as const;
+
+export interface PersistedTotals {
+  videosScanned: number;
+  videosBlocked: number;
+  videosHighlighted: number;
+  watchPauses: number;
+}
+
+export const DEFAULT_TOTALS: PersistedTotals = {
+  videosScanned: 0,
+  videosBlocked: 0,
+  videosHighlighted: 0,
+  watchPauses: 0,
+};
+
+function fnv1aHash(str: string): string {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < str.length; i++) {
+    h ^= str.charCodeAt(i);
+    h = Math.imul(h, 0x01000193);
+  }
+  return (h >>> 0).toString(16).padStart(8, '0');
+}
+
+export function computeKeywordsHash(keywords: string[]): string {
+  const canonical = keywords
+    .map((k) => k.trim().toLocaleLowerCase())
+    .filter(Boolean)
+    .sort()
+    .join('|');
+  return fnv1aHash(canonical);
+}
+
+export function computeRuleSetHash(rules: Rule[]): string {
+  const activeSignature = rules
+    .filter((r) => r.enabled)
+    .map((r) => ({
+      id: r.id,
+      type: r.type,
+      kw: r.keywords.map((k) => k.trim().toLocaleLowerCase()).sort(),
+      th: Math.round(r.threshold * 1000),
+      s: r.surfaces,
+      m: r.modalities,
+      c: r.glowColor,
+    }))
+    .sort((a, b) => a.id.localeCompare(b.id));
+  return fnv1aHash(JSON.stringify(activeSignature));
+}
+
+export async function getRules(): Promise<Rule[]> {
+  const data = await chrome.storage.local.get(STORAGE_KEYS.RULES);
+  const rules = data[STORAGE_KEYS.RULES];
+  return Array.isArray(rules) ? (rules as Rule[]) : [];
+}
+
+export async function saveRules(rules: Rule[]): Promise<void> {
+  await chrome.storage.local.set({ [STORAGE_KEYS.RULES]: rules });
+}
+
+export async function addRuleAtomic(rule: Rule): Promise<Rule[]> {
+  const latest = await getRules();
+  const next = [rule, ...latest.filter((r) => r.id !== rule.id)];
+  await saveRules(next);
+  return next;
+}
+
+export async function updateRuleAtomic(updatedRule: Rule): Promise<Rule[]> {
+  const latest = await getRules();
+  const exists = latest.some((r) => r.id === updatedRule.id);
+  const next = exists
+    ? latest.map((r) => (r.id === updatedRule.id ? updatedRule : r))
+    : [updatedRule, ...latest];
+  await saveRules(next);
+  return next;
+}
+
+export async function toggleRuleAtomic(ruleId: string, enabled: boolean): Promise<Rule[]> {
+  const latest = await getRules();
+  const next = latest.map((r) =>
+    r.id === ruleId ? { ...r, enabled, updatedAt: Date.now() } : r
+  );
+  await saveRules(next);
+  return next;
+}
+
+export async function deleteRuleAtomic(ruleId: string): Promise<Rule[]> {
+  const latest = await getRules();
+  const next = latest.filter((r) => r.id !== ruleId);
+  await saveRules(next);
+  return next;
+}
+
+export async function appendRulesAtomic(newRules: Rule[]): Promise<Rule[]> {
+  const latest = await getRules();
+  const next = [...newRules, ...latest];
+  await saveRules(next);
+  return next;
+}
+
+export async function getSettings(): Promise<ExtensionSettings> {
+  const data = await chrome.storage.local.get(STORAGE_KEYS.SETTINGS);
+  const raw = data[STORAGE_KEYS.SETTINGS] as Partial<ExtensionSettings> | undefined;
+  return { ...DEFAULT_SETTINGS, ...(raw ?? {}) };
+}
+
+export async function saveSettings(patch: Partial<ExtensionSettings>): Promise<ExtensionSettings> {
+  const current = await getSettings();
+  const next = { ...current, ...patch };
+  await chrome.storage.local.set({ [STORAGE_KEYS.SETTINGS]: next });
+  return next;
+}
+
+export async function getPersistedTotals(): Promise<PersistedTotals> {
+  const data = await chrome.storage.local.get(STORAGE_KEYS.TOTAL_STATS);
+  const raw = data[STORAGE_KEYS.TOTAL_STATS] as Partial<PersistedTotals> | undefined;
+  return { ...DEFAULT_TOTALS, ...(raw ?? {}) };
+}
+
+export async function incrementPersistedTotals(delta: Partial<PersistedTotals>): Promise<PersistedTotals> {
+  const current = await getPersistedTotals();
+  const next: PersistedTotals = {
+    videosScanned: current.videosScanned + (delta.videosScanned ?? 0),
+    videosBlocked: current.videosBlocked + (delta.videosBlocked ?? 0),
+    videosHighlighted: current.videosHighlighted + (delta.videosHighlighted ?? 0),
+    watchPauses: current.watchPauses + (delta.watchPauses ?? 0),
+  };
+  await chrome.storage.local.set({ [STORAGE_KEYS.TOTAL_STATS]: next });
+  return next;
+}
+
+export async function resetPersistedTotals(): Promise<void> {
+  await chrome.storage.local.set({ [STORAGE_KEYS.TOTAL_STATS]: { ...DEFAULT_TOTALS } });
+}
+
+export function createNewRule(partial: Partial<Rule> & Pick<Rule, 'name' | 'type' | 'keywords'>): Rule {
+  const now = Date.now();
+  return {
+    id: crypto.randomUUID(),
+    name: partial.name.trim(),
+    type: partial.type,
+    enabled: partial.enabled ?? true,
+    keywords: partial.keywords.map((k) => k.trim()).filter(Boolean),
+    threshold: partial.threshold ?? 0.65,
+    surfaces: partial.surfaces ?? {
+      feed: true,
+      sidebar: true,
+      shorts: true,
+      watch: partial.type === 'filter',
+    },
+    modalities: partial.modalities ?? {
+      text: true,
+      visual: true,
+      captions: true,
+    },
+    glowColor: partial.glowColor ?? '#38bdf8',
+    createdAt: partial.createdAt ?? now,
+    updatedAt: now,
+  };
+}

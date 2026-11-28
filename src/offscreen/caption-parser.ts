@@ -1,0 +1,124 @@
+import type { CaptionCue, CaptionWindow } from '../shared/types';
+
+function decodeXmlEntities(text: string): string {
+  return text
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/&#x([0-9a-fA-F]+);/g, (_, hex) => String.fromCodePoint(parseInt(hex, 16)))
+    .replace(/&#(\d+);/g, (_, dec) => String.fromCodePoint(parseInt(dec, 10)))
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export function parseJson3Captions(rawJson: string): CaptionCue[] {
+  try {
+    const parsed = JSON.parse(rawJson) as {
+      events?: Array<{
+        tStartMs?: number;
+        dDurationMs?: number;
+        segs?: Array<{ utf8?: string }>;
+      }>;
+    };
+    const events = parsed.events ?? [];
+    const cues: CaptionCue[] = [];
+
+    for (const ev of events) {
+      if (typeof ev.tStartMs !== 'number' || !Array.isArray(ev.segs)) continue;
+      const text = ev.segs
+        .map((s) => s.utf8 ?? '')
+        .join('')
+        .replace(/\s+/g, ' ')
+        .trim();
+      if (!text || text === '\n') continue;
+
+      const startSec = ev.tStartMs / 1000;
+      const durSec = typeof ev.dDurationMs === 'number' && ev.dDurationMs > 0
+        ? ev.dDurationMs / 1000
+        : 3.0;
+      cues.push({
+        startSec,
+        endSec: startSec + durSec,
+        text,
+      });
+    }
+    return cues;
+  } catch {
+    return [];
+  }
+}
+
+export function parseXmlCaptions(rawXml: string): CaptionCue[] {
+  const cues: CaptionCue[] = [];
+  const regex = /<text\b([^>]*)>([\s\S]*?)<\/text>/gi;
+  let match: RegExpExecArray | null;
+
+  while ((match = regex.exec(rawXml)) !== null) {
+    const attrs = match[1];
+    const rawBody = match[2];
+    const startMatch = /\bstart="([\d.]+)"/.exec(attrs);
+    if (!startMatch) continue;
+    const durMatch = /\bdur="([\d.]+)"/.exec(attrs);
+
+    const startSec = parseFloat(startMatch[1]);
+    const durSec = durMatch ? parseFloat(durMatch[1]) : 3.0;
+    const text = decodeXmlEntities(rawBody.replace(/<[^>]+>/g, ' '));
+    if (!text) continue;
+
+    cues.push({
+      startSec,
+      endSec: startSec + (Number.isFinite(durSec) && durSec > 0 ? durSec : 3.0),
+      text,
+    });
+  }
+  return cues;
+}
+
+export function parseCaptions(rawPayload: string, format: 'json3' | 'xml'): CaptionCue[] {
+  if (format === 'json3') {
+    const jsonCues = parseJson3Captions(rawPayload);
+    if (jsonCues.length > 0) return jsonCues;
+  }
+  return parseXmlCaptions(rawPayload);
+}
+
+/**
+ * Merges short caption cues into overlapping sliding windows so multi-second
+ * phrases spanning adjacent subtitles are evaluated intact.
+ */
+export function buildCaptionWindows(
+  cues: CaptionCue[],
+  windowSec = 8,
+  strideSec = 4
+): CaptionWindow[] {
+  if (cues.length === 0) return [];
+  const sorted = [...cues].sort((a, b) => a.startSec - b.startSec);
+  const lastEnd = Math.max(...sorted.map((c) => c.endSec));
+  const windows: CaptionWindow[] = [];
+
+  for (let start = Math.floor(sorted[0].startSec); start <= lastEnd; start += strideSec) {
+    const end = start + windowSec;
+    const overlapping = sorted.filter((c) => c.endSec > start && c.startSec < end);
+    if (overlapping.length === 0) continue;
+
+    const text = overlapping
+      .map((c) => c.text)
+      .join(' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+
+    if (!text) continue;
+    const prev = windows[windows.length - 1];
+    if (prev && prev.text === text) continue;
+
+    windows.push({
+      startSec: overlapping[0].startSec,
+      endSec: Math.max(...overlapping.map((c) => c.endSec)),
+      text,
+    });
+  }
+
+  return windows;
+}

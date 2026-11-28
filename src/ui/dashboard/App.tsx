@@ -1,0 +1,203 @@
+import React, { useCallback, useEffect, useState } from 'react';
+import type { UiSnapshotResponse } from '../../shared/messages';
+import { saveSettings } from '../../shared/storage';
+import { fetchUiSnapshot } from '../shared/api';
+import { LogsView } from './LogsView';
+import { ModelsView } from './ModelsView';
+import { RulesView } from './RulesView';
+
+type TabKey = 'rules' | 'models' | 'logs';
+
+export function DashboardApp(): React.JSX.Element {
+  const [tab, setTab] = useState<TabKey>('rules');
+  const [snapshot, setSnapshot] = useState<UiSnapshotResponse | null>(null);
+
+  const refresh = useCallback(async () => {
+    try {
+      const data = await fetchUiSnapshot();
+      setSnapshot(data);
+    } catch {
+      // Extension background initializing
+    }
+  }, []);
+
+  useEffect(() => {
+    void refresh();
+    const timer = window.setInterval(() => {
+      void refresh();
+    }, 2000);
+    return () => window.clearInterval(timer);
+  }, [refresh]);
+
+  const toggleMaster = async (enabled: boolean) => {
+    await saveSettings({ masterEnabled: enabled });
+    await refresh();
+  };
+
+  const toggleAdvancedMode = async (enabled: boolean) => {
+    await saveSettings({ advancedMode: enabled });
+    await refresh();
+  };
+
+  const advancedMode = snapshot?.settings.advancedMode ?? false;
+  const masterEnabled = snapshot?.settings.masterEnabled ?? true;
+
+  return (
+    <div className="dash-shell">
+      <aside className="dash-sidebar">
+        <div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            <span
+              className={`status-dot ${masterEnabled ? 'status-dot--on' : 'status-dot--off'}`}
+            />
+            <span style={{ fontSize: 17, fontWeight: 800, letterSpacing: '-0.02em' }}>
+              YT Local AI
+            </span>
+          </div>
+          <div className="muted" style={{ fontSize: 12, marginTop: 3 }}>
+            Private, on-device YouTube helper
+          </div>
+        </div>
+
+        <div
+          className="card-soft"
+          style={{
+            padding: '11px 12px',
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+          }}
+        >
+          <span style={{ fontWeight: 600, fontSize: 13 }}>
+            {masterEnabled ? 'Helper is On' : 'Paused'}
+          </span>
+          <label className="switch">
+            <input
+              type="checkbox"
+              checked={masterEnabled}
+              onChange={(e) => void toggleMaster(e.target.checked)}
+            />
+            <span className="switch-track" />
+          </label>
+        </div>
+
+        <nav className="dash-nav">
+          <button
+            type="button"
+            className={`dash-nav-btn ${tab === 'rules' ? 'dash-nav-btn--active' : ''}`}
+            onClick={() => setTab('rules')}
+          >
+            My Topics {snapshot && snapshot.rules.length > 0 ? `(${snapshot.rules.length})` : ''}
+          </button>
+          <button
+            type="button"
+            className={`dash-nav-btn ${tab === 'models' ? 'dash-nav-btn--active' : ''}`}
+            onClick={() => setTab('models')}
+          >
+            Smart AI
+          </button>
+          <button
+            type="button"
+            className={`dash-nav-btn ${tab === 'logs' ? 'dash-nav-btn--active' : ''}`}
+            onClick={() => setTab('logs')}
+          >
+            Recent Activity
+          </button>
+        </nav>
+
+        <div style={{ marginTop: 'auto', display: 'flex', flexDirection: 'column', gap: 10 }}>
+          {snapshot?.modelStatus.state === 'not_downloaded' && tab !== 'models' && (
+            <div className="banner banner-soft" style={{ padding: 10 }}>
+              <span>Enable Smart AI to understand related topics &amp; thumbnails.</span>
+              <button
+                type="button"
+                className="btn btn-sm btn-primary"
+                onClick={() => setTab('models')}
+              >
+                Set up Smart AI
+              </button>
+            </div>
+          )}
+
+          {advancedMode && snapshot && (
+            <div
+              className="card-soft"
+              style={{
+                padding: 11,
+                fontSize: 12,
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 5,
+              }}
+            >
+              <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                <span className="muted">Backend</span>
+                <strong>{snapshot.modelStatus.activeBackend}</strong>
+              </div>
+              <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                <span className="muted">Model state</span>
+                <strong>{snapshot.modelStatus.state}</strong>
+              </div>
+              <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                <span className="muted">Avg latency</span>
+                <strong>{snapshot.stats.avgInferenceMs} ms</strong>
+              </div>
+            </div>
+          )}
+
+          <div
+            className="card-soft"
+            style={{
+              padding: '11px 12px',
+              display: 'flex',
+              justifyContent: 'space-between',
+              alignItems: 'center',
+              gap: 8,
+            }}
+          >
+            <div>
+              <div style={{ fontWeight: 600, fontSize: 12 }}>Advanced mode</div>
+              <div className="muted" style={{ fontSize: 11 }}>
+                {advancedMode ? 'All controls visible' : 'Tuning & dev tools'}
+              </div>
+            </div>
+            <label className="switch">
+              <input
+                type="checkbox"
+                checked={advancedMode}
+                onChange={(e) => void toggleAdvancedMode(e.target.checked)}
+              />
+              <span className="switch-track" />
+            </label>
+          </div>
+        </div>
+      </aside>
+
+      <main className="dash-main">
+        {!snapshot ? (
+          <div className="card muted">Getting everything ready...</div>
+        ) : tab === 'rules' ? (
+          <RulesView
+            rules={snapshot.rules}
+            advancedMode={advancedMode}
+            onRefresh={refresh}
+          />
+        ) : tab === 'models' ? (
+          <ModelsView
+            settings={snapshot.settings}
+            modelStatus={snapshot.modelStatus}
+            cacheStats={snapshot.cacheStats}
+            advancedMode={advancedMode}
+            onRefresh={refresh}
+          />
+        ) : (
+          <LogsView
+            stats={snapshot.stats}
+            advancedMode={advancedMode}
+            onRefreshSnapshot={refresh}
+          />
+        )}
+      </main>
+    </div>
+  );
+}

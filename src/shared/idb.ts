@@ -1,0 +1,215 @@
+import type { ActivityLogEntry, CacheStats } from './types';
+
+const DB_NAME = 'yt_local_ai_db';
+const DB_VERSION = 1;
+
+const STORES = {
+  VIDEO_EMBEDDINGS: 'videoEmbeddings',
+  RULE_EMBEDDINGS: 'ruleEmbeddings',
+  ACTIVITY_LOG: 'activityLog',
+} as const;
+
+export interface VideoEmbeddingRecord {
+  videoId: string;
+  modelId: string;
+  textVec?: Float32Array;
+  imageVec?: Float32Array;
+  updatedAt: number;
+}
+
+export interface RuleEmbeddingRecord {
+  cacheKey: string; // `${ruleId}:${keywordsHash}:${modelId}`
+  ruleId: string;
+  modelId: string;
+  vectors: Float32Array[];
+  updatedAt: number;
+}
+
+let dbPromise: Promise<IDBDatabase> | null = null;
+
+function openDb(): Promise<IDBDatabase> {
+  if (dbPromise) return dbPromise;
+  dbPromise = new Promise<IDBDatabase>((resolve, reject) => {
+    const req = indexedDB.open(DB_NAME, DB_VERSION);
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      if (!db.objectStoreNames.contains(STORES.VIDEO_EMBEDDINGS)) {
+        const store = db.createObjectStore(STORES.VIDEO_EMBEDDINGS, { keyPath: 'videoId' });
+        store.createIndex('byUpdatedAt', 'updatedAt');
+      }
+      if (!db.objectStoreNames.contains(STORES.RULE_EMBEDDINGS)) {
+        const store = db.createObjectStore(STORES.RULE_EMBEDDINGS, { keyPath: 'cacheKey' });
+        store.createIndex('byRuleId', 'ruleId');
+      }
+      if (!db.objectStoreNames.contains(STORES.ACTIVITY_LOG)) {
+        const store = db.createObjectStore(STORES.ACTIVITY_LOG, {
+          keyPath: 'id',
+          autoIncrement: true,
+        });
+        store.createIndex('byTimestamp', 'timestamp');
+      }
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => {
+      dbPromise = null;
+      reject(req.error);
+    };
+  });
+  return dbPromise;
+}
+
+function reqToPromise<T>(req: IDBRequest<T>): Promise<T> {
+  return new Promise((resolve, reject) => {
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+}
+
+function txDone(tx: IDBTransaction): Promise<void> {
+  return new Promise((resolve, reject) => {
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+    tx.onabort = () => reject(tx.error ?? new Error('Transaction aborted'));
+  });
+}
+
+export async function getVideoEmbedding(
+  videoId: string,
+  modelId: string
+): Promise<VideoEmbeddingRecord | null> {
+  const db = await openDb();
+  const tx = db.transaction(STORES.VIDEO_EMBEDDINGS, 'readonly');
+  const rec = (await reqToPromise(
+    tx.objectStore(STORES.VIDEO_EMBEDDINGS).get(videoId)
+  )) as VideoEmbeddingRecord | undefined;
+  if (!rec || rec.modelId !== modelId) return null;
+  return rec;
+}
+
+export async function putVideoEmbedding(
+  record: VideoEmbeddingRecord,
+  maxCachedVideos = 5000
+): Promise<void> {
+  const db = await openDb();
+  const tx = db.transaction(STORES.VIDEO_EMBEDDINGS, 'readwrite');
+  const store = tx.objectStore(STORES.VIDEO_EMBEDDINGS);
+  store.put(record);
+  await txDone(tx);
+
+  // Periodic LRU prune when exceeding budget
+  const count = await countStore(db, STORES.VIDEO_EMBEDDINGS);
+  if (count > maxCachedVideos) {
+    await pruneOldest(db, STORES.VIDEO_EMBEDDINGS, 'byUpdatedAt', count - maxCachedVideos);
+  }
+}
+
+export async function getRuleEmbedding(cacheKey: string): Promise<RuleEmbeddingRecord | null> {
+  const db = await openDb();
+  const tx = db.transaction(STORES.RULE_EMBEDDINGS, 'readonly');
+  const rec = (await reqToPromise(
+    tx.objectStore(STORES.RULE_EMBEDDINGS).get(cacheKey)
+  )) as RuleEmbeddingRecord | undefined;
+  return rec ?? null;
+}
+
+export async function putRuleEmbedding(record: RuleEmbeddingRecord): Promise<void> {
+  const db = await openDb();
+  const tx = db.transaction(STORES.RULE_EMBEDDINGS, 'readwrite');
+  tx.objectStore(STORES.RULE_EMBEDDINGS).put(record);
+  await txDone(tx);
+}
+
+export async function clearEmbeddingCache(): Promise<void> {
+  const db = await openDb();
+  const tx = db.transaction([STORES.VIDEO_EMBEDDINGS, STORES.RULE_EMBEDDINGS], 'readwrite');
+  tx.objectStore(STORES.VIDEO_EMBEDDINGS).clear();
+  tx.objectStore(STORES.RULE_EMBEDDINGS).clear();
+  await txDone(tx);
+}
+
+export async function appendActivityLog(
+  entry: Omit<ActivityLogEntry, 'id'>,
+  maxLogEntries = 1000
+): Promise<void> {
+  const db = await openDb();
+  const tx = db.transaction(STORES.ACTIVITY_LOG, 'readwrite');
+  tx.objectStore(STORES.ACTIVITY_LOG).add(entry);
+  await txDone(tx);
+
+  const count = await countStore(db, STORES.ACTIVITY_LOG);
+  if (count > maxLogEntries) {
+    await pruneOldest(db, STORES.ACTIVITY_LOG, 'byTimestamp', count - maxLogEntries);
+  }
+}
+
+export async function getActivityLogs(limit = 200): Promise<ActivityLogEntry[]> {
+  const db = await openDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(STORES.ACTIVITY_LOG, 'readonly');
+    const index = tx.objectStore(STORES.ACTIVITY_LOG).index('byTimestamp');
+    const results: ActivityLogEntry[] = [];
+    const cursorReq = index.openCursor(null, 'prev');
+    cursorReq.onsuccess = () => {
+      const cursor = cursorReq.result;
+      if (!cursor || results.length >= limit) {
+        resolve(results);
+        return;
+      }
+      results.push(cursor.value as ActivityLogEntry);
+      cursor.continue();
+    };
+    cursorReq.onerror = () => reject(cursorReq.error);
+  });
+}
+
+export async function clearActivityLogs(): Promise<void> {
+  const db = await openDb();
+  const tx = db.transaction(STORES.ACTIVITY_LOG, 'readwrite');
+  tx.objectStore(STORES.ACTIVITY_LOG).clear();
+  await txDone(tx);
+}
+
+export async function getCacheStats(): Promise<CacheStats> {
+  const db = await openDb();
+  const [cachedVideos, cachedRules, logEntries] = await Promise.all([
+    countStore(db, STORES.VIDEO_EMBEDDINGS),
+    countStore(db, STORES.RULE_EMBEDDINGS),
+    countStore(db, STORES.ACTIVITY_LOG),
+  ]);
+  return { cachedVideos, cachedRules, logEntries };
+}
+
+async function countStore(db: IDBDatabase, storeName: string): Promise<number> {
+  const tx = db.transaction(storeName, 'readonly');
+  return reqToPromise(tx.objectStore(storeName).count());
+}
+
+async function pruneOldest(
+  db: IDBDatabase,
+  storeName: string,
+  indexName: string,
+  deleteCount: number
+): Promise<void> {
+  if (deleteCount <= 0) return;
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(storeName, 'readwrite');
+    const index = tx.objectStore(storeName).index(indexName);
+    let deleted = 0;
+    const req = index.openCursor(null, 'next');
+    req.onsuccess = () => {
+      const cursor = req.result;
+      if (!cursor || deleted >= deleteCount) {
+        resolve();
+        return;
+      }
+      cursor.delete();
+      deleted++;
+      cursor.continue();
+    };
+    req.onerror = () => reject(req.error);
+  });
+}
+
+export function resetDbConnectionForTests(): void {
+  dbPromise = null;
+}

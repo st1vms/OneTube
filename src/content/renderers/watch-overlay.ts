@@ -1,0 +1,91 @@
+import type { RuleMatch } from '../../shared/types';
+import { YT_SELECTORS } from '../selectors';
+import { formatModalityLabel } from './mask-overlay';
+
+export class WatchOverlayController {
+  private overlayEl: HTMLDivElement | null = null;
+  private activeMatch: RuleMatch | null = null;
+
+  public isVisible(): boolean {
+    return Boolean(this.overlayEl && this.overlayEl.isConnected);
+  }
+
+  public getActiveMatch(): RuleMatch | null {
+    return this.activeMatch;
+  }
+
+  public show(match: RuleMatch, onContinue: (ruleId: string) => void): void {
+    const playerContainer = document.querySelector<HTMLElement>(YT_SELECTORS.watchPlayerContainer);
+    if (!playerContainer) return;
+
+    this.hide();
+    this.activeMatch = match;
+    playerContainer.classList.add('ytai-player-blurred');
+
+    const overlay = document.createElement('div');
+    overlay.className = 'ytai-watch-overlay';
+    overlay.setAttribute('data-ytai-role', 'watch-overlay');
+
+    // Prevent clicks on backdrop from toggling YouTube's play/pause underneath
+    overlay.addEventListener('click', (e) => {
+      e.stopPropagation();
+    });
+
+    const dialog = document.createElement('div');
+    dialog.className = 'ytai-watch-dialog';
+
+    const badge = document.createElement('span');
+    badge.className = 'ytai-mask-badge';
+    badge.textContent = 'Watch Filter Triggered';
+
+    const title = document.createElement('h3');
+    title.className = 'ytai-watch-dialog-title';
+    title.textContent = `Paused by rule: ${match.ruleName}`;
+
+    const reason = document.createElement('p');
+    reason.className = 'ytai-watch-dialog-reason';
+    reason.textContent = `${formatModalityLabel(match.modality)} (${Math.round(
+      match.score * 100
+    )}% confidence)`;
+
+    dialog.append(badge, title, reason);
+
+    if (match.matchedExcerpt) {
+      const excerpt = document.createElement('div');
+      excerpt.className = 'ytai-watch-dialog-excerpt';
+      excerpt.textContent = `Reason: ${match.matchedExcerpt}`;
+      dialog.appendChild(excerpt);
+    }
+
+    const actions = document.createElement('div');
+    actions.className = 'ytai-watch-dialog-actions';
+
+    const continueBtn = document.createElement('button');
+    continueBtn.type = 'button';
+    continueBtn.className = 'ytai-btn ytai-btn--primary';
+    continueBtn.textContent = `Continue watching (dismiss "${match.ruleName}" for this video)`;
+    continueBtn.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const ruleId = match.ruleId;
+      this.hide();
+      onContinue(ruleId);
+    });
+
+    actions.appendChild(continueBtn);
+    dialog.appendChild(actions);
+    overlay.appendChild(dialog);
+    playerContainer.appendChild(overlay);
+    this.overlayEl = overlay;
+  }
+
+  public hide(): void {
+    const playerContainer = document.querySelector<HTMLElement>(YT_SELECTORS.watchPlayerContainer);
+    playerContainer?.classList.remove('ytai-player-blurred');
+    if (this.overlayEl) {
+      this.overlayEl.remove();
+      this.overlayEl = null;
+    }
+    this.activeMatch = null;
+  }
+}
