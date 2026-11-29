@@ -1,5 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import {
+  extractJsonObjectAfterMarker,
+  extractVideoIdFromInput,
+  parseYouTubeWatchHtml,
+} from '../../src/background/fetcher';
+import {
+  buildTagsSemanticText,
+  sanitizeVideoDescription,
+  sanitizeVideoTags,
+} from '../../src/shared/description-utils';
+import {
   buildCaptionWindows,
   parseCaptions,
   parseJson3Captions,
@@ -7,10 +17,15 @@ import {
 } from '../../src/offscreen/caption-parser';
 import {
   calibrateCosineToConfidence,
+  calibrateTextWithAnchors,
+  calibrateTextWithContext,
+  calibrateVisualWithAnchors,
+  calibrateVisualWithCompetingDomains,
   evaluateRulesHybrid,
   evaluateSingleModality,
   l2Normalize,
 } from '../../src/offscreen/scorer';
+import { isClipCompatibleKeyword } from '../../src/offscreen/model-loader';
 import { createNewRule } from '../../src/shared/storage';
 
 describe('Caption Parser & Windowing', () => {
@@ -36,6 +51,18 @@ describe('Caption Parser & Windowing', () => {
     expect(cues[0].endSec).toBe(5.5);
   });
 
+  it('parses modern YouTube timedtext format="3" XML with <p t d> and <s> segments', () => {
+    const xml = `<?xml version="1.0" encoding="utf-8" ?><timedtext format="3"><head></head><body><p t="120" d="4560"><s>Today</s><s t="240"> we</s><s t="480"> grill</s><s t="700"> wagyu</s><s t="950"> beef &amp; burgers</s></p><p t="5000" d="2500"><s>It&#39;s</s><s t="300"> amazing</s></p><p t="8000" d="1000"></p></body></timedtext>`;
+    const cues = parseCaptions(xml, 'xml');
+    expect(cues).toHaveLength(2);
+    expect(cues[0].startSec).toBeCloseTo(0.12, 3);
+    expect(cues[0].endSec).toBeCloseTo(4.68, 3);
+    expect(cues[0].text).toBe('Today we grill wagyu beef & burgers');
+    expect(cues[1].startSec).toBe(5);
+    expect(cues[1].endSec).toBe(7.5);
+    expect(cues[1].text).toBe("It's amazing");
+  });
+
   it('merges adjacent cues into overlapping sliding windows', () => {
     const cues = parseCaptions(
       JSON.stringify({
@@ -54,11 +81,124 @@ describe('Caption Parser & Windowing', () => {
 });
 
 describe('Hybrid Multimodal Scorer', () => {
-  it('calibrates CLIP/SigLIP image-text cosines into intuitive confidence scores', () => {
-    const weak = calibrateCosineToConfidence(0.08, 'image_text');
-    const strong = calibrateCosineToConfidence(0.26, 'image_text');
-    expect(weak).toBeLessThan(0.25);
-    expect(strong).toBeGreaterThan(0.85);
+  it('calibrates MiniLM text-text and CLIP ViT-B/16 image-text cosines cleanly across thresholds', () => {
+    // MiniLM text-text: hard negatives (<= 0.24) stay below 40%, genuine concepts (0.39..0.44) pass Balanced (65%),
+    // direct synonyms (0.58) pass Strict (80%), and scores cap at 95% so >=96% requires exact match
+    expect(calibrateCosineToConfidence(0.18, 'text_text')).toBeLessThan(0.3);
+    expect(calibrateCosineToConfidence(0.24, 'text_text')).toBeLessThan(0.4);
+    expect(calibrateCosineToConfidence(0.393, 'text_text')).toBeGreaterThanOrEqual(0.65);
+    expect(calibrateCosineToConfidence(0.443, 'text_text')).toBeGreaterThanOrEqual(0.75);
+    expect(calibrateCosineToConfidence(0.58, 'text_text')).toBeGreaterThanOrEqual(0.88);
+    expect(calibrateCosineToConfidence(0.99, 'text_text')).toBeLessThanOrEqual(0.95);
+
+    // CLIP ViT-B/16 contrastive anchor calibration: high raw cosine on a blank/neutral frame (raw=0.245, anchorMean=0.242)
+    // is crushed down to ~39% instead of false-positiving, while a real meat/burger thumbnail (raw=0.260, anchorMean=0.210)
+    // clears Balanced (>=65%) cleanly and a direct burger match (raw=0.288, anchorMean=0.210) clears Strict (>=80%)!
+    expect(calibrateVisualWithAnchors(0.245, 0.242)).toBeLessThan(0.42);
+    expect(calibrateVisualWithAnchors(0.239, 0.243)).toBeLessThan(0.35);
+    expect(calibrateVisualWithAnchors(0.26, 0.21)).toBeGreaterThanOrEqual(0.68);
+    expect(calibrateVisualWithAnchors(0.288, 0.21)).toBeGreaterThanOrEqual(0.82);
+
+    // Generic-UI max noise anchor guard crushes "Il mio mix" (anchorMax=1.0) and "Guarda" (anchorMax=1.0)
+    // even against broad topics like "news" (raw=0.54), while leaving real channels like "SAMAA TV" (anchorMax=0.48)
+    // and real food titles (anchorMax=0.42) completely unpenalized!
+    expect(calibrateTextWithAnchors(0.459, 1.0)).toBeLessThan(0.05);
+    expect(calibrateTextWithAnchors(0.541, 1.0)).toBeLessThan(0.05);
+    expect(calibrateTextWithAnchors(0.388, 0.793)).toBeLessThan(0.05);
+    expect(calibrateTextWithAnchors(0.377, 0.481)).toBeGreaterThanOrEqual(0.64);
+    expect(calibrateTextWithAnchors(0.411, 0.42)).toBeGreaterThanOrEqual(0.7);
+
+    // Competing-domain visual zero-shot calibration (CLIP ViT-B/16):
+    // Live Urdu news thumbnail Tz6GsQJdlHU for "news" (raw=0.224 vs top2 0.189, mgn +0.035) -> >=68%
+    // Max the Meat Guy burger thumbnail for "meat" (0.260 vs top2 0.210, mgn +0.050) -> >=78%
+    // Max the Meat Guy burger thumbnail for "burger" (0.288 vs top2 0.210, mgn +0.078) -> >=85%
+    // Calzone / Ramen thumbnails for "food" (0.275 vs 0.246, 0.261 vs 0.221) -> >=65%
+    // Ads ("Guarda" 0.233 vs 0.232), music cover (0.190 vs 0.255), AI false positive (0.259 vs 0.245) -> <=55%
+    expect(calibrateVisualWithCompetingDomains(0.224, 0.189)).toBeGreaterThanOrEqual(0.68);
+    expect(calibrateVisualWithCompetingDomains(0.26, 0.21)).toBeGreaterThanOrEqual(0.78);
+    expect(calibrateVisualWithCompetingDomains(0.288, 0.21)).toBeGreaterThanOrEqual(0.85);
+    expect(calibrateVisualWithCompetingDomains(0.275, 0.246)).toBeGreaterThanOrEqual(0.65);
+    expect(calibrateVisualWithCompetingDomains(0.261, 0.221)).toBeGreaterThanOrEqual(0.7);
+    expect(calibrateVisualWithCompetingDomains(0.233, 0.232)).toBeLessThan(0.45);
+    expect(calibrateVisualWithCompetingDomains(0.19, 0.255)).toBeLessThan(0.15);
+    expect(calibrateVisualWithCompetingDomains(0.259, 0.245)).toBeLessThan(0.55);
+  });
+
+  it('strictly respects rule.threshold and never lets two below-threshold scores bypass it', () => {
+    const strictRule = createNewRule({
+      name: 'Food',
+      type: 'filter',
+      keywords: ['food'],
+      threshold: 0.75,
+    });
+    const textKw = l2Normalize(new Float32Array([1, 0]));
+    const visKw = l2Normalize(new Float32Array([1, 0]));
+    // Text cosine 0.36 (~61%, below 75%), image cosine 0.245 (~62%, below 75%)
+    const textVec = l2Normalize(new Float32Array([0.36, 0.933]));
+    const imageVec = l2Normalize(new Float32Array([0.245, 0.9695]));
+
+    const res = evaluateRulesHybrid({
+      videoId: 'belowThresh1',
+      surface: 'feed',
+      ruleSetHash: 'h',
+      combinedText: 'Random Unrelated Video Title',
+      rules: [strictRule],
+      textEmbedding: textVec,
+      imageEmbedding: imageVec,
+      ruleEmbeddingsMap: new Map([
+        [strictRule.id, { textVectors: [textKw], visualVectors: [visKw] }],
+      ]),
+      inferenceMs: 5,
+      fromCache: false,
+    });
+
+    // Neither modality reached 75% -> MUST NOT trigger!
+    expect(res.topFilter).toBeNull();
+    expect(res.allMatches).toHaveLength(0);
+
+    // Once text reaches >= 75% (cosine 0.46 -> ~79%), it triggers AND gets a small ranking boost from visual agreement
+    const strongTextVec = l2Normalize(new Float32Array([0.46, 0.888]));
+    const matchedRes = evaluateRulesHybrid({
+      videoId: 'aboveThresh1',
+      surface: 'feed',
+      ruleSetHash: 'h',
+      combinedText: 'Homemade Neapolitan Pizza',
+      rules: [strictRule],
+      textEmbedding: strongTextVec,
+      imageEmbedding: imageVec,
+      ruleEmbeddingsMap: new Map([
+        [strictRule.id, { textVectors: [textKw], visualVectors: [visKw] }],
+      ]),
+      inferenceMs: 5,
+      fromCache: false,
+    });
+    expect(matchedRes.topFilter?.ruleId).toBe(strictRule.id);
+    expect(matchedRes.topFilter!.score).toBeGreaterThanOrEqual(0.75);
+  });
+
+  it('rejects visual false positives when contrastive neutral anchors score similarly to the keyword', () => {
+    const aiFilter = createNewRule({
+      name: 'AI',
+      type: 'filter',
+      keywords: ['AI'],
+      threshold: 0.65,
+    });
+    const kwVec = l2Normalize(new Float32Array([1, 0, 0]));
+    const anchorVec = l2Normalize(new Float32Array([0.99, 0.14, 0]));
+    // Dark/abstract frame with raw cosine 0.25 to keyword AND ~0.249 to neutral anchor -> margin ~0.001!
+    const darkFrameVec = l2Normalize(new Float32Array([0.25, 0.01, 0.968]));
+
+    const res = evaluateSingleModality(
+      [aiFilter],
+      'watch',
+      'video_frame',
+      darkFrameVec,
+      undefined,
+      new Map([[aiFilter.id, { textVectors: [kwVec], visualVectors: [kwVec] }]]),
+      true,
+      [anchorVec]
+    );
+    expect(res).toBeNull();
   });
 
   it('combines deterministic, semantic text, and visual thumbnail matches cleanly', () => {
@@ -87,16 +227,16 @@ describe('Hybrid Multimodal Scorer', () => {
     const natureVec = l2Normalize(new Float32Array([0, 1, 0, 0]));
     const docVec = l2Normalize(new Float32Array([0, 0, 1, 0]));
 
-    const ruleMap = new Map<string, Float32Array[]>([
-      [filterRule.id, [spiderVec]],
-      [boostA.id, [natureVec]],
-      [boostB.id, [docVec]],
+    const ruleMap = new Map([
+      [filterRule.id, { textVectors: [spiderVec], visualVectors: [spiderVec] }],
+      [boostA.id, { textVectors: [natureVec], visualVectors: [natureVec] }],
+      [boostB.id, { textVectors: [docVec], visualVectors: [docVec] }],
     ]);
 
-    // Image matches spider visually (cosine ~0.32 -> calibrated > 0.95), orthogonal to nature/doc
-    const imageVec = l2Normalize(new Float32Array([0.32, 0, 0, 0.947]));
-    // Text matches nature moderately (cosine ~0.68 -> calibrated ~0.79), while "documentary" is exact 0.98
-    const textVec = l2Normalize(new Float32Array([0, 0.68, 0.73, 0]));
+    // Image matches spider visually (CLIP ViT-B/16 cosine ~0.29 -> calibrated ~0.85), orthogonal to nature/doc
+    const imageVec = l2Normalize(new Float32Array([0.29, 0, 0, 0.957]));
+    // Text matches nature semantically (MiniLM cosine ~0.40 -> calibrated ~0.69), while "documentary" is exact 0.98
+    const textVec = l2Normalize(new Float32Array([0, 0.4, 0.916, 0]));
 
     const result = evaluateRulesHybrid({
       videoId: 'abc12345678',
@@ -115,6 +255,35 @@ describe('Hybrid Multimodal Scorer', () => {
     expect(result.topFilter?.modality).toBe('visual_thumbnail');
     expect(result.topHighlighter?.ruleId).toBe(boostB.id);
     expect(result.topHighlighter?.glowColor).toBe('#a855f7');
+  });
+
+  it('matches via semantic channelEmbedding even when the video title is unrelated', () => {
+    const newsRule = createNewRule({
+      name: 'News',
+      type: 'filter',
+      keywords: ['news'],
+      threshold: 0.65,
+    });
+    const newsKw = l2Normalize(new Float32Array([1, 0]));
+    const unrelatedTitleVec = l2Normalize(new Float32Array([0.1, 0.995]));
+    const newsChannelVec = l2Normalize(new Float32Array([0.62, 0.785]));
+
+    const res = evaluateRulesHybrid({
+      videoId: 'Tz6GsQJdlHU',
+      surface: 'feed',
+      ruleSetHash: 'h',
+      combinedText: 'Live Ceremony — CNN',
+      rules: [newsRule],
+      textEmbedding: unrelatedTitleVec,
+      channelEmbedding: newsChannelVec,
+      ruleEmbeddingsMap: new Map([[newsRule.id, { textVectors: [newsKw], visualVectors: [] }]]),
+      inferenceMs: 3,
+      fromCache: false,
+    });
+
+    expect(res.topFilter?.ruleId).toBe(newsRule.id);
+    expect(res.topFilter?.modality).toBe('semantic_text');
+    expect(res.topFilter!.score).toBeGreaterThanOrEqual(0.85);
   });
 
   it('evaluates watch-page caption and video frame rules', () => {
@@ -139,14 +308,29 @@ describe('Hybrid Multimodal Scorer', () => {
     expect(capMatch?.modality).toBe('caption');
 
     const kwVec = l2Normalize(new Float32Array([1, 0, 0]));
-    const frameVec = l2Normalize(new Float32Array([0.3, 0.95, 0]));
+    // Weak/moderate CLIP cosine (0.24 -> ~58%) stays below the 75% threshold
+    const weakFrameVec = l2Normalize(new Float32Array([0.24, 0.9708, 0]));
+    expect(
+      evaluateSingleModality(
+        [watchFilter],
+        'watch',
+        'video_frame',
+        weakFrameVec,
+        undefined,
+        new Map([[watchFilter.id, { textVectors: [kwVec], visualVectors: [kwVec] }]]),
+        true
+      )
+    ).toBeNull();
+
+    // Strong CLIP visual match cosine (0.285 -> ~83%) clears the 75% threshold
+    const frameVec = l2Normalize(new Float32Array([0.285, 0.9585, 0]));
     const frameMatch = evaluateSingleModality(
       [watchFilter],
       'watch',
       'video_frame',
       frameVec,
       undefined,
-      new Map([[watchFilter.id, [kwVec]]]),
+      new Map([[watchFilter.id, { textVectors: [kwVec], visualVectors: [kwVec] }]]),
       true
     );
     expect(frameMatch?.ruleId).toBe(watchFilter.id);
@@ -192,5 +376,336 @@ describe('Hybrid Multimodal Scorer', () => {
     expect(r1.topFilter?.ruleId).toBe(f1.id);
     expect(r2.topFilter?.ruleId).toBe(f2.id);
     expect(rBoth.allMatches.map((m) => m.ruleId).sort()).toEqual([f1.id, f2.id, f3.id].sort());
+  });
+
+  it('suppresses high-hubness proper nouns, colloquial captions, and neighboring-country false positives', () => {
+    // High-hubness channel name (e.g. Indian sitcom channel vs "pakistan"): raw=0.49, hub=0.43, geoSib=0.50 -> crushed below 50%
+    expect(
+      calibrateTextWithContext(
+        0.49,
+        { uiMax: 0.41, hubBaseline: 0.43, geoSiblingMax: 0.5, geoSiblingSecond: 0.47 },
+        'channel'
+      )
+    ).toBeLessThan(0.45);
+
+    // High-hubness Hindi sitcom caption vs "pakistan": raw=0.40, hub=0.41, geoSib=0.51 -> crushed below 30%
+    expect(
+      calibrateTextWithContext(
+        0.4,
+        { uiMax: 0.46, hubBaseline: 0.41, geoSiblingMax: 0.51, geoSiblingSecond: 0.47 },
+        'caption'
+      )
+    ).toBeLessThan(0.3);
+
+    // Neighboring-country title ("Kyiv Ukraine Frontline Update" vs "russia"): raw=0.45, geoSib=0.73 -> crushed below 5%
+    expect(
+      calibrateTextWithContext(
+        0.45,
+        { uiMax: 0.25, hubBaseline: 0.34, geoSiblingMax: 0.73, geoSiblingSecond: 0.35 },
+        'title'
+      )
+    ).toBeLessThan(0.05);
+
+    // Genuine country winner ("Venice and Florence" vs "Italia"): raw=0.44, hub=0.20, geoSib=0.41 -> passes Balanced (>=65%)
+    expect(
+      calibrateTextWithContext(
+        0.44,
+        { uiMax: 0.2, hubBaseline: 0.2, geoSiblingMax: 0.41, geoSiblingSecond: 0.3 },
+        'title'
+      )
+    ).toBeGreaterThanOrEqual(0.7);
+
+    // Genuine two-country co-mention ("India vs Pakistan" in Hindi): raw=0.56, hub=0.41, g1=0.59, g2=0.45 -> passes Balanced (>=65%)
+    expect(
+      calibrateTextWithContext(
+        0.56,
+        { uiMax: 0.3, hubBaseline: 0.41, geoSiblingMax: 0.59, geoSiblingSecond: 0.45 },
+        'title'
+      )
+    ).toBeGreaterThanOrEqual(0.72);
+
+    // Clean non-geo title ("Homemade Pizza" vs "food") and genuine news channel ("CNN" vs "news") remain unpenalized
+    expect(
+      calibrateTextWithContext(
+        0.41,
+        { uiMax: 0.2, hubBaseline: 0.16, geoSiblingMax: null, geoSiblingSecond: null },
+        'title'
+      )
+    ).toBeGreaterThanOrEqual(0.7);
+    expect(
+      calibrateTextWithContext(
+        0.64,
+        { uiMax: 0.49, hubBaseline: 0.34, geoSiblingMax: null, geoSiblingSecond: null },
+        'channel'
+      )
+    ).toBeGreaterThanOrEqual(0.88);
+
+    // Alphanumeric code-cluster guard: crushes "gta 6" vs "What's inside the ps5?" (raw=0.52, kwCodeHub=0.67, codeSiblingMax=0.82)
+    // and "gta 6" vs PS5 captions (raw=0.42, kwCodeHub=0.67, codeSiblingMax=0.69), while preserving genuine "ps5" matches!
+    expect(
+      calibrateTextWithContext(
+        0.524,
+        {
+          uiMax: 0.2,
+          hubBaseline: 0.18,
+          geoSiblingMax: null,
+          geoSiblingSecond: null,
+          kwCodeHub: 0.67,
+          codeSiblingMax: 0.815,
+        },
+        'title'
+      )
+    ).toBeLessThan(0.05);
+    expect(
+      calibrateTextWithContext(
+        0.422,
+        {
+          uiMax: 0.25,
+          hubBaseline: 0.2,
+          geoSiblingMax: null,
+          geoSiblingSecond: null,
+          kwCodeHub: 0.67,
+          codeSiblingMax: 0.691,
+        },
+        'caption'
+      )
+    ).toBeLessThan(0.05);
+    expect(
+      calibrateTextWithContext(
+        0.846,
+        {
+          uiMax: 0.2,
+          hubBaseline: 0.18,
+          geoSiblingMax: null,
+          geoSiblingSecond: null,
+          kwCodeHub: 0.51,
+          codeSiblingMax: 0.471,
+        },
+        'title'
+      )
+    ).toBeGreaterThanOrEqual(0.9);
+  });
+
+  it('competes geographic visual rules against neighboring countries and skips non-Latin CLIP sentinels', () => {
+    const pakRule = createNewRule({
+      name: 'Pakistan',
+      type: 'highlighter',
+      keywords: ['pakistan'],
+      threshold: 0.65,
+    });
+
+    // Orthogonal 5-d basis: [0]=Pakistan, [1]=India, [2]=Sitcom, [3]=Food, [4]=residual
+    const pakTxt = l2Normalize(new Float32Array([1, 0, 0, 0, 0]));
+    const indTxt = l2Normalize(new Float32Array([0, 1, 0, 0, 0]));
+    const sitTxt = l2Normalize(new Float32Array([0, 0, 1, 0, 0]));
+
+    const pakVis = l2Normalize(new Float32Array([1, 0, 0, 0, 0]));
+    const indVis = l2Normalize(new Float32Array([0, 1, 0, 0, 0]));
+    const sitVis = l2Normalize(new Float32Array([0, 0, 1, 0, 0]));
+    const foodVis = l2Normalize(new Float32Array([0, 0, 0, 1, 0]));
+
+    // Indian sitcom thumbnail: raw cosine to Pakistan=0.245, India=0.260, Sitcom=0.255, Food=0.210
+    const indianThumb = l2Normalize(new Float32Array([0.245, 0.26, 0.255, 0.21, 0.881]));
+    const res = evaluateRulesHybrid({
+      videoId: 'cRaDLf0cRqs',
+      surface: 'feed',
+      ruleSetHash: 'h',
+      combinedText: 'Episode 891 - Taarak Mehta Ka Ooltah Chashmah',
+      rules: [pakRule],
+      imageEmbedding: indianThumb,
+      visualDomainContext: {
+        domainVisualVectors: [sitVis, foodVis],
+        domainTextVectors: [sitTxt, l2Normalize(new Float32Array([0, 0, 0, 1, 0]))],
+        geoVisualVectors: [pakVis, indVis],
+        geoTextVectors: [pakTxt, indTxt],
+      },
+      ruleEmbeddingsMap: new Map([[pakRule.id, { textVectors: [pakTxt], visualVectors: [pakVis] }]]),
+      inferenceMs: 5,
+      fromCache: false,
+    });
+    expect(res.topHighlighter).toBeNull();
+
+    // Non-Latin CLIP compatibility check & empty sentinel handling (threshold=0 sandbox probe must not match!)
+    expect(isClipCompatibleKeyword('pakistan')).toBe(true);
+    expect(isClipCompatibleKeyword('GTA 6')).toBe(true);
+    expect(isClipCompatibleKeyword('पाकिस्तान')).toBe(false);
+    expect(isClipCompatibleKeyword('پاکستان')).toBe(false);
+    expect(isClipCompatibleKeyword('猫')).toBe(false);
+
+    const nonLatinRule = createNewRule({
+      name: 'Hindi Pakistan',
+      type: 'highlighter',
+      keywords: ['पाकिस्तान'],
+      threshold: 0,
+      modalities: { text: false, visual: true, captions: false },
+    });
+    const sentinelRes = evaluateRulesHybrid({
+      videoId: 'cRaDLf0cRqs',
+      surface: 'feed',
+      ruleSetHash: 'h',
+      combinedText: '',
+      rules: [nonLatinRule],
+      imageEmbedding: indianThumb,
+      ruleEmbeddingsMap: new Map([
+        [nonLatinRule.id, { textVectors: [pakTxt], visualVectors: [new Float32Array(0)] }],
+      ]),
+      inferenceMs: 1,
+      fromCache: false,
+    });
+    expect(sentinelRes.allMatches).toHaveLength(0);
+  });
+});
+
+describe('YouTube URL & Watch HTML Extractor', () => {
+  it('extracts video IDs from watch, youtu.be, shorts, embed, and raw ID inputs', () => {
+    expect(extractVideoIdFromInput('https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=42s')).toBe(
+      'dQw4w9WgXcQ'
+    );
+    expect(extractVideoIdFromInput('https://youtu.be/dQw4w9WgXcQ?si=abc')).toBe('dQw4w9WgXcQ');
+    expect(extractVideoIdFromInput('https://www.youtube.com/shorts/AbCdEfGhI_1')).toBe(
+      'AbCdEfGhI_1'
+    );
+    expect(extractVideoIdFromInput('dQw4w9WgXcQ')).toBe('dQw4w9WgXcQ');
+    expect(extractVideoIdFromInput('https://example.com/not-youtube')).toBeNull();
+  });
+
+  it('parses ytInitialPlayerResponse title, channel, description, tags, and caption tracks from watch HTML', () => {
+    const html = `
+      <script>
+        var ytInitialPlayerResponse = {"videoDetails":{"title":"Smoked Brisket {Texas Style}","author":"BBQ Pitmasters","shortDescription":"Low and slow oak smoked brisket recipe!\\n#brisket #bbq #shorts","keywords":["texas brisket","smoking meat","bbq","shorts"]},"captions":{"playerCaptionsTracklistRenderer":{"captionTracks":[{"baseUrl":"https://www.youtube.com/api/timedtext?v=abc12345678","languageCode":"en","name":{"simpleText":"English"}}]}}};
+        var ytInitialData = {"nested":{"getTranscriptEndpoint":{"params":"Cg1hYmMxMjM0NTY3OA=="}}};
+        ytcfg.set({"INNERTUBE_API_KEY":"AIzaTestKey","INNERTUBE_CONTEXT":{"client":{"clientName":"WEB"}}});
+      </script>
+    `;
+    expect(extractJsonObjectAfterMarker(html, 'var ytInitialPlayerResponse =')).not.toBeNull();
+    const parsed = parseYouTubeWatchHtml(html);
+    expect(parsed.title).toBe('Smoked Brisket {Texas Style}');
+    expect(parsed.channelName).toBe('BBQ Pitmasters');
+    expect(parsed.description).toContain('Low and slow oak smoked brisket recipe!');
+    expect(parsed.tags).toEqual(['texas brisket', 'smoking meat', 'bbq', 'shorts']);
+    expect(parsed.captionTracks).toHaveLength(1);
+    expect(parsed.captionTracks[0].languageCode).toBe('en');
+    expect(parsed.transcriptParams).toBe('Cg1hYmMxMjM0NTY3OA==');
+    expect(parsed.innertubeApiKey).toBe('AIzaTestKey');
+  });
+});
+
+describe('Descriptions & Tags Sanitization and Scoring', () => {
+  it('strips URLs, boilerplate promos, disclaimers, timestamps, and platform spam tags while keeping real topic content', () => {
+    const rawDesc = [
+      '0:00 Intro',
+      'Deep dive into Grand Theft Auto 6 map leaks and Vice City details! #gta6 #shorts #viral #fyp',
+      'Follow me on Instagram: https://instagram.com/example',
+      'Business inquiries: promo@example.com',
+      'Affiliate link: https://amzn.to/3gta6X',
+      'Copyright Disclaimer under Section 107 of the copyright act 1976',
+      'Subscribe and hit the bell for more!',
+    ].join('\n');
+
+    const sanitized = sanitizeVideoDescription(rawDesc);
+    expect(sanitized.lines).toHaveLength(1);
+    expect(sanitized.lines[0]).toContain('Grand Theft Auto 6 map leaks');
+    expect(sanitized.lines[0]).not.toContain('amzn.to');
+    expect(sanitized.lines[0]).not.toContain('#shorts');
+    expect(sanitized.lines[0]).not.toContain('#viral');
+    expect(sanitized.summaryText).toContain('Grand Theft Auto 6 map leaks');
+
+    const tags = sanitizeVideoTags(
+      ['shorts', 'viral', 'GTA 6', 'Rockstar Games', 'fyp', '2026', 'gta6'],
+      rawDesc
+    );
+    expect(tags).toEqual(['GTA 6', 'Rockstar Games']);
+    expect(buildTagsSemanticText(tags)).toBe('GTA 6, Rockstar Games');
+  });
+
+  it('matches video/Shorts via tags and description lines, prevents cross-line false multi-word matches, and respects modalities.description toggle', () => {
+    const gtaRule = createNewRule({
+      name: 'GTA 6',
+      type: 'filter',
+      keywords: ['gta 6'],
+      threshold: 0.65,
+    });
+    const ww2Rule = createNewRule({
+      name: 'WW2',
+      type: 'filter',
+      keywords: ['world war 2'],
+      threshold: 0.65,
+    });
+
+    // 1. Vague clickbait title, but hidden YouTube tag "gta6" triggers description_tags!
+    const tagHit = evaluateRulesHybrid({
+      videoId: 'vTag1111111',
+      surface: 'shorts',
+      ruleSetHash: 'h1',
+      combinedText: "You Won't Believe What Happened! — RandomCreator",
+      descriptionLines: ['Check this out!'],
+      tags: ['gta6', 'gaming'],
+      rules: [gtaRule],
+      ruleEmbeddingsMap: new Map(),
+      inferenceMs: 1,
+      fromCache: false,
+    });
+    expect(tagHit.topFilter?.modality).toBe('description_tags');
+    expect(tagHit.topFilter?.matchedExcerpt).toBe('#gta6');
+    expect(tagHit.topFilter?.score).toBeGreaterThanOrEqual(0.95);
+
+    // 2. Scattered tokens across SEPARATE lines ("world" on line 1, "war" on line 2, "2" on line 3) must NOT false-positive!
+    const scatteredMiss = evaluateRulesHybrid({
+      videoId: 'vScat222222',
+      surface: 'watch',
+      ruleSetHash: 'h1',
+      combinedText: 'Daily Vlog — Traveler',
+      descriptionLines: [
+        'Best street food around the world',
+        'Reading War and Peace on the train',
+        'Episode 2 of our summer trip',
+      ],
+      tags: ['world', 'war', '2'],
+      rules: [ww2Rule],
+      ruleEmbeddingsMap: new Map(),
+      inferenceMs: 1,
+      fromCache: false,
+    });
+    expect(scatteredMiss.topFilter).toBeNull();
+
+    // 3. Respects modalities.description = false
+    const descDisabledRule = createNewRule({
+      name: 'GTA 6 Title Only',
+      type: 'filter',
+      keywords: ['gta 6'],
+      threshold: 0.65,
+      modalities: { text: true, description: false, visual: false, captions: false },
+    });
+    const disabledRes = evaluateRulesHybrid({
+      videoId: 'vDis3333333',
+      surface: 'shorts',
+      ruleSetHash: 'h1',
+      combinedText: 'Clickbait Title — Creator',
+      descriptionLines: ['Full GTA 6 gameplay leak'],
+      tags: ['gta 6'],
+      rules: [descDisabledRule],
+      ruleEmbeddingsMap: new Map(),
+      inferenceMs: 1,
+      fromCache: false,
+    });
+    expect(disabledRes.topFilter).toBeNull();
+
+    // 4. Semantic MiniLM embedding match on descriptionEmbedding triggers description_tags
+    const kwVec = l2Normalize(new Float32Array([1, 0, 0]));
+    const descVec = l2Normalize(new Float32Array([0.55, 0.835, 0]));
+    const semRes = evaluateRulesHybrid({
+      videoId: 'vSem4444444',
+      surface: 'watch',
+      ruleSetHash: 'h1',
+      combinedText: 'Unrelated Title — Creator',
+      descriptionLines: ['Exploring Vice City open world gameplay'],
+      descriptionEmbedding: descVec,
+      rules: [gtaRule],
+      ruleEmbeddingsMap: new Map([[gtaRule.id, { textVectors: [kwVec], visualVectors: [] }]]),
+      inferenceMs: 2,
+      fromCache: false,
+    });
+    expect(semRes.topFilter?.modality).toBe('description_tags');
+    expect(semRes.topFilter?.score).toBeGreaterThanOrEqual(0.8);
   });
 });

@@ -1,6 +1,12 @@
 import type { VideoCardInput, VideoEvaluationResult } from '../../shared/types';
 import { mountMaskOnCard, removeMaskFromCard } from '../renderers/mask-overlay';
-import { extractPreloadedShortInput, YT_SELECTORS } from '../selectors';
+import {
+  extractPreloadedShortInput,
+  extractReelOwnVideoId,
+  isShortsAdElement,
+  type ShortMetaFallback,
+  YT_SELECTORS,
+} from '../selectors';
 
 interface TrackedShort {
   videoId: string;
@@ -10,42 +16,166 @@ interface TrackedShort {
   blockedResult?: VideoEvaluationResult;
 }
 
+const CAPTURE_MEDIA_EVENTS = ['play', 'playing', 'loadeddata', 'canplay', 'timeupdate'] as const;
+const MAX_CACHED_META = 400;
+const SHORTS_FRAME_SELECTORS = [
+  '#shorts-player',
+  'ytd-player#player',
+  '#player-container',
+  '.player-container',
+  '.player-wrapper',
+  '.reel-video-in-sequence-thumbnail',
+  'video.html5-main-video',
+] as const;
+
 /**
  * Evaluates ONLY preloaded, not-yet-visible YouTube Shorts (`ytd-reel-video-renderer:not([is-active])`)
- * so that blocked Shorts are already paused behind a masked overlay with Reveal/Continue
+ * so that blocked Shorts are already paused and muted behind a masked overlay with Reveal/Continue
  * by the time the user scrolls into them.
  */
 export class PreloadedShortsScanner {
   private readonly onRequestEvaluate: (videos: VideoCardInput[]) => void;
+  private readonly onPlayerControl?: (action: 'pause' | 'play') => void;
   private readonly trackedByVideoId = new Map<string, TrackedShort>();
+  private readonly elementToVideoId = new WeakMap<HTMLElement, string>();
   private readonly ignoredVisibleIds = new Set<string>();
+  /** Persisted across stop()/start() in this tab so revealed Shorts stay revealed after skipping/re-scrolling */
+  private readonly revealedRuleKeys = new Set<string>();
   private readonly revealedIds = new Set<string>();
+  private readonly revealedOnElement = new WeakMap<
+    HTMLElement,
+    {
+      videoId: string;
+      hadAuthoritativeId: boolean;
+      title: string;
+      channelName: string;
+      ruleSetHash: string;
+      ruleIds: string[];
+    }
+  >();
+  private readonly metaByVideoId = new Map<string, ShortMetaFallback>();
+  private readonly mutedVideos = new Map<HTMLVideoElement, boolean>();
+  private readonly hiddenPlayerEls = new Set<HTMLElement>();
 
   private mutationObserver: MutationObserver | null = null;
+  private resizeObserver: ResizeObserver | null = null;
   private scanTimer: number | null = null;
+  private pauseGuardTimer: number | null = null;
+  private scrollSyncRaf: number | null = null;
+  private lockedBlockedReel: HTMLElement | null = null;
   private active = false;
   private ruleSetHash = '';
   private masterEnabled = true;
 
-  constructor(onRequestEvaluate: (videos: VideoCardInput[]) => void) {
+  private readonly handleGlobalMediaEvent = (event: Event): void => {
+    if (!this.active || !this.masterEnabled) return;
+    const blocked = this.getActiveBlockedShort();
+    if (!blocked) {
+      this.releasePlaybackLock(true);
+      return;
+    }
+    const target = event.target;
+    if (target instanceof HTMLVideoElement) {
+      const targetReel = target.closest<HTMLElement>(YT_SELECTORS.shortsRenderer);
+      if (!targetReel || targetReel === blocked.element) {
+        this.muteAndPauseVideo(target);
+      }
+    }
+    this.enforcePausedOnBlockedActive();
+  };
+
+  private readonly handleWindowResize = (): void => {
+    if (!this.active) return;
+    this.syncAllBlockedMaskSizes();
+  };
+
+  private readonly handleShortsScroll = (): void => {
+    if (!this.active || !this.masterEnabled) return;
+    // Immediately check viewport-dominant reel & #shorts-player host so scrolling off a blocked Short
+    // releases the playback lock on the very first scroll frame instead of waiting for load/is-active!
+    this.enforcePausedOnBlockedActive();
+    if (this.scrollSyncRaf === null && typeof window.requestAnimationFrame === 'function') {
+      this.scrollSyncRaf = window.requestAnimationFrame(() => {
+        this.scrollSyncRaf = null;
+        if (!this.active) return;
+        this.cleanRecycledReelsNow();
+        this.enforcePausedOnBlockedActive();
+      });
+    }
+  };
+
+  constructor(
+    onRequestEvaluate: (videos: VideoCardInput[]) => void,
+    onPlayerControl?: (action: 'pause' | 'play') => void
+  ) {
     this.onRequestEvaluate = onRequestEvaluate;
+    this.onPlayerControl = onPlayerControl;
   }
 
   public start(ruleSetHash: string, masterEnabled: boolean): void {
+    const hashChanged = Boolean(this.ruleSetHash) && ruleSetHash !== this.ruleSetHash;
     this.stop();
+    if (hashChanged) {
+      // Keep revealedRuleKeys (${videoId}:${ruleId}) intact while allowing newly added filter rules to trigger
+      this.revealedIds.clear();
+    }
     this.active = true;
     this.ruleSetHash = ruleSetHash;
     this.masterEnabled = masterEnabled;
 
-    this.mutationObserver = new MutationObserver(() => {
+    for (const ev of CAPTURE_MEDIA_EVENTS) {
+      document.addEventListener(ev, this.handleGlobalMediaEvent, true);
+    }
+    document.addEventListener('scroll', this.handleShortsScroll, { capture: true, passive: true });
+    window.addEventListener('resize', this.handleWindowResize);
+
+    if (typeof ResizeObserver !== 'undefined') {
+      this.resizeObserver = new ResizeObserver(() => {
+        if (this.active) {
+          this.syncAllBlockedMaskSizes();
+        }
+      });
+      const shortsRoot = document.querySelector(YT_SELECTORS.shortsContainer);
+      if (shortsRoot) {
+        this.resizeObserver.observe(shortsRoot);
+      }
+    }
+
+    this.mutationObserver = new MutationObserver((mutations) => {
+      if (!this.active || typeof Element === 'undefined') return;
+      const hasExternalMutation = mutations.some((m) => {
+        const targetEl = m.target instanceof Element ? m.target : m.target.parentElement;
+        if (!targetEl) return false;
+        if (targetEl.closest('[data-ytai-role="mask-overlay"]')) return false;
+        if (m.type === 'childList') {
+          const touched = [...m.addedNodes, ...m.removedNodes];
+          if (
+            touched.length > 0 &&
+            touched.every(
+              (n) =>
+                n instanceof Element &&
+                (n.matches('[data-ytai-role="mask-overlay"]') ||
+                  Boolean(n.closest('[data-ytai-role="mask-overlay"]')))
+            )
+          ) {
+            return false;
+          }
+        }
+        return true;
+      });
+      // Synchronously strip stale masks on recycled reels (0ms latency) before evaluating playback lock!
+      this.cleanRecycledReelsNow();
       this.enforcePausedOnBlockedActive();
-      this.scheduleScan();
+      if (hasExternalMutation) {
+        this.syncAllBlockedMaskSizes();
+        this.scheduleScan();
+      }
     });
     this.mutationObserver.observe(document.body, {
       childList: true,
       subtree: true,
       attributes: true,
-      attributeFilter: ['is-active'],
+      attributeFilter: ['is-active', 'is-ad', 'data-video-id', 'data-ytai-reel-vid', 'data-ytai-reel-ad'],
     });
 
     this.scanNow();
@@ -57,6 +187,20 @@ export class PreloadedShortsScanner {
       window.clearTimeout(this.scanTimer);
       this.scanTimer = null;
     }
+    if (this.scrollSyncRaf !== null && typeof window.cancelAnimationFrame === 'function') {
+      window.cancelAnimationFrame(this.scrollSyncRaf);
+      this.scrollSyncRaf = null;
+    }
+    this.releasePlaybackLock();
+
+    for (const ev of CAPTURE_MEDIA_EVENTS) {
+      document.removeEventListener(ev, this.handleGlobalMediaEvent, true);
+    }
+    document.removeEventListener('scroll', this.handleShortsScroll, true);
+    window.removeEventListener('resize', this.handleWindowResize);
+    this.resizeObserver?.disconnect();
+    this.resizeObserver = null;
+
     this.mutationObserver?.disconnect();
     this.mutationObserver = null;
     for (const rec of this.trackedByVideoId.values()) {
@@ -64,24 +208,97 @@ export class PreloadedShortsScanner {
     }
     this.trackedByVideoId.clear();
     this.ignoredVisibleIds.clear();
-    this.revealedIds.clear();
+    // Intentionally preserve `revealedIds` and `revealedRuleKeys` for the tab session
+    // so revealed Shorts stay revealed even if YouTube navigates or recycles DOM nodes.
+  }
+
+  /**
+   * Called when scrolling between Shorts inside `/shorts/*` without leaving the Shorts surface.
+   * Preserves all pre-evaluated masks and immediately enforces pause/mute on the newly active Short.
+   */
+  public onShortsUrlChanged(): void {
+    if (!this.active) return;
+    this.cleanRecycledReelsNow();
+    this.enforcePausedOnBlockedActive();
+    this.syncAllBlockedMaskSizes();
+    if (typeof window.requestAnimationFrame === 'function') {
+      window.requestAnimationFrame(() => {
+        if (this.active) {
+          this.cleanRecycledReelsNow();
+          this.enforcePausedOnBlockedActive();
+          this.syncAllBlockedMaskSizes();
+        }
+      });
+    }
+    this.scheduleScan();
+  }
+
+  /**
+   * Ingests authoritative YouTube `videoDetails` metadata intercepted in MAIN world so preloaded
+   * Shorts whose DOM title hasn't hydrated yet still get their real title & channel name.
+   */
+  public ingestVideoMeta(videoId: string, meta: ShortMetaFallback): void {
+    if (!videoId) return;
+    const prev = this.metaByVideoId.get(videoId);
+    const mergedTags =
+      meta.tags && meta.tags.length > 0
+        ? meta.tags
+        : prev?.tags;
+    const merged: ShortMetaFallback = {
+      title: meta.title || prev?.title,
+      channelName: meta.channelName || prev?.channelName,
+      description: meta.description || prev?.description,
+      tags: mergedTags,
+      isAd: Boolean(meta.isAd || prev?.isAd),
+    };
+    if (this.metaByVideoId.size >= MAX_CACHED_META && !this.metaByVideoId.has(videoId)) {
+      const oldest = this.metaByVideoId.keys().next().value;
+      if (oldest) this.metaByVideoId.delete(oldest);
+    }
+    this.metaByVideoId.set(videoId, merged);
+
+    if (merged.isAd) {
+      const tracked = this.trackedByVideoId.get(videoId);
+      if (tracked) {
+        removeMaskFromCard(tracked.element);
+        this.trackedByVideoId.delete(videoId);
+        this.enforcePausedOnBlockedActive();
+      }
+      return;
+    }
+
+    if (this.active && this.masterEnabled) {
+      this.scheduleScan();
+    }
   }
 
   public onRulesOrSettingsUpdated(ruleSetHash: string, masterEnabled: boolean): void {
+    const hashChanged = Boolean(this.ruleSetHash) && ruleSetHash !== this.ruleSetHash;
     this.ruleSetHash = ruleSetHash;
     this.masterEnabled = masterEnabled;
+    if (hashChanged) {
+      // Preserve revealedRuleKeys (${videoId}:${ruleId}) so old rules stay revealed while new rules still apply
+      this.revealedIds.clear();
+    }
     if (!this.active) return;
 
     if (!masterEnabled) {
       for (const rec of this.trackedByVideoId.values()) {
+        rec.blockedResult = undefined;
         removeMaskFromCard(rec.element);
       }
+      this.releasePlaybackLock();
       return;
     }
 
     const batch: VideoCardInput[] = [];
     for (const rec of this.trackedByVideoId.values()) {
       if (!rec.element.isConnected) continue;
+      if (isShortsAdElement(rec.element) || this.metaByVideoId.get(rec.videoId)?.isAd) {
+        removeMaskFromCard(rec.element);
+        this.trackedByVideoId.delete(rec.videoId);
+        continue;
+      }
       // Only re-evaluate items that are still not visible
       if (rec.element.hasAttribute('is-active')) continue;
       rec.lastEvaluatedHash = '';
@@ -92,6 +309,82 @@ export class PreloadedShortsScanner {
     }
   }
 
+  private getUnrevealedFilters(result: VideoEvaluationResult) {
+    const allFilters = result.allMatches.filter((m) => m.ruleType === 'filter');
+    const activeFilters =
+      allFilters.length > 0 ? allFilters : result.topFilter ? [result.topFilter] : [];
+    const unrevealed = activeFilters.filter(
+      (f) => !this.revealedIds.has(result.videoId) && !this.revealedRuleKeys.has(`${result.videoId}:${f.ruleId}`)
+    );
+    return { activeFilters, unrevealed };
+  }
+
+  private isResultFullyRevealed(videoId: string, result?: VideoEvaluationResult): boolean {
+    if (this.revealedIds.has(videoId)) return true;
+    if (!result?.topFilter) return false;
+    return this.getUnrevealedFilters(result).unrevealed.length === 0;
+  }
+
+  private absorbRevealedAlias(
+    videoId: string | null | undefined,
+    ruleIds?: string[]
+  ): void {
+    if (!videoId) return;
+    this.revealedIds.add(videoId);
+    if (ruleIds) {
+      for (const ruleId of ruleIds) {
+        this.revealedRuleKeys.add(`${videoId}:${ruleId}`);
+      }
+    }
+  }
+
+  /**
+   * Returns true if this reel element is still hosting the exact Short the user already revealed.
+   * If YouTube genuinely recycled the reel to a different authoritative Short ID or different title/channel,
+   * clears the stale reveal record and returns false so the new Short is evaluated normally.
+   */
+  private isElementRevealedFor(
+    reel: HTMLElement,
+    videoId: string | null,
+    title?: string,
+    channelName?: string,
+    liveOwnId?: string | null
+  ): boolean {
+    if (videoId && this.revealedIds.has(videoId)) return true;
+    const rev = this.revealedOnElement.get(reel);
+    if (!rev) return false;
+    if (this.ruleSetHash && rev.ruleSetHash && rev.ruleSetHash !== this.ruleSetHash) {
+      return false;
+    }
+    if (videoId && videoId === rev.videoId) {
+      this.absorbRevealedAlias(videoId, rev.ruleIds);
+      return true;
+    }
+    // If this reel already had an authoritative own ID when revealed and now has a DIFFERENT
+    // authoritative own ID (e.g. new poster /vi/<newId>/ or new data-ytai-reel-vid), YouTube recycled it!
+    if (rev.hadAuthoritativeId && liveOwnId && liveOwnId !== rev.videoId) {
+      this.revealedOnElement.delete(reel);
+      return false;
+    }
+    const normTitle = (title ?? '').trim();
+    const normChan = (channelName ?? '').trim();
+    const revTitle = rev.title.trim();
+    const revChan = rev.channelName.trim();
+    if (revTitle && normTitle) {
+      const sameTitle = normTitle === revTitle;
+      const sameChannel = !revChan || !normChan || normChan === revChan;
+      if (sameTitle && sameChannel) {
+        this.absorbRevealedAlias(videoId, rev.ruleIds);
+        return true;
+      }
+      // Title/channel genuinely changed -> reel was recycled by YouTube to a different Short!
+      this.revealedOnElement.delete(reel);
+      return false;
+    }
+    if (!videoId) return true;
+    return false;
+  }
+
   public applyEvaluationResult(result: VideoEvaluationResult): void {
     if (!this.active || result.surface !== 'shorts' || !this.masterEnabled) return;
     if (this.ruleSetHash && result.ruleSetHash && result.ruleSetHash !== this.ruleSetHash) return;
@@ -100,53 +393,585 @@ export class PreloadedShortsScanner {
     if (!rec || !rec.element.isConnected) return;
     if (this.ignoredVisibleIds.has(result.videoId)) return;
 
+    if (isShortsAdElement(rec.element) || this.metaByVideoId.get(result.videoId)?.isAd) {
+      rec.blockedResult = undefined;
+      removeMaskFromCard(rec.element);
+      this.trackedByVideoId.delete(result.videoId);
+      this.enforcePausedOnBlockedActive();
+      return;
+    }
+
+    if (
+      this.isElementRevealedFor(
+        rec.element,
+        result.videoId,
+        rec.input.title,
+        rec.input.channelName
+      )
+    ) {
+      rec.lastEvaluatedHash = result.ruleSetHash;
+      rec.blockedResult = undefined;
+      removeMaskFromCard(rec.element);
+      this.enforcePausedOnBlockedActive();
+      return;
+    }
+
     rec.lastEvaluatedHash = result.ruleSetHash;
 
-    if (result.topFilter && !this.revealedIds.has(result.videoId)) {
+    const { activeFilters, unrevealed } = this.getUnrevealedFilters(result);
+    if (result.topFilter && unrevealed.length > 0) {
       rec.blockedResult = result;
-      const allFilters = result.allMatches.filter((m) => m.ruleType === 'filter');
-      mountMaskOnCard(rec.element, {
-        match: result.topFilter,
-        allFilterMatches: allFilters.length > 0 ? allFilters : [result.topFilter],
+      const primaryFilter = unrevealed[0];
+      const hostEl = rec.element;
+      mountMaskOnCard(hostEl, {
+        match: primaryFilter,
+        allFilterMatches: unrevealed,
         variant: 'shorts',
         buttonLabel: 'Reveal / Continue',
         onReveal: () => {
-          this.revealedIds.add(result.videoId);
-          rec.blockedResult = undefined;
-          removeMaskFromCard(rec.element);
-          const video = rec.element.querySelector<HTMLVideoElement>('video');
-          if (video) {
-            void video.play().catch(() => {});
+          const ruleIds = activeFilters.map((f) => f.ruleId);
+          const revealIdSet = new Set<string>([result.videoId]);
+          // Record every live/mapped/stamped ID on this reel so ID drift can never re-block it
+          for (const idCand of [
+            extractReelOwnVideoId(rec.element),
+            this.elementToVideoId.get(rec.element),
+            rec.element.getAttribute('data-ytai-reel-vid'),
+            rec.element.getAttribute('data-ytai-short-id'),
+            this.resolveReelVideoId(hostEl),
+          ]) {
+            if (idCand && /^[a-zA-Z0-9_-]{11}$/.test(idCand)) {
+              revealIdSet.add(idCand);
+            }
           }
+          // Only include active URL ID if it isn't owned by a DIFFERENT connected reel
+          if (rec.element.hasAttribute('is-active') || hostEl.hasAttribute('is-active')) {
+            const urlId = this.getCurrentUrlShortId();
+            if (urlId) {
+              const otherRec = this.trackedByVideoId.get(urlId);
+              const ownedByOther = Boolean(
+                otherRec &&
+                  otherRec.element.isConnected &&
+                  otherRec.element !== rec.element &&
+                  otherRec.element !== hostEl
+              );
+              if (!ownedByOther) {
+                revealIdSet.add(urlId);
+              }
+            }
+          }
+          // Also clear any aliased tracked record pointing to the same reel DOM element
+          for (const entry of this.trackedByVideoId.values()) {
+            if (entry.element === hostEl || entry.element === rec.element) {
+              revealIdSet.add(entry.videoId);
+              entry.blockedResult = undefined;
+            }
+          }
+          for (const vid of revealIdSet) {
+            this.absorbRevealedAlias(vid, ruleIds);
+          }
+
+          const revealRecord = {
+            videoId: result.videoId,
+            hadAuthoritativeId: Boolean(
+              extractReelOwnVideoId(rec.element) ||
+                rec.element.getAttribute('data-ytai-reel-vid') ||
+                rec.element.getAttribute('data-ytai-short-id') === result.videoId
+            ),
+            title: rec.input.title,
+            channelName: rec.input.channelName,
+            ruleSetHash: this.ruleSetHash,
+            ruleIds,
+          };
+          this.revealedOnElement.set(hostEl, revealRecord);
+          if (rec.element !== hostEl) {
+            this.revealedOnElement.set(rec.element, revealRecord);
+          }
+
+          rec.blockedResult = undefined;
+          removeMaskFromCard(hostEl);
+          if (rec.element !== hostEl) {
+            removeMaskFromCard(rec.element);
+          }
+          // Ensure no stale copy of this videoId stays masked in the Shorts container
+          for (const reel of document.querySelectorAll<HTMLElement>(YT_SELECTORS.shortsRenderer)) {
+            const reelId = this.resolveReelVideoId(reel);
+            if (reelId && revealIdSet.has(reelId)) {
+              removeMaskFromCard(reel);
+              this.revealedOnElement.set(reel, revealRecord);
+            }
+          }
+
+          this.releasePlaybackLock();
+          const videos = this.findShortsVideos(rec.element);
+          for (const v of videos) {
+            try {
+              const res = v.play();
+              if (res && typeof res.catch === 'function') {
+                void res.catch(() => {});
+              }
+            } catch {
+              // Ignore play errors on detached or stubbed media elements
+            }
+          }
+          this.onPlayerControl?.('play');
         },
       });
-      this.attachPauseGuard(rec);
+      this.resizeObserver?.observe(hostEl);
+      this.syncBlockedMaskSize(hostEl);
       this.enforcePausedOnBlockedActive();
     } else {
       rec.blockedResult = undefined;
       removeMaskFromCard(rec.element);
+      this.enforcePausedOnBlockedActive();
     }
   }
 
-  private attachPauseGuard(rec: TrackedShort): void {
-    const video = rec.element.querySelector<HTMLVideoElement>('video');
-    if (!video || video.dataset.ytaiGuardAttached === 'true') return;
-    video.dataset.ytaiGuardAttached = 'true';
-    video.addEventListener('play', () => {
-      if (rec.blockedResult && !this.revealedIds.has(rec.videoId)) {
-        video.pause();
+  private getCurrentUrlShortId(): string | null {
+    const m = /^\/shorts\/([a-zA-Z0-9_-]{11})/.exec(window.location.pathname);
+    return m ? m[1] : null;
+  }
+
+  /**
+   * Resolves a reel element's videoId without ever consulting the lagging `window.location.pathname`
+   * or the shared `#shorts-player` DOM internals.
+   */
+  private resolveReelVideoId(reel: HTMLElement): string | null {
+    const liveOwnId = extractReelOwnVideoId(reel);
+    if (liveOwnId) return liveOwnId;
+    const mapped = this.elementToVideoId.get(reel);
+    if (mapped) return mapped;
+    const stamped = reel.getAttribute('data-ytai-short-id');
+    if (stamped && /^[a-zA-Z0-9_-]{11}$/.test(stamped)) return stamped;
+    return null;
+  }
+
+  private getVisibleOverlapPx(el: HTMLElement): { height: number; visible: number } {
+    const rect = el.getBoundingClientRect();
+    if (rect.width < 150 || rect.height < 200) {
+      return { height: 0, visible: 0 };
+    }
+    const vh = window.innerHeight || document.documentElement.clientHeight || 0;
+    if (vh <= 0) return { height: rect.height, visible: rect.height };
+    const visibleTop = Math.max(0, rect.top);
+    const visibleBottom = Math.min(vh, rect.bottom);
+    return { height: rect.height, visible: Math.max(0, visibleBottom - visibleTop) };
+  }
+
+  /**
+   * Returns the reel occupying the largest visible area in the viewport when real layout geometry
+   * is available. Allows releasing playback lock mid-scroll as soon as the user scrolls past a
+   * blocked Short — even before YouTube flips `[is-active]` or finishes loading the next Short!
+   */
+  private getViewportDominantReel(): { reel: HTMLElement; visible: number; height: number } | null {
+    const reels = document.querySelectorAll<HTMLElement>(YT_SELECTORS.shortsRenderer);
+    let best: { reel: HTMLElement; visible: number; height: number } | null = null;
+    for (const reel of reels) {
+      const { height, visible } = this.getVisibleOverlapPx(reel);
+      if (height < 200 || visible <= 0) continue;
+      if (!best || visible > best.visible) {
+        best = { reel, visible, height };
       }
-    });
+    }
+    return best;
+  }
+
+  private getBlockedRecordForReel(targetReel: HTMLElement, allowUrlFallback: boolean): TrackedShort | null {
+    const liveOwnId = extractReelOwnVideoId(targetReel);
+    const targetId = this.resolveReelVideoId(targetReel);
+
+    if (targetId) {
+      const rec = this.trackedByVideoId.get(targetId);
+      if (
+        rec?.blockedResult &&
+        !this.isResultFullyRevealed(rec.videoId, rec.blockedResult) &&
+        !this.isElementRevealedFor(
+          targetReel,
+          rec.videoId,
+          rec.input.title,
+          rec.input.channelName,
+          liveOwnId
+        ) &&
+        (rec.element === targetReel || !rec.element.isConnected || liveOwnId === rec.videoId)
+      ) {
+        return rec;
+      }
+      return null;
+    }
+
+    // If no own/mapped ID is available yet, check element identity directly
+    for (const rec of this.trackedByVideoId.values()) {
+      if (rec.element === targetReel) {
+        if (
+          rec.blockedResult &&
+          !this.isResultFullyRevealed(rec.videoId, rec.blockedResult) &&
+          !this.isElementRevealedFor(
+            targetReel,
+            rec.videoId,
+            rec.input.title,
+            rec.input.channelName,
+            liveOwnId
+          )
+        ) {
+          return rec;
+        }
+        return null;
+      }
+    }
+
+    // Last-resort URL fallback ONLY if no OTHER connected reel already owns that videoId
+    if (allowUrlFallback) {
+      const urlId = this.getCurrentUrlShortId();
+      if (urlId) {
+        const rec = this.trackedByVideoId.get(urlId);
+        if (
+          rec?.blockedResult &&
+          !this.isResultFullyRevealed(rec.videoId, rec.blockedResult) &&
+          (!rec.element.isConnected || rec.element === targetReel)
+        ) {
+          return rec;
+        }
+      }
+    }
+    return null;
+  }
+
+  /**
+   * Pure read-only lookup of whether the currently focused Short is blocked.
+   * Uses live viewport dominance during scrolling so moving off a blocked Short unlocks playback
+   * smoothly on the first scroll frame instead of persisting until the next Short finishes loading.
+   * NEVER mutates `rec.element` and NEVER lets a lagging URL steal another reel's block state.
+   */
+  private getActiveBlockedShort(): TrackedShort | null {
+    const activeReel = document.querySelector<HTMLElement>(
+      `${YT_SELECTORS.shortsRenderer}[is-active]`
+    );
+    const dominant = this.getViewportDominantReel();
+
+    // 1. If YouTube already reparented #shorts-player into a DIFFERENT reel that is at least as
+    //    visible as the outgoing [is-active] reel (before moving [is-active] off the previous
+    //    blocked reel!), immediately evaluate the player's host reel so the incoming Short unlocks at 0ms!
+    const sharedPlayer = document.querySelector<HTMLElement>('#shorts-player');
+    const playerHostReel = sharedPlayer?.closest<HTMLElement>(YT_SELECTORS.shortsRenderer) ?? null;
+    if (playerHostReel && playerHostReel !== activeReel) {
+      const hostOverlap = this.getVisibleOverlapPx(playerHostReel);
+      const activeOverlap = activeReel ? this.getVisibleOverlapPx(activeReel) : { height: 0, visible: 0 };
+      if (
+        hostOverlap.visible > 0 &&
+        (activeOverlap.height < 200 || hostOverlap.visible >= activeOverlap.visible)
+      ) {
+        return this.getBlockedRecordForReel(playerHostReel, false);
+      }
+    }
+
+    // 2. If the user is actively scrolling and another laid-out reel now dominates the viewport
+    //    (e.g. scrolled > 50% onto the next Short while YouTube still leaves [is-active] on the
+    //    previous blocked Short until the next Short finishes loading), trust the viewport-dominant reel!
+    if (dominant) {
+      if (!activeReel) {
+        return this.getBlockedRecordForReel(dominant.reel, false);
+      }
+      if (dominant.reel !== activeReel) {
+        const activeOverlap = this.getVisibleOverlapPx(activeReel);
+        if (activeOverlap.height >= 200 && dominant.visible > activeOverlap.visible) {
+          return this.getBlockedRecordForReel(dominant.reel, false);
+        }
+      }
+    }
+
+    if (activeReel) {
+      return this.getBlockedRecordForReel(activeReel, true);
+    }
+
+    // Fallback only if no `[is-active]` attribute AND no laid-out viewport reel exist yet
+    const urlId = this.getCurrentUrlShortId();
+    if (urlId) {
+      const rec = this.trackedByVideoId.get(urlId);
+      if (rec?.blockedResult && !this.isResultFullyRevealed(rec.videoId, rec.blockedResult)) {
+        return rec;
+      }
+    }
+    return null;
+  }
+
+  private findShortsVideos(reelEl?: HTMLElement): HTMLVideoElement[] {
+    const seen = new Set<HTMLVideoElement>();
+    const addAll = (list: NodeListOf<HTMLVideoElement> | undefined) => {
+      if (!list) return;
+      for (const v of list) seen.add(v);
+    };
+    if (reelEl) {
+      addAll(reelEl.querySelectorAll<HTMLVideoElement>('video'));
+    }
+    addAll(
+      document.querySelectorAll<HTMLVideoElement>(
+        '#shorts-player video, ytd-shorts video.html5-main-video, ytd-reel-video-renderer[is-active] video'
+      )
+    );
+    return [...seen];
+  }
+
+  private muteAndPauseVideo(video: HTMLVideoElement): void {
+    if (!this.mutedVideos.has(video)) {
+      this.mutedVideos.set(video, video.muted);
+    }
+    if (!video.muted) {
+      video.muted = true;
+    }
+    if (!video.paused) {
+      video.pause();
+    }
+  }
+
+  private setSharedPlayerHidden(hidden: boolean, activeBlockedReel?: HTMLElement): void {
+    if (hidden) {
+      const playerEls = document.querySelectorAll<HTMLElement>(
+        '#shorts-player, ytd-shorts #shorts-player'
+      );
+      for (const el of playerEls) {
+        const hostReel = el.closest<HTMLElement>(YT_SELECTORS.shortsRenderer);
+        // If YouTube already moved #shorts-player into a DIFFERENT visible non-blocked reel,
+        // never hide it there so the incoming Short stays visible and smooth!
+        if (
+          activeBlockedReel &&
+          hostReel &&
+          hostReel !== activeBlockedReel &&
+          hostReel.getAttribute('data-ytai-masked') !== 'true' &&
+          this.getVisibleOverlapPx(hostReel).visible > 0
+        ) {
+          el.classList.remove('ytai-shorts-player-hidden');
+          this.hiddenPlayerEls.delete(el);
+          continue;
+        }
+        el.classList.add('ytai-shorts-player-hidden');
+        this.hiddenPlayerEls.add(el);
+      }
+    } else {
+      for (const el of this.hiddenPlayerEls) {
+        el.classList.remove('ytai-shorts-player-hidden');
+      }
+      this.hiddenPlayerEls.clear();
+    }
+  }
+
+  private restoreMutedVideos(): void {
+    for (const [video, prevMuted] of this.mutedVideos) {
+      try {
+        video.muted = prevMuted;
+      } catch {
+        // Video element may have detached
+      }
+    }
+    this.mutedVideos.clear();
+  }
+
+  private resumeUnblockedPlayback(): void {
+    const activeReel =
+      this.getViewportDominantReel()?.reel ??
+      document.querySelector<HTMLElement>(`${YT_SELECTORS.shortsRenderer}[is-active]`) ??
+      undefined;
+    if (activeReel?.getAttribute('data-ytai-masked') === 'true') return;
+    const videos = this.findShortsVideos(activeReel);
+    for (const v of videos) {
+      try {
+        if (v.paused) {
+          const res = v.play();
+          if (res && typeof res.catch === 'function') {
+            void res.catch(() => {});
+          }
+        }
+      } catch {
+        // Ignore play errors on stubbed or detached media elements
+      }
+    }
+    this.onPlayerControl?.('play');
+  }
+
+  private releasePlaybackLock(resumeIfUnlocked = false): void {
+    const wasLocked =
+      this.lockedBlockedReel !== null ||
+      this.pauseGuardTimer !== null ||
+      this.mutedVideos.size > 0 ||
+      this.hiddenPlayerEls.size > 0;
+    this.lockedBlockedReel = null;
+    this.stopPauseGuardTimer();
+    this.restoreMutedVideos();
+    this.setSharedPlayerHidden(false);
+    // If WE were actively holding #shorts-player paused for a previous blocked Short and the user
+    // just scrolled onto an unblocked Short, resume playback immediately so it plays normally!
+    if (resumeIfUnlocked && wasLocked && this.active && this.masterEnabled) {
+      this.resumeUnblockedPlayback();
+    }
+  }
+
+  private ensurePauseGuardTimer(): void {
+    if (this.pauseGuardTimer !== null) return;
+    this.pauseGuardTimer = window.setInterval(() => {
+      if (!this.active) {
+        this.releasePlaybackLock(false);
+        return;
+      }
+      this.enforcePausedOnBlockedActive();
+    }, 150);
+  }
+
+  private stopPauseGuardTimer(): void {
+    if (this.pauseGuardTimer !== null) {
+      window.clearInterval(this.pauseGuardTimer);
+      this.pauseGuardTimer = null;
+    }
   }
 
   private enforcePausedOnBlockedActive(): void {
-    for (const rec of this.trackedByVideoId.values()) {
-      if (!rec.blockedResult || this.revealedIds.has(rec.videoId)) continue;
-      if (rec.element.hasAttribute('is-active')) {
-        const video = rec.element.querySelector<HTMLVideoElement>('video');
-        if (video && !video.paused) {
-          video.pause();
+    const activeBlocked = this.getActiveBlockedShort();
+    if (!activeBlocked) {
+      this.releasePlaybackLock(true);
+      return;
+    }
+
+    this.lockedBlockedReel = activeBlocked.element;
+    this.setSharedPlayerHidden(true, activeBlocked.element);
+    this.syncBlockedMaskSize(activeBlocked.element);
+    const videos = this.findShortsVideos(activeBlocked.element);
+    for (const video of videos) {
+      const videoReel = video.closest<HTMLElement>(YT_SELECTORS.shortsRenderer);
+      if (
+        videoReel &&
+        videoReel !== activeBlocked.element &&
+        videoReel.getAttribute('data-ytai-masked') !== 'true' &&
+        this.getVisibleOverlapPx(videoReel).visible > 0
+      ) {
+        continue;
+      }
+      this.muteAndPauseVideo(video);
+    }
+    this.onPlayerControl?.('pause');
+    this.ensurePauseGuardTimer();
+  }
+
+  private findVerticalPlayerRect(
+    containerReel: HTMLElement
+  ): { left: number; top: number; width: number; height: number } | null {
+    const reelRect = containerReel.getBoundingClientRect();
+    if (reelRect.width < 150 || reelRect.height < 250) return null;
+
+    const toRelativeBox = (boxRect: DOMRect) => {
+      const relLeft = boxRect.left - reelRect.left - containerReel.clientLeft;
+      const relTop = boxRect.top - reelRect.top - containerReel.clientTop;
+      const maxW = Math.ceil(reelRect.width);
+      const maxH = Math.ceil(reelRect.height);
+      const floorLeft = Math.max(0, Math.min(maxW, Math.floor(relLeft)));
+      const floorTop = Math.max(0, Math.min(maxH, Math.floor(relTop)));
+      const rawWidth = Math.ceil(boxRect.width + (relLeft - Math.floor(relLeft)));
+      const rawHeight = Math.ceil(boxRect.height + (relTop - Math.floor(relTop)));
+      return {
+        left: floorLeft,
+        top: floorTop,
+        width: Math.min(rawWidth, Math.max(0, maxW - floorLeft)),
+        height: Math.min(rawHeight, Math.max(0, maxH - floorTop)),
+      };
+    };
+
+    const isContainedInsideReel = (boxRect: DOMRect): boolean => {
+      const relLeft = boxRect.left - reelRect.left - containerReel.clientLeft;
+      const relTop = boxRect.top - reelRect.top - containerReel.clientTop;
+      // Reject any element shifted outside this reel's bounds (e.g. sticky/reparented #shorts-player
+      // during scroll) so a blocked reel's mask frame can NEVER jump downward onto the next Short!
+      return (
+        relLeft >= -24 &&
+        relTop >= -24 &&
+        relLeft + boxRect.width <= reelRect.width + 24 &&
+        relTop + boxRect.height <= reelRect.height + 24
+      );
+    };
+
+    const isFullVerticalFrame = (boxRect: DOMRect): boolean => {
+      if (boxRect.width < 150 || boxRect.height < 250) return false;
+      if (!isContainedInsideReel(boxRect)) return false;
+      // Reject small inner previews or letterboxed 16:9 <video> elements shorter than 70% of the Short height
+      if (boxRect.height < reelRect.height * 0.7) return false;
+      // Ignore full-width horizontal wrappers (e.g. when zoomed out to 80% or less!)
+      return boxRect.width <= boxRect.height * 1.15 || boxRect.width < reelRect.width * 0.85;
+    };
+
+    for (const sel of SHORTS_FRAME_SELECTORS) {
+      const cand = containerReel.querySelector<HTMLElement>(sel);
+      if (!cand) continue;
+      const boxRect = cand.getBoundingClientRect();
+      if (!isFullVerticalFrame(boxRect)) continue;
+      return toRelativeBox(boxRect);
+    }
+
+    // Also support YouTube builds where #shorts-player is mounted as a sibling of ytd-reel-video-renderer,
+    // ONLY when #shorts-player is NOT inside a different reel AND is actually contained inside this reel!
+    if (containerReel.hasAttribute('is-active')) {
+      const globalPlayer = document.querySelector<HTMLElement>('#shorts-player');
+      if (globalPlayer) {
+        const playerHostReel = globalPlayer.closest<HTMLElement>(YT_SELECTORS.shortsRenderer);
+        if (!playerHostReel || playerHostReel === containerReel) {
+          const boxRect = globalPlayer.getBoundingClientRect();
+          if (isFullVerticalFrame(boxRect)) {
+            return toRelativeBox(boxRect);
+          }
         }
+      }
+    }
+
+    // If the reel element itself IS already the vertical 9:16 Short frame, cover 100% of it
+    if (reelRect.width <= reelRect.height * 1.15) {
+      return {
+        left: 0,
+        top: 0,
+        width: Math.ceil(reelRect.width),
+        height: Math.ceil(reelRect.height),
+      };
+    }
+
+    return null;
+  }
+
+  private syncBlockedMaskSize(reelEl: HTMLElement): void {
+    const overlay = reelEl.querySelector<HTMLElement>(':scope > [data-ytai-role="mask-overlay"]');
+    if (!overlay) return;
+
+    // 1. Measure this reel's own player box first; if preloaded reel isn't laid out yet,
+    //    borrow the exact relative frame offsets from the active or first laid-out sibling reel.
+    let box = this.findVerticalPlayerRect(reelEl);
+    if (!box) {
+      const siblingCandidates = [
+        document.querySelector<HTMLElement>(`${YT_SELECTORS.shortsRenderer}[is-active]`),
+        ...document.querySelectorAll<HTMLElement>(YT_SELECTORS.shortsRenderer),
+      ];
+      for (const sib of siblingCandidates) {
+        if (!sib || sib === reelEl) continue;
+        box = this.findVerticalPlayerRect(sib);
+        if (box) break;
+      }
+    }
+
+    if (box) {
+      overlay.setAttribute('data-ytai-positioned', 'true');
+      overlay.style.setProperty('--ytai-shorts-left', `${box.left}px`);
+      overlay.style.setProperty('--ytai-shorts-top', `${box.top}px`);
+      overlay.style.setProperty('--ytai-shorts-w', `${box.width}px`);
+      overlay.style.setProperty('--ytai-shorts-h', `${box.height}px`);
+      return;
+    }
+
+    overlay.removeAttribute('data-ytai-positioned');
+    overlay.style.removeProperty('--ytai-shorts-left');
+    overlay.style.removeProperty('--ytai-shorts-top');
+    overlay.style.removeProperty('--ytai-shorts-w');
+    overlay.style.removeProperty('--ytai-shorts-h');
+  }
+
+  private syncAllBlockedMaskSizes(): void {
+    for (const rec of this.trackedByVideoId.values()) {
+      if (
+        rec.blockedResult &&
+        !this.isResultFullyRevealed(rec.videoId, rec.blockedResult) &&
+        rec.element.isConnected
+      ) {
+        this.syncBlockedMaskSize(rec.element);
       }
     }
   }
@@ -159,14 +984,182 @@ export class PreloadedShortsScanner {
     }, 200);
   }
 
+  /**
+   * Returns true if `videoId` is already owned by a DIFFERENT still-connected reel element
+   * (whose own DOM has not switched to another Short). Prevents any duplicate/shared attribute
+   * or lagging URL from ever copying one Short's block overlay onto a neighboring Short!
+   */
+  private isOwnedByAnotherConnectedReel(
+    videoId: string,
+    reel: HTMLElement,
+    liveOwnerByVideoId?: Map<string, HTMLElement>
+  ): boolean {
+    const liveOwner = liveOwnerByVideoId?.get(videoId);
+    if (liveOwner && liveOwner !== reel && liveOwner.isConnected) {
+      return true;
+    }
+    const tracked = this.trackedByVideoId.get(videoId);
+    if (tracked && tracked.element !== reel && tracked.element.isConnected) {
+      const ownerLiveId = extractReelOwnVideoId(tracked.element);
+      if (!ownerLiveId || ownerLiveId === videoId) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Synchronously strips stale masks from recycled or revealed reel elements (0ms latency)
+   * so the previous Short's block overlay never lingers while the next Short is loading.
+   */
+  private cleanRecycledReelsNow(): void {
+    const reels = document.querySelectorAll<HTMLElement>(YT_SELECTORS.shortsRenderer);
+    for (const reel of reels) {
+      const rawLiveOwnId = extractReelOwnVideoId(reel);
+      const liveOwnId =
+        rawLiveOwnId && !this.isOwnedByAnotherConnectedReel(rawLiveOwnId, reel)
+          ? rawLiveOwnId
+          : null;
+      const prevIdOnReel = this.elementToVideoId.get(reel) ?? null;
+
+      if (liveOwnId && prevIdOnReel && prevIdOnReel !== liveOwnId) {
+        removeMaskFromCard(reel);
+        reel.removeAttribute('data-ytai-short-id');
+        const prevTracked = this.trackedByVideoId.get(prevIdOnReel);
+        if (prevTracked && prevTracked.element === reel) {
+          this.trackedByVideoId.delete(prevIdOnReel);
+        }
+        this.elementToVideoId.set(reel, liveOwnId);
+        reel.setAttribute('data-ytai-short-id', liveOwnId);
+
+        const nextTracked = this.trackedByVideoId.get(liveOwnId);
+        if (
+          nextTracked &&
+          nextTracked.blockedResult &&
+          !this.isResultFullyRevealed(liveOwnId, nextTracked.blockedResult) &&
+          !this.isOwnedByAnotherConnectedReel(liveOwnId, reel)
+        ) {
+          nextTracked.element = reel;
+          this.applyEvaluationResult(nextTracked.blockedResult);
+        }
+        continue;
+      }
+
+      const effectiveId = liveOwnId ?? prevIdOnReel;
+      if (effectiveId && this.revealedIds.has(effectiveId)) {
+        removeMaskFromCard(reel);
+      }
+    }
+  }
+
   public scanNow(): void {
     if (!this.active || !this.masterEnabled) return;
 
     const reels = document.querySelectorAll<HTMLElement>(YT_SELECTORS.shortsRenderer);
     const toEvaluate: VideoCardInput[] = [];
 
+    // First pass: map unique live reel-owned videoIds (ignoring #shorts-player, lagging URL,
+    // and any duplicate ID already owned by another connected reel!).
+    const liveOwnIdByReel = new Map<HTMLElement, string | null>();
+    const liveOwnerByVideoId = new Map<string, HTMLElement>();
     for (const reel of reels) {
-      const input = extractPreloadedShortInput(reel);
+      const rawLiveOwnId = extractReelOwnVideoId(reel);
+      if (rawLiveOwnId && !this.isOwnedByAnotherConnectedReel(rawLiveOwnId, reel, liveOwnerByVideoId)) {
+        liveOwnIdByReel.set(reel, rawLiveOwnId);
+        liveOwnerByVideoId.set(rawLiveOwnId, reel);
+      } else {
+        liveOwnIdByReel.set(reel, null);
+      }
+    }
+
+    for (const reel of reels) {
+      const liveOwnId = liveOwnIdByReel.get(reel) ?? null;
+      const prevIdOnReel = this.elementToVideoId.get(reel) ?? null;
+
+      // Handle genuine Shorts DOM node recycling ONLY when this reel's OWN live DOM signals
+      // changed to a different videoId — NEVER because of a lagging URL or shared #shorts-player!
+      if (liveOwnId && prevIdOnReel && prevIdOnReel !== liveOwnId) {
+        removeMaskFromCard(reel);
+        reel.removeAttribute('data-ytai-short-id');
+        const prevTracked = this.trackedByVideoId.get(prevIdOnReel);
+        if (prevTracked && prevTracked.element === reel) {
+          this.trackedByVideoId.delete(prevIdOnReel);
+        }
+      }
+
+      // Resolve this reel's authoritative videoId cleanly:
+      // 1. Live own ID -> 2. Previously mapped ID -> 3. Stamped ID -> 4. Unclaimed active URL ID
+      let candidateId: string | null = liveOwnId;
+      if (!candidateId && prevIdOnReel) {
+        candidateId = prevIdOnReel;
+      }
+      if (!candidateId) {
+        const stamped = reel.getAttribute('data-ytai-short-id');
+        if (stamped && /^[a-zA-Z0-9_-]{11}$/.test(stamped)) {
+          candidateId = stamped;
+        }
+      }
+      if (!candidateId && reel.hasAttribute('is-active')) {
+        const urlId = this.getCurrentUrlShortId();
+        if (urlId && !this.isOwnedByAnotherConnectedReel(urlId, reel, liveOwnerByVideoId)) {
+          candidateId = urlId;
+        }
+      }
+
+      // Ironclad guard: never let a reel claim or be masked under a videoId owned by another connected reel
+      if (candidateId && this.isOwnedByAnotherConnectedReel(candidateId, reel, liveOwnerByVideoId)) {
+        continue;
+      }
+
+      if (candidateId) {
+        this.elementToVideoId.set(reel, candidateId);
+        if (reel.getAttribute('data-ytai-short-id') !== candidateId) {
+          reel.setAttribute('data-ytai-short-id', candidateId);
+        }
+      }
+
+      if (isShortsAdElement(reel) || (candidateId && this.metaByVideoId.get(candidateId)?.isAd)) {
+        if (candidateId) {
+          const existingAd = this.trackedByVideoId.get(candidateId);
+          if (existingAd && existingAd.element === reel) {
+            removeMaskFromCard(existingAd.element);
+            this.trackedByVideoId.delete(candidateId);
+          }
+        }
+        removeMaskFromCard(reel);
+        continue;
+      }
+
+      // If this Short was already revealed by the user in this session, guarantee it stays unmasked!
+      if (candidateId && this.revealedIds.has(candidateId)) {
+        removeMaskFromCard(reel);
+        const existingRev = this.trackedByVideoId.get(candidateId);
+        if (existingRev) {
+          existingRev.element = reel;
+          existingRev.blockedResult = undefined;
+        }
+        continue;
+      }
+
+      const meta = candidateId ? this.metaByVideoId.get(candidateId) : undefined;
+      const input = candidateId ? extractPreloadedShortInput(reel, meta, candidateId) : null;
+
+      // Guard against ID/attribute drift on an already-revealed reel element while still allowing
+      // genuine DOM recycling when a new authoritative liveOwnId appears!
+      if (
+        this.isElementRevealedFor(reel, candidateId, input?.title, input?.channelName, liveOwnId)
+      ) {
+        removeMaskFromCard(reel);
+        if (candidateId) {
+          const existingRev = this.trackedByVideoId.get(candidateId);
+          if (existingRev) {
+            existingRev.element = reel;
+            existingRev.blockedResult = undefined;
+          }
+        }
+        continue;
+      }
+
       if (!input) continue;
 
       const isCurrentlyActive = reel.hasAttribute('is-active');
@@ -174,7 +1167,21 @@ export class PreloadedShortsScanner {
       // Per spec 4.2: ONLY evaluate preloaded, NOT-YET-VISIBLE Shorts.
       // If a Short is already visible and was never pre-tracked before becoming active, skip it.
       if (isCurrentlyActive) {
-        if (!this.trackedByVideoId.has(input.videoId)) {
+        const trackedActive = this.trackedByVideoId.get(input.videoId);
+        if (trackedActive) {
+          if (!trackedActive.element.isConnected || trackedActive.element === reel) {
+            trackedActive.element = reel;
+          }
+          if (
+            trackedActive.element === reel &&
+            trackedActive.blockedResult &&
+            !this.isResultFullyRevealed(input.videoId, trackedActive.blockedResult)
+          ) {
+            this.syncBlockedMaskSize(reel);
+          } else if (trackedActive.element === reel) {
+            removeMaskFromCard(reel);
+          }
+        } else {
           this.ignoredVisibleIds.add(input.videoId);
         }
         continue;
@@ -184,10 +1191,25 @@ export class PreloadedShortsScanner {
 
       const existing = this.trackedByVideoId.get(input.videoId);
       if (existing) {
+        const prevTagsSig = existing.input.tags?.join('|') ?? '';
+        const nextTagsSig = input.tags?.join('|') ?? '';
+        const metaImproved =
+          existing.input.title !== input.title ||
+          existing.input.channelName !== input.channelName ||
+          (existing.input.description ?? '') !== (input.description ?? '') ||
+          prevTagsSig !== nextTagsSig;
+        const elementReplaced = existing.element !== reel;
         existing.element = reel;
         existing.input = input;
-        if (existing.lastEvaluatedHash === this.ruleSetHash) {
+        if (elementReplaced && existing.blockedResult) {
+          this.applyEvaluationResult(existing.blockedResult);
           continue;
+        }
+        if (existing.lastEvaluatedHash === this.ruleSetHash && !metaImproved && !elementReplaced) {
+          continue;
+        }
+        if (metaImproved || elementReplaced) {
+          existing.lastEvaluatedHash = '';
         }
       } else {
         this.trackedByVideoId.set(input.videoId, {
@@ -204,5 +1226,6 @@ export class PreloadedShortsScanner {
     if (toEvaluate.length > 0) {
       this.onRequestEvaluate(toEvaluate);
     }
+    this.enforcePausedOnBlockedActive();
   }
 }

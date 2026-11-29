@@ -3,6 +3,7 @@ export type SurfaceType = 'feed' | 'sidebar' | 'shorts' | 'watch';
 export type MatchModality =
   | 'exact_text'
   | 'semantic_text'
+  | 'description_tags'
   | 'visual_thumbnail'
   | 'caption'
   | 'video_frame';
@@ -20,6 +21,8 @@ export interface Rule {
   surfaces: Record<SurfaceType, boolean>;
   modalities: {
     text: boolean;
+    /** Match against video/Short description and YouTube tags/hashtags (defaults to true when omitted) */
+    description?: boolean;
     visual: boolean;
     captions: boolean;
   };
@@ -34,6 +37,8 @@ export interface VideoCardInput {
   title: string;
   channelName: string;
   snippet?: string;
+  description?: string;
+  tags?: string[];
   thumbnailUrl: string;
   videoUrl: string;
   durationText?: string;
@@ -103,6 +108,8 @@ export interface ExtensionSettings {
   maxCachedVideos: number;
   modelPack: ModelPackId;
   aiEnabled: boolean;
+  diagnosticLoggingEnabled: boolean;
+  maxDiagnosticEntries: number;
 }
 
 export interface ModelStatus {
@@ -112,8 +119,10 @@ export interface ModelStatus {
   modelId: string;
   activeBackend: ActiveBackend;
   webgpuAvailable: boolean;
+  visionReady?: boolean;
   downloadProgress: number; // 0 - 100
   downloadFile?: string;
+  warning?: string;
   error?: string;
   bundledModels: string[];
 }
@@ -147,6 +156,101 @@ export interface CacheStats {
   cachedVideos: number;
   cachedRules: number;
   logEntries: number;
+  diagnosticLogEntries?: number;
+}
+
+export type DiagnosticLevel = 'debug' | 'info' | 'warn' | 'error';
+export type DiagnosticSource = 'sw' | 'offscreen' | 'worker' | 'content' | 'ui';
+export type DiagnosticCategory = 'lifecycle' | 'model' | 'network' | 'eval' | 'dom' | 'settings';
+export type DiagnosticRedactionMode = 'redacted' | 'full';
+
+export interface DiagnosticLogEntry {
+  id?: number;
+  timestamp: number;
+  source: DiagnosticSource;
+  category: DiagnosticCategory;
+  level: DiagnosticLevel;
+  event: string;
+  message: string;
+  data?: Record<string, unknown>;
+}
+
+export interface DiagnosticCacheInventoryItem {
+  repo: string;
+  file: string;
+  sizeBytes: number | null;
+}
+
+export interface DiagnosticEnvironmentSnapshot {
+  extensionName: string;
+  extensionVersion: string;
+  buildMode: 'cws' | 'bundled';
+  userAgent: string;
+  platform: string;
+  language: string;
+  hardwareConcurrency: number | null;
+  deviceMemoryGb: number | null;
+  crossOriginIsolated: boolean;
+  webgpu: {
+    available: boolean;
+    hasShaderF16?: boolean;
+    adapterInfo?: Record<string, string>;
+  };
+  modelStatus: ModelStatus;
+  settings: ExtensionSettings;
+  cacheStats: CacheStats;
+  transformersCache: {
+    fileCount: number;
+    totalBytes: number;
+    files: DiagnosticCacheInventoryItem[];
+  };
+  rules: Array<{
+    id: string;
+    name: string;
+    type: RuleType;
+    enabled: boolean;
+    threshold: number;
+    keywordCount: number;
+    keywords?: string[];
+    surfaces: Record<SurfaceType, boolean>;
+    modalities: { text: boolean; description?: boolean; visual: boolean; captions: boolean };
+  }>;
+}
+
+export interface DiagnosticExportSummary {
+  totalEvents: number;
+  byLevel: Record<DiagnosticLevel, number>;
+  byCategory: Record<DiagnosticCategory, number>;
+  bySource: Record<DiagnosticSource, number>;
+  errorCount: number;
+  warnCount: number;
+  workerCrashes: number;
+  evalLatencyMs: {
+    samples: number;
+    avg: number;
+    p50: number;
+    p95: number;
+    max: number;
+  };
+  recentErrors: Array<{
+    iso: string;
+    source: DiagnosticSource;
+    category: DiagnosticCategory;
+    event: string;
+    message: string;
+  }>;
+}
+
+export interface DiagnosticExportBundle {
+  schemaVersion: '1.0';
+  app: 'YoutubeOne';
+  exportedAt: string;
+  redactionMode: DiagnosticRedactionMode;
+  disclaimer: string;
+  environment: DiagnosticEnvironmentSnapshot;
+  summary: DiagnosticExportSummary;
+  recentActivity: ActivityLogEntry[];
+  events: Array<DiagnosticLogEntry & { iso: string }>;
 }
 
 export const DEFAULT_GLOW_PRESETS: readonly string[] = [
@@ -167,4 +271,6 @@ export const DEFAULT_SETTINGS: ExtensionSettings = {
   maxCachedVideos: 5000,
   modelPack: 'multilingual-lite',
   aiEnabled: true,
+  diagnosticLoggingEnabled: true,
+  maxDiagnosticEntries: 4000,
 };

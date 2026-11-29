@@ -9,26 +9,45 @@ import path from 'node:path';
  *   npm run fetch-models
  *   node scripts/fetch-models.mjs --pack=lite
  *   node scripts/fetch-models.mjs --pack=full
+ *   node scripts/fetch-models.mjs --pack=text
  */
 
 const PACKS = {
-  lite: {
-    repoId: 'onnx-community/siglip2-base-patch16-224-ONNX',
-    preferredQuantSuffixes: ['_q4.onnx', '_q4f16.onnx', '_quantized.onnx', '_uint8.onnx', '_int8.onnx', '_fp16.onnx'],
-  },
-  full: {
-    repoId: 'onnx-community/siglip2-base-patch16-224-ONNX',
-    preferredQuantSuffixes: ['_fp16.onnx', '_int8.onnx', '_q4.onnx'],
-  },
-  text: {
-    repoId: 'Xenova/paraphrase-multilingual-MiniLM-L12-v2',
-    preferredQuantSuffixes: ['_quantized.onnx', '_int8.onnx', '_q4.onnx'],
-  },
+  lite: [
+    {
+      repoId: 'Xenova/paraphrase-multilingual-MiniLM-L12-v2',
+      exactOnnxFiles: ['onnx/model_quantized.onnx'],
+    },
+    {
+      repoId: 'Xenova/clip-vit-base-patch16',
+      exactOnnxFiles: ['onnx/text_model_quantized.onnx', 'onnx/vision_model_quantized.onnx'],
+    },
+  ],
+  full: [
+    {
+      repoId: 'Xenova/paraphrase-multilingual-MiniLM-L12-v2',
+      exactOnnxFiles: ['onnx/model_quantized.onnx'],
+    },
+    {
+      repoId: 'Xenova/clip-vit-base-patch16',
+      exactOnnxFiles: [
+        'onnx/text_model_quantized.onnx',
+        'onnx/vision_model_fp16.onnx',
+        'onnx/vision_model_quantized.onnx',
+      ],
+    },
+  ],
+  text: [
+    {
+      repoId: 'Xenova/paraphrase-multilingual-MiniLM-L12-v2',
+      exactOnnxFiles: ['onnx/model_quantized.onnx'],
+    },
+  ],
 };
 
 const packArg = process.argv.find((a) => a.startsWith('--pack='))?.split('=')[1] ?? 'lite';
-const pack = PACKS[packArg];
-if (!pack) {
+const repos = PACKS[packArg];
+if (!repos) {
   console.error(`Unknown --pack=${packArg}. Choose from: ${Object.keys(PACKS).join(', ')}`);
   process.exit(1);
 }
@@ -50,34 +69,12 @@ async function listRepoFiles(repoId, subdir = '') {
   return files;
 }
 
-function selectFiles(files, preferredSuffixes) {
-  const configs = files.filter((f) => !f.path.startsWith('onnx/') && !f.path.endsWith('.md') && !f.path.startsWith('.'));
-  const onnxFiles = files.filter((f) => f.path.startsWith('onnx/') && f.path.endsWith('.onnx'));
-
-  // Group onnx files by base component (e.g., vision_model, text_model, model)
-  const groups = new Map();
-  for (const file of onnxFiles) {
-    const base = path
-      .basename(file.path, '.onnx')
-      .replace(/_(q4f16|q4|int8|uint8|bnb4|fp16|quantized|merged)$/i, '');
-    if (!groups.has(base)) groups.set(base, []);
-    groups.get(base).push(file);
-  }
-
-  const chosenOnnx = [];
-  for (const [, variants] of groups) {
-    let pick = null;
-    for (const suffix of preferredSuffixes) {
-      pick = variants.find((v) => v.path.endsWith(suffix));
-      if (pick) break;
-    }
-    if (!pick) {
-      // Fallback to smallest available onnx file in group
-      pick = [...variants].sort((a, b) => a.size - b.size)[0];
-    }
-    if (pick) chosenOnnx.push(pick);
-  }
-
+function selectFiles(files, exactOnnxFiles) {
+  const configs = files.filter(
+    (f) => !f.path.startsWith('onnx/') && !f.path.endsWith('.md') && !f.path.startsWith('.')
+  );
+  const wanted = new Set(exactOnnxFiles);
+  const chosenOnnx = files.filter((f) => wanted.has(f.path));
   return [...configs, ...chosenOnnx];
 }
 
@@ -92,22 +89,26 @@ async function downloadFile(repoId, filePath, destPath) {
 }
 
 async function main() {
-  console.log(`[fetch-models] Inspecting ${pack.repoId} (pack=${packArg})...`);
-  const allFiles = await listRepoFiles(pack.repoId);
-  const selected = selectFiles(allFiles, pack.preferredQuantSuffixes);
-
-  const outBase = path.resolve('models', pack.repoId);
   let totalBytes = 0;
+  let totalFiles = 0;
 
-  for (const file of selected) {
-    const dest = path.join(outBase, file.path);
-    const mb = (file.size / (1024 * 1024)).toFixed(2);
-    console.log(`[fetch-models] Downloading ${file.path} (${mb} MB)...`);
-    totalBytes += await downloadFile(pack.repoId, file.path, dest);
+  for (const spec of repos) {
+    console.log(`[fetch-models] Inspecting ${spec.repoId} (pack=${packArg})...`);
+    const allFiles = await listRepoFiles(spec.repoId);
+    const selected = selectFiles(allFiles, spec.exactOnnxFiles);
+    const outBase = path.resolve('models', spec.repoId);
+
+    for (const file of selected) {
+      const dest = path.join(outBase, file.path);
+      const mb = (file.size / (1024 * 1024)).toFixed(2);
+      console.log(`[fetch-models] Downloading ${spec.repoId}/${file.path} (${mb} MB)...`);
+      totalBytes += await downloadFile(spec.repoId, file.path, dest);
+      totalFiles++;
+    }
   }
 
   console.log(
-    `[fetch-models] Done! Saved ${selected.length} files (${(totalBytes / (1024 * 1024)).toFixed(2)} MB) to ${outBase}`
+    `[fetch-models] Done! Saved ${totalFiles} files (${(totalBytes / (1024 * 1024)).toFixed(2)} MB) to ./models/`
   );
 }
 

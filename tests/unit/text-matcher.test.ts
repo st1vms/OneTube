@@ -35,13 +35,23 @@ describe('Multilingual Stage 0 Text Matcher', () => {
     expect(scoreKeywordAgainstText('برمجة', 'تعلم برمجة المواقع')).toBeGreaterThanOrEqual(0.95);
   });
 
-  it('supports minor typo tolerance on longer words', () => {
+  it('supports minor typo tolerance on longer words without false positives on short words', () => {
     expect(scoreKeywordAgainstText('tarantula', 'Giant tarantla spotted')).toBeGreaterThanOrEqual(
-      0.85
+      0.75
     );
+    expect(scoreKeywordAgainstText('tarantula', 'Giant tarantla spotted')).toBeLessThan(0.8);
+    // Unrelated short/medium words must NEVER match via 1-edit typo or shorter-token prefix
+    expect(scoreKeywordAgainstText('fight', 'Late night vlog right now')).toBe(0);
+    expect(scoreKeywordAgainstText('sport', 'New YouTube short uploaded')).toBe(0);
+    expect(scoreKeywordAgainstText('cooking', 'Looking at my desk setup')).toBe(0);
+    expect(scoreKeywordAgainstText('money', 'Cute monkey eating honey')).toBe(0);
+    expect(scoreKeywordAgainstText('food', 'foo bar baz')).toBe(0);
+    // Plurals and forward stems still work cleanly
+    expect(scoreKeywordAgainstText('spider', 'Giant spiders documentary')).toBeGreaterThanOrEqual(0.9);
+    expect(scoreKeywordAgainstText('spoilers', 'Huge spoiler warning')).toBeGreaterThanOrEqual(0.9);
   });
 
-  it('matches short acronyms like AI, A.I., and Italian elisions like dell\'AI', () => {
+  it('matches short acronyms like AI, A.I., and Italian elisions without matching lowercase Italian preposition "ai"', () => {
     expect(scoreKeywordAgainstText('AI', 'Oggi parliamo di AI e lavoro')).toBeGreaterThanOrEqual(
       0.95
     );
@@ -49,6 +59,40 @@ describe('Multilingual Stage 0 Text Matcher', () => {
     expect(scoreKeywordAgainstText('AI', "Il futuro dell'AI nel 2026")).toBeGreaterThanOrEqual(
       0.95
     );
+    // All-lowercase captions (e.g. auto-generated YouTube CC) still match
+    expect(scoreKeywordAgainstText('AI', 'today we talk about ai models')).toBeGreaterThanOrEqual(
+      0.95
+    );
+    // Mixed-case Italian titles containing the preposition "ai" must NOT false-positive
+    expect(scoreKeywordAgainstText('AI', 'Rispondo ai commenti degli iscritti')).toBe(0);
+    expect(scoreKeywordAgainstText('AI', 'Sfida ai fornelli con mia nonna')).toBe(0);
+    expect(scoreKeywordAgainstText('AI', 'Consigli ai principianti')).toBe(0);
+  });
+
+  it('matches joined/spaced compounds, hashtags, and Roman/Arabic sequel numbers without false positives', () => {
+    expect(scoreKeywordAgainstText('gta VI', 'GTAVI Official Trailer 2')).toBeGreaterThanOrEqual(
+      0.95
+    );
+    expect(scoreKeywordAgainstText('GTAVI', 'New GTA VI Gameplay Leak')).toBeGreaterThanOrEqual(
+      0.95
+    );
+    expect(scoreKeywordAgainstText('gta 6', 'GTA6 Release Date')).toBeGreaterThanOrEqual(0.95);
+    expect(scoreKeywordAgainstText('gta 6', '#GTA6News Everything We Know')).toBeGreaterThanOrEqual(
+      0.9
+    );
+    expect(scoreKeywordAgainstText('gta 6', 'GTAVI Official Trailer')).toBeGreaterThanOrEqual(0.95);
+    expect(scoreKeywordAgainstText('gta VI', 'GTA6 Leak Explained')).toBeGreaterThanOrEqual(0.95);
+    expect(scoreKeywordAgainstText('GTA6', 'GTA VI Gameplay')).toBeGreaterThanOrEqual(0.95);
+    expect(scoreKeywordAgainstText('spider man', 'SpiderMan 2 Review')).toBeGreaterThanOrEqual(
+      0.95
+    );
+    expect(
+      scoreKeywordAgainstText('Grand Theft Auto VI', 'Grand Theft AutoVI trailer')
+    ).toBeGreaterThanOrEqual(0.95);
+    // Must not false-positive inside unrelated words or different numbers
+    expect(scoreKeywordAgainstText('gta 6', 'GTA60 concept car')).toBe(0);
+    expect(scoreKeywordAgainstText('AI', 'Training my dog in Spain')).toBe(0);
+    expect(scoreKeywordAgainstText('cat', 'Education Documentary')).toBe(0);
   });
 
   it('respects rule threshold and enabled flag', () => {

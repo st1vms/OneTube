@@ -1,7 +1,124 @@
-import type { CaptionTrackInfo } from '../shared/types';
+import type {
+  CaptionCue,
+  CaptionTrackInfo,
+  DiagnosticCategory,
+  DiagnosticLevel,
+} from '../shared/types';
+
+type FetcherDiagLogger = (
+  category: DiagnosticCategory,
+  level: DiagnosticLevel,
+  event: string,
+  message: string,
+  data?: Record<string, unknown>
+) => void;
+
+let diagLog: FetcherDiagLogger | null = null;
+
+export function setFetcherDiagnosticLogger(logger: FetcherDiagLogger | null): void {
+  diagLog = logger;
+}
 
 const MAX_THUMBNAIL_CACHE = 150;
 const thumbnailCache = new Map<string, string>();
+const MAX_VIDEO_BUNDLE_CACHE = 20;
+const VIDEO_BUNDLE_CACHE_TTL_MS = 5 * 60 * 1000;
+const videoBundleCache = new Map<
+  string,
+  { bundle: FetchedYouTubeVideoBundle; hasCaptionsFetched: boolean; fetchedAt: number }
+>();
+const YT_INNERTUBE_DNR_RULE_ID = 1001;
+const YT_TIMEDTEXT_DNR_RULE_ID = 1002;
+let headerRuleInitPromise: Promise<void> | null = null;
+
+/**
+ * Chrome automatically attaches `Origin: chrome-extension://<id>` to POST fetches from
+ * the extension service worker, which YouTube's `/youtubei/v1/*` endpoints reject with HTTP 403.
+ * Register a dynamic declarativeNetRequest rule scoped strictly to our own extension
+ * (`initiatorDomains: [chrome.runtime.id]`) so YouTube Innertube & timedtext caption requests
+ * succeed without ever affecting user tabs.
+ */
+export function ensureYouTubeInnertubeHeaderRule(): Promise<void> {
+  if (headerRuleInitPromise) return headerRuleInitPromise;
+  headerRuleInitPromise = (async () => {
+    if (
+      typeof chrome === 'undefined' ||
+      !chrome.runtime?.id ||
+      !chrome.declarativeNetRequest?.updateDynamicRules
+    ) {
+      return;
+    }
+    try {
+      const extDomain = chrome.runtime.id;
+      await chrome.declarativeNetRequest.updateDynamicRules({
+        removeRuleIds: [YT_INNERTUBE_DNR_RULE_ID, YT_TIMEDTEXT_DNR_RULE_ID],
+        addRules: [
+          {
+            id: YT_INNERTUBE_DNR_RULE_ID,
+            priority: 1,
+            action: {
+              type: chrome.declarativeNetRequest.RuleActionType.MODIFY_HEADERS,
+              requestHeaders: [
+                {
+                  header: 'origin',
+                  operation: chrome.declarativeNetRequest.HeaderOperation.SET,
+                  value: 'https://www.youtube.com',
+                },
+                {
+                  header: 'referer',
+                  operation: chrome.declarativeNetRequest.HeaderOperation.SET,
+                  value: 'https://www.youtube.com/',
+                },
+              ],
+            },
+            condition: {
+              urlFilter: '||www.youtube.com/youtubei/v1/',
+              initiatorDomains: [extDomain],
+              resourceTypes: [
+                chrome.declarativeNetRequest.ResourceType.XMLHTTPREQUEST,
+                chrome.declarativeNetRequest.ResourceType.OTHER,
+              ],
+            },
+          },
+          {
+            id: YT_TIMEDTEXT_DNR_RULE_ID,
+            priority: 1,
+            action: {
+              type: chrome.declarativeNetRequest.RuleActionType.MODIFY_HEADERS,
+              requestHeaders: [
+                {
+                  header: 'origin',
+                  operation: chrome.declarativeNetRequest.HeaderOperation.REMOVE,
+                },
+                {
+                  header: 'referer',
+                  operation: chrome.declarativeNetRequest.HeaderOperation.SET,
+                  value: 'https://www.youtube.com/',
+                },
+              ],
+            },
+            condition: {
+              urlFilter: '||www.youtube.com/api/timedtext',
+              initiatorDomains: [extDomain],
+              resourceTypes: [
+                chrome.declarativeNetRequest.ResourceType.XMLHTTPREQUEST,
+                chrome.declarativeNetRequest.ResourceType.OTHER,
+              ],
+            },
+          },
+        ],
+      });
+      diagLog?.('network', 'info', 'dnr_rules_registered', 'Registered YouTube Innertube & timedtext DNR header rules');
+    } catch (err) {
+      headerRuleInitPromise = null;
+      diagLog?.('network', 'error', 'dnr_rules_error', 'Failed registering YouTube DNR header rules', {
+        error: err instanceof Error ? err : String(err),
+      });
+      console.warn('[ytai-fetcher] Failed registering YouTube DNR header rule:', err);
+    }
+  })();
+  return headerRuleInitPromise;
+}
 
 function arrayBufferToBase64(buffer: ArrayBuffer): string {
   const bytes = new Uint8Array(buffer);
@@ -15,31 +132,311 @@ function arrayBufferToBase64(buffer: ArrayBuffer): string {
 }
 
 /**
- * Fetches a YouTube thumbnail via extension host_permissions (CORS-safe)
- * and returns a base64 data URL.
+ * Extracts an 11-character YouTube video ID from any YouTube URL (watch, shorts,
+ * youtu.be, embed, live, m.youtube.com) or a raw 11-character ID.
  */
-export async function fetchThumbnailAsBase64(url: string): Promise<string | undefined> {
-  if (!url) return undefined;
-  const cached = thumbnailCache.get(url);
-  if (cached) return cached;
+export function extractVideoIdFromInput(input: string): string | null {
+  const trimmed = input.trim();
+  if (!trimmed) return null;
+  if (/^[a-zA-Z0-9_-]{11}$/.test(trimmed)) return trimmed;
 
   try {
-    const res = await fetch(url, { credentials: 'omit' });
-    if (!res.ok) return undefined;
-    const contentType = res.headers.get('content-type') || 'image/jpeg';
-    const buf = await res.arrayBuffer();
-    if (buf.byteLength === 0 || buf.byteLength > 2 * 1024 * 1024) return undefined;
-    const dataUrl = `data:${contentType};base64,${arrayBufferToBase64(buf)}`;
+    const withProto = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+    const url = new URL(withProto);
+    const v = url.searchParams.get('v');
+    if (v && /^[a-zA-Z0-9_-]{11}$/.test(v)) return v;
 
-    if (thumbnailCache.size >= MAX_THUMBNAIL_CACHE) {
-      const oldestKey = thumbnailCache.keys().next().value;
-      if (oldestKey) thumbnailCache.delete(oldestKey);
+    if (url.hostname === 'youtu.be' || url.hostname.endsWith('.youtu.be')) {
+      const seg = url.pathname.replace(/^\/+/, '').split('/')[0];
+      if (seg && /^[a-zA-Z0-9_-]{11}$/.test(seg)) return seg;
     }
-    thumbnailCache.set(url, dataUrl);
-    return dataUrl;
+
+    const pathMatch = /^\/(?:shorts|embed|live|v)\/([a-zA-Z0-9_-]{11})/.exec(url.pathname);
+    if (pathMatch) return pathMatch[1];
   } catch {
-    return undefined;
+    const fallback = /(?:v=|\/shorts\/|youtu\.be\/|\/embed\/|\/live\/)([a-zA-Z0-9_-]{11})/.exec(
+      trimmed
+    );
+    if (fallback) return fallback[1];
   }
+  return null;
+}
+
+/**
+ * Safely extracts and parses a balanced JSON object literal immediately following `marker`
+ * inside an HTML/JS document, properly handling nested braces and escaped string literals.
+ */
+export function extractJsonObjectAfterMarker(source: string, marker: string): unknown | null {
+  const idx = source.indexOf(marker);
+  if (idx === -1) return null;
+  const startBrace = source.indexOf('{', idx + marker.length);
+  if (startBrace === -1) return null;
+
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+
+  for (let i = startBrace; i < source.length; i++) {
+    const ch = source[i];
+    if (inString) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch === '\\') {
+        escaped = true;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+    } else if (ch === '{') {
+      depth++;
+    } else if (ch === '}') {
+      depth--;
+      if (depth === 0) {
+        const jsonText = source.slice(startBrace, i + 1);
+        try {
+          return JSON.parse(jsonText);
+        } catch {
+          return null;
+        }
+      }
+    }
+  }
+  return null;
+}
+
+function findTranscriptParamsDeep(node: unknown, depth = 0): string | null {
+  if (!node || typeof node !== 'object' || depth > 14) return null;
+  if (Array.isArray(node)) {
+    for (const item of node) {
+      const found = findTranscriptParamsDeep(item, depth + 1);
+      if (found) return found;
+    }
+    return null;
+  }
+  const obj = node as Record<string, unknown>;
+  const endpoint = obj.getTranscriptEndpoint as { params?: unknown } | undefined;
+  if (endpoint && typeof endpoint.params === 'string' && endpoint.params.length > 0) {
+    return endpoint.params;
+  }
+  for (const key of Object.keys(obj)) {
+    const val = obj[key];
+    if (val && typeof val === 'object') {
+      const found = findTranscriptParamsDeep(val, depth + 1);
+      if (found) return found;
+    }
+  }
+  return null;
+}
+
+function extractCuesFromTranscriptResponse(json: unknown): CaptionCue[] {
+  const cues: CaptionCue[] = [];
+  const walk = (node: unknown, depth: number) => {
+    if (!node || typeof node !== 'object' || depth > 16) return;
+    if (Array.isArray(node)) {
+      for (const item of node) walk(item, depth + 1);
+      return;
+    }
+    const obj = node as Record<string, unknown>;
+    const seg = obj.transcriptSegmentRenderer as
+      | {
+          startMs?: string | number;
+          endMs?: string | number;
+          snippet?: { simpleText?: string; runs?: Array<{ text?: string }> };
+        }
+      | undefined;
+    if (seg) {
+      const startMs = Number(seg.startMs);
+      const endMs = Number(seg.endMs);
+      const text = (
+        seg.snippet?.simpleText ??
+        seg.snippet?.runs?.map((r) => r.text ?? '').join('') ??
+        ''
+      )
+        .replace(/\s+/g, ' ')
+        .trim();
+      if (Number.isFinite(startMs) && text) {
+        const startSec = startMs / 1000;
+        const endSec =
+          Number.isFinite(endMs) && endMs > startMs ? endMs / 1000 : startSec + 3.5;
+        cues.push({ startSec, endSec, text });
+      }
+      return;
+    }
+    for (const key of Object.keys(obj)) {
+      const val = obj[key];
+      if (val && typeof val === 'object') walk(val, depth + 1);
+    }
+  };
+  walk(json, 0);
+  return cues;
+}
+
+export interface ParsedWatchHtml {
+  title: string;
+  channelName: string;
+  description: string;
+  tags: string[];
+  captionTracks: CaptionTrackInfo[];
+  transcriptParams: string | null;
+  innertubeApiKey: string | null;
+  innertubeContext: unknown | null;
+}
+
+function decodeHtmlAttrEntities(raw: string): string {
+  return raw
+    .replace(/&amp;/g, '&')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>');
+}
+
+function extractMetaContent(html: string, metaName: string): string {
+  const re = new RegExp(
+    `<meta\\s+[^>]*name=["']${metaName}["'][^>]*content=["']([^"']*)["']|<meta\\s+[^>]*content=["']([^"']*)["'][^>]*name=["']${metaName}["']`,
+    'i'
+  );
+  const m = re.exec(html);
+  const raw = m?.[1] ?? m?.[2] ?? '';
+  return raw ? decodeHtmlAttrEntities(raw).trim() : '';
+}
+
+export function parseYouTubeWatchHtml(html: string): ParsedWatchHtml {
+  const playerResp = (extractJsonObjectAfterMarker(html, 'var ytInitialPlayerResponse =') ??
+    extractJsonObjectAfterMarker(html, 'ytInitialPlayerResponse =')) as {
+    videoDetails?: {
+      title?: string;
+      author?: string;
+      shortDescription?: string;
+      keywords?: string[];
+    };
+    microformat?: {
+      playerMicroformatRenderer?: {
+        description?: { simpleText?: string; runs?: Array<{ text?: string }> };
+      };
+    };
+    captions?: {
+      playerCaptionsTracklistRenderer?: {
+        captionTracks?: Array<{
+          baseUrl?: string;
+          languageCode?: string;
+          kind?: string;
+          name?: { simpleText?: string; runs?: Array<{ text?: string }> };
+        }>;
+      };
+    };
+  } | null;
+
+  const title = playerResp?.videoDetails?.title?.trim() ?? '';
+  const channelName = playerResp?.videoDetails?.author?.trim() ?? '';
+  const microDesc =
+    playerResp?.microformat?.playerMicroformatRenderer?.description?.simpleText ??
+    playerResp?.microformat?.playerMicroformatRenderer?.description?.runs
+      ?.map((r) => r.text ?? '')
+      .join('') ??
+    '';
+  const rawDesc = (
+    playerResp?.videoDetails?.shortDescription ||
+    microDesc ||
+    extractMetaContent(html, 'description')
+  ).trim();
+  const description = rawDesc.length > 3000 ? rawDesc.slice(0, 3000) : rawDesc;
+
+  const rawKeywords = Array.isArray(playerResp?.videoDetails?.keywords)
+    ? playerResp.videoDetails.keywords
+    : extractMetaContent(html, 'keywords')
+        .split(',')
+        .map((k) => k.trim())
+        .filter(Boolean);
+  const tags: string[] = [];
+  for (const k of rawKeywords) {
+    if (typeof k === 'string') {
+      const t = k.trim();
+      if (t && tags.length < 40) tags.push(t);
+    }
+  }
+
+  const rawTracks = playerResp?.captions?.playerCaptionsTracklistRenderer?.captionTracks ?? [];
+  const captionTracks: CaptionTrackInfo[] = [];
+  for (const t of rawTracks) {
+    if (!t.baseUrl) continue;
+    const name =
+      t.name?.simpleText ??
+      t.name?.runs?.map((r) => r.text ?? '').join('') ??
+      t.languageCode ??
+      'unknown';
+    captionTracks.push({
+      baseUrl: t.baseUrl,
+      languageCode: t.languageCode ?? 'und',
+      name,
+      kind: t.kind,
+    });
+  }
+
+  const initialData =
+    extractJsonObjectAfterMarker(html, 'var ytInitialData =') ??
+    extractJsonObjectAfterMarker(html, 'ytInitialData =');
+  const transcriptParams = initialData ? findTranscriptParamsDeep(initialData) : null;
+
+  const apiKeyMatch = /"INNERTUBE_API_KEY"\s*:\s*"([^"]+)"/.exec(html);
+  const innertubeApiKey = apiKeyMatch ? apiKeyMatch[1] : null;
+  const innertubeContext = extractJsonObjectAfterMarker(html, '"INNERTUBE_CONTEXT":');
+
+  return {
+    title,
+    channelName,
+    description,
+    tags,
+    captionTracks,
+    transcriptParams,
+    innertubeApiKey,
+    innertubeContext,
+  };
+}
+
+/**
+ * Fetches a YouTube thumbnail via extension host_permissions (CORS-safe)
+ * and returns a base64 data URL. Automatically falls back to native 16:9 mqdefault.jpg.
+ */
+export async function fetchThumbnailAsBase64(
+  url: string,
+  fallbackVideoId?: string
+): Promise<string | undefined> {
+  const candidates: string[] = [];
+  if (url) candidates.push(url);
+  if (fallbackVideoId) {
+    const mq = `https://i.ytimg.com/vi/${fallbackVideoId}/mqdefault.jpg`;
+    const hq = `https://i.ytimg.com/vi/${fallbackVideoId}/hqdefault.jpg`;
+    if (!candidates.includes(mq)) candidates.push(mq);
+    if (!candidates.includes(hq)) candidates.push(hq);
+  }
+
+  for (const candidateUrl of candidates) {
+    const cached = thumbnailCache.get(candidateUrl);
+    if (cached) return cached;
+
+    try {
+      const res = await fetch(candidateUrl, { credentials: 'omit' });
+      if (!res.ok) continue;
+      const contentType = res.headers.get('content-type') || 'image/jpeg';
+      const buf = await res.arrayBuffer();
+      if (buf.byteLength === 0 || buf.byteLength > 2 * 1024 * 1024) continue;
+      const dataUrl = `data:${contentType};base64,${arrayBufferToBase64(buf)}`;
+
+      if (thumbnailCache.size >= MAX_THUMBNAIL_CACHE) {
+        const oldestKey = thumbnailCache.keys().next().value;
+        if (oldestKey) thumbnailCache.delete(oldestKey);
+      }
+      thumbnailCache.set(candidateUrl, dataUrl);
+      return dataUrl;
+    } catch {
+      // Try next candidate
+    }
+  }
+  return undefined;
 }
 
 export interface FetchedCaptions {
@@ -50,14 +447,16 @@ export interface FetchedCaptions {
 
 /**
  * Fetches YouTube timedtext captions reusing the exact signed baseUrl
- * intercepted from MAIN world (preserving `pot` and signature tokens).
+ * intercepted from MAIN world, watch HTML, or Innertube player API.
  */
 export async function fetchCaptionsPayload(
-  tracks: CaptionTrackInfo[]
+  tracks: CaptionTrackInfo[],
+  credentials: RequestCredentials = 'include'
 ): Promise<FetchedCaptions | null> {
   if (!tracks || tracks.length === 0) return null;
+  await ensureYouTubeInnertubeHeaderRule();
 
-  // Prefer human-authored tracks over ASR when available
+  // Prefer human-authored tracks over ASR when available (stable sort keeps YouTube's default language first)
   const sorted = [...tracks].sort((a, b) => {
     const aAsr = a.kind === 'asr' ? 1 : 0;
     const bAsr = b.kind === 'asr' ? 1 : 0;
@@ -66,18 +465,18 @@ export async function fetchCaptionsPayload(
 
   for (const track of sorted.slice(0, 3)) {
     if (!track.baseUrl) continue;
-    // Try json3 first (unless fmt is already pinned in the signed URL)
     const hasFmt = /[?&]fmt=/.test(track.baseUrl);
     const json3Url = hasFmt ? track.baseUrl : `${track.baseUrl}&fmt=json3`;
 
     try {
-      const res = await fetch(json3Url, { credentials: 'include' });
+      const res = await fetch(json3Url, { credentials });
       if (res.ok) {
         const text = await res.text();
-        if (text.trim().startsWith('{')) {
+        const trimmed = text.trim();
+        if (trimmed.startsWith('{')) {
           return { rawPayload: text, format: 'json3', languageCode: track.languageCode };
         }
-        if (text.trim().startsWith('<')) {
+        if (trimmed.startsWith('<')) {
           return { rawPayload: text, format: 'xml', languageCode: track.languageCode };
         }
       }
@@ -87,13 +486,14 @@ export async function fetchCaptionsPayload(
 
     if (!hasFmt) {
       try {
-        const res = await fetch(track.baseUrl, { credentials: 'include' });
+        const res = await fetch(track.baseUrl, { credentials });
         if (res.ok) {
           const text = await res.text();
-          if (text.trim().length > 0) {
+          const trimmed = text.trim();
+          if (trimmed.length > 0) {
             return {
               rawPayload: text,
-              format: text.trim().startsWith('{') ? 'json3' : 'xml',
+              format: trimmed.startsWith('{') ? 'json3' : 'xml',
               languageCode: track.languageCode,
             };
           }
@@ -105,4 +505,416 @@ export async function fetchCaptionsPayload(
   }
 
   return null;
+}
+
+interface AndroidPlayerBundle {
+  title: string;
+  channelName: string;
+  description: string;
+  tags: string[];
+  tracks: CaptionTrackInfo[];
+  captions: FetchedCaptions | null;
+}
+
+/**
+ * Queries YouTube's Innertube ANDROID player endpoint, whose captionTrack baseUrls
+ * do not require a web `pot` token (web HTML timedtext URLs return empty 0-byte bodies
+ * without a browser-minted `pot`).
+ */
+async function fetchAndroidPlayerCaptions(
+  videoId: string,
+  apiKey?: string | null
+): Promise<AndroidPlayerBundle | null> {
+  await ensureYouTubeInnertubeHeaderRule();
+  try {
+    const endpoint = apiKey
+      ? `https://www.youtube.com/youtubei/v1/player?key=${encodeURIComponent(apiKey)}&prettyPrint=false`
+      : 'https://www.youtube.com/youtubei/v1/player?prettyPrint=false';
+    const res = await fetch(endpoint, {
+      method: 'POST',
+      credentials: 'omit',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        videoId,
+        context: {
+          client: {
+            clientName: 'ANDROID',
+            clientVersion: '20.10.38',
+            hl: 'en',
+            gl: 'US',
+          },
+        },
+      }),
+    });
+    if (!res.ok) {
+      diagLog?.('network', 'warn', 'caption_android_player_http_error', `ANDROID player HTTP ${res.status}`, {
+        videoId,
+        httpStatus: res.status,
+      });
+      return null;
+    }
+    const data = (await res.json()) as {
+      playabilityStatus?: { status?: string; reason?: string };
+      videoDetails?: {
+        title?: string;
+        author?: string;
+        shortDescription?: string;
+        keywords?: string[];
+      };
+      captions?: {
+        playerCaptionsTracklistRenderer?: {
+          captionTracks?: Array<{
+            baseUrl?: string;
+            languageCode?: string;
+            kind?: string;
+            name?: { simpleText?: string; runs?: Array<{ text?: string }> };
+          }>;
+        };
+      };
+    };
+
+    const rawTracks = data.captions?.playerCaptionsTracklistRenderer?.captionTracks ?? [];
+    const tracks: CaptionTrackInfo[] = [];
+    for (const t of rawTracks) {
+      if (!t.baseUrl) continue;
+      const name =
+        t.name?.simpleText ??
+        t.name?.runs?.map((r) => r.text ?? '').join('') ??
+        t.languageCode ??
+        'unknown';
+      tracks.push({
+        baseUrl: t.baseUrl,
+        languageCode: t.languageCode ?? 'und',
+        name,
+        kind: t.kind,
+      });
+    }
+
+    const captions = tracks.length > 0 ? await fetchCaptionsPayload(tracks, 'omit') : null;
+    diagLog?.(
+      'network',
+      captions ? 'info' : 'warn',
+      'caption_android_player_result',
+      captions
+        ? `Fetched ANDROID captions (${captions.format}, ${captions.rawPayload.length} bytes)`
+        : `ANDROID player returned ${tracks.length} track(s) but no caption payload`,
+      {
+        videoId,
+        playabilityStatus: data.playabilityStatus?.status ?? null,
+        trackCount: tracks.length,
+        hasCaptions: Boolean(captions),
+        captionFormat: captions?.format ?? null,
+        captionBytes: captions?.rawPayload.length ?? 0,
+        languageCode: captions?.languageCode ?? tracks[0]?.languageCode ?? null,
+      }
+    );
+    const androidDescRaw = data.videoDetails?.shortDescription?.trim() ?? '';
+    const androidTags = Array.isArray(data.videoDetails?.keywords)
+      ? data.videoDetails.keywords
+          .filter((k): k is string => typeof k === 'string' && Boolean(k.trim()))
+          .map((k) => k.trim())
+          .slice(0, 40)
+      : [];
+    return {
+      title: data.videoDetails?.title?.trim() ?? '',
+      channelName: data.videoDetails?.author?.trim() ?? '',
+      description: androidDescRaw.length > 3000 ? androidDescRaw.slice(0, 3000) : androidDescRaw,
+      tags: androidTags,
+      tracks,
+      captions,
+    };
+  } catch (err) {
+    diagLog?.('network', 'warn', 'caption_android_player_exception', 'ANDROID player fetch threw', {
+      videoId,
+      error: err instanceof Error ? err : String(err),
+    });
+    return null;
+  }
+}
+
+async function fetchTranscriptInnertubeFromSw(
+  apiKey: string,
+  context: unknown,
+  params: string
+): Promise<CaptionCue[] | null> {
+  await ensureYouTubeInnertubeHeaderRule();
+  try {
+    const res = await fetch(
+      `https://www.youtube.com/youtubei/v1/get_transcript?key=${encodeURIComponent(apiKey)}&prettyPrint=false`,
+      {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ context, params }),
+      }
+    );
+    if (!res.ok) return null;
+    const json = await res.json();
+    const cues = extractCuesFromTranscriptResponse(json);
+    return cues.length > 0 ? cues : null;
+  } catch {
+    return null;
+  }
+}
+
+export interface WatchCaptionsFallbackResult {
+  tracks?: CaptionTrackInfo[];
+  rawPayload?: string;
+  format?: 'json3' | 'xml';
+  cues?: CaptionCue[];
+  languageCode?: string;
+}
+
+/**
+ * Service-worker-side fallback caption extractor for /watch pages so caption
+ * filtering starts immediately even before YouTube's player fetches /api/timedtext.
+ */
+export async function fetchWatchCaptionsFallback(
+  videoId: string
+): Promise<WatchCaptionsFallbackResult | null> {
+  let parsed: ParsedWatchHtml | null = null;
+  try {
+    const res = await fetch(`https://www.youtube.com/watch?v=${encodeURIComponent(videoId)}`, {
+      credentials: 'include',
+    });
+    if (res.ok) {
+      const html = await res.text();
+      parsed = parseYouTubeWatchHtml(html);
+
+      if (parsed.captionTracks.length > 0) {
+        const payload = await fetchCaptionsPayload(parsed.captionTracks, 'include');
+        if (payload) {
+          return {
+            tracks: parsed.captionTracks,
+            rawPayload: payload.rawPayload,
+            format: payload.format,
+            languageCode: payload.languageCode,
+          };
+        }
+      }
+    }
+  } catch {
+    // Fall through to Innertube ANDROID player fallback
+  }
+
+  // Primary reliable fallback: Innertube ANDROID player tracks work without web `pot` tokens
+  const androidBundle = await fetchAndroidPlayerCaptions(videoId, parsed?.innertubeApiKey);
+  if (androidBundle?.captions) {
+    return {
+      tracks: androidBundle.tracks,
+      rawPayload: androidBundle.captions.rawPayload,
+      format: androidBundle.captions.format,
+      languageCode: androidBundle.captions.languageCode,
+    };
+  }
+
+  if (parsed?.transcriptParams && parsed.innertubeApiKey && parsed.innertubeContext) {
+    const cues = await fetchTranscriptInnertubeFromSw(
+      parsed.innertubeApiKey,
+      parsed.innertubeContext,
+      parsed.transcriptParams
+    );
+    if (cues && cues.length > 0) {
+      return {
+        tracks: parsed.captionTracks,
+        cues,
+        languageCode: parsed.captionTracks[0]?.languageCode,
+      };
+    }
+  }
+
+  if (parsed && parsed.captionTracks.length > 0) {
+    return { tracks: parsed.captionTracks };
+  }
+  return androidBundle && androidBundle.tracks.length > 0 ? { tracks: androidBundle.tracks } : null;
+}
+
+export interface FetchedYouTubeVideoBundle {
+  videoId: string;
+  title: string;
+  channelName: string;
+  description?: string;
+  tags?: string[];
+  thumbnailUrl: string;
+  thumbnailBase64?: string;
+  rawCaptionPayload?: string;
+  captionFormat?: 'json3' | 'xml';
+  captionCues?: CaptionCue[];
+  captionLanguage?: string;
+}
+
+export interface FetchVideoBundleOptions {
+  /** Whether to fetch timedtext/Innertube captions (skip when rule does not scan watch captions) */
+  includeCaptions?: boolean;
+}
+
+/**
+ * Fetches full YouTube video metadata (title, channel, description, tags, native 16:9 thumbnail,
+ * and optionally captions) locally from youtube.com / i.ytimg.com for the Advanced Mode Live Rule Sandbox URL tester.
+ */
+export async function fetchYouTubeVideoBundle(
+  urlOrId: string,
+  options: FetchVideoBundleOptions = {}
+): Promise<FetchedYouTubeVideoBundle | { error: string }> {
+  const includeCaptions = options.includeCaptions ?? true;
+  const videoId = extractVideoIdFromInput(urlOrId);
+  if (!videoId) {
+    return {
+      error: 'Could not recognize a YouTube video ID from that URL (try a youtube.com/watch?v=... or youtu.be/... link).',
+    };
+  }
+
+  const cachedEntry = videoBundleCache.get(videoId);
+  if (
+    cachedEntry &&
+    Date.now() - cachedEntry.fetchedAt < VIDEO_BUNDLE_CACHE_TTL_MS &&
+    (!includeCaptions || cachedEntry.hasCaptionsFetched)
+  ) {
+    return cachedEntry.bundle;
+  }
+
+  const thumbnailUrl = `https://i.ytimg.com/vi/${videoId}/mqdefault.jpg`;
+  const thumbPromise = fetchThumbnailAsBase64(thumbnailUrl, videoId);
+
+  let title = '';
+  let channelName = '';
+  let description = '';
+  let tags: string[] = [];
+  let rawCaptionPayload: string | undefined;
+  let captionFormat: 'json3' | 'xml' | undefined;
+  let captionCues: CaptionCue[] | undefined;
+  let captionLanguage: string | undefined;
+  let parsedWatch: ParsedWatchHtml | null = null;
+
+  try {
+    const res = await fetch(`https://www.youtube.com/watch?v=${encodeURIComponent(videoId)}`, {
+      credentials: 'include',
+    });
+    if (res.ok) {
+      const html = await res.text();
+      parsedWatch = parseYouTubeWatchHtml(html);
+      title = parsedWatch.title;
+      channelName = parsedWatch.channelName;
+      description = parsedWatch.description;
+      tags = parsedWatch.tags;
+
+      if (includeCaptions && parsedWatch.captionTracks.length > 0) {
+        const fetched = await fetchCaptionsPayload(parsedWatch.captionTracks, 'include');
+        if (fetched) {
+          rawCaptionPayload = fetched.rawPayload;
+          captionFormat = fetched.format;
+          captionLanguage = fetched.languageCode;
+        }
+      }
+    }
+  } catch {
+    // Fall through to ANDROID player + oEmbed fallbacks
+  }
+
+  // Innertube ANDROID player fallback: works reliably without web `pot` tokens (and fills metadata if watch HTML hit consent wall)
+  if ((includeCaptions && !rawCaptionPayload) || !title || !channelName || (!description && tags.length === 0)) {
+    const androidBundle = await fetchAndroidPlayerCaptions(videoId, parsedWatch?.innertubeApiKey);
+    if (androidBundle) {
+      if (!title && androidBundle.title) title = androidBundle.title;
+      if (!channelName && androidBundle.channelName) channelName = androidBundle.channelName;
+      if (!description && androidBundle.description) description = androidBundle.description;
+      if (tags.length === 0 && androidBundle.tags.length > 0) tags = androidBundle.tags;
+      if (includeCaptions && !rawCaptionPayload && androidBundle.captions) {
+        rawCaptionPayload = androidBundle.captions.rawPayload;
+        captionFormat = androidBundle.captions.format;
+        captionLanguage = androidBundle.captions.languageCode;
+      }
+    }
+  }
+
+  if (
+    includeCaptions &&
+    !rawCaptionPayload &&
+    parsedWatch?.transcriptParams &&
+    parsedWatch.innertubeApiKey &&
+    parsedWatch.innertubeContext
+  ) {
+    const cues = await fetchTranscriptInnertubeFromSw(
+      parsedWatch.innertubeApiKey,
+      parsedWatch.innertubeContext,
+      parsedWatch.transcriptParams
+    );
+    if (cues && cues.length > 0) {
+      captionCues = cues;
+      captionLanguage = parsedWatch.captionTracks[0]?.languageCode;
+    }
+  }
+
+  // Fallback to YouTube oEmbed if watch HTML didn't expose videoDetails (e.g. consent screen)
+  if (!title || !channelName) {
+    try {
+      const oembedRes = await fetch(
+        `https://www.youtube.com/oembed?url=${encodeURIComponent(
+          `https://www.youtube.com/watch?v=${videoId}`
+        )}&format=json`,
+        { credentials: 'omit' }
+      );
+      if (oembedRes.ok) {
+        const data = (await oembedRes.json()) as { title?: string; author_name?: string };
+        if (!title && data.title) title = data.title;
+        if (!channelName && data.author_name) channelName = data.author_name;
+      }
+    } catch {
+      // Ignore
+    }
+  }
+
+  const thumbnailBase64 = await thumbPromise;
+
+  diagLog?.(
+    'network',
+    title || thumbnailBase64 ? 'info' : 'warn',
+    'video_bundle_fetched',
+    `Fetched video bundle for sandbox test`,
+    {
+      videoId,
+      includeCaptions,
+      hasTitle: Boolean(title),
+      hasChannel: Boolean(channelName),
+      hasDescription: Boolean(description),
+      tagsCount: tags.length,
+      hasThumb: Boolean(thumbnailBase64),
+      hasCaptions: Boolean(rawCaptionPayload || (captionCues && captionCues.length > 0)),
+      captionFormat: captionFormat ?? (captionCues ? 'cues' : null),
+      captionBytes: rawCaptionPayload?.length ?? 0,
+      captionLanguage: captionLanguage ?? null,
+    }
+  );
+
+  if (!title && !thumbnailBase64) {
+    return {
+      error: `Failed to fetch video details for ${videoId}. Make sure the video is public and reachable.`,
+    };
+  }
+
+  const bundle: FetchedYouTubeVideoBundle = {
+    videoId,
+    title: title || videoId,
+    channelName,
+    description: description || undefined,
+    tags: tags.length > 0 ? tags : undefined,
+    thumbnailUrl,
+    thumbnailBase64,
+    rawCaptionPayload,
+    captionFormat,
+    captionCues,
+    captionLanguage,
+  };
+
+  if (videoBundleCache.size >= MAX_VIDEO_BUNDLE_CACHE) {
+    const oldest = videoBundleCache.keys().next().value;
+    if (oldest) videoBundleCache.delete(oldest);
+  }
+  videoBundleCache.set(videoId, {
+    bundle,
+    hasCaptionsFetched: includeCaptions,
+    fetchedAt: Date.now(),
+  });
+
+  return bundle;
 }

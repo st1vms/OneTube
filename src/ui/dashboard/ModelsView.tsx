@@ -63,9 +63,13 @@ function friendlyStatusCopy(status: ModelStatus, aiEnabled: boolean): {
   switch (status.state) {
     case 'ready':
       return {
-        title: 'Smart AI is ready',
-        detail: 'Everything runs privately on your computer with no data sent anywhere.',
-        badgeText: 'Ready',
+        title: status.visionReady
+          ? 'Smart AI is ready (Text + Visual)'
+          : 'Smart AI is ready (Text Only)',
+        detail: status.warning
+          ? `Text AI is active, but visual scanning could not load: ${status.warning}`
+          : 'Everything runs privately on your computer with no data sent anywhere.',
+        badgeText: status.visionReady ? 'Text + Visual' : 'Ready',
         badgeClass: 'badge-success',
       };
     case 'downloading':
@@ -124,7 +128,6 @@ export function ModelsView({
   const handleSelectAndDownload = async (packId: ModelPackId) => {
     setBusyAction(`download:${packId}`);
     try {
-      await saveSettings({ modelPack: packId, aiEnabled: true });
       await requestDownloadModelPack(packId);
       await onRefresh();
     } finally {
@@ -195,7 +198,8 @@ export function ModelsView({
               <div className="muted" style={{ fontSize: 11, marginTop: 4 }}>
                 Model: <code>{modelStatus.modelId}</code> · WebGPU:{' '}
                 {modelStatus.webgpuAvailable ? 'Supported' : 'Unavailable (WASM SIMD)'} · Active:{' '}
-                <strong>{modelStatus.activeBackend}</strong>
+                <strong>{modelStatus.activeBackend}</strong> · Vision:{' '}
+                <strong>{modelStatus.visionReady ? 'Active' : 'Inactive'}</strong>
               </div>
             )}
           </div>
@@ -204,8 +208,8 @@ export function ModelsView({
 
         {(modelStatus.state === 'downloading' || modelStatus.state === 'loading') && (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-            {advancedMode && modelStatus.downloadFile && (
-              <div className="muted" style={{ fontSize: 11 }}>
+            {modelStatus.downloadFile && (
+              <div className="muted" style={{ fontSize: 12 }}>
                 {modelStatus.downloadFile} ({modelStatus.downloadProgress}%)
               </div>
             )}
@@ -218,9 +222,15 @@ export function ModelsView({
           </div>
         )}
 
-        {advancedMode && modelStatus.error && (
+        {modelStatus.warning && (
           <div className="banner banner-warn">
-            <strong>Runtime Error:</strong> {modelStatus.error}
+            <strong>Vision AI Notice:</strong> {modelStatus.warning}
+          </div>
+        )}
+
+        {modelStatus.error && (
+          <div className="banner banner-warn">
+            <strong>Details:</strong> {modelStatus.error}
           </div>
         )}
 
@@ -256,8 +266,23 @@ export function ModelsView({
           {packs.map((pack) => {
             const copy = FRIENDLY_PACK_COPY[pack.id];
             const isSelected = settings.modelPack === pack.id;
-            const isBundled = modelStatus.bundledModels.includes(pack.repoId);
-            const isReadyActive = isSelected && settings.aiEnabled && modelStatus.state === 'ready';
+            const isBundled =
+              modelStatus.bundledModels.includes(pack.textRepoId) &&
+              (!pack.visionRepoId || modelStatus.bundledModels.includes(pack.visionRepoId));
+            const isReadyActive =
+              isSelected &&
+              settings.aiEnabled &&
+              modelStatus.state === 'ready' &&
+              (!pack.supportsVision || Boolean(modelStatus.visionReady));
+            const needsVisionRetry =
+              isSelected &&
+              settings.aiEnabled &&
+              modelStatus.state === 'ready' &&
+              pack.supportsVision &&
+              !modelStatus.visionReady;
+            const isLoadingThis =
+              isSelected &&
+              (modelStatus.state === 'downloading' || modelStatus.state === 'loading');
 
             return (
               <div
@@ -294,15 +319,19 @@ export function ModelsView({
 
                 <button
                   type="button"
-                  className={`btn btn-sm ${isReadyActive ? '' : 'btn-primary'}`}
-                  disabled={busyAction !== null}
+                  className={`btn btn-sm ${isReadyActive || isLoadingThis ? '' : 'btn-primary'}`}
+                  disabled={busyAction !== null || isLoadingThis}
                   onClick={() => void handleSelectAndDownload(pack.id)}
                 >
                   {isReadyActive
                     ? 'Active & Ready'
-                    : isBundled
-                      ? 'Use Built-in Mode'
-                      : 'Download & Use'}
+                    : needsVisionRetry
+                      ? 'Retry Vision Setup'
+                      : isLoadingThis
+                        ? `Setting up (${modelStatus.downloadProgress}%)...`
+                        : isBundled
+                          ? 'Use Built-in Mode'
+                          : 'Download & Use'}
                 </button>
               </div>
             );
@@ -371,6 +400,10 @@ export function ModelsView({
               <div>
                 Stored activity entries: <strong>{cacheStats.logEntries}</strong> /{' '}
                 {settings.maxLogEntries}
+              </div>
+              <div>
+                Diagnostic log events: <strong>{cacheStats.diagnosticLogEntries ?? 0}</strong> /{' '}
+                {settings.maxDiagnosticEntries}
               </div>
             </div>
 

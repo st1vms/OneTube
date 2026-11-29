@@ -1,18 +1,22 @@
-import type { ActivityLogEntry, CacheStats } from './types';
+import type { ActivityLogEntry, CacheStats, DiagnosticLogEntry } from './types';
 
 const DB_NAME = 'yt_local_ai_db';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 
 const STORES = {
   VIDEO_EMBEDDINGS: 'videoEmbeddings',
   RULE_EMBEDDINGS: 'ruleEmbeddings',
   ACTIVITY_LOG: 'activityLog',
+  DIAGNOSTIC_LOGS: 'diagnosticLogs',
 } as const;
 
 export interface VideoEmbeddingRecord {
   videoId: string;
   modelId: string;
   textVec?: Float32Array;
+  descriptionVec?: Float32Array;
+  tagsVec?: Float32Array;
+  descriptionHash?: string;
   imageVec?: Float32Array;
   updatedAt: number;
 }
@@ -22,6 +26,7 @@ export interface RuleEmbeddingRecord {
   ruleId: string;
   modelId: string;
   vectors: Float32Array[];
+  visualVectors?: Float32Array[];
   updatedAt: number;
 }
 
@@ -48,8 +53,26 @@ function openDb(): Promise<IDBDatabase> {
         });
         store.createIndex('byTimestamp', 'timestamp');
       }
+      if (!db.objectStoreNames.contains(STORES.DIAGNOSTIC_LOGS)) {
+        const store = db.createObjectStore(STORES.DIAGNOSTIC_LOGS, {
+          keyPath: 'id',
+          autoIncrement: true,
+        });
+        store.createIndex('byTimestamp', 'timestamp');
+      }
     };
-    req.onsuccess = () => resolve(req.result);
+    req.onsuccess = () => {
+      const db = req.result;
+      db.onversionchange = () => {
+        db.close();
+        dbPromise = null;
+      };
+      resolve(db);
+    };
+    req.onblocked = () => {
+      dbPromise = null;
+      reject(new Error('IndexedDB upgrade blocked by another open extension context'));
+    };
     req.onerror = () => {
       dbPromise = null;
       reject(req.error);
@@ -169,14 +192,61 @@ export async function clearActivityLogs(): Promise<void> {
   await txDone(tx);
 }
 
+export async function appendDiagnosticLogs(
+  entries: Array<Omit<DiagnosticLogEntry, 'id'>>,
+  maxEntries = 4000
+): Promise<void> {
+  if (entries.length === 0) return;
+  const db = await openDb();
+  const tx = db.transaction(STORES.DIAGNOSTIC_LOGS, 'readwrite');
+  const store = tx.objectStore(STORES.DIAGNOSTIC_LOGS);
+  for (const entry of entries) {
+    store.add(entry);
+  }
+  await txDone(tx);
+
+  const count = await countStore(db, STORES.DIAGNOSTIC_LOGS);
+  if (count > maxEntries) {
+    await pruneOldest(db, STORES.DIAGNOSTIC_LOGS, 'byTimestamp', count - maxEntries);
+  }
+}
+
+export async function getDiagnosticLogs(limit = 500): Promise<DiagnosticLogEntry[]> {
+  const db = await openDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(STORES.DIAGNOSTIC_LOGS, 'readonly');
+    const index = tx.objectStore(STORES.DIAGNOSTIC_LOGS).index('byTimestamp');
+    const results: DiagnosticLogEntry[] = [];
+    const cursorReq = index.openCursor(null, 'prev');
+    cursorReq.onsuccess = () => {
+      const cursor = cursorReq.result;
+      if (!cursor || results.length >= limit) {
+        resolve(results);
+        return;
+      }
+      results.push(cursor.value as DiagnosticLogEntry);
+      cursor.continue();
+    };
+    cursorReq.onerror = () => reject(cursorReq.error);
+  });
+}
+
+export async function clearDiagnosticLogs(): Promise<void> {
+  const db = await openDb();
+  const tx = db.transaction(STORES.DIAGNOSTIC_LOGS, 'readwrite');
+  tx.objectStore(STORES.DIAGNOSTIC_LOGS).clear();
+  await txDone(tx);
+}
+
 export async function getCacheStats(): Promise<CacheStats> {
   const db = await openDb();
-  const [cachedVideos, cachedRules, logEntries] = await Promise.all([
+  const [cachedVideos, cachedRules, logEntries, diagnosticLogEntries] = await Promise.all([
     countStore(db, STORES.VIDEO_EMBEDDINGS),
     countStore(db, STORES.RULE_EMBEDDINGS),
     countStore(db, STORES.ACTIVITY_LOG),
+    countStore(db, STORES.DIAGNOSTIC_LOGS),
   ]);
-  return { cachedVideos, cachedRules, logEntries };
+  return { cachedVideos, cachedRules, logEntries, diagnosticLogEntries };
 }
 
 async function countStore(db: IDBDatabase, storeName: string): Promise<number> {

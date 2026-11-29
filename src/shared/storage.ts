@@ -57,7 +57,16 @@ export function computeRuleSetHash(rules: Rule[]): string {
 export async function getRules(): Promise<Rule[]> {
   const data = await chrome.storage.local.get(STORAGE_KEYS.RULES);
   const rules = data[STORAGE_KEYS.RULES];
-  return Array.isArray(rules) ? (rules as Rule[]) : [];
+  if (!Array.isArray(rules)) return [];
+  return (rules as Rule[]).map((r) => ({
+    ...r,
+    modalities: {
+      text: r.modalities?.text ?? true,
+      description: r.modalities?.description ?? true,
+      visual: r.modalities?.visual ?? true,
+      captions: r.modalities?.captions ?? true,
+    },
+  }));
 }
 
 export async function saveRules(rules: Rule[]): Promise<void> {
@@ -141,23 +150,28 @@ export async function resetPersistedTotals(): Promise<void> {
 
 export function createNewRule(partial: Partial<Rule> & Pick<Rule, 'name' | 'type' | 'keywords'>): Rule {
   const now = Date.now();
+  const rawThreshold = partial.threshold ?? 0.65;
+  const normalizedThreshold = Number.isFinite(rawThreshold)
+    ? Math.max(0.05, Math.min(0.99, rawThreshold > 1 ? rawThreshold / 100 : rawThreshold))
+    : 0.65;
   return {
     id: crypto.randomUUID(),
     name: partial.name.trim(),
     type: partial.type,
     enabled: partial.enabled ?? true,
     keywords: partial.keywords.map((k) => k.trim()).filter(Boolean),
-    threshold: partial.threshold ?? 0.65,
+    threshold: normalizedThreshold,
     surfaces: partial.surfaces ?? {
       feed: true,
       sidebar: true,
       shorts: true,
       watch: partial.type === 'filter',
     },
-    modalities: partial.modalities ?? {
-      text: true,
-      visual: true,
-      captions: true,
+    modalities: {
+      text: partial.modalities?.text ?? true,
+      description: partial.modalities?.description ?? true,
+      visual: partial.modalities?.visual ?? true,
+      captions: partial.modalities?.captions ?? true,
     },
     glowColor: partial.glowColor ?? '#38bdf8',
     createdAt: partial.createdAt ?? now,

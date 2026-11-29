@@ -1,6 +1,6 @@
-# YouTube Local AI Filter & Highlighter
+# YoutubeOne
 
-A privacy-first Chromium Extension (Manifest V3) that runs **100% local on-device AI** (WebGPU with WASM SIMD fallback) to filter, highlight, deduplicate, and monitor YouTube videos across feeds, search, Up Next sidebars, preloaded Shorts, and `/watch` playback.
+YoutubeOne is a privacy-first Chromium Extension (Manifest V3) that runs **100% local on-device AI** (WebGPU with WASM SIMD fallback) to filter, highlight, deduplicate, and monitor YouTube videos across feeds, search, Up Next sidebars, preloaded Shorts, and `/watch` playback.
 
 ## Features
 * **Hybrid Multilingual Rules:** Instant Unicode-normalized exact/fuzzy keyword matching combined with on-device multilingual semantic text embeddings and visual matching (thumbnails & sampled `<video>` frames).

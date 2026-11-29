@@ -51,11 +51,11 @@ export function DashboardApp(): React.JSX.Element {
               className={`status-dot ${masterEnabled ? 'status-dot--on' : 'status-dot--off'}`}
             />
             <span style={{ fontSize: 17, fontWeight: 800, letterSpacing: '-0.02em' }}>
-              YT Local AI
+              YoutubeOne
             </span>
           </div>
           <div className="muted" style={{ fontSize: 12, marginTop: 3 }}>
-            Private, on-device YouTube helper
+            Private, on-device YouTube AI filter &amp; highlighter
           </div>
         </div>
 
@@ -69,7 +69,7 @@ export function DashboardApp(): React.JSX.Element {
           }}
         >
           <span style={{ fontWeight: 600, fontSize: 13 }}>
-            {masterEnabled ? 'Helper is On' : 'Paused'}
+            {masterEnabled ? 'YoutubeOne is On' : 'Paused'}
           </span>
           <label className="switch">
             <input
@@ -101,7 +101,7 @@ export function DashboardApp(): React.JSX.Element {
             className={`dash-nav-btn ${tab === 'logs' ? 'dash-nav-btn--active' : ''}`}
             onClick={() => setTab('logs')}
           >
-            Recent Activity
+            {advancedMode ? 'Activity & Diagnostics' : 'Recent Activity'}
           </button>
         </nav>
 
@@ -193,6 +193,8 @@ export function DashboardApp(): React.JSX.Element {
         ) : (
           <LogsView
             stats={snapshot.stats}
+            settings={snapshot.settings}
+            cacheStats={snapshot.cacheStats}
             advancedMode={advancedMode}
             onRefreshSnapshot={refresh}
           />

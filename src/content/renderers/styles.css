@@ -1,4 +1,4 @@
-/* YouTube Local AI Filter & Highlighter — Scoped On-Page Styles */
+/* YoutubeOne — Scoped On-Page Styles */
 
 :root {
   --ytai-bg: #f1f5f9;
@@ -31,8 +31,40 @@ html[dark] {
 }
 
 /* Deduplicate highlighted original cards without mutating Polymer DOM tree */
-[data-ytai-deduped="true"] {
+[data-ytai-deduped="true"],
+[data-ytai-empty-shelf="true"] {
   display: none !important;
+}
+
+/* Zero-layout-shift inline highlight for YouTube Search Results (/results) so search shelves
+   and infinite-scroll pagination stay completely intact */
+[data-ytai-inline-highlight="true"] {
+  position: relative !important;
+  border-radius: 12px !important;
+  outline: 2px solid var(--ytai-glow-color, #38bdf8) !important;
+  outline-offset: 2px !important;
+  box-shadow: 0 0 18px -2px color-mix(in srgb, var(--ytai-glow-color, #38bdf8) 54%, transparent) !important;
+}
+
+.ytai-inline-pill {
+  position: absolute;
+  left: 8px;
+  top: 8px;
+  z-index: 15;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-family: "Roboto", "Arial", system-ui, sans-serif;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1.35;
+  color: #0f172a;
+  background: var(--ytai-glow-color, #38bdf8);
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.4);
+  pointer-events: none;
+  max-width: calc(100% - 16px);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 /* Host container for masked cards — hides underlying YouTube content & hover triggers cleanly
@@ -43,6 +75,7 @@ html[dark] {
 }
 
 [data-ytai-masked="true"] > :not([data-ytai-role="mask-overlay"]) {
+  opacity: 0 !important;
   visibility: hidden !important;
   pointer-events: none !important;
 }
@@ -75,17 +108,62 @@ html[dark] {
   gap: 10px;
 }
 
-/* Full-frame layout for preloaded /shorts/* player */
+/* Hide shared #shorts-player while an active blocked Short is masked so zero video pixels leak,
+   but instantly restore visibility at 0ms in CSS if YouTube reparents #shorts-player into an unmasked reel */
+.ytai-shorts-player-hidden {
+  opacity: 0 !important;
+  visibility: hidden !important;
+  pointer-events: none !important;
+}
+
+ytd-reel-video-renderer:not([data-ytai-masked="true"]) .ytai-shorts-player-hidden {
+  opacity: revert !important;
+  visibility: revert !important;
+  pointer-events: revert !important;
+}
+
+/* Centered 9:16 frame layout for preloaded /shorts/* player (matches exact Short player bounds at any zoom) */
 .ytai-mask-overlay--shorts {
   align-items: center;
   justify-content: center;
-  text-align: center;
-  border-radius: 16px;
   z-index: 120;
+  padding: 0;
+  background: transparent;
+  border: none;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.ytai-shorts-frame {
+  width: var(--ytai-shorts-w, auto);
+  height: var(--ytai-shorts-h, 100%);
+  aspect-ratio: 9 / 16;
+  max-height: 100%;
+  max-width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
   padding: 24px;
   gap: 12px;
+  border-radius: 12px;
   background: var(--ytai-bg);
   border: 1px solid var(--ytai-border);
+  box-shadow: 0 8px 30px rgba(0, 0, 0, 0.35);
+  box-sizing: border-box;
+  pointer-events: auto;
+}
+
+.ytai-mask-overlay--shorts[data-ytai-positioned="true"] .ytai-shorts-frame {
+  position: absolute;
+  left: var(--ytai-shorts-left, 0px);
+  top: var(--ytai-shorts-top, 0px);
+  width: var(--ytai-shorts-w);
+  height: var(--ytai-shorts-h);
+  aspect-ratio: auto;
+  max-width: none;
+  max-height: none;
 }
 
 /* Blocked Thumbnail Placeholder — matches exact 16:9 (or 9:16 for feed Shorts) aspect ratio */
@@ -274,6 +352,8 @@ html:not([dark]) .ytai-mask-badge {
 
 /* Dedicated Highlighted Shelf */
 .ytai-shelf {
+  position: relative;
+  isolation: isolate;
   width: 100%;
   box-sizing: border-box;
   margin: 0 0 20px 0;
@@ -327,6 +407,23 @@ html:not([dark]) .ytai-mask-badge {
   gap: 16px;
 }
 
+/* Compact single-row horizontal strip on Search Results (/results) so search results stay above the fold */
+.ytai-shelf-grid--strip {
+  display: flex;
+  flex-direction: row;
+  flex-wrap: nowrap;
+  gap: 14px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding: 4px 2px 8px;
+  scrollbar-width: thin;
+}
+
+.ytai-shelf-grid--strip > .ytai-shelf-card {
+  flex: 0 0 250px;
+  width: 250px;
+}
+
 .ytai-shelf-list {
   display: flex;
   flex-direction: column;
@@ -344,7 +441,7 @@ html:not([dark]) .ytai-mask-badge {
   border: 1px solid var(--ytai-border);
   text-decoration: none;
   color: inherit;
-  transition: transform 0.16s ease, box-shadow 0.2s ease;
+  transition: box-shadow 0.18s ease, border-color 0.18s ease;
 }
 
 .ytai-shelf-card--compact {
@@ -357,14 +454,13 @@ html:not([dark]) .ytai-mask-badge {
   border-color: var(--ytai-glow-color, #38bdf8);
   box-shadow:
     0 0 0 1px var(--ytai-glow-color, #38bdf8),
-    0 0 18px -2px color-mix(in srgb, var(--ytai-glow-color, #38bdf8) 58%, transparent);
+    0 0 18px -2px color-mix(in srgb, var(--ytai-glow-color, #38bdf8) 54%, transparent);
 }
 
 .ytai-shelf-card--glow:hover {
-  transform: translateY(-2px);
   box-shadow:
-    0 0 0 1.5px var(--ytai-glow-color, #38bdf8),
-    0 0 24px 0px color-mix(in srgb, var(--ytai-glow-color, #38bdf8) 72%, transparent);
+    0 0 0 2px var(--ytai-glow-color, #38bdf8),
+    0 0 24px 0px color-mix(in srgb, var(--ytai-glow-color, #38bdf8) 76%, transparent);
 }
 
 /* Explicit Conflict State: Masked in shelf WITHOUT glow */
@@ -384,8 +480,14 @@ html:not([dark]) .ytai-mask-badge {
   display: flex;
   flex-direction: inherit;
   width: 100%;
-  text-decoration: none;
-  color: inherit;
+  text-decoration: none !important;
+  color: inherit !important;
+}
+
+.ytai-shelf-link:hover,
+.ytai-shelf-link:focus-visible {
+  text-decoration: none !important;
+  color: inherit !important;
 }
 
 .ytai-shelf-thumb-wrap {

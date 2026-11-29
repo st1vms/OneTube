@@ -1,57 +1,81 @@
 import type { ModelPackId } from './types';
 
+export type ModelKind = 'dual-multimodal' | 'text-embedding';
+
 export interface ModelPackDescriptor {
   id: ModelPackId;
   label: string;
   description: string;
   repoId: string;
-  kind: 'siglip2' | 'text-embedding';
+  textRepoId: string;
+  visionRepoId?: string;
+  cacheVersion: string;
+  kind: ModelKind;
   supportsVision: boolean;
   supportsMultilingual: boolean;
   estimatedDownloadMb: number;
-  webgpuDtype: string | Record<string, string>;
-  wasmDtype: string | Record<string, string>;
+  /** MiniLM q8 runs fastest and most reliably on WASM SIMD (avoids WebGPU DynamicQuantizeLinear stalls) */
+  textDtype: string;
+  /** CLIP ViT-B/16 visual text prompt encoder (62 MB q8 on WASM; encodes rule keywords once) */
+  visionTextDtype?: string;
+  /** CLIP ViT-B/16 image encoder (thumbnails & /watch frames) */
+  webgpuVisionDtype?: string;
+  wasmVisionDtype?: string;
 }
+
+const MINILM_REPO = 'Xenova/paraphrase-multilingual-MiniLM-L12-v2';
+const CLIP_REPO = 'Xenova/clip-vit-base-patch16';
 
 export const MODEL_CATALOG: Record<ModelPackId, ModelPackDescriptor> = {
   'multilingual-lite': {
     id: 'multilingual-lite',
-    label: 'Multilingual Vision + Text (Lite)',
+    label: 'Multilingual Text + Visual (Recommended)',
     description:
-      'Unified SigLIP 2 (quantized) matching 100+ languages across titles, captions, thumbnails, and live video frames.',
-    repoId: 'onnx-community/siglip2-base-patch16-224-ONNX',
-    kind: 'siglip2',
+      'MiniLM multilingual semantic text encoder + quantized CLIP ViT-B/16 visual encoder for titles, captions, thumbnails, and video frames.',
+    repoId: `${MINILM_REPO} + ${CLIP_REPO}`,
+    textRepoId: MINILM_REPO,
+    visionRepoId: CLIP_REPO,
+    cacheVersion: 'clip-v9',
+    kind: 'dual-multimodal',
     supportsVision: true,
     supportsMultilingual: true,
-    estimatedDownloadMb: 210,
-    webgpuDtype: { vision_model: 'q4', text_model: 'q4' },
-    wasmDtype: { vision_model: 'q4', text_model: 'q4' },
+    estimatedDownloadMb: 258,
+    textDtype: 'q8',
+    visionTextDtype: 'q8',
+    webgpuVisionDtype: 'q8',
+    wasmVisionDtype: 'q8',
   },
   'multilingual-balanced': {
     id: 'multilingual-balanced',
-    label: 'Multilingual Vision + Text (High Accuracy)',
+    label: 'Multilingual Text + High-Precision Visual',
     description:
-      'Unified SigLIP 2 (FP16 on WebGPU / INT8 on CPU) for maximum visual and multilingual semantic precision.',
-    repoId: 'onnx-community/siglip2-base-patch16-224-ONNX',
-    kind: 'siglip2',
+      'MiniLM multilingual text encoder + FP16 GPU (or quantized CPU fallback) CLIP ViT-B/16 image encoder for maximum thumbnail and video frame precision.',
+    repoId: `${MINILM_REPO} + ${CLIP_REPO}`,
+    textRepoId: MINILM_REPO,
+    visionRepoId: CLIP_REPO,
+    cacheVersion: 'clip-fp16-v9',
+    kind: 'dual-multimodal',
     supportsVision: true,
     supportsMultilingual: true,
-    estimatedDownloadMb: 360,
-    webgpuDtype: { vision_model: 'fp16', text_model: 'fp16' },
-    wasmDtype: { vision_model: 'int8', text_model: 'int8' },
+    estimatedDownloadMb: 340,
+    textDtype: 'q8',
+    visionTextDtype: 'q8',
+    webgpuVisionDtype: 'fp16',
+    wasmVisionDtype: 'q8',
   },
   'text-only-lite': {
     id: 'text-only-lite',
-    label: 'Multilingual Text Only (Ultra-Light)',
+    label: 'Multilingual Text Only (Fast & Light)',
     description:
-      'Compact multilingual MiniLM for titles, channels, and captions when minimal disk/RAM usage is preferred.',
-    repoId: 'Xenova/paraphrase-multilingual-MiniLM-L12-v2',
+      'Compact multilingual MiniLM (113 MB) matching related concepts across 50+ languages in titles, channels, and captions.',
+    repoId: MINILM_REPO,
+    textRepoId: MINILM_REPO,
+    cacheVersion: 'minilm-v9',
     kind: 'text-embedding',
     supportsVision: false,
     supportsMultilingual: true,
-    estimatedDownloadMb: 118,
-    webgpuDtype: 'q8',
-    wasmDtype: 'q8',
+    estimatedDownloadMb: 113,
+    textDtype: 'q8',
   },
 };
 

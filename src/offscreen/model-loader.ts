@@ -1,19 +1,184 @@
 import {
-  AutoModel,
-  AutoProcessor,
+  AutoImageProcessor,
   AutoTokenizer,
+  CLIPTextModelWithProjection,
+  CLIPVisionModelWithProjection,
   env,
   pipeline,
   RawImage,
+  type ImageProcessor,
   type PreTrainedModel,
   type PreTrainedTokenizer,
-  type Processor,
 } from '@huggingface/transformers';
 import { getModelPack, type ModelPackDescriptor } from '../shared/model-catalog';
-import type { ActiveBackend, HardwareBackend, ModelPackId, ModelStatus } from '../shared/types';
+import type {
+  ActiveBackend,
+  DiagnosticLevel,
+  HardwareBackend,
+  ModelPackId,
+  ModelStatus,
+} from '../shared/types';
 import { l2Normalize } from './scorer';
 
 const TRANSFORMERS_CACHE_NAME = 'transformers-cache';
+
+const DTYPE_TO_ONNX_SUFFIX: Record<string, string> = {
+  fp32: '',
+  fp16: '_fp16',
+  int8: '_int8',
+  uint8: '_uint8',
+  q8: '_quantized',
+  q4: '_q4',
+  q4f16: '_q4f16',
+  bnb4: '_bnb4',
+};
+
+function onnxFilenameForDtype(base: string, dtype: string): string {
+  const suffix = DTYPE_TO_ONNX_SUFFIX[dtype] ?? `_${dtype}`;
+  return `${base}${suffix}.onnx`;
+}
+
+/**
+ * Generic non-topical YouTube strings encoded once in MiniLM space
+ * so short generic titles ("Il mio mix", "Guarda", "Watch", "Video") do not
+ * false-positive against broad topic keywords like "food".
+ */
+const TEXT_NOISE_ANCHOR_PROMPTS = [
+  'Watch video',
+  'Guarda',
+  'Il mio mix',
+  'My mix playlist',
+  'New YouTube video',
+  'Subscribe to channel',
+];
+
+/**
+ * Broad everyday content domains encoded once in MiniLM space for CSLS-style
+ * hubness/anisotropy debiasing across titles, channel names, and captions.
+ */
+const TEXT_TOPIC_ANCHOR_PROMPTS = [
+  'food, cooking, recipe, restaurant',
+  'breaking news, journalism, headlines',
+  'television sitcom, comedy show, drama series',
+  'music song, concert, album',
+  'video game, gaming, gameplay',
+  'sports match, football, basketball, cricket',
+  'computer, software, technology, gadget',
+  'car, automotive, racing, motorcycle',
+  'animals, pets, dogs, cats, wildlife',
+  'finance, stock market, investing, banking',
+  'travel vlog, tourism, hiking, city tour',
+  'everyday casual conversation, greeting, chat',
+];
+
+/**
+ * Mutually-exclusive country/region anchors encoded once in MiniLM space so
+ * geographic rules (in any language) disambiguate neighboring countries/cultures
+ * (e.g. Indian/Hindi content vs "pakistan", Korean vs "japan", Ukrainian vs "russia").
+ */
+const TEXT_GEO_ANCHOR_PROMPTS = [
+  'India',
+  'Pakistan',
+  'Bangladesh',
+  'Nepal',
+  'Sri Lanka',
+  'Afghanistan',
+  'Iran',
+  'China',
+  'Japan',
+  'South Korea',
+  'Thailand',
+  'Vietnam',
+  'Indonesia',
+  'Russia',
+  'Ukraine',
+  'Poland',
+  'Turkey',
+  'Saudi Arabia',
+  'Egypt',
+  'Israel',
+  'Palestine',
+  'Greece',
+  'Italy',
+  'France',
+  'Spain',
+  'Germany',
+  'United Kingdom',
+  'United States',
+  'Canada',
+  'Brazil',
+  'Mexico',
+  'Australia',
+  'Nigeria',
+];
+
+/**
+ * Representative short alphanumeric model/version codes encoded once in MiniLM space.
+ * In paraphrase-multilingual-MiniLM-L12-v2, short acronym+digit tokens ("gta 6", "gpt 5",
+ * "ps5", "rtx 5090", "usb 4", "ios 18") collapse into a single degenerate cluster; these
+ * anchors let the scorer detect when a keyword sits in that cluster and require it to beat
+ * competing unrelated codes (crushing e.g. "gta 6" vs "What's inside the ps5?").
+ */
+const TEXT_CODE_ANCHOR_PROMPTS = [
+  'PS5',
+  'GPT 5',
+  'RTX 5090',
+  'USB 4',
+  'iOS 18',
+  'COD 6',
+  'HDMI 2.1',
+];
+
+/**
+ * 14 competing everyday visual domains encoded once in BOTH MiniLM (to exclude
+ * a rule's own home category) and CLIP ViT-B/16 using the exact same symmetric
+ * prompt ensemble as rule keywords (preventing prompt-template bias).
+ */
+const VISUAL_COMPETING_DOMAIN_LABELS = [
+  'food, meal, cooking, dish',
+  'people talking indoors or outdoors',
+  'television sitcom, comedy show, movie scene',
+  'news broadcast, TV anchor, studio report',
+  'music album cover, song, concert',
+  'video game, gaming screen',
+  'computer, software, artificial intelligence, technology',
+  'sports match, football, cricket, athletes',
+  'car, automotive, vehicle',
+  'animal, pet, wildlife',
+  'landscape, city, nature travel',
+  'logo, poster, text graphic',
+  'blank dark screen',
+  'abstract solid color geometric pattern',
+];
+
+/**
+ * Major regional/country visual scenes encoded in BOTH MiniLM and CLIP ViT-B/16
+ * so country rules compete visually against neighboring countries (e.g. India vs Pakistan).
+ */
+const VISUAL_GEO_DOMAIN_LABELS = [
+  'India',
+  'Pakistan',
+  'China',
+  'Japan',
+  'South Korea',
+  'Russia',
+  'Middle East',
+  'Europe',
+  'United States',
+  'Latin America',
+  'Africa',
+];
+
+/**
+ * OpenAI CLIP ViT-B/16 is English/Latin-trained; purely non-Latin strings tokenize into
+ * raw UTF-8 fallback bytes that spuriously fire on faces/scenes from that script's region.
+ * Keep visual CLIP matching to Latin/alphanumeric keywords while MiniLM + Stage 0 handle all scripts.
+ */
+export function isClipCompatibleKeyword(keyword: string): boolean {
+  return /[A-Za-z0-9]/.test(keyword);
+}
+
+const MAX_PREENCODED_VISUAL_PROMPTS = 500;
 
 export interface LoaderPaths {
   ortUrl: string;
@@ -28,21 +193,56 @@ interface BuildMeta {
 
 export interface LoadedEngine {
   pack: ModelPackDescriptor;
+  cacheModelId: string;
   backend: ActiveBackend;
   encodeText: (texts: string[]) => Promise<Float32Array[]>;
+  /** Returns 1 ensembled 512-d CLIP vector per keyword (or empty Float32Array(0) for non-Latin keywords) */
+  encodeVisualPrompts?: (keywords: string[]) => Promise<Float32Array[]>;
   encodeImage?: (blob: Blob) => Promise<Float32Array>;
+  textAnchorVectors?: Float32Array[];
+  textReferenceVectors?: Float32Array[];
+  textGeoAnchorVectors?: Float32Array[];
+  textCodeAnchorVectors?: Float32Array[];
+  visualDomainTextVectors?: Float32Array[];
+  visualDomainAnchorVectors?: Float32Array[];
+  visualGeoTextVectors?: Float32Array[];
+  visualGeoAnchorVectors?: Float32Array[];
+  /** Keywords pre-encoded (or cached) in CLIP ViT-B/16 symmetric ensemble space */
+  preEncodedVisualPrompts?: Map<string, Float32Array>;
   dispose: () => Promise<void>;
 }
 
-export async function detectWebGpuAvailable(): Promise<boolean> {
+function isDynamicQuantizedDtype(dtype: string): boolean {
+  return dtype === 'q8' || dtype === 'uint8' || dtype === 'int8';
+}
+
+interface WebGpuCapabilities {
+  available: boolean;
+  hasF16: boolean;
+}
+
+async function detectWebGpuCapabilities(): Promise<WebGpuCapabilities> {
   try {
-    const gpu = (navigator as Navigator & { gpu?: { requestAdapter: () => Promise<unknown> } }).gpu;
-    if (!gpu) return false;
+    const gpu = (
+      navigator as Navigator & {
+        gpu?: {
+          requestAdapter: () => Promise<{ features?: { has?: (name: string) => boolean } } | null>;
+        };
+      }
+    ).gpu;
+    if (!gpu) return { available: false, hasF16: false };
     const adapter = await gpu.requestAdapter();
-    return Boolean(adapter);
+    if (!adapter) return { available: false, hasF16: false };
+    const hasF16 = Boolean(adapter.features?.has?.('shader-f16'));
+    return { available: true, hasF16 };
   } catch {
-    return false;
+    return { available: false, hasF16: false };
   }
+}
+
+export async function detectWebGpuAvailable(): Promise<boolean> {
+  const caps = await detectWebGpuCapabilities();
+  return caps.available;
 }
 
 export async function readBuildMeta(buildMetaUrl: string): Promise<BuildMeta> {
@@ -61,12 +261,45 @@ export async function readBuildMeta(buildMetaUrl: string): Promise<BuildMeta> {
   return { mode: __BUILD_MODE__, bundledModels: [] };
 }
 
-export async function isRepoCachedInBrowser(repoId: string): Promise<boolean> {
+export function isPackBundled(pack: ModelPackDescriptor, bundledModels: string[]): boolean {
+  const hasText = bundledModels.includes(pack.textRepoId);
+  if (!pack.visionRepoId) return hasText;
+  return hasText && bundledModels.includes(pack.visionRepoId);
+}
+
+export async function isPackCachedInBrowser(pack: ModelPackDescriptor): Promise<boolean> {
   if (typeof caches === 'undefined') return false;
   try {
     const cache = await caches.open(TRANSFORMERS_CACHE_NAME);
     const keys = await cache.keys();
-    return keys.some((req) => req.url.includes(repoId) && req.url.endsWith('.onnx'));
+    const textTag = onnxFilenameForDtype('model', pack.textDtype);
+    const hasText = keys.some(
+      (req) => req.url.includes(pack.textRepoId) && req.url.includes(textTag)
+    );
+    if (!hasText) return false;
+    if (!pack.visionRepoId) return true;
+
+    const visionTextTag = pack.visionTextDtype
+      ? onnxFilenameForDtype('text_model', pack.visionTextDtype)
+      : 'text_model';
+    const hasVisionText = keys.some(
+      (req) => req.url.includes(pack.visionRepoId!) && req.url.includes(visionTextTag)
+    );
+    const visionImgTags = [
+      ...new Set(
+        [pack.webgpuVisionDtype, pack.wasmVisionDtype]
+          .filter((d): d is string => Boolean(d))
+          .map((d) => onnxFilenameForDtype('vision_model', d))
+      ),
+    ];
+    const hasVisionImg = keys.some(
+      (req) =>
+        req.url.includes(pack.visionRepoId!) &&
+        (visionImgTags.length > 0
+          ? visionImgTags.some((tag) => req.url.includes(tag))
+          : req.url.includes('vision_model') && req.url.endsWith('.onnx'))
+    );
+    return hasVisionText && hasVisionImg;
   } catch {
     return false;
   }
@@ -77,7 +310,12 @@ export async function clearTransformersBrowserCache(): Promise<void> {
   await caches.delete(TRANSFORMERS_CACHE_NAME);
 }
 
-function extractRowsFromTensor(tensor: { data: Float32Array | number[]; dims: number[] }): Float32Array[] {
+interface TensorLike {
+  data: Float32Array | number[];
+  dims: number[];
+}
+
+function extractRowsFromTensor(tensor: TensorLike): Float32Array[] {
   const data = tensor.data instanceof Float32Array ? tensor.data : Float32Array.from(tensor.data);
   const dims = tensor.dims;
   if (dims.length === 1) {
@@ -91,7 +329,6 @@ function extractRowsFromTensor(tensor: { data: Float32Array | number[]; dims: nu
     }
     return out;
   }
-  // 3D [batch, seq, hidden] -> mean pool over seq
   const [batch, seq, hidden] = dims;
   const out: Float32Array[] = [];
   for (let b = 0; b < batch; b++) {
@@ -108,28 +345,115 @@ function extractRowsFromTensor(tensor: { data: Float32Array | number[]; dims: nu
   return out;
 }
 
+function pickEmbeddingTensor(output: Record<string, unknown>): TensorLike | null {
+  const candidate =
+    output.text_embeds ??
+    output.image_embeds ??
+    output.pooler_output ??
+    output.sentence_embedding ??
+    output.last_hidden_state;
+  if (candidate && typeof candidate === 'object' && 'data' in candidate && 'dims' in candidate) {
+    return candidate as TensorLike;
+  }
+  return null;
+}
+
+function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`${label} timed out after ${ms / 1000}s`)), ms);
+    promise.then(
+      (val) => {
+        clearTimeout(timer);
+        resolve(val);
+      },
+      (err) => {
+        clearTimeout(timer);
+        reject(err);
+      }
+    );
+  });
+}
+
+function buildSymmetricClipPrompts(labels: string[]): string[] {
+  return [
+    ...labels.map((label) => `a photo of ${label.trim().toLowerCase()}`),
+    ...labels.map((label) => `a YouTube video showing ${label.trim().toLowerCase()}`),
+  ];
+}
+
+function combinePairedClipVectors(vecs: Float32Array[], labelCount: number): Float32Array[] {
+  const out: Float32Array[] = [];
+  for (let i = 0; i < labelCount; i++) {
+    const a = vecs[i];
+    const b = vecs[labelCount + i];
+    if (!a || a.length === 0) {
+      out.push(new Float32Array(0));
+      continue;
+    }
+    if (!b || b.length !== a.length) {
+      out.push(a);
+      continue;
+    }
+    const avg = new Float32Array(a.length);
+    for (let j = 0; j < a.length; j++) {
+      avg[j] = a[j] + b[j];
+    }
+    out.push(l2Normalize(avg));
+  }
+  return out;
+}
+
 export async function loadInferenceEngine(options: {
   packId: ModelPackId;
   backendPreference: HardwareBackend;
   paths: LoaderPaths;
   downloadIfMissing: boolean;
+  initialVisualKeywords?: string[];
+  deferReadyStatus?: boolean;
+  isCancelled?: () => boolean;
+  onTextEngineReady?: (engine: LoadedEngine) => void;
   onStatus: (status: ModelStatus) => void;
+  onDiagnostic?: (
+    level: DiagnosticLevel,
+    event: string,
+    message: string,
+    data?: Record<string, unknown>
+  ) => void;
 }): Promise<{ engine: LoadedEngine | null; status: ModelStatus }> {
-  const { packId, backendPreference, paths, downloadIfMissing, onStatus } = options;
+  const {
+    packId,
+    backendPreference,
+    paths,
+    downloadIfMissing,
+    initialVisualKeywords = [],
+    deferReadyStatus = false,
+    isCancelled,
+    onTextEngineReady,
+    onStatus,
+    onDiagnostic,
+  } = options;
+
+  const initStartedAt = performance.now();
   const pack = getModelPack(packId);
   const meta = await readBuildMeta(paths.buildMetaUrl);
-  const webgpuAvailable = await detectWebGpuAvailable();
-  const isBundled = meta.bundledModels.includes(pack.repoId);
-  const isCached = isBundled || (await isRepoCachedInBrowser(pack.repoId));
+  const webgpuCaps = await detectWebGpuCapabilities();
+  const webgpuAvailable = webgpuCaps.available;
+  const bundled = isPackBundled(pack, meta.bundledModels);
+  const isCached = bundled || (await isPackCachedInBrowser(pack));
 
-  // Configure local ONNX Runtime WASM binaries (required by MV3 CSP)
+  // CRITICAL FOR CHROME MV3:
+  // Extension offscreen pages do not have COOP/COEP headers (`crossOriginIsolated === false`),
+  // so `numThreads > 1` causes onnxruntime-web to stall trying to spawn pthread workers!
+  const isolated = typeof crossOriginIsolated !== 'undefined' && crossOriginIsolated;
+  const resolvedNumThreads = isolated ? Math.min(4, navigator.hardwareConcurrency || 2) : 1;
   if (env.backends?.onnx?.wasm) {
     env.backends.onnx.wasm.wasmPaths = paths.ortUrl;
-    env.backends.onnx.wasm.numThreads = Math.min(4, navigator.hardwareConcurrency || 2);
+    env.backends.onnx.wasm.numThreads = resolvedNumThreads;
+    env.backends.onnx.wasm.proxy = false;
   }
   env.useBrowserCache = true;
 
-  if (isBundled) {
+  if (bundled) {
     env.allowLocalModels = true;
     env.allowRemoteModels = false;
     env.localModelPath = paths.modelsUrl;
@@ -138,6 +462,20 @@ export async function loadInferenceEngine(options: {
     env.allowRemoteModels = true;
   }
 
+  onDiagnostic?.('info', 'model_init_start', `Starting engine init for pack "${packId}"`, {
+    packId,
+    backendPreference,
+    downloadIfMissing,
+    buildMode: meta.mode,
+    bundled,
+    isCached,
+    webgpuAvailable,
+    webgpuHasF16: webgpuCaps.hasF16,
+    crossOriginIsolated: isolated,
+    wasmNumThreads: resolvedNumThreads,
+    initialKeywordCount: initialVisualKeywords.length,
+  });
+
   const baseStatus: ModelStatus = {
     state: 'uninitialized',
     buildMode: meta.mode,
@@ -145,6 +483,7 @@ export async function loadInferenceEngine(options: {
     modelId: pack.repoId,
     activeBackend: 'keyword-only',
     webgpuAvailable,
+    visionReady: false,
     downloadProgress: isCached ? 100 : 0,
     bundledModels: meta.bundledModels,
   };
@@ -154,160 +493,517 @@ export async function loadInferenceEngine(options: {
       ...baseStatus,
       state: 'not_downloaded',
     };
+    onDiagnostic?.('info', 'model_not_downloaded', `Pack "${packId}" is not cached locally yet`, {
+      packId,
+      bundled,
+    });
     onStatus(status);
     return { engine: null, status };
   }
 
-  const preferredDevices: Array<'webgpu' | 'wasm'> =
-    backendPreference === 'wasm'
-      ? ['wasm']
-      : backendPreference === 'webgpu'
-        ? webgpuAvailable
-          ? ['webgpu', 'wasm']
-          : ['wasm']
-        : webgpuAvailable
-          ? ['webgpu', 'wasm']
-          : ['wasm'];
-
-  let lastError: unknown = null;
-
-  for (const device of preferredDevices) {
-    const dtype = device === 'webgpu' ? pack.webgpuDtype : pack.wasmDtype;
+  let highestProgress = 1;
+  const seenDownloadStart = new Set<string>();
+  const seenDownloadDone = new Set<string>();
+  const emitStage = (
+    state: 'downloading' | 'loading',
+    pct: number,
+    fileLabel: string,
+    backend: ActiveBackend = 'wasm'
+  ) => {
+    if (isCancelled?.()) return;
+    highestProgress = Math.max(highestProgress, Math.min(99, Math.round(pct)));
     onStatus({
       ...baseStatus,
-      state: isCached ? 'loading' : 'downloading',
-      activeBackend: device,
+      state,
+      activeBackend: backend,
+      downloadProgress: highestProgress,
+      downloadFile: fileLabel,
     });
+  };
 
-    const progressCallback = (info: { status?: string; progress?: number; file?: string }) => {
+  const makeProgress =
+    (stageLabel: string, basePct: number, spanPct: number, backend: ActiveBackend) =>
+    (info: { status?: string; progress?: number; file?: string; loaded?: number; total?: number }) => {
+      if (isCancelled?.()) return;
+      if (info.file) {
+        const fileKey = `${stageLabel}:${info.file}`;
+        if ((info.status === 'initiate' || info.status === 'download') && !seenDownloadStart.has(fileKey)) {
+          seenDownloadStart.add(fileKey);
+          onDiagnostic?.('debug', 'model_file_fetch', `Fetching ${info.file}`, {
+            stage: stageLabel,
+            file: info.file,
+            totalBytes: info.total ?? null,
+          });
+        } else if ((info.status === 'done' || info.progress === 100) && !seenDownloadDone.has(fileKey)) {
+          seenDownloadDone.add(fileKey);
+          onDiagnostic?.('info', 'model_file_ready', `Ready: ${info.file}`, {
+            stage: stageLabel,
+            file: info.file,
+            loadedBytes: info.loaded ?? info.total ?? null,
+          });
+        }
+      }
       if (typeof info.progress === 'number') {
-        onStatus({
-          ...baseStatus,
-          state: info.progress >= 100 ? 'loading' : 'downloading',
-          activeBackend: device,
-          downloadProgress: Math.round(info.progress),
-          downloadFile: info.file,
-        });
+        const isOnnx = Boolean(info.file?.endsWith('.onnx'));
+        const weightedPct = isOnnx
+          ? basePct + spanPct * (0.15 + 0.85 * (info.progress / 100))
+          : basePct + spanPct * 0.15 * (info.progress / 100);
+        const state: 'downloading' | 'loading' =
+          isOnnx && info.progress >= 100 ? 'loading' : 'downloading';
+        emitStage(
+          state,
+          weightedPct,
+          `${stageLabel}${info.file ? ` (${info.file})` : ''}`,
+          backend
+        );
       }
     };
 
-    try {
-      if (pack.kind === 'siglip2') {
-        const [tokenizer, processor, model] = (await Promise.all([
-          AutoTokenizer.from_pretrained(pack.repoId, { progress_callback: progressCallback }),
-          AutoProcessor.from_pretrained(pack.repoId, { progress_callback: progressCallback }),
-          AutoModel.from_pretrained(pack.repoId, {
-            device,
-            dtype: dtype as never,
-            progress_callback: progressCallback,
-          }),
-        ])) as [PreTrainedTokenizer, Processor, PreTrainedModel];
+  try {
+    // -------------------------------------------------------------------------
+    // STEP 1: Load MiniLM multilingual text encoder (113 MB q8 on WASM SIMD)
+    // -------------------------------------------------------------------------
+    const totalSteps = pack.visionRepoId ? 3 : 1;
+    const textSpan = pack.visionRepoId ? 34 : 95;
+    emitStage(
+      isCached ? 'loading' : 'downloading',
+      2,
+      `Step 1/${totalSteps}: Multilingual text AI`,
+      'wasm'
+    );
 
-        const engine: LoadedEngine = {
-          pack,
-          backend: device,
-          encodeText: async (texts: string[]) => {
-            if (texts.length === 0) return [];
-            const inputs = tokenizer(texts, {
-              padding: 'max_length',
-              truncation: true,
-            });
-            const modelAny = model as unknown as {
-              get_text_features?: (inp: unknown) => Promise<{ data: Float32Array; dims: number[] }>;
-              (inp: unknown): Promise<{ text_embeds?: { data: Float32Array; dims: number[] } }>;
-            };
-            if (typeof modelAny.get_text_features === 'function') {
-              const embeds = await modelAny.get_text_features(inputs);
-              return extractRowsFromTensor(embeds);
-            }
-            // Fallback: forward pass with dummy pixel_values if get_text_features unavailable
-            const out = await modelAny(inputs);
-            if (out.text_embeds) {
-              return extractRowsFromTensor(out.text_embeds);
-            }
-            return [];
-          },
-          encodeImage: async (blob: Blob) => {
-            const image = await RawImage.fromBlob(blob);
-            const imageInputs = await processor(image);
-            const modelAny = model as unknown as {
-              get_image_features?: (inp: unknown) => Promise<{ data: Float32Array; dims: number[] }>;
-              (inp: unknown): Promise<{ image_embeds?: { data: Float32Array; dims: number[] } }>;
-            };
-            if (typeof modelAny.get_image_features === 'function') {
-              const embeds = await modelAny.get_image_features(imageInputs);
-              return extractRowsFromTensor(embeds)[0];
-            }
-            const out = await modelAny(imageInputs);
-            if (out.image_embeds) {
-              return extractRowsFromTensor(out.image_embeds)[0];
-            }
-            return new Float32Array(0);
-          },
-          dispose: async () => {
-            const disposable = model as unknown as { dispose?: () => Promise<void> };
-            if (typeof disposable.dispose === 'function') {
-              await disposable.dispose();
-            }
-          },
-        };
+    const textExtractor = await pipeline('feature-extraction', pack.textRepoId, {
+      device: 'wasm',
+      dtype: pack.textDtype as never,
+      progress_callback: makeProgress(`Step 1/${totalSteps}: Text AI`, 2, textSpan, 'wasm'),
+    });
 
-        const readyStatus: ModelStatus = {
-          ...baseStatus,
-          state: 'ready',
-          activeBackend: device,
-          downloadProgress: 100,
-        };
-        onStatus(readyStatus);
-        return { engine, status: readyStatus };
-      }
+    if (isCancelled?.()) {
+      await (textExtractor as unknown as { dispose?: () => Promise<void> }).dispose?.();
+      return { engine: null, status: baseStatus };
+    }
 
-      // Text-only multilingual embedding model
-      const extractor = await pipeline('feature-extraction', pack.repoId, {
-        device,
-        dtype: dtype as never,
-        progress_callback: progressCallback,
-      });
+    emitStage('loading', 2 + textSpan, `Step 1/${totalSteps}: Warming up text AI...`, 'wasm');
 
-      const engine: LoadedEngine = {
-        pack,
-        backend: device,
-        encodeText: async (texts: string[]) => {
-          if (texts.length === 0) return [];
-          const out = (await extractor(texts, {
-            pooling: 'mean',
-            normalize: true,
-          })) as unknown as { data: Float32Array; dims: number[] };
-          return extractRowsFromTensor(out);
-        },
-        dispose: async () => {
-          const disposable = extractor as unknown as { dispose?: () => Promise<void> };
-          if (typeof disposable.dispose === 'function') {
-            await disposable.dispose();
-          }
-        },
-      };
+    const encodeText = async (texts: string[]): Promise<Float32Array[]> => {
+      if (texts.length === 0) return [];
+      const out = (await textExtractor(texts, {
+        pooling: 'mean',
+        normalize: true,
+      })) as unknown as TensorLike;
+      return extractRowsFromTensor(out);
+    };
 
+    // Warmup + encode UI noise anchors, topic, geographic & code-cluster text calibration anchors,
+    // and visual domain/geo labels in ONE MiniLM pass!
+    const initTextBatch = [
+      ...TEXT_NOISE_ANCHOR_PROMPTS,
+      ...TEXT_TOPIC_ANCHOR_PROMPTS,
+      ...TEXT_GEO_ANCHOR_PROMPTS,
+      ...TEXT_CODE_ANCHOR_PROMPTS,
+      ...VISUAL_COMPETING_DOMAIN_LABELS,
+      ...VISUAL_GEO_DOMAIN_LABELS,
+    ];
+    const initTextVecs = await withTimeout(encodeText(initTextBatch), 30000, 'MiniLM warmup');
+    if (initTextVecs.length !== initTextBatch.length || initTextVecs[0].length === 0) {
+      throw new Error('Text encoder warmup returned empty embedding');
+    }
+    const uiEnd = TEXT_NOISE_ANCHOR_PROMPTS.length;
+    const topicEnd = uiEnd + TEXT_TOPIC_ANCHOR_PROMPTS.length;
+    const geoEnd = topicEnd + TEXT_GEO_ANCHOR_PROMPTS.length;
+    const codeEnd = geoEnd + TEXT_CODE_ANCHOR_PROMPTS.length;
+    const visDomEnd = codeEnd + VISUAL_COMPETING_DOMAIN_LABELS.length;
+    const visGeoEnd = visDomEnd + VISUAL_GEO_DOMAIN_LABELS.length;
+
+    const textAnchorVectors = initTextVecs.slice(0, uiEnd);
+    const textReferenceVectors = initTextVecs.slice(uiEnd, geoEnd);
+    const textGeoAnchorVectors = initTextVecs.slice(topicEnd, geoEnd);
+    const textCodeAnchorVectors = initTextVecs.slice(geoEnd, codeEnd);
+    const visualDomainTextVectors = initTextVecs.slice(codeEnd, visDomEnd);
+    const visualGeoTextVectors = initTextVecs.slice(visDomEnd, visGeoEnd);
+    onDiagnostic?.('info', 'model_text_ready', `Text encoder (${pack.textRepoId}) warmed up`, {
+      repo: pack.textRepoId,
+      dtype: pack.textDtype,
+      embeddingDim: initTextVecs[0].length,
+      anchorCount: initTextBatch.length,
+      elapsedMs: Math.round(performance.now() - initStartedAt),
+    });
+
+    let activeBackend: ActiveBackend = 'wasm';
+    let visionWarning: string | undefined;
+    let disposeVision: (() => Promise<void>) | undefined;
+
+    const engine: LoadedEngine = {
+      pack,
+      cacheModelId: `${pack.id}:${pack.cacheVersion}`,
+      backend: activeBackend,
+      encodeText,
+      textAnchorVectors,
+      textReferenceVectors,
+      textGeoAnchorVectors,
+      textCodeAnchorVectors,
+      visualDomainTextVectors,
+      visualGeoTextVectors,
+      dispose: async () => {
+        const dispText = textExtractor as unknown as { dispose?: () => Promise<void> };
+        await Promise.all([dispText.dispose?.(), disposeVision?.()]);
+      },
+    };
+
+    // Immediately make text semantic search live so YouTube tabs start matching in seconds!
+    onTextEngineReady?.(engine);
+
+    if (!pack.visionRepoId) {
       const readyStatus: ModelStatus = {
         ...baseStatus,
         state: 'ready',
-        activeBackend: device,
+        activeBackend: 'wasm',
+        visionReady: false,
         downloadProgress: 100,
       };
-      onStatus(readyStatus);
+      if (!deferReadyStatus) onStatus(readyStatus);
       return { engine, status: readyStatus };
-    } catch (err) {
-      lastError = err;
-      console.warn(`[ytai-loader] Failed initializing ${pack.repoId} on ${device}:`, err);
     }
-  }
 
-  const errStatus: ModelStatus = {
-    ...baseStatus,
-    state: 'error',
-    activeBackend: 'keyword-only',
-    error: lastError instanceof Error ? lastError.message : String(lastError),
-  };
-  onStatus(errStatus);
-  return { engine: null, status: errStatus };
+    // -------------------------------------------------------------------------
+    // STEP 2 & 3: Load compact CLIP ViT-B/16 encoders (62 MB text + 83 MB vision)
+    // Total worker RAM with MiniLM + CLIP text + CLIP vision stays ~480 MB, so both
+    // encoders stay resident with zero slow/fragile lazy model reloads.
+    // -------------------------------------------------------------------------
+    const visionRepo = pack.visionRepoId;
+    const visionTextDtype = pack.visionTextDtype ?? 'q8';
+
+    try {
+      emitStage(
+        isCached ? 'loading' : 'downloading',
+        38,
+        'Step 2/3: Visual keyword AI (CLIP)',
+        'wasm'
+      );
+
+      const clipTokenizer = (await AutoTokenizer.from_pretrained(visionRepo, {
+        progress_callback: makeProgress('Step 2/3: CLIP tokenizer', 38, 4, 'wasm'),
+      })) as PreTrainedTokenizer;
+
+      let clipTextModel: PreTrainedModel | null = (await CLIPTextModelWithProjection.from_pretrained(
+        visionRepo,
+        {
+          device: 'wasm',
+          dtype: visionTextDtype as never,
+          progress_callback: makeProgress('Step 2/3: Visual prompts AI', 42, 24, 'wasm'),
+        }
+      )) as PreTrainedModel;
+
+      if (isCancelled?.()) {
+        await Promise.all([
+          engine.dispose(),
+          (clipTextModel as unknown as { dispose?: () => Promise<void> }).dispose?.(),
+        ]);
+        return { engine: null, status: baseStatus };
+      }
+
+      const runClipTextPrompts = async (prompts: string[]): Promise<Float32Array[]> => {
+        if (prompts.length === 0 || !clipTextModel) return [];
+        const inputs = clipTokenizer(
+          prompts.map((p) => p.trim()),
+          {
+            padding: true,
+            truncation: true,
+          }
+        );
+        const out = (await (
+          clipTextModel as unknown as (inp: unknown) => Promise<Record<string, unknown>>
+        )(inputs)) as Record<string, unknown>;
+        const tensor = pickEmbeddingTensor(out);
+        return tensor ? extractRowsFromTensor(tensor) : [];
+      };
+
+      const encodeEnsembledClipLabels = async (labels: string[]): Promise<Float32Array[]> => {
+        if (labels.length === 0 || !clipTextModel) return [];
+        const out: Float32Array[] = [];
+        const CHUNK = 32;
+        for (let i = 0; i < labels.length; i += CHUNK) {
+          const slice = labels.slice(i, i + CHUNK);
+          const pairedPrompts = buildSymmetricClipPrompts(slice);
+          const rawVecs = await runClipTextPrompts(pairedPrompts);
+          out.push(...combinePairedClipVectors(rawVecs, slice.length));
+        }
+        return out;
+      };
+
+      const uniqueInitKeywords = [
+        ...new Set(
+          initialVisualKeywords
+            .map((k) => k.trim().toLowerCase())
+            .filter((k) => Boolean(k) && isClipCompatibleKeyword(k))
+        ),
+      ];
+      const step2Labels = [
+        ...VISUAL_COMPETING_DOMAIN_LABELS,
+        ...VISUAL_GEO_DOMAIN_LABELS,
+        ...uniqueInitKeywords,
+      ];
+
+      emitStage('loading', 68, 'Step 2/3: Encoding visual domains & topics...', 'wasm');
+      const step2Vecs = await withTimeout(
+        encodeEnsembledClipLabels(step2Labels),
+        35000,
+        'CLIP text prompt warmup'
+      );
+      const domCount = VISUAL_COMPETING_DOMAIN_LABELS.length;
+      const geoCount = VISUAL_GEO_DOMAIN_LABELS.length;
+      if (step2Vecs.length < domCount + geoCount || step2Vecs[0].length === 0) {
+        await (clipTextModel as unknown as { dispose?: () => Promise<void> }).dispose?.();
+        clipTextModel = null;
+        throw new Error('CLIP prompt warmup returned empty embedding');
+      }
+
+      const visualDomainAnchorVectors = step2Vecs.slice(0, domCount);
+      const visualGeoAnchorVectors = step2Vecs.slice(domCount, domCount + geoCount);
+      const preEncodedVisualPrompts = new Map<string, Float32Array>();
+      const kwCount = uniqueInitKeywords.length;
+      for (let i = 0; i < kwCount; i++) {
+        const vec = step2Vecs[domCount + geoCount + i];
+        if (vec && vec.length > 0) {
+          preEncodedVisualPrompts.set(uniqueInitKeywords[i], vec);
+        }
+      }
+      onDiagnostic?.('info', 'model_vision_text_ready', `CLIP text encoder ready`, {
+        repo: visionRepo,
+        dtype: visionTextDtype,
+        embeddingDim: step2Vecs[0].length,
+        domainCount: domCount,
+        geoDomainCount: geoCount,
+        preEncodedKeywords: preEncodedVisualPrompts.size,
+        elapsedMs: Math.round(performance.now() - initStartedAt),
+      });
+
+      if (isCancelled?.()) {
+        await Promise.all([
+          engine.dispose(),
+          (clipTextModel as unknown as { dispose?: () => Promise<void> }).dispose?.(),
+        ]);
+        return { engine: null, status: baseStatus };
+      }
+
+      emitStage(
+        isCached ? 'loading' : 'downloading',
+        70,
+        'Step 3/3: Thumbnail & video vision AI',
+        'wasm'
+      );
+
+      // Use AutoImageProcessor (520-byte preprocessor_config.json only — avoids duplicate tokenizer load!)
+      const clipImageProcessor = (await AutoImageProcessor.from_pretrained(visionRepo, {
+        progress_callback: makeProgress('Step 3/3: Image processor', 70, 3, 'wasm'),
+      })) as ImageProcessor;
+
+      // Only attempt WebGPU fp16 if the adapter actually exposes shader-f16; otherwise fall back cleanly to WASM q8
+      const canUseWebGpuVision =
+        backendPreference !== 'wasm' &&
+        webgpuCaps.available &&
+        Boolean(pack.webgpuVisionDtype) &&
+        !isDynamicQuantizedDtype(pack.webgpuVisionDtype!) &&
+        (pack.webgpuVisionDtype !== 'fp16' || webgpuCaps.hasF16);
+
+      const visionCandidates: Array<{ device: 'webgpu' | 'wasm'; dtype: string }> =
+        canUseWebGpuVision
+          ? [
+              { device: 'webgpu', dtype: pack.webgpuVisionDtype! },
+              { device: 'wasm', dtype: pack.wasmVisionDtype ?? 'q8' },
+            ]
+          : [{ device: 'wasm', dtype: pack.wasmVisionDtype ?? 'q8' }];
+
+      const dummyWarmupImg = new RawImage(new Uint8ClampedArray(16 * 16 * 4), 16, 16, 4);
+      const dummyInputs = await clipImageProcessor(dummyWarmupImg);
+
+      let clipVisionModel: PreTrainedModel | null = null;
+      const visionErrors: string[] = [];
+      for (const cand of visionCandidates) {
+        try {
+          const candidateModel = (await CLIPVisionModelWithProjection.from_pretrained(visionRepo, {
+            device: cand.device,
+            dtype: cand.dtype as never,
+            progress_callback: makeProgress(
+              `Step 3/3: Vision AI (${cand.device.toUpperCase()})`,
+              73,
+              23,
+              cand.device
+            ),
+          })) as PreTrainedModel;
+
+          emitStage(
+            'loading',
+            96,
+            `Step 3/3: Warming up Vision AI (${cand.device.toUpperCase()})...`,
+            cand.device
+          );
+          const warmupOut = (await withTimeout(
+            (candidateModel as unknown as (inp: unknown) => Promise<Record<string, unknown>>)(
+              dummyInputs
+            ),
+            30000,
+            `CLIP vision warmup (${cand.device})`
+          )) as Record<string, unknown>;
+          if (!pickEmbeddingTensor(warmupOut)) {
+            await (candidateModel as unknown as { dispose?: () => Promise<void> }).dispose?.();
+            throw new Error('Vision warmup returned empty tensor');
+          }
+
+          clipVisionModel = candidateModel;
+          activeBackend = cand.device;
+          onDiagnostic?.('info', 'model_vision_ready', `CLIP vision encoder ready on ${cand.device} (${cand.dtype})`, {
+            repo: visionRepo,
+            device: cand.device,
+            dtype: cand.dtype,
+            elapsedMs: Math.round(performance.now() - initStartedAt),
+          });
+          break;
+        } catch (vErr) {
+          const msg = vErr instanceof Error ? vErr.message : String(vErr);
+          visionErrors.push(`${cand.device}/${cand.dtype}: ${msg}`);
+          onDiagnostic?.('warn', 'model_vision_candidate_failed', `CLIP vision candidate failed on ${cand.device}/${cand.dtype}`, {
+            device: cand.device,
+            dtype: cand.dtype,
+            error: msg,
+          });
+          console.warn(`[ytai-loader] CLIP vision failed on ${cand.device} (${cand.dtype}):`, vErr);
+        }
+      }
+
+      if (!clipVisionModel) {
+        await (clipTextModel as unknown as { dispose?: () => Promise<void> }).dispose?.();
+        clipTextModel = null;
+        throw new Error(
+          `Vision encoder could not initialize (${visionErrors.join('; ') || 'unknown error'}).`
+        );
+      }
+
+      if (isCancelled?.()) {
+        await Promise.all([
+          engine.dispose(),
+          (clipTextModel as unknown as { dispose?: () => Promise<void> }).dispose?.(),
+          (clipVisionModel as unknown as { dispose?: () => Promise<void> }).dispose?.(),
+        ]);
+        return { engine: null, status: baseStatus };
+      }
+
+      let visionOpQueue: Promise<void> = Promise.resolve();
+      const runSerialized = <T>(fn: () => Promise<T>): Promise<T> => {
+        const next = visionOpQueue.then(fn);
+        visionOpQueue = next.then(
+          () => undefined,
+          () => undefined
+        );
+        return next;
+      };
+
+      engine.backend = activeBackend;
+      engine.visualDomainAnchorVectors = visualDomainAnchorVectors;
+      engine.visualGeoAnchorVectors = visualGeoAnchorVectors;
+      engine.preEncodedVisualPrompts = preEncodedVisualPrompts;
+      engine.encodeVisualPrompts = (keywords: string[]) => {
+        if (keywords.length === 0) return Promise.resolve([]);
+        return runSerialized(async () => {
+          const normalized = keywords.map((k) => k.trim().toLowerCase());
+          const missing: string[] = [];
+          const missingSet = new Set<string>();
+          for (const kw of normalized) {
+            if (!kw || !isClipCompatibleKeyword(kw)) continue;
+            if (!preEncodedVisualPrompts.has(kw) && !missingSet.has(kw)) {
+              missingSet.add(kw);
+              missing.push(kw);
+            }
+          }
+          if (missing.length > 0) {
+            const encoded = await encodeEnsembledClipLabels(missing);
+            for (let i = 0; i < missing.length; i++) {
+              const vec = encoded[i];
+              if (vec && vec.length > 0) {
+                if (preEncodedVisualPrompts.size >= MAX_PREENCODED_VISUAL_PROMPTS) {
+                  const oldest = preEncodedVisualPrompts.keys().next().value;
+                  if (oldest) preEncodedVisualPrompts.delete(oldest);
+                }
+                preEncodedVisualPrompts.set(missing[i], vec);
+              }
+            }
+          }
+          return normalized.map((kw) => {
+            if (!kw || !isClipCompatibleKeyword(kw)) return new Float32Array(0);
+            return preEncodedVisualPrompts.get(kw) ?? new Float32Array(0);
+          });
+        });
+      };
+      engine.encodeImage = (blob: Blob) =>
+        runSerialized(async () => {
+          if (!clipVisionModel) return new Float32Array(0);
+          const image = await RawImage.fromBlob(blob);
+          const imageInputs = await clipImageProcessor(image);
+          const out = (await (
+            clipVisionModel as unknown as (inp: unknown) => Promise<Record<string, unknown>>
+          )(imageInputs)) as Record<string, unknown>;
+          const tensor = pickEmbeddingTensor(out);
+          return tensor
+            ? (extractRowsFromTensor(tensor)[0] ?? new Float32Array(0))
+            : new Float32Array(0);
+        });
+      disposeVision = () =>
+        runSerialized(async () => {
+          const tasks: Array<Promise<void> | undefined> = [];
+          if (clipTextModel) {
+            const dispT = clipTextModel as unknown as { dispose?: () => Promise<void> };
+            clipTextModel = null;
+            tasks.push(dispT.dispose?.());
+          }
+          if (clipVisionModel) {
+            const dispV = clipVisionModel as unknown as { dispose?: () => Promise<void> };
+            clipVisionModel = null;
+            tasks.push(dispV.dispose?.());
+          }
+          await Promise.all(tasks);
+        });
+    } catch (visionErr) {
+      visionWarning = visionErr instanceof Error ? visionErr.message : String(visionErr);
+      onDiagnostic?.('warn', 'model_vision_skipped', `Vision stage skipped: ${visionWarning}`, {
+        packId,
+        error: visionErr instanceof Error ? visionErr : visionWarning,
+      });
+      console.warn('[ytai-loader] Vision stage skipped; MiniLM text AI remains active:', visionErr);
+    }
+
+    const readyStatus: ModelStatus = {
+      ...baseStatus,
+      state: 'ready',
+      activeBackend,
+      visionReady: Boolean(engine.encodeImage),
+      warning: visionWarning,
+      downloadProgress: 100,
+    };
+    onDiagnostic?.('info', 'model_init_ready', `Engine ready (${activeBackend}, vision=${Boolean(engine.encodeImage)})`, {
+      packId,
+      activeBackend,
+      visionReady: Boolean(engine.encodeImage),
+      warning: visionWarning,
+      totalMs: Math.round(performance.now() - initStartedAt),
+    });
+    if (!deferReadyStatus) onStatus(readyStatus);
+    return { engine, status: readyStatus };
+  } catch (err) {
+    console.warn(`[ytai-loader] Failed initializing ${pack.id}:`, err);
+    const errMsg = err instanceof Error ? err.message : String(err);
+    onDiagnostic?.('error', 'model_init_error', `Engine init failed for ${pack.id}: ${errMsg}`, {
+      packId,
+      error: err instanceof Error ? err : errMsg,
+      totalMs: Math.round(performance.now() - initStartedAt),
+    });
+    const errStatus: ModelStatus = {
+      ...baseStatus,
+      state: 'error',
+      activeBackend: 'keyword-only',
+      visionReady: false,
+      error: errMsg,
+    };
+    onStatus(errStatus);
+    return { engine: null, status: errStatus };
+  }
 }

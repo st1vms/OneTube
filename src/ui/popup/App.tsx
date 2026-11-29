@@ -102,7 +102,7 @@ export function PopupApp(): React.JSX.Element {
       <div className="popup-header">
         <div className="popup-brand">
           <span className={`status-dot ${masterEnabled ? 'status-dot--on' : 'status-dot--off'}`} />
-          <span>YT Local AI</span>
+          <span>YoutubeOne</span>
           {advancedMode && modelStatus && (
             <span
               className={`badge ${
@@ -123,7 +123,7 @@ export function PopupApp(): React.JSX.Element {
         </div>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-          <label className="switch" title={masterEnabled ? 'Pause helper' : 'Turn helper on'}>
+          <label className="switch" title={masterEnabled ? 'Pause YoutubeOne' : 'Turn YoutubeOne on'}>
             <input
               type="checkbox"
               checked={masterEnabled}

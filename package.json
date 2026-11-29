@@ -1,9 +1,9 @@
 {
-  "name": "youtube-local-ai-filter",
+  "name": "youtubeone",
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "Privacy-first local AI filter and highlighter extension for YouTube (Chromium MV3)",
+  "description": "YoutubeOne — Privacy-first local AI filter and highlighter extension for YouTube (Chromium MV3)",
   "scripts": {
     "typecheck": "tsc --noEmit",
     "test": "vitest run",

@@ -2,10 +2,13 @@ import 'fake-indexeddb/auto';
 import { beforeEach, describe, expect, it } from 'vitest';
 import {
   appendActivityLog,
+  appendDiagnosticLogs,
   clearActivityLogs,
+  clearDiagnosticLogs,
   clearEmbeddingCache,
   getActivityLogs,
   getCacheStats,
+  getDiagnosticLogs,
   getRuleEmbedding,
   getVideoEmbedding,
   putRuleEmbedding,
@@ -18,6 +21,7 @@ describe('IndexedDB Embedding Cache & Activity Log', () => {
     resetDbConnectionForTests();
     await clearEmbeddingCache();
     await clearActivityLogs();
+    await clearDiagnosticLogs();
   });
 
   it('stores, retrieves, and isolates video embeddings by modelId', async () => {
@@ -89,5 +93,53 @@ describe('IndexedDB Embedding Cache & Activity Log', () => {
     expect(logs).toHaveLength(2);
     expect(logs[0].videoId).toBe('vid00000004');
     expect(logs[1].videoId).toBe('vid00000003');
+  });
+
+  it('stores and ring-buffer prunes diagnostic logs newest-first', async () => {
+    await appendDiagnosticLogs(
+      [
+        {
+          timestamp: 1000,
+          source: 'worker',
+          category: 'model',
+          level: 'info',
+          event: 'ev1',
+          message: 'first',
+        },
+        {
+          timestamp: 2000,
+          source: 'sw',
+          category: 'network',
+          level: 'warn',
+          event: 'ev2',
+          message: 'second',
+        },
+        {
+          timestamp: 3000,
+          source: 'offscreen',
+          category: 'lifecycle',
+          level: 'error',
+          event: 'ev3',
+          message: 'third',
+        },
+        {
+          timestamp: 4000,
+          source: 'content',
+          category: 'dom',
+          level: 'debug',
+          event: 'ev4',
+          message: 'fourth',
+        },
+      ],
+      2
+    );
+
+    const diag = await getDiagnosticLogs(10);
+    expect(diag).toHaveLength(2);
+    expect(diag[0].event).toBe('ev4');
+    expect(diag[1].event).toBe('ev3');
+
+    const stats = await getCacheStats();
+    expect(stats.diagnosticLogEntries).toBe(2);
   });
 });

@@ -52,10 +52,12 @@ export function parseJson3Captions(rawJson: string): CaptionCue[] {
 
 export function parseXmlCaptions(rawXml: string): CaptionCue[] {
   const cues: CaptionCue[] = [];
-  const regex = /<text\b([^>]*)>([\s\S]*?)<\/text>/gi;
+
+  // 1. Legacy YouTube XML format: <transcript><text start="1.2" dur="3.4">...</text></transcript>
+  const legacyRegex = /<text\b([^>]*)>([\s\S]*?)<\/text>/gi;
   let match: RegExpExecArray | null;
 
-  while ((match = regex.exec(rawXml)) !== null) {
+  while ((match = legacyRegex.exec(rawXml)) !== null) {
     const attrs = match[1];
     const rawBody = match[2];
     const startMatch = /\bstart="([\d.]+)"/.exec(attrs);
@@ -73,6 +75,42 @@ export function parseXmlCaptions(rawXml: string): CaptionCue[] {
       text,
     });
   }
+
+  if (cues.length > 0) {
+    return cues;
+  }
+
+  // 2. Modern YouTube timedtext format="3" XML:
+  //    <timedtext format="3"><body><p t="120" d="4560"><s>word1</s><s t="240"> word2</s></p></body></timedtext>
+  const format3Regex = /<p\b([^>]*)>([\s\S]*?)<\/p>/gi;
+  while ((match = format3Regex.exec(rawXml)) !== null) {
+    const attrs = match[1];
+    const rawBody = match[2];
+    const startMsMatch = /\bt="(\d+)"/.exec(attrs);
+    if (!startMsMatch) continue;
+    const durMsMatch = /\bd="(\d+)"/.exec(attrs);
+
+    const startMs = parseInt(startMsMatch[1], 10);
+    const durMs = durMsMatch ? parseInt(durMsMatch[1], 10) : 3000;
+    if (!Number.isFinite(startMs)) continue;
+
+    // Preserve intra-word/contraction joins inside <s>...</s> segments while converting <br/>/other tags to spaces
+    const stripped = rawBody
+      .replace(/<br\s*\/?>/gi, ' ')
+      .replace(/<\/?s\b[^>]*>/gi, '')
+      .replace(/<[^>]+>/g, ' ');
+    const text = decodeXmlEntities(stripped);
+    if (!text) continue;
+
+    const startSec = startMs / 1000;
+    const durSec = Number.isFinite(durMs) && durMs > 0 ? durMs / 1000 : 3.0;
+    cues.push({
+      startSec,
+      endSec: startSec + durSec,
+      text,
+    });
+  }
+
   return cues;
 }
 

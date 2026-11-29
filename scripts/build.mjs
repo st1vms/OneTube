@@ -77,17 +77,18 @@ function writeManifest(outDir, mode) {
   if (mode === 'cws') {
     hostPermissions.push(
       'https://huggingface.co/*',
+      'https://*.huggingface.co/*',
       'https://*.hf.co/*'
     );
   }
 
   const manifest = {
     manifest_version: 3,
-    name: 'YouTube Local AI Filter & Highlighter',
-    short_name: 'YT Local AI',
-    version: '0.1.0',
+    name: 'YoutubeOne',
+    short_name: 'YoutubeOne',
+    version: '0.1.1',
     description:
-      'Privacy-first on-device AI that filters, highlights, and monitors YouTube feeds, Shorts, and playback 100% locally.',
+      'YoutubeOne — Privacy-first on-device AI that filters, highlights, and monitors YouTube feeds, Shorts, and playback 100% locally.',
     icons: {
       16: 'icons/icon16.png',
       32: 'icons/icon32.png',
@@ -95,7 +96,7 @@ function writeManifest(outDir, mode) {
       128: 'icons/icon128.png',
     },
     action: {
-      default_title: 'YouTube Local AI Filter & Highlighter',
+      default_title: 'YoutubeOne',
       default_popup: 'ui/popup/index.html',
       default_icon: {
         16: 'icons/icon16.png',
@@ -111,7 +112,7 @@ function writeManifest(outDir, mode) {
       service_worker: 'background/sw.js',
       type: 'module',
     },
-    permissions: ['storage', 'offscreen', 'unlimitedStorage'],
+    permissions: ['storage', 'offscreen', 'unlimitedStorage', 'declarativeNetRequestWithHostAccess'],
     host_permissions: hostPermissions,
     content_security_policy: {
       extension_pages: "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'",

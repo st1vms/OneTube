@@ -8,6 +8,8 @@ export function formatModalityLabel(modality: MatchModality): string {
       return 'Keyword match';
     case 'semantic_text':
       return 'AI topic match';
+    case 'description_tags':
+      return 'Description & tags match';
     case 'visual_thumbnail':
       return 'AI thumbnail match';
     case 'caption':
@@ -64,9 +66,12 @@ export function createMaskOverlayElement(options: MaskOverlayOptions): HTMLDivEl
   const pct = Math.round(match.score * 100);
   const rulesText = buildRuleSummary(match, allFilterMatches);
 
-  const overlay = document.createElement('div');
+  const overlay = document.createElement('div') as HTMLDivElement & {
+    __ytaiOnReveal?: () => void;
+  };
   overlay.className = `ytai-mask-overlay ytai-mask-overlay--${variant}`;
   overlay.setAttribute('data-ytai-role', 'mask-overlay');
+  overlay.__ytaiOnReveal = onReveal;
   isolateHoverEvents(overlay);
 
   const makeRevealButton = (label: string): HTMLButtonElement => {
@@ -77,13 +82,17 @@ export function createMaskOverlayElement(options: MaskOverlayOptions): HTMLDivEl
     btn.addEventListener('click', (e) => {
       e.preventDefault();
       e.stopPropagation();
-      onReveal();
+      overlay.__ytaiOnReveal?.();
     });
     return btn;
   };
 
-  // Full-viewport preloaded Shorts player (no separate title section below frame)
+  // Preloaded Shorts player: centered 9:16 frame matching surrounding Shorts at any zoom level
   if (variant === 'shorts') {
+    const frame = document.createElement('div');
+    frame.className = 'ytai-shorts-frame';
+    isolateHoverEvents(frame);
+
     const badge = document.createElement('span');
     badge.className = 'ytai-mask-badge';
     badge.textContent = 'Hidden';
@@ -98,7 +107,8 @@ export function createMaskOverlayElement(options: MaskOverlayOptions): HTMLDivEl
       ? `${formatModalityLabel(match.modality)} · "${match.matchedExcerpt}"`
       : formatModalityLabel(match.modality);
 
-    overlay.append(badge, reason, meta, makeRevealButton(buttonLabel));
+    frame.append(badge, reason, meta, makeRevealButton(buttonLabel));
+    overlay.appendChild(frame);
     return overlay;
   }
 
@@ -145,10 +155,29 @@ export function createMaskOverlayElement(options: MaskOverlayOptions): HTMLDivEl
   return overlay;
 }
 
+function computeMaskSignature(options: MaskOverlayOptions): string {
+  const { match, allFilterMatches, variant, buttonLabel = 'Reveal anyway' } = options;
+  const rulesText = buildRuleSummary(match, allFilterMatches);
+  const pct = Math.round(match.score * 100);
+  return `${variant}|${rulesText}|${pct}|${match.modality}|${match.matchedExcerpt ?? ''}|${buttonLabel}`;
+}
+
 export function mountMaskOnCard(host: HTMLElement, options: MaskOverlayOptions): void {
+  const sig = computeMaskSignature(options);
+  const existing = host.querySelector<
+    HTMLElement & { __ytaiOnReveal?: () => void }
+  >(':scope > [data-ytai-role="mask-overlay"]');
+  // Idempotent: never destroy & recreate an identical overlay (prevents hover flicker & dropped clicks!),
+  // while keeping the latest onReveal handler attached so closures never go stale.
+  if (existing && existing.dataset.ytaiMaskSig === sig) {
+    existing.__ytaiOnReveal = options.onReveal;
+    host.setAttribute('data-ytai-masked', 'true');
+    return;
+  }
   removeMaskFromCard(host);
   host.setAttribute('data-ytai-masked', 'true');
   const overlay = createMaskOverlayElement(options);
+  overlay.dataset.ytaiMaskSig = sig;
   host.appendChild(overlay);
 }
 

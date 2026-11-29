@@ -18,6 +18,16 @@ interface RawCaptionTrack {
 interface RawPlayerResponse {
   videoDetails?: {
     videoId?: string;
+    title?: string;
+    author?: string;
+    shortDescription?: string;
+    keywords?: string[];
+  };
+  microformat?: {
+    playerMicroformatRenderer?: {
+      description?: { simpleText?: string; runs?: Array<{ text?: string }> };
+      category?: string;
+    };
   };
   captions?: {
     playerCaptionsTracklistRenderer?: {
@@ -25,6 +35,8 @@ interface RawPlayerResponse {
     };
   };
 }
+
+const postedMetaSignatures = new Map<string, string>();
 
 const tracksByVideoId = new Map<string, CaptionTrackInfo[]>();
 const payloadByVideoId = new Map<string, { rawPayload: string; format: 'json3' | 'xml' }>();
@@ -305,10 +317,118 @@ async function resolveCaptionsForVideo(videoId: string): Promise<void> {
   }
 }
 
+function extractDescriptionAndTagsFromPlayerResponse(pr?: RawPlayerResponse): {
+  description: string;
+  tags: string[];
+} {
+  if (!pr) return { description: '', tags: [] };
+  const microDesc =
+    pr.microformat?.playerMicroformatRenderer?.description?.simpleText ??
+    pr.microformat?.playerMicroformatRenderer?.description?.runs
+      ?.map((r) => r.text ?? '')
+      .join('') ??
+    '';
+  const rawDesc = (pr.videoDetails?.shortDescription || microDesc || '').trim();
+  const description = rawDesc.length > 2500 ? rawDesc.slice(0, 2500) : rawDesc;
+  const rawKeywords = Array.isArray(pr.videoDetails?.keywords) ? pr.videoDetails.keywords : [];
+  const tags: string[] = [];
+  for (const k of rawKeywords) {
+    if (typeof k === 'string') {
+      const t = k.trim();
+      if (t && tags.length < 40) tags.push(t);
+    }
+  }
+  return { description, tags };
+}
+
+function emitShortsVideoMeta(
+  videoId: string,
+  title: string,
+  channelName: string,
+  isAd = false,
+  description?: string,
+  tags?: string[]
+): void {
+  const cleanDesc = (description ?? '').trim();
+  const cleanTags = Array.isArray(tags) ? tags.filter(Boolean) : [];
+  if (!videoId || (!title && !channelName && !isAd && !cleanDesc && cleanTags.length === 0)) return;
+  const sig = `${title}|${channelName}|${isAd ? '1' : '0'}|${cleanDesc.slice(0, 120)}|${cleanTags.join(',')}`;
+  if (postedMetaSignatures.get(videoId) === sig) return;
+  if (postedMetaSignatures.size > 400) {
+    const oldest = postedMetaSignatures.keys().next().value;
+    if (oldest) postedMetaSignatures.delete(oldest);
+  }
+  postedMetaSignatures.set(videoId, sig);
+  postToIsolated({
+    channel: MAIN_WORLD_CHANNEL,
+    type: 'SHORTS_VIDEO_META',
+    videoId,
+    title,
+    channelName,
+    description: cleanDesc || undefined,
+    tags: cleanTags.length > 0 ? cleanTags : undefined,
+    isAd,
+  });
+}
+
+function inspectReelItemWatchResponse(resp: unknown): void {
+  if (!resp || typeof resp !== 'object') return;
+  const obj = resp as {
+    playerResponse?: RawPlayerResponse;
+    overlay?: {
+      reelPlayerOverlayRenderer?: {
+        adBadge?: unknown;
+        reelPlayerHeaderSupportedRenderers?: {
+          reelPlayerHeaderRenderer?: {
+            reelTitleText?: { simpleText?: string; runs?: Array<{ text?: string }> };
+            channelTitleText?: { simpleText?: string; runs?: Array<{ text?: string }> };
+          };
+        };
+      };
+    };
+  };
+  const pr = obj.playerResponse;
+  const videoId = pr?.videoDetails?.videoId;
+  if (pr) {
+    inspectPlayerResponse(pr);
+  }
+  if (!videoId) return;
+  const overlay = obj.overlay?.reelPlayerOverlayRenderer;
+  const isAd = Boolean(overlay?.adBadge);
+  const header = overlay?.reelPlayerHeaderSupportedRenderers?.reelPlayerHeaderRenderer;
+  const overlayTitle =
+    header?.reelTitleText?.simpleText ??
+    header?.reelTitleText?.runs?.map((r) => r.text ?? '').join('') ??
+    '';
+  const overlayChan =
+    header?.channelTitleText?.simpleText ??
+    header?.channelTitleText?.runs?.map((r) => r.text ?? '').join('') ??
+    '';
+  const title = (pr?.videoDetails?.title || overlayTitle).trim();
+  const channelName = (pr?.videoDetails?.author || overlayChan).trim();
+  const { description, tags } = extractDescriptionAndTagsFromPlayerResponse(pr);
+  emitShortsVideoMeta(videoId, title, channelName, isAd, description, tags);
+  scheduleShortsReelSync();
+}
+
 function inspectPlayerResponse(resp: unknown): void {
   if (!resp || typeof resp !== 'object') return;
   const pr = resp as RawPlayerResponse;
   const videoId = pr.videoDetails?.videoId;
+  const { description, tags } = extractDescriptionAndTagsFromPlayerResponse(pr);
+  if (
+    videoId &&
+    (pr.videoDetails?.title || pr.videoDetails?.author || description || tags.length > 0)
+  ) {
+    emitShortsVideoMeta(
+      videoId,
+      (pr.videoDetails?.title ?? '').trim(),
+      (pr.videoDetails?.author ?? '').trim(),
+      false,
+      description,
+      tags
+    );
+  }
   const rawTracks = pr.captions?.playerCaptionsTracklistRenderer?.captionTracks;
   if (!videoId || !Array.isArray(rawTracks) || rawTracks.length === 0) return;
 
@@ -325,6 +445,334 @@ function inspectPlayerResponse(resp: unknown): void {
 
   if (videoId === getCurrentWatchVideoId()) {
     void resolveCaptionsForVideo(videoId);
+  }
+}
+
+interface PolymerReelData {
+  videoId?: string;
+  isAd?: boolean;
+  reelWatchEndpoint?: {
+    videoId?: string;
+    overlay?: {
+      reelPlayerOverlayRenderer?: {
+        adBadge?: unknown;
+        reelPlayerHeaderSupportedRenderers?: {
+          reelPlayerHeaderRenderer?: {
+            reelTitleText?: { simpleText?: string; runs?: Array<{ text?: string }> };
+            channelTitleText?: { simpleText?: string; runs?: Array<{ text?: string }> };
+          };
+        };
+      };
+    };
+  };
+  command?: {
+    reelWatchEndpoint?: {
+      videoId?: string;
+    };
+  };
+  playerResponse?: {
+    videoDetails?: {
+      videoId?: string;
+      title?: string;
+      author?: string;
+      shortDescription?: string;
+      keywords?: string[];
+    };
+  };
+  videoDetails?: {
+    videoId?: string;
+    title?: string;
+    author?: string;
+    shortDescription?: string;
+    keywords?: string[];
+  };
+  adSlotRenderer?: unknown;
+}
+
+const VALID_YT_VIDEO_ID_RE = /^[a-zA-Z0-9_-]{11}$/;
+const SKIP_POLYMER_REEL_KEY_RE =
+  /watchEndpoint|pivot|sound|audio|remix|suggested|related|channel|avatar|comment|subscribe|share|playlist/i;
+
+function findAuthoritativeReelVideoId(root: unknown, maxDepth = 5): string | undefined {
+  if (!root || typeof root !== 'object') return undefined;
+  const visited = new Set<object>();
+  let inspected = 0;
+
+  const walk = (node: unknown, depth: number): string | undefined => {
+    if (!node || typeof node !== 'object' || depth > maxDepth || inspected > 120) return undefined;
+    if (visited.has(node as object)) return undefined;
+    visited.add(node as object);
+    inspected++;
+
+    const rec = node as Record<string, unknown>;
+
+    // Highest-confidence authoritative Short identity fields
+    const rwe = rec.reelWatchEndpoint as Record<string, unknown> | undefined;
+    if (rwe && typeof rwe.videoId === 'string' && VALID_YT_VIDEO_ID_RE.test(rwe.videoId)) {
+      return rwe.videoId;
+    }
+    const vd = rec.videoDetails as Record<string, unknown> | undefined;
+    if (vd && typeof vd.videoId === 'string' && VALID_YT_VIDEO_ID_RE.test(vd.videoId)) {
+      return vd.videoId;
+    }
+    const likeTarget = (rec.likeTarget ?? (rec.likeButtonRenderer as Record<string, unknown> | undefined)?.target) as
+      | Record<string, unknown>
+      | undefined;
+    if (likeTarget && typeof likeTarget.videoId === 'string' && VALID_YT_VIDEO_ID_RE.test(likeTarget.videoId)) {
+      return likeTarget.videoId;
+    }
+    if (depth <= 1 && typeof rec.videoId === 'string' && VALID_YT_VIDEO_ID_RE.test(rec.videoId)) {
+      return rec.videoId;
+    }
+
+    for (const key of Object.keys(rec)) {
+      if (SKIP_POLYMER_REEL_KEY_RE.test(key)) continue;
+      const val = rec[key];
+      if (!val || typeof val !== 'object') continue;
+      if (Array.isArray(val)) {
+        for (let i = 0; i < Math.min(val.length, 4); i++) {
+          const found = walk(val[i], depth + 1);
+          if (found) return found;
+        }
+      } else {
+        const found = walk(val, depth + 1);
+        if (found) return found;
+      }
+    }
+    return undefined;
+  };
+
+  return walk(root, 0);
+}
+
+function readPolymerReelInfo(
+  reelEl: HTMLElement
+): {
+  videoId?: string;
+  title: string;
+  channelName: string;
+  description: string;
+  tags: string[];
+  isAd: boolean;
+} | null {
+  try {
+    const anyEl = reelEl as HTMLElement & {
+      videoId?: string;
+      reelWatchEndpoint?: { videoId?: string };
+      data?: PolymerReelData;
+      __data?: PolymerReelData & { data?: PolymerReelData };
+      __dataHost?: { data?: PolymerReelData };
+      playerData?: PolymerReelData;
+      inst?: { data?: PolymerReelData };
+      controllerProxy?: { data?: PolymerReelData };
+    };
+
+    let videoId: string | undefined;
+    if (typeof anyEl.reelWatchEndpoint?.videoId === 'string' && VALID_YT_VIDEO_ID_RE.test(anyEl.reelWatchEndpoint.videoId)) {
+      videoId = anyEl.reelWatchEndpoint.videoId;
+    } else if (typeof anyEl.videoId === 'string' && VALID_YT_VIDEO_ID_RE.test(anyEl.videoId)) {
+      videoId = anyEl.videoId;
+    }
+
+    // Strictly inspect ONLY properties owned by THIS reel element — NEVER `__dataHost`
+    // (which points to the parent `<ytd-shorts>` container and holds the PREVIOUS active Short's ID!).
+    const sources = [
+      anyEl.data,
+      anyEl.__data?.data,
+      anyEl.__data,
+      anyEl.inst?.data,
+      anyEl.controllerProxy?.data,
+    ].filter((s): s is PolymerReelData => Boolean(s && typeof s === 'object'));
+
+    let title = '';
+    let channelName = '';
+    let description = '';
+    let tags: string[] = [];
+    let isAd = false;
+
+    for (const src of sources) {
+      if (!videoId) {
+        videoId = findAuthoritativeReelVideoId(src);
+      }
+
+      const overlay = src.reelWatchEndpoint?.overlay?.reelPlayerOverlayRenderer;
+      if (src.isAd || src.adSlotRenderer || overlay?.adBadge) {
+        isAd = true;
+      }
+
+      const header = overlay?.reelPlayerHeaderSupportedRenderers?.reelPlayerHeaderRenderer;
+      const overlayTitle =
+        header?.reelTitleText?.simpleText ??
+        header?.reelTitleText?.runs?.map((r) => r.text ?? '').join('') ??
+        '';
+      const overlayChan =
+        header?.channelTitleText?.simpleText ??
+        header?.channelTitleText?.runs?.map((r) => r.text ?? '').join('') ??
+        '';
+
+      if (!title) {
+        title = (
+          src.playerResponse?.videoDetails?.title ||
+          src.videoDetails?.title ||
+          overlayTitle
+        ).trim();
+      }
+      if (!channelName) {
+        channelName = (
+          src.playerResponse?.videoDetails?.author ||
+          src.videoDetails?.author ||
+          overlayChan
+        ).trim();
+      }
+      if (!description) {
+        const rawDesc = (
+          src.playerResponse?.videoDetails?.shortDescription ||
+          src.videoDetails?.shortDescription ||
+          ''
+        ).trim();
+        if (rawDesc) {
+          description = rawDesc.length > 2500 ? rawDesc.slice(0, 2500) : rawDesc;
+        }
+      }
+      if (tags.length === 0) {
+        const rawKw = src.playerResponse?.videoDetails?.keywords ?? src.videoDetails?.keywords;
+        if (Array.isArray(rawKw) && rawKw.length > 0) {
+          tags = rawKw
+            .filter((k): k is string => typeof k === 'string' && Boolean(k.trim()))
+            .map((k) => k.trim())
+            .slice(0, 40);
+        }
+      }
+    }
+
+    if (!videoId && !isAd) return null;
+    return { videoId, title, channelName, description, tags, isAd };
+  } catch {
+    return null;
+  }
+}
+
+function syncShortsReelAttributes(): void {
+  if (!window.location.pathname.startsWith('/shorts')) return;
+  const reels = [...document.querySelectorAll<HTMLElement>('ytd-reel-video-renderer')];
+  const infos = reels.map((reel) => ({ reel, info: readPolymerReelInfo(reel) }));
+
+  // Count how many distinct reels reported each videoId so a shared/stale Polymer property
+  // can NEVER stamp one Short's videoId onto a neighboring Short!
+  const idCounts = new Map<string, number>();
+  for (const { info } of infos) {
+    if (info?.videoId) {
+      idCounts.set(info.videoId, (idCounts.get(info.videoId) ?? 0) + 1);
+    }
+  }
+
+  for (const { reel, info } of infos) {
+    if (!info) continue;
+    const vid = info.videoId;
+    const isDuplicateAcrossReels = Boolean(vid && (idCounts.get(vid) ?? 0) > 1);
+
+    if (vid && !isDuplicateAcrossReels) {
+      if (reel.getAttribute('data-ytai-reel-vid') !== vid) {
+        reel.setAttribute('data-ytai-reel-vid', vid);
+      }
+    } else if (isDuplicateAcrossReels) {
+      // Only preserve an existing stamp on the reel that already uniquely held it; never copy it to another reel
+      if (reel.getAttribute('data-ytai-reel-vid') !== vid) {
+        // Leave unstamped so isolated script won't mistake this reel for its neighbor
+      }
+    }
+
+    if (info.isAd) {
+      if (reel.getAttribute('data-ytai-reel-ad') !== 'true') {
+        reel.setAttribute('data-ytai-reel-ad', 'true');
+      }
+    } else if (reel.hasAttribute('data-ytai-reel-ad')) {
+      reel.removeAttribute('data-ytai-reel-ad');
+    }
+    if (
+      vid &&
+      !isDuplicateAcrossReels &&
+      (info.title || info.channelName || info.description || info.tags.length > 0 || info.isAd)
+    ) {
+      emitShortsVideoMeta(vid, info.title, info.channelName, info.isAd, info.description, info.tags);
+    }
+  }
+}
+
+let shortsSyncScheduled = false;
+function scheduleShortsReelSync(): void {
+  if (shortsSyncScheduled || !window.location.pathname.startsWith('/shorts')) return;
+  shortsSyncScheduled = true;
+  window.requestAnimationFrame(() => {
+    shortsSyncScheduled = false;
+    syncShortsReelAttributes();
+  });
+}
+
+function controlShortsPlayer(action: 'pause' | 'play'): void {
+  syncShortsReelAttributes();
+  // Guard against stale async 'pause' messages arriving milliseconds after the user
+  // already scrolled away from a blocked Short onto a clean unmasked Short!
+  if (action === 'pause') {
+    const sharedPlayer = document.getElementById('shorts-player');
+    const playerReel = sharedPlayer?.closest<HTMLElement>('ytd-reel-video-renderer');
+    if (playerReel && playerReel.getAttribute('data-ytai-masked') !== 'true') {
+      const prRect = playerReel.getBoundingClientRect();
+      if (prRect.height === 0 || prRect.bottom > 0) {
+        return;
+      }
+    }
+    const activeReel = document.querySelector<HTMLElement>('ytd-reel-video-renderer[is-active]');
+    if (activeReel) {
+      if (activeReel.getAttribute('data-ytai-masked') !== 'true') {
+        return;
+      }
+      // If the masked active reel has already scrolled more than halfway off-screen,
+      // don't pause the incoming Short while YouTube finishes scroll-snap!
+      const rect = activeReel.getBoundingClientRect();
+      const vh = window.innerHeight || document.documentElement.clientHeight || 0;
+      if (rect.height >= 200 && vh > 0) {
+        const visible = Math.max(0, Math.min(vh, rect.bottom) - Math.max(0, rect.top));
+        if (visible < rect.height * 0.45) {
+          return;
+        }
+      }
+    }
+  }
+  const candidates = [
+    document.getElementById('shorts-player'),
+    document.querySelector('ytd-shorts #shorts-player'),
+    document.querySelector('ytd-reel-video-renderer[is-active] #shorts-player'),
+  ];
+  for (const el of candidates) {
+    if (!el) continue;
+    const player = el as HTMLElement & {
+      pauseVideo?: () => void;
+      playVideo?: () => void;
+    };
+    try {
+      if (action === 'pause') {
+        player.pauseVideo?.();
+      } else {
+        player.playVideo?.();
+      }
+    } catch {
+      // Ignore player state errors
+    }
+  }
+  const videos = document.querySelectorAll<HTMLVideoElement>(
+    '#shorts-player video, ytd-shorts video.html5-main-video, ytd-reel-video-renderer[is-active] video'
+  );
+  for (const v of videos) {
+    try {
+      if (action === 'pause') {
+        v.pause();
+      } else {
+        void v.play().catch(() => {});
+      }
+    } catch {
+      // Ignore
+    }
   }
 }
 
@@ -382,6 +830,12 @@ window.fetch = async function ytaiFetch(...args: Parameters<typeof fetch>): Prom
         .json()
         .then((json) => inspectPlayerResponse(json))
         .catch(() => {});
+    } else if (reqUrl.includes('/youtubei/v1/reel/reel_item_watch')) {
+      void response
+        .clone()
+        .json()
+        .then((json) => inspectReelItemWatchResponse(json))
+        .catch(() => {});
     } else if (reqUrl.includes('/youtubei/v1/next')) {
       void response
         .clone()
@@ -425,6 +879,7 @@ XMLHttpRequest.prototype.send = function ytaiSend(body?: Document | XMLHttpReque
   const url = (this as XMLHttpRequest & { __ytaiUrl?: string }).__ytaiUrl ?? '';
   if (
     url.includes('/youtubei/v1/player') ||
+    url.includes('/youtubei/v1/reel/reel_item_watch') ||
     url.includes('/youtubei/v1/next') ||
     url.includes('/api/timedtext')
   ) {
@@ -433,6 +888,8 @@ XMLHttpRequest.prototype.send = function ytaiSend(body?: Document | XMLHttpReque
         if (typeof this.responseText !== 'string' || !this.responseText) return;
         if (url.includes('/api/timedtext')) {
           handleTimedtextBody(extractVideoIdFromTimedtextUrl(url), this.responseText);
+        } else if (url.includes('/youtubei/v1/reel/reel_item_watch') && this.responseText.startsWith('{')) {
+          inspectReelItemWatchResponse(JSON.parse(this.responseText));
         } else if (url.includes('/youtubei/v1/player') && this.responseText.startsWith('{')) {
           inspectPlayerResponse(JSON.parse(this.responseText));
         } else if (url.includes('/youtubei/v1/next') && this.responseText.startsWith('{')) {
@@ -446,22 +903,75 @@ XMLHttpRequest.prototype.send = function ytaiSend(body?: Document | XMLHttpReque
   return origSend.call(this, body as Parameters<typeof origSend>[0]);
 };
 
-// 3. Respond to on-demand caption requests from Isolated content script (e.g. when user adds a rule mid-video!)
+// 3. Respond to on-demand caption & Shorts player control requests from Isolated content script
 window.addEventListener('message', (event: MessageEvent) => {
   if (event.source !== window || event.origin !== window.location.origin) return;
   const data = event.data as Partial<MainWorldRequestPayload> | null;
   if (!data || data.channel !== MAIN_WORLD_CHANNEL) return;
   if (data.type === 'REQUEST_WATCH_CAPTIONS' && data.videoId) {
     void resolveCaptionsForVideo(data.videoId);
+  } else if (data.type === 'SHORTS_PLAYER_CONTROL' && (data.action === 'pause' || data.action === 'play')) {
+    controlShortsPlayer(data.action);
   }
 });
 
-// 4. Probe initial globals and SPA navigation events
-document.addEventListener('DOMContentLoaded', probeGlobalPlayer);
+// 4. Probe initial globals, sync Shorts Polymer reel IDs, and handle SPA navigation events
+document.addEventListener('DOMContentLoaded', () => {
+  probeGlobalPlayer();
+  syncShortsReelAttributes();
+});
 window.addEventListener('yt-navigate-finish', () => {
   probeGlobalPlayer();
-  setTimeout(probeGlobalPlayer, 600);
+  syncShortsReelAttributes();
+  setTimeout(() => {
+    probeGlobalPlayer();
+    syncShortsReelAttributes();
+  }, 600);
 });
-window.addEventListener('yt-page-data-updated', probeGlobalPlayer);
+window.addEventListener('yt-page-data-updated', () => {
+  probeGlobalPlayer();
+  syncShortsReelAttributes();
+});
+
+if (typeof MutationObserver !== 'undefined') {
+  const shortsAttrObserver = new MutationObserver(() => {
+    if (window.location.pathname.startsWith('/shorts')) {
+      // Sync synchronously (0ms) on DOM/is-active mutations so recycled reels never keep a stale ID for a frame
+      syncShortsReelAttributes();
+    }
+  });
+  const startShortsObserver = () => {
+    const root = document.body || document.documentElement;
+    if (!root) return;
+    shortsAttrObserver.observe(root, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ['is-active'],
+    });
+  };
+  if (document.body) {
+    startShortsObserver();
+  } else {
+    document.addEventListener('DOMContentLoaded', startShortsObserver, { once: true });
+  }
+}
+
+if (typeof document !== 'undefined') {
+  document.addEventListener(
+    'scroll',
+    () => {
+      if (window.location.pathname.startsWith('/shorts')) {
+        scheduleShortsReelSync();
+      }
+    },
+    { capture: true, passive: true }
+  );
+}
+
 probeGlobalPlayer();
-setTimeout(probeGlobalPlayer, 1000);
+syncShortsReelAttributes();
+setTimeout(() => {
+  probeGlobalPlayer();
+  syncShortsReelAttributes();
+}, 1000);

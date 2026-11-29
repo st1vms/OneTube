@@ -1,0 +1,274 @@
+/**
+ * Utilities for extracting, sanitizing, and chunking YouTube video/Shorts descriptions
+ * and tags so they add high-signal topical matching with minimal boilerplate false positives.
+ */
+
+const PLATFORM_SPAM_TAGS = new Set([
+  'short',
+  'shorts',
+  'ytshort',
+  'ytshorts',
+  'youtubeshort',
+  'youtubeshorts',
+  'youtube',
+  'viral',
+  'viralshorts',
+  'viralvideos',
+  'viralvideo',
+  'fyp',
+  'fypシ',
+  'foryou',
+  'foryoupage',
+  'trending',
+  'trendingshorts',
+  'trendingvideo',
+  'explore',
+  'explorepage',
+  'reels',
+  'reel',
+  'subscribe',
+  'sub',
+  'like',
+  'share',
+  'comment',
+  'video',
+  'videos',
+  'feed',
+  'shortsfeed',
+  'algorithm',
+  'tiktok',
+  'instagram',
+  'instareels',
+  'new',
+  'latest',
+  'official',
+]);
+
+const BOILERPLATE_LINE_PATTERNS: readonly RegExp[] = [
+  /\b(?:copyright\s+disclaimer|section\s+107|fair\s+use|all\s+rights?\s+reserved)\b/i,
+  /\b(?:business\s+inquir(?:y|ies)|for\s+business|sponsorships?|collab(?:oration)?s?\s*:|contact\s+me\s*:)\b/i,
+  /\b(?:affiliate\s+links?|amazon\s+associates?|commission\s+at\s+no\s+extra\s+cost|paid\s+promotion)\b/i,
+  /\b(?:music\s+(?:provided|licensed)\s+by|epidemic\s+sound|artlist\.io|audio\s+library|ncs\s+release)\b/i,
+  /^(?:follow\s+(?:me|us)|connect\s+with\s+(?:me|us)|social\s+media|my\s+socials?|links?\s*:|gear\s+i\s+use|equipment\s*:|camera\s+gear|chapters?\s*:|timestamps?\s*:|credits?\s*:)\b/i,
+  /^(?:instagram|tiktok|twitter|facebook|snapchat|discord|twitch|patreon|paypal|venmo|cashapp|spotify|linktree|merch|shop|store|website)\s*[:|\-–—]?\s*$/i,
+  /^(?:intro|outro|introduction|conclusion|credits?)\s*[:|\-–—]?\s*$/i,
+  /^(?:please\s+)?(?:don'?t\s+forget\s+to\s+)?(?:like|subscribe|hit\s+the\s+bell|turn\s+on\s+notifications|comment\s+below|thanks?\s+for\s+watching)\b/i,
+];
+
+const URL_REGEX = /(?:https?:\/\/|www\.)\S+/gi;
+const EMAIL_REGEX = /\b[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}\b/g;
+const TIMESTAMP_REGEX = /(?:^|\s)\d{1,2}:\d{2}(?::\d{2})?(?=\s|$|[-–—])/g;
+const HASHTAG_REGEX = /#([\p{L}\p{N}_]{2,40})/gu;
+
+const MAX_CLEAN_TAGS = 30;
+const MAX_TAG_LENGTH = 60;
+const MAX_DESCRIPTION_LINES = 16;
+const MAX_LINE_LENGTH = 220;
+const MAX_DESCRIPTION_SUMMARY_CHARS = 360;
+const MAX_TAGS_SEMANTIC_CHARS = 240;
+
+function normalizeTagKey(tag: string): string {
+  return tag
+    .replace(/^#+/, '')
+    .normalize('NFKD')
+    .replace(/\p{Diacritic}/gu, '')
+    .toLocaleLowerCase()
+    .replace(/[^a-z0-9\p{L}\p{N}]+/gu, '');
+}
+
+function isSpamTag(tag: string): boolean {
+  const key = normalizeTagKey(tag);
+  if (!key || key.length < 2) return true;
+  if (/^\d{4}$/.test(key)) return true; // Bare year tags like "2025", "2026"
+  return PLATFORM_SPAM_TAGS.has(key);
+}
+
+/**
+ * Extracts non-spam hashtags from text (description or title) without the leading `#`.
+ */
+export function extractHashtagsFromText(text?: string | null): string[] {
+  if (!text) return [];
+  const out: string[] = [];
+  const seen = new Set<string>();
+  const cleaned = text.replace(URL_REGEX, ' ');
+  for (const match of cleaned.matchAll(HASHTAG_REGEX)) {
+    const raw = match[1]?.trim();
+    if (!raw || raw.length > MAX_TAG_LENGTH) continue;
+    if (isSpamTag(raw)) continue;
+    const key = normalizeTagKey(raw);
+    if (!seen.has(key)) {
+      seen.add(key);
+      out.push(raw);
+    }
+  }
+  return out;
+}
+
+/**
+ * Combines explicit YouTube video tags (`videoDetails.keywords`) with non-spam `#hashtags`
+ * found in the description, removing duplicates and platform-meta spam tags.
+ */
+export function sanitizeVideoTags(rawTags?: string[], rawDescription?: string): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+
+  const pushTag = (raw: string) => {
+    if (out.length >= MAX_CLEAN_TAGS) return;
+    const trimmed = raw
+      .replace(/^#+/, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (!trimmed || trimmed.length > MAX_TAG_LENGTH) return;
+    if (isSpamTag(trimmed)) return;
+    const key = normalizeTagKey(trimmed);
+    if (!key || seen.has(key)) return;
+    seen.add(key);
+    out.push(trimmed);
+  };
+
+  if (Array.isArray(rawTags)) {
+    for (const t of rawTags) {
+      if (typeof t === 'string') pushTag(t);
+    }
+  }
+  if (rawDescription) {
+    for (const ht of extractHashtagsFromText(rawDescription)) {
+      pushTag(ht);
+    }
+  }
+  return out;
+}
+
+export interface SanitizedDescription {
+  /** Clean short description lines/sentences safe for per-line deterministic matching */
+  lines: string[];
+  /** Concise top-of-description summary (<= 360 chars) for MiniLM semantic embedding */
+  summaryText: string;
+}
+
+function splitLongLine(line: string, maxLen: number): string[] {
+  if (line.length <= maxLen) return [line];
+  const sentences = line.split(/(?<=[.!?।。！？])\s+/u).filter(Boolean);
+  const chunks: string[] = [];
+  let buf = '';
+  for (const s of sentences) {
+    if (s.length > maxLen) {
+      if (buf) {
+        chunks.push(buf);
+        buf = '';
+      }
+      for (let i = 0; i < s.length; i += maxLen) {
+        chunks.push(s.slice(i, i + maxLen).trim());
+      }
+      continue;
+    }
+    if (!buf) {
+      buf = s;
+    } else if (buf.length + 1 + s.length <= maxLen) {
+      buf = `${buf} ${s}`;
+    } else {
+      chunks.push(buf);
+      buf = s;
+    }
+  }
+  if (buf) chunks.push(buf);
+  return chunks.filter(Boolean);
+}
+
+/**
+ * Strips URLs, emails, timestamps, copyright/promo boilerplate, and generic viral hashtags
+ * from a YouTube description so matching focuses on actual topic content.
+ */
+export function sanitizeVideoDescription(rawDescription?: string | null): SanitizedDescription {
+  if (!rawDescription || !rawDescription.trim()) {
+    return { lines: [], summaryText: '' };
+  }
+
+  const rawLines = rawDescription.split(/\r?\n/);
+  const lines: string[] = [];
+  const seenLines = new Set<string>();
+
+  for (const rawLine of rawLines) {
+    if (lines.length >= MAX_DESCRIPTION_LINES) break;
+    const trimmedRaw = rawLine.trim();
+    if (!trimmedRaw) continue;
+    if (BOILERPLATE_LINE_PATTERNS.some((re) => re.test(trimmedRaw))) continue;
+
+    // Strip URLs, emails, timestamps, and generic spam hashtags
+    const cleaned = trimmedRaw
+      .replace(URL_REGEX, ' ')
+      .replace(EMAIL_REGEX, ' ')
+      .replace(TIMESTAMP_REGEX, ' ')
+      .replace(HASHTAG_REGEX, (full, tag: string) => (isSpamTag(tag) ? ' ' : full))
+      .replace(/\s+/g, ' ')
+      .trim();
+
+    if (!cleaned || cleaned.length < 3) continue;
+    // Skip lines that became bare social labels once URLs were stripped (e.g. "Instagram:" or "Follow me:")
+    if (BOILERPLATE_LINE_PATTERNS.some((re) => re.test(cleaned))) continue;
+    // Skip lines that are ONLY punctuation/emojis/separators
+    if (!/[\p{L}\p{N}]/u.test(cleaned)) continue;
+
+    for (const chunk of splitLongLine(cleaned, MAX_LINE_LENGTH)) {
+      if (lines.length >= MAX_DESCRIPTION_LINES) break;
+      const dedupKey = chunk.toLocaleLowerCase();
+      if (seenLines.has(dedupKey)) continue;
+      seenLines.add(dedupKey);
+      lines.push(chunk);
+    }
+  }
+
+  // Build concise semantic summary from the top lines (excluding pure hashtag-only lines,
+  // since hashtags are scored cleanly in the tags vector!).
+  const proseParts: string[] = [];
+  let charBudget = 0;
+  for (const line of lines) {
+    const withoutHashtags = line.replace(HASHTAG_REGEX, '').replace(/\s+/g, ' ').trim();
+    if (withoutHashtags.length < 6) continue;
+    if (charBudget + withoutHashtags.length > MAX_DESCRIPTION_SUMMARY_CHARS) {
+      const remaining = MAX_DESCRIPTION_SUMMARY_CHARS - charBudget;
+      if (remaining >= 40) {
+        proseParts.push(withoutHashtags.slice(0, remaining).trim());
+      }
+      break;
+    }
+    proseParts.push(withoutHashtags);
+    charBudget += withoutHashtags.length + 2;
+  }
+
+  return {
+    lines,
+    summaryText: proseParts.join('. '),
+  };
+}
+
+/**
+ * Formats sanitized tags into a compact comma-separated string for MiniLM semantic embedding.
+ */
+export function buildTagsSemanticText(tags: string[]): string {
+  if (!tags || tags.length === 0) return '';
+  const picked: string[] = [];
+  let len = 0;
+  for (const tag of tags) {
+    const addition = picked.length === 0 ? tag.length : tag.length + 2;
+    if (len + addition > MAX_TAGS_SEMANTIC_CHARS) break;
+    picked.push(tag);
+    len += addition;
+  }
+  return picked.join(', ');
+}
+
+/**
+ * Lightweight FNV-1a hash of sanitized description summary + tags text for cache invalidation
+ * when a video transitions from title-only (Feed) to full metadata (Shorts/Watch).
+ */
+export function computeDescriptionCacheHash(summaryText: string, tagsText: string): string {
+  const input = `${summaryText}|${tagsText}`;
+  if (input === '|') return '';
+  let h = 0x811c9dc5;
+  for (let i = 0; i < input.length; i++) {
+    h ^= input.charCodeAt(i);
+    h = Math.imul(h, 0x01000193);
+  }
+  return (h >>> 0).toString(16).padStart(8, '0');
+}

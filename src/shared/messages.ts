@@ -3,6 +3,9 @@ import type {
   CacheStats,
   CaptionCue,
   CaptionTrackInfo,
+  DiagnosticExportBundle,
+  DiagnosticLogEntry,
+  DiagnosticRedactionMode,
   ExtensionSettings,
   ModelPackId,
   ModelStatus,
@@ -49,6 +52,10 @@ export type ContentToSwMessage =
       title: string;
       channelName: string;
       match: RuleMatch;
+    }
+  | {
+      type: 'DIAGNOSTIC_LOG_BATCH';
+      entries: Array<Omit<DiagnosticLogEntry, 'id'>>;
     };
 
 // Messages from Service Worker -> Content Script (over Port)
@@ -78,6 +85,13 @@ export type SwToOffscreenMessage =
       thumbnailBase64?: string;
     }
   | {
+      type: 'EVALUATE_VIDEO_VISUAL_JOB';
+      tabId: number;
+      ruleSetHash: string;
+      video: VideoCardInput;
+      thumbnailBase64: string;
+    }
+  | {
       type: 'EVALUATE_CAPTIONS_JOB';
       tabId: number;
       videoId: string;
@@ -104,12 +118,54 @@ export type SwToOffscreenMessage =
       requestId: string;
       rule: Rule;
       sampleText: string;
+      sampleTitle?: string;
+      sampleChannel?: string;
+      sampleDescription?: string;
+      sampleTags?: string[];
       sampleImageBase64?: string;
+      rawCaptionPayload?: string;
+      captionFormat?: 'json3' | 'xml';
+      captionCues?: CaptionCue[];
+      videoMeta?: TestVideoMeta;
     }
   | { type: 'DOWNLOAD_MODEL_PACK'; modelPack: ModelPackId }
   | { type: 'CLEAR_MODEL_CACHE' }
   | { type: 'CLEAR_EMBEDDING_CACHE' }
   | { type: 'GET_STATUS' };
+
+export interface TestVideoMeta {
+  videoId: string;
+  title: string;
+  channelName: string;
+  thumbnailUrl: string;
+  captionLanguage?: string;
+  descriptionPreview?: string;
+  tagsCount?: number;
+}
+
+export interface TestRuleResultPayload {
+  type: 'TEST_RULE_RESULT';
+  requestId: string;
+  match: RuleMatch | null;
+  textScore: number;
+  titleScore: number | null;
+  titleModality?: string;
+  channelScore: number | null;
+  channelModality?: string;
+  descriptionScore?: number | null;
+  descriptionModality?: string;
+  descriptionDetail?: string;
+  imageScore: number | null;
+  visionDetail?: string;
+  captionsScore: number | null;
+  captionsAvailable?: boolean;
+  captionsDetail?: string;
+  captionExcerpt?: string;
+  captionTimestampSec?: number | null;
+  videoMeta?: TestVideoMeta;
+  error?: string;
+  inferenceMs: number;
+}
 
 // Messages from Offscreen Document -> Service Worker (over Port)
 export type OffscreenToSwMessage =
@@ -126,23 +182,42 @@ export type OffscreenToSwMessage =
       inferenceMs: number;
     }
   | {
-      type: 'TEST_RULE_RESULT';
-      requestId: string;
-      match: RuleMatch | null;
-      textScore: number;
-      imageScore: number | null;
-      inferenceMs: number;
-    };
+      type: 'DIAGNOSTIC_LOG_BATCH';
+      entries: Array<Omit<DiagnosticLogEntry, 'id'>>;
+    }
+  | TestRuleResultPayload;
 
 // One-shot runtime messages from Popup / Dashboard -> Service Worker
 export type UiRequestMessage =
   | { type: 'UI_GET_SNAPSHOT' }
   | { type: 'UI_GET_LOGS'; limit?: number }
   | { type: 'UI_CLEAR_LOGS' }
+  | { type: 'UI_GET_DIAGNOSTIC_LOGS'; limit?: number }
+  | { type: 'UI_CLEAR_DIAGNOSTIC_LOGS' }
+  | {
+      type: 'UI_EXPORT_DIAGNOSTICS';
+      redactionMode: DiagnosticRedactionMode;
+      clientEnvironment?: {
+        userAgent?: string;
+        platform?: string;
+        language?: string;
+        hardwareConcurrency?: number | null;
+        deviceMemoryGb?: number | null;
+        webgpuAvailable?: boolean;
+        hasShaderF16?: boolean;
+        adapterInfo?: Record<string, string>;
+      };
+    }
   | { type: 'UI_CLEAR_EMBEDDINGS' }
   | { type: 'UI_DOWNLOAD_MODELS'; modelPack: ModelPackId }
   | { type: 'UI_CLEAR_MODEL_CACHE' }
-  | { type: 'UI_TEST_RULE'; rule: Rule; sampleText: string; sampleImageBase64?: string };
+  | {
+      type: 'UI_TEST_RULE';
+      rule: Rule;
+      sampleUrl?: string;
+      sampleText: string;
+      sampleImageBase64?: string;
+    };
 
 export interface UiSnapshotResponse {
   rules: Rule[];
@@ -156,6 +231,16 @@ export interface UiSnapshotResponse {
 
 export type UiLogsResponse = {
   logs: ActivityLogEntry[];
+};
+
+export type UiDiagnosticLogsResponse = {
+  logs: DiagnosticLogEntry[];
+  totalCount: number;
+};
+
+export type UiExportDiagnosticsResponse = {
+  filename: string;
+  bundle: DiagnosticExportBundle;
 };
 
 export type MainWorldBridgePayload =
@@ -177,10 +262,26 @@ export type MainWorldBridgePayload =
       type: 'CAPTION_CUES';
       videoId: string;
       cues: CaptionCue[];
+    }
+  | {
+      channel: typeof MAIN_WORLD_CHANNEL;
+      type: 'SHORTS_VIDEO_META';
+      videoId: string;
+      title: string;
+      channelName: string;
+      description?: string;
+      tags?: string[];
+      isAd?: boolean;
     };
 
-export interface MainWorldRequestPayload {
-  channel: typeof MAIN_WORLD_CHANNEL;
-  type: 'REQUEST_WATCH_CAPTIONS';
-  videoId: string;
-}
+export type MainWorldRequestPayload =
+  | {
+      channel: typeof MAIN_WORLD_CHANNEL;
+      type: 'REQUEST_WATCH_CAPTIONS';
+      videoId: string;
+    }
+  | {
+      channel: typeof MAIN_WORLD_CHANNEL;
+      type: 'SHORTS_PLAYER_CONTROL';
+      action: 'pause' | 'play';
+    };

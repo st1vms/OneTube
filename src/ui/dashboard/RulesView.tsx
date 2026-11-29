@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import type { TestRuleResultPayload } from '../../shared/messages';
 import {
   addRuleAtomic,
   appendRulesAtomic,
@@ -29,7 +30,7 @@ interface DraftState {
   threshold: number;
   glowColor: string;
   surfaces: Record<SurfaceType, boolean>;
-  modalities: { text: boolean; visual: boolean; captions: boolean };
+  modalities: { text: boolean; description: boolean; visual: boolean; captions: boolean };
 }
 
 const SENSITIVITY_PRESETS = [
@@ -60,10 +61,19 @@ function createEmptyDraft(type: RuleType = 'filter'): DraftState {
     },
     modalities: {
       text: true,
+      description: true,
       visual: true,
       captions: true,
     },
   };
+}
+
+function formatTimestamp(sec: number | null | undefined): string {
+  if (sec === null || sec === undefined || !Number.isFinite(sec)) return '';
+  const total = Math.max(0, Math.floor(sec));
+  const mins = Math.floor(total / 60);
+  const secs = total % 60;
+  return `${mins}:${secs.toString().padStart(2, '0')}`;
 }
 
 export function RulesView({
@@ -72,15 +82,10 @@ export function RulesView({
   onRefresh,
 }: RulesViewProps): React.JSX.Element {
   const [draft, setDraft] = useState<DraftState>(() => createEmptyDraft('filter'));
+  const [testUrl, setTestUrl] = useState('');
   const [testText, setTestText] = useState('');
   const [testImageBase64, setTestImageBase64] = useState<string | undefined>(undefined);
-  const [testResult, setTestResult] = useState<{
-    matched: boolean;
-    textScore: number;
-    imageScore: number | null;
-    inferenceMs: number;
-    reason?: string;
-  } | null>(null);
+  const [testResult, setTestResult] = useState<TestRuleResultPayload | null>(null);
   const [testing, setTesting] = useState(false);
 
   const loadIntoDraft = (rule: Rule) => {
@@ -92,7 +97,12 @@ export function RulesView({
       threshold: rule.threshold,
       glowColor: rule.glowColor,
       surfaces: { ...rule.surfaces },
-      modalities: { ...rule.modalities },
+      modalities: {
+        text: rule.modalities.text,
+        description: rule.modalities.description ?? true,
+        visual: rule.modalities.visual,
+        captions: rule.modalities.captions,
+      },
     });
     setTestResult(null);
   };
@@ -157,7 +167,7 @@ export function RulesView({
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = 'youtube-local-ai-rules.json';
+    a.download = 'youtubeone-rules.json';
     a.click();
     URL.revokeObjectURL(url);
   };
@@ -203,7 +213,7 @@ export function RulesView({
 
   const handleRunTest = async () => {
     const keywords = draft.keywordsText
-      .split(/[,\n]+/)
+      .split(/[,\n;]+/)
       .map((k) => k.trim())
       .filter(Boolean);
     if (keywords.length === 0) return;
@@ -219,16 +229,8 @@ export function RulesView({
         surfaces: draft.surfaces,
         modalities: draft.modalities,
       });
-      const res = await requestTestRule(previewRule, testText, testImageBase64);
-      setTestResult({
-        matched: Boolean(res.match),
-        textScore: Math.round(res.textScore * 100),
-        imageScore: res.imageScore !== null ? Math.round(res.imageScore * 100) : null,
-        inferenceMs: res.inferenceMs,
-        reason: res.match
-          ? `${res.match.modality} (${Math.round(res.match.score * 100)}%)`
-          : undefined,
-      });
+      const res = await requestTestRule(previewRule, testText, testImageBase64, testUrl);
+      setTestResult(res);
     } finally {
       setTesting(false);
     }
@@ -530,6 +532,19 @@ export function RulesView({
                   <label className="checkbox-item">
                     <input
                       type="checkbox"
+                      checked={draft.modalities.description}
+                      onChange={(e) =>
+                        setDraft({
+                          ...draft,
+                          modalities: { ...draft.modalities, description: e.target.checked },
+                        })
+                      }
+                    />
+                    Descriptions &amp; Tags
+                  </label>
+                  <label className="checkbox-item">
+                    <input
+                      type="checkbox"
                       checked={draft.modalities.visual}
                       onChange={(e) =>
                         setDraft({
@@ -577,49 +592,246 @@ export function RulesView({
               <span className="badge badge-neutral">Advanced</span>
             </div>
             <p className="muted" style={{ margin: 0, fontSize: 12 }}>
-              Test your draft rule against any sample video title, caption, or thumbnail image
-              using the local inference worker.
+              Paste any YouTube video or Short URL to fetch and score its title, channel name,
+              description &amp; tags, thumbnail, and captions locally — or test manual text and
+              images below.
             </p>
 
             <div className="field">
-              <label className="field-label">Sample Title / Channel / Caption Text</label>
+              <label className="field-label">YouTube Video URL (recommended)</label>
+              <input
+                className="input"
+                type="url"
+                placeholder="https://www.youtube.com/watch?v=... or /shorts/..."
+                value={testUrl}
+                onChange={(e) => setTestUrl(e.target.value)}
+              />
+              <span className="field-hint">
+                Scores title, channel, description &amp; tags, thumbnail, and captions directly from
+                YouTube.
+              </span>
+            </div>
+
+            <div className="field">
+              <label className="field-label">
+                Or Manual Title / Caption Text {testUrl.trim() ? '(ignored while URL is set)' : ''}
+              </label>
               <textarea
                 className="textarea"
-                rows={3}
+                rows={2}
                 placeholder="Paste a video title or caption snippet in any language..."
                 value={testText}
                 onChange={(e) => setTestText(e.target.value)}
+                disabled={Boolean(testUrl.trim())}
               />
             </div>
 
             <div className="field">
-              <label className="field-label">Optional Sample Thumbnail / Frame Image</label>
-              <input type="file" accept="image/*" onChange={handleSampleImageUpload} />
+              <label className="field-label">Or Manual Sample Thumbnail / Frame Image</label>
+              <input
+                type="file"
+                accept="image/*"
+                onChange={handleSampleImageUpload}
+                disabled={Boolean(testUrl.trim())}
+              />
             </div>
 
             <button
               type="button"
-              className="btn"
-              disabled={testing || !draft.keywordsText.trim()}
+              className="btn btn-primary"
+              disabled={
+                testing ||
+                !draft.keywordsText.trim() ||
+                (!testUrl.trim() && !testText.trim() && !testImageBase64)
+              }
               onClick={() => void handleRunTest()}
             >
-              {testing ? 'Evaluating locally...' : 'Test Draft Rule'}
+              {testing
+                ? testUrl.trim()
+                  ? 'Fetching video & evaluating locally...'
+                  : 'Evaluating locally...'
+                : testUrl.trim()
+                  ? 'Test YouTube Video URL'
+                  : 'Test Draft Rule'}
             </button>
 
             {testResult && (
-              <div className={`banner ${testResult.matched ? 'banner-warn' : 'banner-soft'}`}>
-                <strong>
-                  {testResult.matched
-                    ? `Triggered (${testResult.reason})`
-                    : 'Below threshold — would not trigger'}
-                </strong>
-                <span>
-                  Text score: {testResult.textScore}%
-                  {testResult.imageScore !== null
-                    ? ` · Visual score: ${testResult.imageScore}%`
-                    : ''}
-                  {` · ${testResult.inferenceMs} ms`}
-                </span>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                {testResult.error && (
+                  <div className="banner banner-warn">
+                    <strong>Error:</strong> {testResult.error}
+                  </div>
+                )}
+
+                {testResult.videoMeta && (
+                  <div
+                    className="card-soft"
+                    style={{
+                      display: 'flex',
+                      gap: 10,
+                      alignItems: 'center',
+                      padding: 10,
+                    }}
+                  >
+                    <img
+                      src={testResult.videoMeta.thumbnailUrl}
+                      alt={testResult.videoMeta.title}
+                      style={{
+                        width: 96,
+                        height: 54,
+                        objectFit: 'cover',
+                        borderRadius: 6,
+                        flexShrink: 0,
+                      }}
+                    />
+                    <div style={{ minWidth: 0 }}>
+                      <div
+                        style={{
+                          fontWeight: 600,
+                          fontSize: 12,
+                          overflow: 'hidden',
+                          textOverflow: 'ellipsis',
+                          display: '-webkit-box',
+                          WebkitLineClamp: 2,
+                          WebkitBoxOrient: 'vertical',
+                        }}
+                      >
+                        {testResult.videoMeta.title}
+                      </div>
+                      <div className="muted" style={{ fontSize: 11, marginTop: 2 }}>
+                        {testResult.videoMeta.channelName || 'Unknown channel'}
+                        {testResult.videoMeta.tagsCount
+                          ? ` · ${testResult.videoMeta.tagsCount} tag${testResult.videoMeta.tagsCount === 1 ? '' : 's'}`
+                          : ''}
+                        {testResult.videoMeta.captionLanguage
+                          ? ` · Captions (${testResult.videoMeta.captionLanguage})`
+                          : ''}
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {!testResult.error && (
+                  <>
+                    <div
+                      className={`banner ${testResult.match ? 'banner-warn' : 'banner-soft'}`}
+                    >
+                      <strong>
+                        {testResult.match
+                          ? `Triggered — ${testResult.match.modality} (${Math.round(
+                              testResult.match.score * 100
+                            )}%)`
+                          : `Below threshold (≥ ${Math.round(
+                              draft.threshold * 100
+                            )}%) — would not trigger`}
+                      </strong>
+                      <span className="muted" style={{ fontSize: 11 }}>
+                        Evaluated locally in {testResult.inferenceMs} ms
+                      </span>
+                    </div>
+
+                    <div className="grid-2" style={{ gap: 8 }}>
+                      {(
+                        [
+                          {
+                            label: 'Title',
+                            score: testResult.titleScore,
+                            detail: testResult.titleModality ?? 'No match',
+                            emptyLabel: 'Not provided',
+                          },
+                          {
+                            label: 'Channel Name',
+                            score: testResult.channelScore,
+                            detail: testResult.channelModality ?? 'No match',
+                            emptyLabel: 'Not provided',
+                          },
+                          {
+                            label: 'Description & Tags',
+                            score: testResult.descriptionScore ?? null,
+                            detail:
+                              testResult.descriptionDetail ??
+                              testResult.descriptionModality ??
+                              'Not available',
+                            emptyLabel:
+                              testResult.descriptionDetail === 'Descriptions & Tags unchecked'
+                                ? 'Not active'
+                                : 'None',
+                          },
+                          {
+                            label: 'Thumbnail',
+                            score: testResult.imageScore,
+                            detail:
+                              testResult.visionDetail ??
+                              (testResult.imageScore !== null
+                                ? 'CLIP ViT-B/16 visual'
+                                : 'Vision AI inactive'),
+                            emptyLabel: 'Not available',
+                          },
+                          {
+                            label: 'Captions',
+                            score: testResult.captionsScore,
+                            detail:
+                              testResult.captionsDetail ??
+                              (testResult.captionsAvailable && testResult.captionExcerpt
+                                ? `${formatTimestamp(testResult.captionTimestampSec)} · "${testResult.captionExcerpt.slice(0, 60)}"`
+                                : testResult.captionsAvailable
+                                  ? 'Scanned captions'
+                                  : 'No captions available'),
+                            emptyLabel: testResult.captionsDetail ? 'Not active' : 'No captions',
+                          },
+                        ] as const
+                      ).map((row) => {
+                        const pct = row.score !== null ? Math.round(row.score * 100) : null;
+                        const hit = row.score !== null && row.score >= draft.threshold;
+                        return (
+                          <div
+                            key={row.label}
+                            className="card-soft"
+                            style={{
+                              padding: '8px 10px',
+                              borderColor: hit ? 'var(--accent)' : undefined,
+                            }}
+                          >
+                            <div
+                              style={{
+                                display: 'flex',
+                                justifyContent: 'space-between',
+                                alignItems: 'center',
+                                gap: 6,
+                              }}
+                            >
+                              <span style={{ fontSize: 12, fontWeight: 600 }}>{row.label}</span>
+                              <span
+                                className={`badge ${
+                                  pct === null
+                                    ? 'badge-neutral'
+                                    : hit
+                                      ? 'badge-hide'
+                                      : 'badge-neutral'
+                                }`}
+                              >
+                                {pct !== null ? `${pct}%` : row.emptyLabel}
+                              </span>
+                            </div>
+                            <div
+                              className="muted"
+                              style={{
+                                fontSize: 11,
+                                marginTop: 4,
+                                overflow: 'hidden',
+                                textOverflow: 'ellipsis',
+                                whiteSpace: 'nowrap',
+                              }}
+                              title={row.detail}
+                            >
+                              {row.detail}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </>
+                )}
               </div>
             )}
           </div>
