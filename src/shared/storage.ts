@@ -54,11 +54,9 @@ export function computeRuleSetHash(rules: Rule[]): string {
   return fnv1aHash(JSON.stringify(activeSignature));
 }
 
-export async function getRules(): Promise<Rule[]> {
-  const data = await chrome.storage.local.get(STORAGE_KEYS.RULES);
-  const rules = data[STORAGE_KEYS.RULES];
-  if (!Array.isArray(rules)) return [];
-  return (rules as Rule[]).map((r) => ({
+export function normalizeRules(raw: unknown): Rule[] {
+  if (!Array.isArray(raw)) return [];
+  return (raw as Rule[]).map((r) => ({
     ...r,
     modalities: {
       text: r.modalities?.text ?? true,
@@ -67,6 +65,11 @@ export async function getRules(): Promise<Rule[]> {
       captions: r.modalities?.captions ?? true,
     },
   }));
+}
+
+export async function getRules(): Promise<Rule[]> {
+  const data = await chrome.storage.local.get(STORAGE_KEYS.RULES);
+  return normalizeRules(data[STORAGE_KEYS.RULES]);
 }
 
 export async function saveRules(rules: Rule[]): Promise<void> {

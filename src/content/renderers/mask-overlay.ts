@@ -16,6 +16,8 @@ export function formatModalityLabel(modality: MatchModality): string {
       return 'Caption match';
     case 'video_frame':
       return 'AI video frame match';
+    case 'shorts_ad':
+      return 'Sponsored Short / Ad';
   }
 }
 
@@ -89,22 +91,27 @@ export function createMaskOverlayElement(options: MaskOverlayOptions): HTMLDivEl
 
   // Preloaded Shorts player: centered 9:16 frame matching surrounding Shorts at any zoom level
   if (variant === 'shorts') {
+    const isShortsAd = match.modality === 'shorts_ad';
     const frame = document.createElement('div');
     frame.className = 'ytai-shorts-frame';
     isolateHoverEvents(frame);
 
     const badge = document.createElement('span');
     badge.className = 'ytai-mask-badge';
-    badge.textContent = 'Hidden';
+    badge.textContent = isShortsAd ? 'Ad Hidden' : 'Hidden';
 
     const reason = document.createElement('div');
     reason.className = 'ytai-mask-title';
-    reason.textContent = `Blocked by rule: ${rulesText} (${pct}% match)`;
+    reason.textContent = isShortsAd
+      ? `Blocked by rule: ${rulesText}`
+      : `Blocked by rule: ${rulesText} (${pct}% match)`;
 
     const meta = document.createElement('div');
     meta.className = 'ytai-mask-meta';
     meta.textContent = match.matchedExcerpt
-      ? `${formatModalityLabel(match.modality)} · "${match.matchedExcerpt}"`
+      ? isShortsAd
+        ? `${formatModalityLabel(match.modality)} · ${match.matchedExcerpt}`
+        : `${formatModalityLabel(match.modality)} · "${match.matchedExcerpt}"`
       : formatModalityLabel(match.modality);
 
     frame.append(badge, reason, meta, makeRevealButton(buttonLabel));

@@ -26,6 +26,7 @@ import {
 import { buildCaptionWindows, parseCaptions } from './caption-parser';
 import {
   clearTransformersBrowserCache,
+  inspectCachedModelPacks,
   isClipCompatibleKeyword,
   loadInferenceEngine,
   type LoadedEngine,
@@ -318,26 +319,57 @@ async function ensureRuleEmbeddings(): Promise<void> {
   }
 }
 
+async function disposeEngineSafely(
+  target: LoadedEngine | null,
+  timeoutMs = 4000
+): Promise<void> {
+  if (!target) return;
+  try {
+    await Promise.race([
+      target.dispose(),
+      new Promise<void>((resolve) => setTimeout(resolve, timeoutMs)),
+    ]);
+  } catch (err) {
+    console.warn('[ytai-worker] Engine dispose warning:', err);
+  }
+}
+
 async function initEngine(downloadIfMissing: boolean): Promise<void> {
   if (!loaderPaths) return;
   const myGen = ++loadGeneration;
 
   if (!currentSettings.aiEnabled) {
     if (engine) {
-      await engine.dispose();
+      const prevEngine = engine;
       engine = null;
+      await disposeEngineSafely(prevEngine);
     }
+    const inventory = await inspectCachedModelPacks({
+      preferWebGpuFp16: currentSettings.backendPreference !== 'wasm' && currentStatus.webgpuAvailable,
+    });
+    if (myGen !== loadGeneration) return;
     updateStatus({
       ...currentStatus,
       state: 'ready',
+      modelPack: currentSettings.modelPack,
+      modelId: getModelPack(currentSettings.modelPack).repoId,
       activeBackend: 'keyword-only',
+      visionReady: false,
+      downloadProgress: 100,
+      downloadFile: undefined,
+      warning: undefined,
+      error: undefined,
+      cachedPacks: inventory.cachedPacks,
+      cacheFileCount: inventory.fileCount,
+      cacheTotalBytes: inventory.totalBytes,
     });
     return;
   }
 
   if (engine) {
-    await engine.dispose();
+    const prevEngine = engine;
     engine = null;
+    await disposeEngineSafely(prevEngine);
   }
   ruleEmbeddingsMemory.clear();
 
@@ -570,6 +602,12 @@ async function processJob(job: QueuedJob): Promise<void> {
       }
     }
 
+    // Re-check staleness after async encoding so a job from a previous ruleset never emits
+    // a misleading result stamped with a newer ruleset whose embeddings haven't been loaded yet!
+    if (message.ruleSetHash && currentRuleSetHash && message.ruleSetHash !== currentRuleSetHash) {
+      return;
+    }
+
     const inferenceMs = Math.max(0, Math.round(performance.now() - start));
     const result = evaluateRulesHybrid({
       videoId: video.videoId,
@@ -688,6 +726,12 @@ async function processJob(job: QueuedJob): Promise<void> {
     const combinedText = [video.title, video.channelName, video.snippet ?? '']
       .filter(Boolean)
       .join(' — ');
+    // Re-check staleness after async encoding so a job from a previous ruleset never emits
+    // a misleading result stamped with a newer ruleset whose embeddings haven't been loaded yet!
+    if (message.ruleSetHash && currentRuleSetHash && message.ruleSetHash !== currentRuleSetHash) {
+      return;
+    }
+
     const inferenceMs = Math.max(0, Math.round(performance.now() - start));
     const result = evaluateRulesHybrid({
       videoId: video.videoId,
@@ -1441,14 +1485,118 @@ self.onmessage = (event: MessageEvent<WorkerInbound>) => {
     }
 
     case 'CLEAR_MODEL_CACHE': {
+      const requestId = msg.requestId;
       void (async () => {
-        if (engine) {
-          await engine.dispose();
-          engine = null;
+        // Cancel any in-flight model download/init and drain queued jobs immediately
+        const clearGen = ++loadGeneration;
+        globalJobGeneration++;
+        jobQueue.length = 0;
+
+        let deletedFiles = 0;
+        let freedBytes = 0;
+        let clearError: string | undefined;
+
+        try {
+          updateStatus({
+            ...currentStatus,
+            state: 'deleting',
+            activeBackend: 'keyword-only',
+            visionReady: false,
+            downloadProgress: 8,
+            downloadFile: 'Stopping active AI models...',
+            warning: undefined,
+            error: undefined,
+          });
+
+          if (engine) {
+            const prevEngine = engine;
+            engine = null;
+            await disposeEngineSafely(prevEngine);
+          }
+          ruleEmbeddingsByCacheKey.clear();
+          ruleEmbeddingsMemory.clear();
+          channelEmbeddingsMemory.clear();
+
+          updateStatus({
+            ...currentStatus,
+            state: 'deleting',
+            activeBackend: 'keyword-only',
+            visionReady: false,
+            downloadProgress: 15,
+            downloadFile: 'Scanning downloaded model files...',
+          });
+
+          const res = await clearTransformersBrowserCache((prog) => {
+            if (clearGen !== loadGeneration) return;
+            updateStatus({
+              ...currentStatus,
+              state: 'deleting',
+              activeBackend: 'keyword-only',
+              visionReady: false,
+              downloadProgress: prog.progress,
+              downloadFile:
+                prog.totalFiles > 0
+                  ? `Deleting ${prog.currentFile} (${prog.deletedFiles}/${prog.totalFiles})...`
+                  : prog.currentFile,
+              cachedPacks: [],
+              cacheFileCount: Math.max(0, prog.totalFiles - prog.deletedFiles),
+            });
+          });
+          deletedFiles = res.deletedFiles;
+          freedBytes = res.freedBytes;
+
+          workerDiag.log(
+            'model',
+            'info',
+            'model_cache_cleared',
+            `Deleted ${deletedFiles} cached model file(s) (${(freedBytes / (1024 * 1024)).toFixed(1)} MB freed)`,
+            { deletedFiles, freedBytes }
+          );
+
+          if (clearGen === loadGeneration) {
+            if (loaderPaths) {
+              await initEngine(false);
+            } else {
+              updateStatus({
+                ...currentStatus,
+                state: 'not_downloaded',
+                activeBackend: 'keyword-only',
+                visionReady: false,
+                downloadProgress: 0,
+                downloadFile: undefined,
+                warning: undefined,
+                error: undefined,
+                cachedPacks: [],
+                cacheFileCount: 0,
+                cacheTotalBytes: 0,
+              });
+            }
+          }
+        } catch (err) {
+          clearError = err instanceof Error ? err.message : String(err);
+          workerDiag.log('model', 'error', 'model_cache_clear_error', clearError, {
+            error: err instanceof Error ? err : clearError,
+          });
+          if (clearGen === loadGeneration) {
+            updateStatus({
+              ...currentStatus,
+              state: 'error',
+              activeBackend: 'keyword-only',
+              visionReady: false,
+              downloadProgress: 0,
+              downloadFile: undefined,
+              error: `Failed to delete models: ${clearError}`,
+            });
+          }
+        } finally {
+          emit({
+            type: 'MODEL_CACHE_CLEARED',
+            requestId,
+            deletedFiles,
+            freedBytes,
+            error: clearError,
+          });
         }
-        ruleEmbeddingsMemory.clear();
-        await clearTransformersBrowserCache();
-        await initEngine(false);
       })();
       break;
     }

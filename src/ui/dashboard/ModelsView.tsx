@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { MODEL_CATALOG } from '../../shared/model-catalog';
 import { saveSettings } from '../../shared/storage';
 import type {
@@ -46,12 +46,28 @@ const FRIENDLY_PACK_COPY: Record<
   },
 };
 
+function formatBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 MB';
+  if (bytes < 1024 * 1024) {
+    return `${(bytes / 1024).toFixed(0)} KB`;
+  }
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
 function friendlyStatusCopy(status: ModelStatus, aiEnabled: boolean): {
   title: string;
   detail: string;
   badgeText: string;
   badgeClass: string;
 } {
+  if (status.state === 'deleting') {
+    return {
+      title: 'Deleting downloaded models...',
+      detail: status.downloadFile || 'Removing cached AI model weights from local browser storage.',
+      badgeText: `${status.downloadProgress}%`,
+      badgeClass: 'badge-hide',
+    };
+  }
   if (!aiEnabled) {
     return {
       title: 'Word matching only',
@@ -81,9 +97,9 @@ function friendlyStatusCopy(status: ModelStatus, aiEnabled: boolean): {
       };
     case 'loading':
       return {
-        title: 'Warming up Smart AI...',
-        detail: 'Loading local files into memory.',
-        badgeText: 'Starting',
+        title: 'Switching / warming up Smart AI...',
+        detail: status.downloadFile || 'Loading local model files into memory.',
+        badgeText: `${Math.max(1, status.downloadProgress)}%`,
         badgeClass: 'badge-highlight',
       };
     case 'not_downloaded':
@@ -119,6 +135,23 @@ export function ModelsView({
   onRefresh,
 }: ModelsViewProps): React.JSX.Element {
   const [busyAction, setBusyAction] = useState<string | null>(null);
+  const [cacheFeedback, setCacheFeedback] = useState<{
+    kind: 'info' | 'warn';
+    text: string;
+  } | null>(null);
+
+  const isDeleting = modelStatus.state === 'deleting' || busyAction === 'models';
+  const isModelBusy =
+    isDeleting || modelStatus.state === 'downloading' || modelStatus.state === 'loading';
+
+  // Poll faster right inside ModelsView while a delete action is in flight so progress updates live
+  useEffect(() => {
+    if (busyAction !== 'models') return;
+    const id = window.setInterval(() => {
+      void onRefresh();
+    }, 250);
+    return () => window.clearInterval(id);
+  }, [busyAction, onRefresh]);
 
   const updateSetting = async (patch: Partial<ExtensionSettings>) => {
     await saveSettings(patch);
@@ -126,6 +159,7 @@ export function ModelsView({
   };
 
   const handleSelectAndDownload = async (packId: ModelPackId) => {
+    setCacheFeedback(null);
     setBusyAction(`download:${packId}`);
     try {
       await requestDownloadModelPack(packId);
@@ -136,20 +170,47 @@ export function ModelsView({
   };
 
   const handleClearEmbeddings = async () => {
+    setCacheFeedback(null);
     setBusyAction('embeddings');
     try {
       await requestClearEmbeddings();
       await onRefresh();
+      setCacheFeedback({
+        kind: 'info',
+        text: 'Cleared cached video and topic embeddings.',
+      });
     } finally {
       setBusyAction(null);
     }
   };
 
   const handleClearModels = async () => {
+    setCacheFeedback(null);
     setBusyAction('models');
     try {
-      await requestClearModelCache();
+      const res = await requestClearModelCache();
       await onRefresh();
+      if (res?.error) {
+        setCacheFeedback({
+          kind: 'warn',
+          text: `Could not completely clear downloaded models: ${res.error}`,
+        });
+      } else if (res && res.deletedFiles > 0) {
+        setCacheFeedback({
+          kind: 'info',
+          text: `Deleted ${res.deletedFiles} downloaded model file${res.deletedFiles === 1 ? '' : 's'} (${formatBytes(res.freedBytes)} freed).`,
+        });
+      } else {
+        setCacheFeedback({
+          kind: 'info',
+          text: 'Downloaded model cache is already empty (0 files).',
+        });
+      }
+    } catch (err) {
+      setCacheFeedback({
+        kind: 'warn',
+        text: `Failed to delete models: ${err instanceof Error ? err.message : String(err)}`,
+      });
     } finally {
       setBusyAction(null);
     }
@@ -161,6 +222,29 @@ export function ModelsView({
     MODEL_CATALOG['multilingual-balanced'],
   ];
   const statusCopy = friendlyStatusCopy(modelStatus, settings.aiEnabled);
+  const cachedPacks = modelStatus.cachedPacks ?? [];
+  const cacheFileCount = modelStatus.cacheFileCount ?? 0;
+  const cacheTotalBytes = modelStatus.cacheTotalBytes ?? 0;
+
+  const isPackBundled = (packId: ModelPackId) => {
+    const pack = MODEL_CATALOG[packId];
+    return (
+      modelStatus.bundledModels.includes(pack.textRepoId) &&
+      (!pack.visionRepoId || modelStatus.bundledModels.includes(pack.visionRepoId))
+    );
+  };
+  const isPackInstalled = (packId: ModelPackId) =>
+    isPackBundled(packId) || cachedPacks.includes(packId);
+  const hasAnyInstalledPack = packs.some((p) => isPackInstalled(p.id));
+  const canDeleteModels =
+    !isDeleting &&
+    busyAction === null &&
+    (cacheFileCount > 0 ||
+      cachedPacks.length > 0 ||
+      modelStatus.state === 'ready' ||
+      modelStatus.state === 'downloading' ||
+      modelStatus.state === 'loading' ||
+      modelStatus.state === 'error');
 
   return (
     <>
@@ -206,7 +290,9 @@ export function ModelsView({
           <span className={`badge ${statusCopy.badgeClass}`}>{statusCopy.badgeText}</span>
         </div>
 
-        {(modelStatus.state === 'downloading' || modelStatus.state === 'loading') && (
+        {(modelStatus.state === 'downloading' ||
+          modelStatus.state === 'loading' ||
+          modelStatus.state === 'deleting') && (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
             {modelStatus.downloadFile && (
               <div className="muted" style={{ fontSize: 12 }}>
@@ -216,7 +302,10 @@ export function ModelsView({
             <div className="progress-bar">
               <div
                 className="progress-bar-fill"
-                style={{ width: `${Math.max(6, modelStatus.downloadProgress)}%` }}
+                style={{
+                  width: `${Math.max(6, modelStatus.downloadProgress)}%`,
+                  background: modelStatus.state === 'deleting' ? 'var(--hide)' : undefined,
+                }}
               />
             </div>
           </div>
@@ -231,6 +320,54 @@ export function ModelsView({
         {modelStatus.error && (
           <div className="banner banner-warn">
             <strong>Details:</strong> {modelStatus.error}
+          </div>
+        )}
+
+        {settings.aiEnabled && (hasAnyInstalledPack || modelStatus.state === 'ready') && (
+          <div
+            style={{
+              display: 'flex',
+              justifyContent: 'space-between',
+              alignItems: 'center',
+              flexWrap: 'wrap',
+              gap: 10,
+              paddingTop: 10,
+              borderTop: '1px solid var(--border)',
+            }}
+          >
+            <div>
+              <div style={{ fontWeight: 600, fontSize: 13 }}>Active Smart AI model</div>
+              <div className="muted" style={{ fontSize: 12 }}>
+                Switch instantly between installed models or download another mode.
+              </div>
+            </div>
+            <select
+              className="select"
+              style={{ width: 'auto', minWidth: 260 }}
+              aria-label="Active Smart AI model"
+              value={settings.modelPack}
+              disabled={isModelBusy || busyAction !== null}
+              onChange={(e) => {
+                const nextPack = e.target.value as ModelPackId;
+                if (nextPack !== settings.modelPack || modelStatus.state !== 'ready') {
+                  void handleSelectAndDownload(nextPack);
+                }
+              }}
+            >
+              {packs.map((pack) => {
+                const copy = FRIENDLY_PACK_COPY[pack.id];
+                const suffix = isPackBundled(pack.id)
+                  ? 'Built-in'
+                  : isPackInstalled(pack.id)
+                    ? 'Installed'
+                    : `Download ~${pack.estimatedDownloadMb} MB`;
+                return (
+                  <option key={pack.id} value={pack.id}>
+                    {copy.title} ({suffix})
+                  </option>
+                );
+              })}
+            </select>
           </div>
         )}
 
@@ -253,6 +390,7 @@ export function ModelsView({
             <input
               type="checkbox"
               checked={settings.aiEnabled}
+              disabled={isDeleting}
               onChange={(e) => void updateSetting({ aiEnabled: e.target.checked })}
             />
             <span className="switch-track" />
@@ -261,14 +399,20 @@ export function ModelsView({
       </div>
 
       <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-        <strong>Choose Smart AI Mode</strong>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+          <strong>Choose Smart AI Mode</strong>
+          {hasAnyInstalledPack && (
+            <span className="muted" style={{ fontSize: 12 }}>
+              Installed models switch locally without re-downloading
+            </span>
+          )}
+        </div>
         <div className="grid-2">
           {packs.map((pack) => {
             const copy = FRIENDLY_PACK_COPY[pack.id];
             const isSelected = settings.modelPack === pack.id;
-            const isBundled =
-              modelStatus.bundledModels.includes(pack.textRepoId) &&
-              (!pack.visionRepoId || modelStatus.bundledModels.includes(pack.visionRepoId));
+            const isBundled = isPackBundled(pack.id);
+            const isInstalled = isPackInstalled(pack.id);
             const isReadyActive =
               isSelected &&
               settings.aiEnabled &&
@@ -283,6 +427,28 @@ export function ModelsView({
             const isLoadingThis =
               isSelected &&
               (modelStatus.state === 'downloading' || modelStatus.state === 'loading');
+
+            const buttonLabel = isDeleting
+              ? 'Deleting models...'
+              : isReadyActive
+                ? 'Active'
+                : needsVisionRetry
+                  ? 'Retry Vision Setup'
+                  : isLoadingThis
+                    ? modelStatus.state === 'loading'
+                      ? `Switching (${modelStatus.downloadProgress}%)...`
+                      : `Downloading (${modelStatus.downloadProgress}%)...`
+                    : isBundled
+                      ? hasAnyInstalledPack
+                        ? 'Switch to Built-in Mode'
+                        : 'Use Built-in Mode'
+                      : isInstalled
+                        ? 'Switch to this Model'
+                        : hasAnyInstalledPack
+                          ? 'Download & Switch'
+                          : 'Download & Use';
+
+            const buttonDisabled = isReadyActive || isModelBusy || busyAction !== null;
 
             return (
               <div
@@ -313,25 +479,22 @@ export function ModelsView({
                   </p>
                   <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
                     <span className="badge badge-highlight">{copy.tag}</span>
-                    {isBundled && <span className="badge badge-success">Built-in Offline</span>}
+                    {isReadyActive && <span className="badge badge-success">Active</span>}
+                    {isBundled ? (
+                      <span className="badge badge-success">Built-in Offline</span>
+                    ) : (
+                      isInstalled && <span className="badge badge-success">Installed</span>
+                    )}
                   </div>
                 </div>
 
                 <button
                   type="button"
-                  className={`btn btn-sm ${isReadyActive || isLoadingThis ? '' : 'btn-primary'}`}
-                  disabled={busyAction !== null || isLoadingThis}
+                  className={`btn btn-sm ${isReadyActive || isLoadingThis || isDeleting ? '' : 'btn-primary'}`}
+                  disabled={buttonDisabled}
                   onClick={() => void handleSelectAndDownload(pack.id)}
                 >
-                  {isReadyActive
-                    ? 'Active & Ready'
-                    : needsVisionRetry
-                      ? 'Retry Vision Setup'
-                      : isLoadingThis
-                        ? `Setting up (${modelStatus.downloadProgress}%)...`
-                        : isBundled
-                          ? 'Use Built-in Mode'
-                          : 'Download & Use'}
+                  {buttonLabel}
                 </button>
               </div>
             );
@@ -352,6 +515,7 @@ export function ModelsView({
               <select
                 className="select"
                 value={settings.backendPreference}
+                disabled={isDeleting}
                 onChange={(e) =>
                   void updateSetting({ backendPreference: e.target.value as HardwareBackend })
                 }
@@ -391,6 +555,13 @@ export function ModelsView({
 
             <div style={{ display: 'flex', flexDirection: 'column', gap: 6, fontSize: 13 }}>
               <div>
+                Downloaded model files:{' '}
+                <strong>
+                  {cacheFileCount} file{cacheFileCount === 1 ? '' : 's'} (
+                  {formatBytes(cacheTotalBytes)})
+                </strong>
+              </div>
+              <div>
                 Cached video embeddings: <strong>{cacheStats.cachedVideos}</strong> /{' '}
                 {settings.maxCachedVideos}
               </div>
@@ -407,22 +578,51 @@ export function ModelsView({
               </div>
             </div>
 
+            {isDeleting && (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                <div className="muted" style={{ fontSize: 12 }}>
+                  {modelStatus.downloadFile || 'Deleting downloaded model files...'} (
+                  {modelStatus.downloadProgress}%)
+                </div>
+                <div className="progress-bar">
+                  <div
+                    className="progress-bar-fill"
+                    style={{
+                      width: `${Math.max(8, modelStatus.downloadProgress)}%`,
+                      background: 'var(--hide)',
+                    }}
+                  />
+                </div>
+              </div>
+            )}
+
+            {!isDeleting && cacheFeedback && (
+              <div
+                className={`banner ${cacheFeedback.kind === 'warn' ? 'banner-warn' : 'banner-soft'}`}
+                style={{ padding: '8px 10px', fontSize: 12 }}
+              >
+                {cacheFeedback.text}
+              </div>
+            )}
+
             <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 'auto' }}>
               <button
                 type="button"
                 className="btn btn-sm"
-                disabled={busyAction !== null}
+                disabled={busyAction !== null || isDeleting}
                 onClick={() => void handleClearEmbeddings()}
               >
-                Clear Embedding Cache
+                {busyAction === 'embeddings' ? 'Clearing...' : 'Clear Embedding Cache'}
               </button>
               <button
                 type="button"
                 className="btn btn-sm btn-hide"
-                disabled={busyAction !== null}
+                disabled={!canDeleteModels}
                 onClick={() => void handleClearModels()}
               >
-                Delete Downloaded Models
+                {isDeleting
+                  ? `Deleting (${modelStatus.downloadProgress}%)...`
+                  : 'Delete Downloaded Models'}
               </button>
             </div>
           </div>

@@ -10,6 +10,7 @@ import {
   findFeedScanRoot,
   findFeedShelfMountPoint,
   isSearchResultsPage,
+  isShortsAdElement,
   YT_SELECTORS,
 } from '../../src/content/selectors';
 import {
@@ -1184,6 +1185,194 @@ describe('Preloaded Shorts Scanner', () => {
     scanner.stop();
     window.history.pushState({}, '', '/');
   });
+
+  it('recognizes Shorts ads reliably while ignoring organic Shorts whose title says "Sponsored"', () => {
+    document.body.innerHTML = `
+      <ytd-shorts id="shorts-container">
+        <ytd-reel-video-renderer id="ad-it">
+          <yt-reel-metapanel-view-model>
+            <ad-avatar-lockup-view-model>
+              <span>Brunello Cucinelli</span>
+              <span>Sponsorizzato</span>
+            </ad-avatar-lockup-view-model>
+          </yt-reel-metapanel-view-model>
+          <h2 class="title">Un viaggio incantato</h2>
+        </ytd-reel-video-renderer>
+        <ytd-reel-video-renderer id="ad-polymer" data-ytai-reel-ad="true">
+          <h2 class="title">Summer Sale</h2>
+        </ytd-reel-video-renderer>
+        <ytd-reel-video-renderer id="organic-sponsored-title" data-ytai-reel-vid="orgSpon0001">
+          <yt-shorts-video-title-view-model>
+            <h2>Sponsored</h2>
+          </yt-shorts-video-title-view-model>
+          <yt-reel-channel-bar-view-model><a>Tech Reviewer</a></yt-reel-channel-bar-view-model>
+        </ytd-reel-video-renderer>
+      </ytd-shorts>
+    `;
+
+    expect(isShortsAdElement(document.getElementById('ad-it')!)).toBe(true);
+    expect(isShortsAdElement(document.getElementById('ad-polymer')!)).toBe(true);
+    expect(isShortsAdElement(document.getElementById('organic-sponsored-title')!)).toBe(false);
+  });
+
+  it('hides, mutes, pauses, reveals, and live-toggles Shorts ads (including ads without 11-char IDs) under Hide Ads in Shorts', () => {
+    window.history.pushState({}, '', '/shorts/orgInit0001');
+    Object.defineProperty(window, 'innerHeight', { value: 900, configurable: true });
+    document.body.innerHTML = `
+      <ytd-shorts id="shorts-container">
+        <div id="shorts-player">
+          <video class="video-stream html5-main-video"></video>
+        </div>
+        <ytd-reel-video-renderer id="0" is-active data-ytai-reel-vid="orgInit0001">
+          <h2 class="title">Organic First Short</h2>
+        </ytd-reel-video-renderer>
+        <ytd-reel-video-renderer id="1">
+          <div id="metapanel">
+            <ad-avatar-lockup-view-model>
+              <span>Brunello Cucinelli</span>
+              <span class="subtitle">Sponsorizzato</span>
+            </ad-avatar-lockup-view-model>
+          </div>
+          <h2 class="title">Un viaggio incantato</h2>
+        </ytd-reel-video-renderer>
+        <ytd-reel-video-renderer id="2" data-ytai-reel-vid="orgNext0002">
+          <h2 class="title">Organic Next Short</h2>
+        </ytd-reel-video-renderer>
+      </ytd-shorts>
+    `;
+
+    const reel0 = document.getElementById('0')!;
+    const reel1 = document.getElementById('1')!;
+    const reel2 = document.getElementById('2')!;
+    const sharedVideo = document.querySelector<HTMLVideoElement>('#shorts-player video')!;
+    let isPaused = false;
+    Object.defineProperty(sharedVideo, 'paused', {
+      get: () => isPaused,
+      configurable: true,
+    });
+    const pauseSpy = vi.spyOn(sharedVideo, 'pause').mockImplementation(() => {
+      isPaused = true;
+    });
+    const playSpy = vi.spyOn(sharedVideo, 'play').mockImplementation(() => {
+      isPaused = false;
+      return Promise.resolve();
+    });
+
+    const requested: VideoCardInput[] = [];
+    const playerActions: Array<'pause' | 'play'> = [];
+    const reportedAds: Array<{ videoId: string; title: string; channelName: string }> = [];
+
+    const scanner = new PreloadedShortsScanner(
+      (batch) => requested.push(...batch),
+      (action) => playerActions.push(action),
+      (info) => reportedAds.push(info)
+    );
+
+    // 1. Toggle OFF by default: ad is NOT masked and NEVER sent to AI evaluator
+    scanner.start('hash-ads', true, false);
+    expect(reel1.getAttribute('data-ytai-masked')).toBeNull();
+    expect(requested.map((v) => v.videoId)).toEqual(['orgNext0002']);
+    expect(reportedAds).toHaveLength(0);
+
+    // 2. Toggle ON live: preloaded Shorts Ad (with NO 11-char ID!) is masked immediately & reported once
+    scanner.onRulesOrSettingsUpdated('hash-ads', true, true);
+    expect(reel1.getAttribute('data-ytai-masked')).toBe('true');
+    expect(reel1.getAttribute('data-ytai-short-id')).toBeNull(); // never stole orgInit0001 from URL!
+    const adOverlay = reel1.querySelector<HTMLElement>('[data-ytai-role="mask-overlay"]')!;
+    expect(adOverlay).toBeTruthy();
+    expect(adOverlay.textContent).toContain('Blocked by rule: Hide Ads in Shorts');
+    expect(adOverlay.textContent).toContain('Sponsored Short / Ad');
+    expect(adOverlay.textContent).toContain('Brunello Cucinelli');
+    expect(reportedAds).toHaveLength(1);
+    expect(reportedAds[0].channelName).toBe('Brunello Cucinelli');
+
+    // 3. Scroll onto the hidden Ad: audio muted & video paused immediately!
+    reel0.removeAttribute('is-active');
+    reel1.setAttribute('is-active', '');
+    scanner.onShortsUrlChanged();
+    expect(sharedVideo.muted).toBe(true);
+    expect(pauseSpy).toHaveBeenCalled();
+    expect(playerActions.at(-1)).toBe('pause');
+
+    // 4. Scroll past the hidden Ad onto the next organic Short: immediately unlocks & resumes playback!
+    reel1.removeAttribute('is-active');
+    reel2.setAttribute('is-active', '');
+    window.history.pushState({}, '', '/shorts/orgNext0002');
+    scanner.onShortsUrlChanged();
+    expect(sharedVideo.muted).toBe(false);
+    expect(playSpy).toHaveBeenCalled();
+    expect(playerActions.at(-1)).toBe('play');
+    expect(reel2.getAttribute('data-ytai-masked')).toBeNull();
+
+    // 5. Scroll back to the Ad and click Reveal / Continue -> unmasks, resumes, and stays revealed on re-scroll!
+    reel2.removeAttribute('is-active');
+    reel1.setAttribute('is-active', '');
+    scanner.onShortsUrlChanged();
+    expect(sharedVideo.muted).toBe(true);
+    const revealBtn = reel1.querySelector<HTMLButtonElement>('[data-ytai-role="mask-overlay"] button')!;
+    revealBtn.click();
+    expect(reel1.getAttribute('data-ytai-masked')).toBeNull();
+    expect(sharedVideo.muted).toBe(false);
+    expect(playerActions.at(-1)).toBe('play');
+
+    // Re-scrolling away and back must keep this revealed ad unmasked
+    reel1.removeAttribute('is-active');
+    reel2.setAttribute('is-active', '');
+    scanner.scanNow();
+    reel2.removeAttribute('is-active');
+    reel1.setAttribute('is-active', '');
+    scanner.scanNow();
+    expect(reel1.getAttribute('data-ytai-masked')).toBeNull();
+
+    // 6. Add another ad reel & toggle OFF live -> immediately unmasks the ad!
+    const reel3 = document.createElement('ytd-reel-video-renderer');
+    reel3.id = '3';
+    reel3.setAttribute('is-ad', '');
+    reel3.innerHTML = `<h2 class="title">Second Ad</h2>`;
+    document.getElementById('shorts-container')!.appendChild(reel3);
+    scanner.scanNow();
+    expect(reel3.getAttribute('data-ytai-masked')).toBe('true');
+
+    scanner.onRulesOrSettingsUpdated('hash-ads', true, false);
+    expect(reel3.getAttribute('data-ytai-masked')).toBeNull();
+
+    scanner.stop();
+    window.history.pushState({}, '', '/');
+  });
+
+  it('immediately strips the Hide Ads in Shorts mask when an ad reel DOM node is recycled into an organic Short', () => {
+    window.history.pushState({}, '', '/shorts/recInit0001');
+    document.body.innerHTML = `
+      <ytd-shorts id="shorts-container">
+        <ytd-reel-video-renderer id="0" is-active data-ytai-reel-vid="recInit0001">
+          <h2 class="title">Initial Short</h2>
+        </ytd-reel-video-renderer>
+        <ytd-reel-video-renderer id="1" is-ad>
+          <yt-ad-badge-view-model>Sponsored</yt-ad-badge-view-model>
+          <h2 class="title">Promo Ad</h2>
+        </ytd-reel-video-renderer>
+      </ytd-shorts>
+    `;
+
+    const reel1 = document.getElementById('1')!;
+    const requested: VideoCardInput[] = [];
+    const scanner = new PreloadedShortsScanner((batch) => requested.push(...batch));
+    scanner.start('hash-rec-ad', true, true);
+    expect(reel1.getAttribute('data-ytai-masked')).toBe('true');
+    expect(requested).toHaveLength(0);
+
+    // YouTube recycles reel1 from an Ad into an organic Short
+    reel1.removeAttribute('is-ad');
+    reel1.setAttribute('data-ytai-reel-vid', 'recOrg00002');
+    reel1.innerHTML = `<h2 class="title">Fresh Organic Short</h2>`;
+    scanner.scanNow();
+
+    expect(reel1.getAttribute('data-ytai-masked')).toBeNull();
+    expect(requested.map((v) => v.videoId)).toEqual(['recOrg00002']);
+
+    scanner.stop();
+    window.history.pushState({}, '', '/');
+  });
 });
 
 describe('Watch Page Pause + Blur + Continue Dismissal', () => {
@@ -1854,5 +2043,257 @@ describe('Feed Card Masking, Multi-Filter Support & Hover Isolation', () => {
     expect(card.querySelector('.ytai-mask-title')?.textContent).toContain('Trailers');
 
     scanner.stop();
+  });
+
+  it('mounts "Highlighted for you" immediately on /results when a highlight rule is applied live without reload, ignores #secondary/hidden ytd-search, and rejects empty-hash pre-boot results', () => {
+    window.history.pushState({}, '', '/results?search_query=woodworking');
+    document.body.innerHTML = `
+      <ytd-search style="display: none;">
+        <ytd-section-list-renderer id="stale-search-list">
+          <div id="contents"></div>
+        </ytd-section-list-renderer>
+      </ytd-search>
+      <ytd-search>
+        <ytd-two-column-search-results-renderer>
+          <div id="secondary">
+            <ytd-section-list-renderer id="secondary-list">
+              <div id="contents"></div>
+            </ytd-section-list-renderer>
+          </div>
+          <div id="primary">
+            <ytd-section-list-renderer id="primary-search-list">
+              <div id="header">Filter Chips</div>
+              <div id="contents">
+                <ytd-video-renderer id="live-sr-1">
+                  <a id="video-title" href="/watch?v=woodVid0001" title="Japanese Joinery Woodworking">Japanese Joinery Woodworking</a>
+                  <ytd-channel-name><a href="/@wood">Wood Craft</a></ytd-channel-name>
+                </ytd-video-renderer>
+              </div>
+            </ytd-section-list-renderer>
+          </div>
+        </ytd-two-column-search-results-renderer>
+      </ytd-search>
+    `;
+
+    const requested: VideoCardInput[] = [];
+    const scanner = new CardSurfaceScanner({
+      surface: 'feed',
+      cardSelector: YT_SELECTORS.feedCards,
+      scanRootResolver: findFeedScanRoot,
+      mountResolver: findFeedShelfMountPoint,
+      deduplicateOriginal: () => !isSearchResultsPage(),
+      maxShelfItems: () => (isSearchResultsPage() ? 12 : Number.POSITIVE_INFINITY),
+      onRequestEvaluate: (batch) => requested.push(...batch),
+    });
+
+    try {
+      // 1. Initial load on /results with NO active highlight rules
+      scanner.start('hash-empty', true);
+      expect(requested.map((v) => v.videoId)).toEqual(['woodVid0001']);
+      scanner.applyEvaluationResult({
+        videoId: 'woodVid0001',
+        surface: 'feed',
+        ruleSetHash: 'hash-empty',
+        topFilter: null,
+        topHighlighter: null,
+        allMatches: [],
+        inferenceMs: 0,
+        fromCache: false,
+      });
+      expect(document.getElementById('ytai-feed-highlight-shelf')).toBeNull();
+
+      // 2. User applies a Highlight rule live while viewing /results (no page reload!)
+      requested.length = 0;
+      scanner.onRulesOrSettingsUpdated('hash-hl', true);
+      expect(requested.map((v) => v.videoId)).toEqual(['woodVid0001']);
+
+      // A stale pre-boot empty-hash result must be rejected (never overwrite hash-hl state)
+      scanner.applyEvaluationResult({
+        videoId: 'woodVid0001',
+        surface: 'feed',
+        ruleSetHash: '',
+        topFilter: null,
+        topHighlighter: null,
+        allMatches: [],
+        inferenceMs: 0,
+        fromCache: false,
+      });
+
+      // Valid hash-hl result arrives -> "Highlighted for you" mounts IMMEDIATELY in #primary before #contents!
+      scanner.applyEvaluationResult({
+        videoId: 'woodVid0001',
+        surface: 'feed',
+        ruleSetHash: 'hash-hl',
+        topFilter: null,
+        topHighlighter: {
+          ruleId: 'hl-wood',
+          ruleName: 'Woodworking',
+          ruleType: 'highlighter',
+          score: 0.96,
+          modality: 'exact_text',
+          glowColor: '#22c55e',
+        },
+        allMatches: [],
+        inferenceMs: 3,
+        fromCache: false,
+      });
+
+      const shelf = document.getElementById('ytai-feed-highlight-shelf')!;
+      expect(shelf).not.toBeNull();
+      expect(shelf.parentElement?.id).toBe('primary-search-list');
+      expect(shelf.nextElementSibling?.id).toBe('contents');
+      expect(shelf.textContent).toContain('Highlighted for you');
+      expect(shelf.textContent).toContain('Japanese Joinery Woodworking');
+
+      // 3. Even if Polymer moves #contents ahead of the shelf, scanNow() snaps the shelf right back before #contents
+      const primaryList = document.getElementById('primary-search-list')!;
+      primaryList.appendChild(shelf);
+      expect(shelf.nextElementSibling).toBeNull();
+      scanner.scanNow();
+      expect(shelf.nextElementSibling?.id).toBe('contents');
+    } finally {
+      scanner.stop();
+      window.history.pushState({}, '', '/');
+    }
+  });
+
+  it('shows a dismissable off-screen highlight toast that auto-updates live and reappears with backoff on new results', () => {
+    vi.useFakeTimers();
+    try {
+      Object.defineProperty(window, 'innerHeight', { value: 900, configurable: true });
+      document.body.innerHTML = `<div id="feed-host"><div id="card-a"></div><div id="card-b"></div><div id="card-c"></div><div id="card-d"></div><div id="card-e"></div><div id="card-f"></div></div>`;
+
+      const host = document.getElementById('feed-host')!;
+      let shelfRect = new DOMRect(0, 120, 1000, 260); // initially visible in viewport
+
+      const shelf = new HighlightShelfController({
+        orientation: 'horizontal',
+        mountResolver: () => host,
+        deduplicateOriginal: () => false,
+      });
+
+      const makeHighlightResult = (videoId: string, score = 0.9): VideoEvaluationResult => ({
+        videoId,
+        surface: 'feed',
+        ruleSetHash: 'hash-toast',
+        topFilter: null,
+        topHighlighter: {
+          ruleId: 'hl-1',
+          ruleName: 'Deep Dives',
+          ruleType: 'highlighter',
+          score,
+          modality: 'exact_text',
+          glowColor: '#38bdf8',
+        },
+        allMatches: [],
+        inferenceMs: 1,
+        fromCache: false,
+      });
+
+      const attachShelfRectMock = () => {
+        const shelfEl = document.getElementById('ytai-feed-highlight-shelf');
+        if (shelfEl) {
+          vi.spyOn(shelfEl, 'getBoundingClientRect').mockImplementation(() => shelfRect);
+        }
+        return shelfEl;
+      };
+
+      // 1. First highlight while shelf is visible at top -> NO toast
+      shelf.upsertHighlighted(
+        makeCard('toastVid001', 'Visible First Highlight'),
+        makeHighlightResult('toastVid001'),
+        document.getElementById('card-a')!
+      );
+      const shelfEl = attachShelfRectMock()!;
+      expect(shelfEl).not.toBeNull();
+      expect(document.getElementById('ytai-highlight-toast')).toBeNull();
+
+      // 2. User scrolls far down (shelf is now off-screen above masthead) & new highlight arrives -> toast shows!
+      shelfRect = new DOMRect(0, -800, 1000, 260);
+      shelf.upsertHighlighted(
+        makeCard('toastVid002', 'Second Highlight'),
+        makeHighlightResult('toastVid002', 0.85),
+        document.getElementById('card-b')!
+      );
+      const toastEl = document.getElementById('ytai-highlight-toast')!;
+      expect(toastEl).not.toBeNull();
+      expect(toastEl.textContent).toContain('1 new highlighted result');
+
+      // Pass-2 score update for the SAME videoId must NOT double-count
+      shelf.upsertHighlighted(
+        makeCard('toastVid002', 'Second Highlight'),
+        makeHighlightResult('toastVid002', 0.94),
+        document.getElementById('card-b')!
+      );
+      expect(toastEl.textContent).toContain('1 new highlighted result');
+
+      // 3. User keeps scrolling and another new highlight arrives -> stays mounted (same DOM node) & auto-updates counter!
+      shelf.upsertHighlighted(
+        makeCard('toastVid003', 'Third Highlight'),
+        makeHighlightResult('toastVid003'),
+        document.getElementById('card-c')!
+      );
+      expect(document.getElementById('ytai-highlight-toast')).toBe(toastEl);
+      expect(toastEl.textContent).toContain('2 new highlighted results');
+
+      // 4. Dismiss via '×' -> hides immediately; stays hidden if no new results arrive
+      toastEl.querySelector<HTMLButtonElement>('.ytai-highlight-toast-close')!.click();
+      expect(document.getElementById('ytai-highlight-toast')).toBeNull();
+      vi.advanceTimersByTime(5000);
+      expect(document.getElementById('ytai-highlight-toast')).toBeNull();
+
+      // 5. Re-dismiss after showing again: first dismiss had 4s cooldown (already elapsed),
+      //    now new highlight arrives while offscreen -> shows immediately, then dismisses with 8s backoff!
+      shelf.upsertHighlighted(
+        makeCard('toastVid004', 'Fourth Highlight'),
+        makeHighlightResult('toastVid004'),
+        document.getElementById('card-d')!
+      );
+      const toast2 = document.getElementById('ytai-highlight-toast')!;
+      expect(toast2).not.toBeNull();
+      expect(toast2.textContent).toContain('1 new highlighted result');
+      toast2.querySelector<HTMLButtonElement>('.ytai-highlight-toast-close')!.click();
+      expect(document.getElementById('ytai-highlight-toast')).toBeNull();
+
+      // New result arrives 1s into the 8s backoff -> must NOT reappear yet at +4s, MUST reappear at +8s!
+      vi.advanceTimersByTime(1000);
+      shelf.upsertHighlighted(
+        makeCard('toastVid005', 'Fifth Highlight'),
+        makeHighlightResult('toastVid005'),
+        document.getElementById('card-e')!
+      );
+      expect(document.getElementById('ytai-highlight-toast')).toBeNull();
+      vi.advanceTimersByTime(4000);
+      expect(document.getElementById('ytai-highlight-toast')).toBeNull();
+      vi.advanceTimersByTime(3000);
+      const toast3 = document.getElementById('ytai-highlight-toast')!;
+      expect(toast3).not.toBeNull();
+      expect(toast3.textContent).toContain('1 new highlighted result');
+
+      // 6. Collapse shelf and click the toast main button -> expands shelf, scrolls into view, hides toast & resets backoff!
+      shelfEl.querySelector<HTMLButtonElement>('.ytai-shelf-header .ytai-btn')!.click();
+      expect(shelfEl.querySelector<HTMLElement>('.ytai-shelf-grid')?.style.display).toBe('none');
+      const scrollIntoViewSpy = vi.fn();
+      shelfEl.scrollIntoView = scrollIntoViewSpy;
+      toast3.querySelector<HTMLButtonElement>('.ytai-highlight-toast-main')!.click();
+      expect(scrollIntoViewSpy).toHaveBeenCalledWith({ behavior: 'smooth', block: 'start' });
+      expect(shelfEl.querySelector<HTMLElement>('.ytai-shelf-grid')?.style.display).toBe('');
+      expect(document.getElementById('ytai-highlight-toast')).toBeNull();
+
+      // 7. Scrolling back into viewport while a toast is open hides it automatically
+      shelf.upsertHighlighted(
+        makeCard('toastVid006', 'Sixth Highlight'),
+        makeHighlightResult('toastVid006'),
+        document.getElementById('card-f')!
+      );
+      expect(document.getElementById('ytai-highlight-toast')).not.toBeNull();
+      shelfRect = new DOMRect(0, 90, 1000, 260);
+      window.dispatchEvent(new Event('scroll'));
+      expect(document.getElementById('ytai-highlight-toast')).toBeNull();
+
+      shelf.clear();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

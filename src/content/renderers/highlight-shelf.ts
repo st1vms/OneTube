@@ -81,6 +81,18 @@ function normalizeMountPoint(
   return { parent: resolved, insertBefore: resolved.firstElementChild };
 }
 
+const TOAST_BACKOFF_BASE_MS = 4000;
+const TOAST_BACKOFF_MAX_MS = 30000;
+const HEADER_SAFE_OFFSET_PX = 56;
+const HOVER_ISOLATION_EVENTS = [
+  'mouseover',
+  'mouseenter',
+  'mousemove',
+  'pointerover',
+  'pointerenter',
+  'pointermove',
+] as const;
+
 export class HighlightShelfController {
   private readonly orientation: 'horizontal' | 'vertical';
   private readonly mountResolver: () => HTMLElement | ShelfMountPoint | null;
@@ -97,6 +109,27 @@ export class HighlightShelfController {
   private listEl: HTMLDivElement | null = null;
   private collapsed = false;
   private nextOrder = 0;
+
+  // Off-screen "new highlighted results" toast state (horizontal feed/results shelf)
+  private readonly unseenOffscreenIds = new Set<string>();
+  private toastEl: HTMLDivElement | null = null;
+  private toastLabelEl: HTMLSpanElement | null = null;
+  private toastDotEl: HTMLSpanElement | null = null;
+  private toastVisible = false;
+  private dismissCount = 0;
+  private cooldownUntil = 0;
+  private reappearTimer: number | null = null;
+  private lastAccentColor = '#38bdf8';
+  private shelfVisibilityObserver: IntersectionObserver | null = null;
+  private observedShelfEl: HTMLElement | null = null;
+  private scrollListenerAttached = false;
+
+  private readonly handleViewportCheck = (): void => {
+    if (!this.shelfEl || !this.shelfEl.isConnected) return;
+    if (!this.isShelfOffscreen()) {
+      this.resetToastState();
+    }
+  };
 
   constructor(options: {
     orientation: 'horizontal' | 'vertical';
@@ -142,13 +175,26 @@ export class HighlightShelfController {
       setDedupedState(el, shouldDedup);
     }
 
-    // Idempotent: avoid touching shelf DOM if nothing changed and shelf is visibly mounted
+    // Idempotent: avoid touching shelf DOM if nothing changed and shelf is visibly mounted at the target slot
+    const mountPoint = normalizeMountPoint(this.mountResolver());
+    const isAtTargetSlot =
+      !mountPoint ||
+      (this.shelfEl?.parentElement === mountPoint.parent &&
+        (mountPoint.insertBefore === null
+          ? this.shelfEl.nextElementSibling === null
+          : this.shelfEl.nextElementSibling === mountPoint.insertBefore ||
+            (mountPoint.insertBefore === this.shelfEl &&
+              this.shelfEl === mountPoint.parent.firstElementChild)));
     const isShelfHealthy =
-      Boolean(this.shelfEl?.isConnected) && !isInsideHiddenYouTubePage(this.shelfEl!);
+      Boolean(this.shelfEl?.isConnected) &&
+      !isInsideHiddenYouTubePage(this.shelfEl!) &&
+      isAtTargetSlot;
     if (existing && existing.signature === signature && isShelfHealthy) {
       existing.originalElement = originalElement;
       return;
     }
+
+    const isBrandNewItem = !existing;
 
     this.items.set(card.videoId, {
       card,
@@ -159,6 +205,13 @@ export class HighlightShelfController {
       signature,
     });
     this.render();
+
+    if (this.orientation === 'horizontal' && isBrandNewItem) {
+      if (result.topHighlighter?.glowColor) {
+        this.lastAccentColor = result.topHighlighter.glowColor;
+      }
+      this.notifyNewHighlightedItem(card.videoId);
+    }
   }
 
   public markRevealed(videoId: string): void {
@@ -176,7 +229,14 @@ export class HighlightShelfController {
       setDedupedState(el, false);
     }
     this.items.delete(videoId);
+    this.unseenOffscreenIds.delete(videoId);
     this.render();
+    if (this.items.size === 0 || this.unseenOffscreenIds.size === 0) {
+      this.hideToastDom();
+      this.clearReappearTimer();
+    } else if (this.toastVisible) {
+      this.syncToastContent();
+    }
   }
 
   public clear(): void {
@@ -188,6 +248,7 @@ export class HighlightShelfController {
     this.items.clear();
     // Preserve `revealedIds` across SPA route changes so revealed conflict cards stay revealed on return
     this.renderedCards.clear();
+    this.teardownToast();
     if (this.shelfEl) {
       this.shelfEl.remove();
       this.shelfEl = null;
@@ -244,14 +305,7 @@ export class HighlightShelfController {
         this.orientation === 'vertical' ? 'ytai-shelf--vertical' : 'ytai-shelf--horizontal'
       }`;
       // Prevent hover/pointer events from bubbling to YouTube's grid preview controller
-      for (const evName of [
-        'mouseover',
-        'mouseenter',
-        'mousemove',
-        'pointerover',
-        'pointerenter',
-        'pointermove',
-      ] as const) {
+      for (const evName of HOVER_ISOLATION_EVENTS) {
         el.addEventListener(evName, (e) => {
           e.stopPropagation();
         });
@@ -292,21 +346,259 @@ export class HighlightShelfController {
       this.listEl = listEl;
     }
 
-    // Ensure the shelf is mounted inside the currently active visible route container
-    if (
-      !this.shelfEl.isConnected ||
-      isInsideHiddenYouTubePage(this.shelfEl) ||
-      this.shelfEl.parentElement !== mountPoint.parent
-    ) {
-      this.placeShelfAtMountPoint(this.shelfEl, mountPoint);
-    }
+    // Ensure the shelf is mounted inside the currently active visible route container at the exact target slot
+    this.placeShelfAtMountPoint(this.shelfEl, mountPoint);
+    this.observeShelfVisibility(this.shelfEl);
 
     return this.shelfEl;
+  }
+
+  private isShelfOffscreen(): boolean {
+    if (!this.shelfEl || !this.shelfEl.isConnected) return false;
+    if (isInsideHiddenYouTubePage(this.shelfEl)) return false;
+    const rect = this.shelfEl.getBoundingClientRect();
+    const vh = window.innerHeight || document.documentElement.clientHeight || 0;
+    // If layout geometry isn't measurable (0x0 in unmocked jsdom), fall back to scrollY
+    if (rect.width === 0 && rect.height === 0) {
+      return window.scrollY > 400;
+    }
+    if (rect.bottom <= HEADER_SAFE_OFFSET_PX + 8) return true;
+    if (vh > 0 && rect.top >= vh - 8) return true;
+    return false;
+  }
+
+  private observeShelfVisibility(el: HTMLDivElement): void {
+    if (this.orientation !== 'horizontal' || typeof IntersectionObserver === 'undefined') return;
+    if (this.observedShelfEl === el && this.shelfVisibilityObserver) return;
+    this.shelfVisibilityObserver?.disconnect();
+    this.observedShelfEl = el;
+    this.shelfVisibilityObserver = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          if (entry.isIntersecting && !this.isShelfOffscreen()) {
+            this.resetToastState();
+          }
+        }
+      },
+      { rootMargin: `-${HEADER_SAFE_OFFSET_PX}px 0px 0px 0px`, threshold: 0.05 }
+    );
+    this.shelfVisibilityObserver.observe(el);
+  }
+
+  private attachScrollWatcher(): void {
+    if (this.scrollListenerAttached || typeof window === 'undefined') return;
+    window.addEventListener('scroll', this.handleViewportCheck, { passive: true });
+    this.scrollListenerAttached = true;
+  }
+
+  private detachScrollWatcher(): void {
+    if (!this.scrollListenerAttached || typeof window === 'undefined') return;
+    window.removeEventListener('scroll', this.handleViewportCheck);
+    this.scrollListenerAttached = false;
+  }
+
+  private clearReappearTimer(): void {
+    if (this.reappearTimer !== null) {
+      window.clearTimeout(this.reappearTimer);
+      this.reappearTimer = null;
+    }
+  }
+
+  private notifyNewHighlightedItem(videoId: string): void {
+    if (!this.isShelfOffscreen()) {
+      this.resetToastState();
+      return;
+    }
+
+    this.unseenOffscreenIds.add(videoId);
+    this.attachScrollWatcher();
+
+    // Already visible: keep it shown and update the counter live without flicker
+    if (this.toastVisible) {
+      this.syncToastContent();
+      return;
+    }
+
+    const remainingMs = this.cooldownUntil - Date.now();
+    if (remainingMs > 0) {
+      if (this.reappearTimer === null) {
+        this.reappearTimer = window.setTimeout(() => {
+          this.reappearTimer = null;
+          if (
+            this.items.size === 0 ||
+            this.unseenOffscreenIds.size === 0 ||
+            !this.isShelfOffscreen()
+          ) {
+            this.resetToastState();
+            return;
+          }
+          this.showToast();
+        }, remainingMs);
+      }
+      return;
+    }
+
+    this.showToast();
+  }
+
+  private ensureToastElement(): HTMLDivElement {
+    if (this.toastEl && this.toastEl.isConnected) {
+      return this.toastEl;
+    }
+    const stale = document.getElementById('ytai-highlight-toast');
+    if (stale) {
+      stale.remove();
+    }
+
+    const toast = document.createElement('div');
+    toast.id = 'ytai-highlight-toast';
+    toast.className = 'ytai-highlight-toast';
+    toast.setAttribute('data-ytai-role', 'highlight-toast');
+    toast.setAttribute('role', 'status');
+    toast.setAttribute('aria-live', 'polite');
+
+    for (const evName of HOVER_ISOLATION_EVENTS) {
+      toast.addEventListener(evName, (e) => {
+        e.stopPropagation();
+      });
+    }
+
+    const jumpBtn = document.createElement('button');
+    jumpBtn.type = 'button';
+    jumpBtn.className = 'ytai-highlight-toast-main';
+    jumpBtn.title = 'Jump to Highlighted for you';
+    jumpBtn.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      this.jumpToShelf();
+    });
+
+    const dot = document.createElement('span');
+    dot.className = 'ytai-highlight-toast-dot';
+    dot.setAttribute('aria-hidden', 'true');
+
+    const label = document.createElement('span');
+    label.className = 'ytai-highlight-toast-label';
+
+    const action = document.createElement('span');
+    action.className = 'ytai-highlight-toast-action';
+    action.textContent = 'View ↑';
+
+    jumpBtn.append(dot, label, action);
+
+    const dismissBtn = document.createElement('button');
+    dismissBtn.type = 'button';
+    dismissBtn.className = 'ytai-highlight-toast-close';
+    dismissBtn.setAttribute('aria-label', 'Dismiss new highlighted results notification');
+    dismissBtn.title = 'Dismiss';
+    dismissBtn.textContent = '×';
+    dismissBtn.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      this.dismissToast();
+    });
+
+    toast.append(jumpBtn, dismissBtn);
+    document.body.appendChild(toast);
+
+    this.toastEl = toast;
+    this.toastLabelEl = label;
+    this.toastDotEl = dot;
+    return toast;
+  }
+
+  private syncToastContent(): void {
+    if (!this.toastLabelEl) return;
+    const count = this.unseenOffscreenIds.size;
+    const text =
+      count === 1 ? '1 new highlighted result' : `${count} new highlighted results`;
+    if (this.toastLabelEl.textContent !== text) {
+      this.toastLabelEl.textContent = text;
+    }
+    if (this.toastDotEl) {
+      this.toastDotEl.style.setProperty('--ytai-glow-color', this.lastAccentColor);
+    }
+  }
+
+  private showToast(): void {
+    if (this.unseenOffscreenIds.size === 0 || !this.isShelfOffscreen()) return;
+    this.clearReappearTimer();
+    this.ensureToastElement();
+    this.toastVisible = true;
+    this.syncToastContent();
+    this.attachScrollWatcher();
+  }
+
+  private hideToastDom(): void {
+    this.toastVisible = false;
+    if (this.toastEl) {
+      this.toastEl.remove();
+      this.toastEl = null;
+      this.toastLabelEl = null;
+      this.toastDotEl = null;
+    }
+  }
+
+  private dismissToast(): void {
+    this.hideToastDom();
+    this.clearReappearTimer();
+    this.unseenOffscreenIds.clear();
+    this.dismissCount++;
+    const delayMs = Math.min(
+      TOAST_BACKOFF_BASE_MS * Math.pow(2, this.dismissCount - 1),
+      TOAST_BACKOFF_MAX_MS
+    );
+    this.cooldownUntil = Date.now() + delayMs;
+    // Keep watching scroll so scrolling back up to the shelf resets backoff immediately
+    this.attachScrollWatcher();
+  }
+
+  private jumpToShelf(): void {
+    if (this.collapsed) {
+      this.collapsed = false;
+      this.render();
+    }
+    if (this.shelfEl && typeof this.shelfEl.scrollIntoView === 'function') {
+      this.shelfEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+    this.resetToastState();
+  }
+
+  private resetToastState(): void {
+    this.hideToastDom();
+    this.clearReappearTimer();
+    this.unseenOffscreenIds.clear();
+    this.dismissCount = 0;
+    this.cooldownUntil = 0;
+    this.detachScrollWatcher();
+  }
+
+  private teardownToast(): void {
+    this.resetToastState();
+    this.shelfVisibilityObserver?.disconnect();
+    this.shelfVisibilityObserver = null;
+    this.observedShelfEl = null;
+  }
+
+  /**
+   * Re-mounts or re-positions an existing non-empty shelf if YouTube's Polymer DOM
+   * hydrated `#contents` later or displaced the shelf node during a search update.
+   */
+  public ensureVisiblyMounted(): void {
+    if (this.items.size === 0) return;
+    const mountPoint = normalizeMountPoint(this.mountResolver());
+    if (!mountPoint) return;
+    if (!this.shelfEl || !this.shelfEl.isConnected || isInsideHiddenYouTubePage(this.shelfEl)) {
+      this.render();
+      return;
+    }
+    this.placeShelfAtMountPoint(this.shelfEl, mountPoint);
   }
 
   public render(): void {
     const allEntries = this.getSortedEntries();
     if (allEntries.length === 0) {
+      this.teardownToast();
       if (this.shelfEl) {
         this.shelfEl.remove();
         this.shelfEl = null;

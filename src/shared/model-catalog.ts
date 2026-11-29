@@ -82,3 +82,72 @@ export const MODEL_CATALOG: Record<ModelPackId, ModelPackDescriptor> = {
 export function getModelPack(packId: ModelPackId): ModelPackDescriptor {
   return MODEL_CATALOG[packId] ?? MODEL_CATALOG['multilingual-lite'];
 }
+
+export const ALL_MODEL_PACK_IDS: readonly ModelPackId[] = [
+  'multilingual-lite',
+  'text-only-lite',
+  'multilingual-balanced',
+];
+
+const DTYPE_TO_ONNX_SUFFIX: Record<string, string> = {
+  fp32: '',
+  fp16: '_fp16',
+  int8: '_int8',
+  uint8: '_uint8',
+  q8: '_quantized',
+  q4: '_q4',
+  q4f16: '_q4f16',
+  bnb4: '_bnb4',
+};
+
+export function onnxFilenameForDtype(base: string, dtype: string): string {
+  const suffix = DTYPE_TO_ONNX_SUFFIX[dtype] ?? `_${dtype}`;
+  return `${base}${suffix}.onnx`;
+}
+
+export function isPackCachedInUrls(
+  pack: ModelPackDescriptor,
+  urls: readonly string[],
+  options?: { preferWebGpuFp16?: boolean }
+): boolean {
+  const textTag = onnxFilenameForDtype('model', pack.textDtype);
+  const hasText = urls.some((url) => url.includes(pack.textRepoId) && url.includes(textTag));
+  if (!hasText) return false;
+  if (!pack.visionRepoId) return true;
+
+  const visionTextTag = pack.visionTextDtype
+    ? onnxFilenameForDtype('text_model', pack.visionTextDtype)
+    : 'text_model';
+  const hasVisionText = urls.some(
+    (url) => url.includes(pack.visionRepoId!) && url.includes(visionTextTag)
+  );
+  if (!hasVisionText) return false;
+
+  // When WebGPU+shader-f16 is active and this pack specifies an fp16 GPU vision model,
+  // require that fp16 file to be cached; otherwise either configured vision variant counts.
+  const requiredVisionImgTags =
+    options?.preferWebGpuFp16 && pack.webgpuVisionDtype === 'fp16'
+      ? [onnxFilenameForDtype('vision_model', 'fp16')]
+      : [
+          ...new Set(
+            [pack.webgpuVisionDtype, pack.wasmVisionDtype]
+              .filter((d): d is string => Boolean(d))
+              .map((d) => onnxFilenameForDtype('vision_model', d))
+          ),
+        ];
+
+  return urls.some(
+    (url) =>
+      url.includes(pack.visionRepoId!) &&
+      (requiredVisionImgTags.length > 0
+        ? requiredVisionImgTags.some((tag) => url.includes(tag))
+        : url.includes('vision_model') && url.endsWith('.onnx'))
+  );
+}
+
+export function detectCachedPacksFromUrls(
+  urls: readonly string[],
+  options?: { preferWebGpuFp16?: boolean }
+): ModelPackId[] {
+  return ALL_MODEL_PACK_IDS.filter((id) => isPackCachedInUrls(MODEL_CATALOG[id], urls, options));
+}

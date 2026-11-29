@@ -20,25 +20,29 @@ import {
   type SwToContentMessage,
   type SwToOffscreenMessage,
   type TestRuleResultPayload,
+  type UiClearModelCacheResponse,
   type UiDiagnosticLogsResponse,
   type UiExportDiagnosticsResponse,
   type UiLogsResponse,
   type UiRequestMessage,
   type UiSnapshotResponse,
 } from '../shared/messages';
-import { getModelPack } from '../shared/model-catalog';
+import { detectCachedPacksFromUrls, getModelPack } from '../shared/model-catalog';
 import {
   computeRuleSetHash,
   getPersistedTotals,
   getRules,
   getSettings,
   incrementPersistedTotals,
+  normalizeRules,
   resetPersistedTotals,
   saveSettings,
   STORAGE_KEYS,
 } from '../shared/storage';
 import {
   DEFAULT_SETTINGS,
+  SHORTS_AD_RULE_ID,
+  SHORTS_AD_RULE_NAME,
   type CaptionCue,
   type CaptionTrackInfo,
   type DiagnosticCacheInventoryItem,
@@ -164,6 +168,7 @@ const pendingRuleTests = new Map<
   string,
   (result: Extract<OffscreenToSwMessage, { type: 'TEST_RULE_RESULT' }>) => void
 >();
+const pendingModelCacheClears = new Map<string, (result: UiClearModelCacheResponse) => void>();
 
 let stateLoadedPromise: Promise<void> | null = null;
 
@@ -194,16 +199,23 @@ async function inspectTransformersCache(): Promise<{
   fileCount: number;
   totalBytes: number;
   files: DiagnosticCacheInventoryItem[];
+  urls: string[];
 }> {
   if (typeof caches === 'undefined') {
-    return { fileCount: 0, totalBytes: 0, files: [] };
+    return { fileCount: 0, totalBytes: 0, files: [], urls: [] };
   }
   try {
+    const exists = await caches.has('transformers-cache');
+    if (!exists) {
+      return { fileCount: 0, totalBytes: 0, files: [], urls: [] };
+    }
     const cache = await caches.open('transformers-cache');
     const keys = await cache.keys();
     const files: DiagnosticCacheInventoryItem[] = [];
+    const urls: string[] = [];
     let totalBytes = 0;
     for (const req of keys) {
+      urls.push(req.url);
       let repo = 'unknown';
       let file = req.url;
       try {
@@ -233,9 +245,9 @@ async function inspectTransformersCache(): Promise<{
       }
       files.push({ repo, file, sizeBytes });
     }
-    return { fileCount: files.length, totalBytes, files };
+    return { fileCount: files.length, totalBytes, files, urls };
   } catch {
-    return { fileCount: 0, totalBytes: 0, files: [] };
+    return { fileCount: 0, totalBytes: 0, files: [], urls: [] };
   }
 }
 
@@ -358,6 +370,7 @@ function needsVisualForSurface(surface: VideoCardInput['surface']): boolean {
   // aren't silently dropped before MODEL_STATUS syncs back from the already-ready offscreen worker.
   if (
     currentModelStatus.state === 'not_downloaded' ||
+    currentModelStatus.state === 'deleting' ||
     currentModelStatus.state === 'error'
   ) {
     return false;
@@ -602,6 +615,7 @@ async function handleContentMessage(tabId: number, msg: ContentToSwMessage): Pro
       if (!hasWatchVisualRule) return;
       if (
         currentModelStatus.state === 'not_downloaded' ||
+        currentModelStatus.state === 'deleting' ||
         currentModelStatus.state === 'error'
       ) {
         return;
@@ -648,6 +662,38 @@ async function handleContentMessage(tabId: number, msg: ContentToSwMessage): Pro
       break;
     }
 
+    case 'RECORD_SHORTS_AD_BLOCKED': {
+      if (!cachedSettings.masterEnabled || !cachedSettings.hideShortsAds) break;
+      const adKey = `${tabId}:${msg.videoId}:${SHORTS_AD_RULE_ID}`;
+      if (loggedSessionEvents.has(adKey)) break;
+      loggedSessionEvents.add(adKey);
+      const tabStat = getOrCreateTabStats(tabId);
+      tabStat.scannedIds.add(msg.videoId);
+      tabStat.blockedIds.add(msg.videoId);
+      sessionCounters.videosScanned++;
+      sessionCounters.videosBlocked++;
+      void incrementPersistedTotals({ videosScanned: 1, videosBlocked: 1 });
+      void appendActivityLog(
+        {
+          timestamp: Date.now(),
+          videoId: msg.videoId,
+          title: msg.title || 'Sponsored Short',
+          channelName: msg.channelName || 'Sponsored',
+          surface: 'shorts',
+          action: 'blocked',
+          ruleId: SHORTS_AD_RULE_ID,
+          ruleName: SHORTS_AD_RULE_NAME,
+          modality: 'shorts_ad',
+          score: 1,
+        },
+        cachedSettings.maxLogEntries
+      );
+      if (loggedSessionEvents.size > 4000) {
+        loggedSessionEvents.clear();
+      }
+      break;
+    }
+
     case 'DIAGNOSTIC_LOG_BATCH': {
       void persistDiagnosticEntries(msg.entries);
       break;
@@ -658,23 +704,41 @@ async function handleContentMessage(tabId: number, msg: ContentToSwMessage): Pro
 function handleOffscreenMessage(msg: OffscreenToSwMessage): void {
   switch (msg.type) {
     case 'OFFSCREEN_READY': {
-      offscreenReady = true;
       swDiag.log('lifecycle', 'info', 'offscreen_ready', 'Offscreen document & worker signaled ready');
+      // Keep offscreenReady = false until INIT_ENGINE is posted AND pendingOffscreenQueue is drained,
+      // so new EVALUATE_VIDEO_JOB messages can NEVER jump ahead of INIT_ENGINE or get cancelled by a
+      // queued CANCEL_ALL_VIDEO_JOBS!
       void loadInitialState().then(() => {
+        if (!offscreenPort) return;
         lastOffscreenRuleSetHash = currentRuleSetHash;
         let hasQueuedDownload = false;
         for (let i = pendingOffscreenQueue.length - 1; i >= 0; i--) {
-          if (pendingOffscreenQueue[i].type === 'DOWNLOAD_MODEL_PACK') {
+          const queued = pendingOffscreenQueue[i];
+          if (queued.type === 'DOWNLOAD_MODEL_PACK') {
             hasQueuedDownload = true;
+            pendingOffscreenQueue.splice(i, 1);
+          } else if (
+            // INIT_ENGINE already pushes the latest rules & settings to a fresh worker;
+            // drop redundant pre-boot cancels/rule-syncs and stale-hash video jobs!
+            queued.type === 'CANCEL_ALL_VIDEO_JOBS' ||
+            queued.type === 'UPDATE_RULES' ||
+            queued.type === 'UPDATE_SETTINGS' ||
+            ((queued.type === 'EVALUATE_VIDEO_JOB' ||
+              queued.type === 'EVALUATE_VIDEO_VISUAL_JOB') &&
+              queued.ruleSetHash &&
+              currentRuleSetHash &&
+              queued.ruleSetHash !== currentRuleSetHash)
+          ) {
             pendingOffscreenQueue.splice(i, 1);
           }
         }
-        offscreenPort?.postMessage({
+        offscreenPort.postMessage({
           type: 'INIT_ENGINE',
           settings: cachedSettings,
           rules: cachedRules,
           downloadIfMissing: hasQueuedDownload,
         } satisfies SwToOffscreenMessage);
+        offscreenReady = true;
         flushOffscreenQueue();
       });
       break;
@@ -864,6 +928,22 @@ function handleOffscreenMessage(msg: OffscreenToSwMessage): void {
       break;
     }
 
+    case 'MODEL_CACHE_CLEARED': {
+      if (msg.requestId) {
+        const resolver = pendingModelCacheClears.get(msg.requestId);
+        if (resolver) {
+          pendingModelCacheClears.delete(msg.requestId);
+          resolver({
+            ok: !msg.error,
+            deletedFiles: msg.deletedFiles,
+            freedBytes: msg.freedBytes,
+            error: msg.error,
+          });
+        }
+      }
+      break;
+    }
+
     case 'DIAGNOSTIC_LOG_BATCH': {
       void persistDiagnosticEntries(msg.entries);
       break;
@@ -922,72 +1002,101 @@ chrome.runtime.onConnect.addListener((port) => {
 
 chrome.storage.onChanged.addListener((changes, areaName) => {
   if (areaName !== 'local') return;
-  let rulesChanged = false;
-  let anySettingsChanged = false;
-  let modelSettingsChanged = false;
-  let masterToggled = false;
+  if (!changes[STORAGE_KEYS.RULES] && !changes[STORAGE_KEYS.SETTINGS]) return;
 
-  if (changes[STORAGE_KEYS.RULES]) {
-    cachedRules = (changes[STORAGE_KEYS.RULES].newValue as Rule[]) ?? [];
-    currentRuleSetHash = computeRuleSetHash(cachedRules);
-    rulesChanged = true;
-  }
-  if (changes[STORAGE_KEYS.SETTINGS]) {
-    const prevPack = cachedSettings.modelPack;
-    const prevBackend = cachedSettings.backendPreference;
-    const prevAi = cachedSettings.aiEnabled;
-    const prevMaster = cachedSettings.masterEnabled;
-    const prevDiag = cachedSettings.diagnosticLoggingEnabled;
-    cachedSettings = {
-      ...DEFAULT_SETTINGS,
-      ...((changes[STORAGE_KEYS.SETTINGS].newValue as Partial<ExtensionSettings>) ?? {}),
-    };
-    swDiag.setEnabled(cachedSettings.diagnosticLoggingEnabled ?? true);
-    anySettingsChanged = true;
-    masterToggled = cachedSettings.masterEnabled !== prevMaster;
-    modelSettingsChanged =
-      cachedSettings.modelPack !== prevPack ||
-      cachedSettings.backendPreference !== prevBackend ||
-      cachedSettings.aiEnabled !== prevAi ||
-      cachedSettings.diagnosticLoggingEnabled !== prevDiag;
-    swDiag.log('settings', 'info', 'settings_updated', 'Extension settings updated', {
-      masterEnabled: cachedSettings.masterEnabled,
-      aiEnabled: cachedSettings.aiEnabled,
-      modelPack: cachedSettings.modelPack,
-      backendPreference: cachedSettings.backendPreference,
-      diagnosticLoggingEnabled: cachedSettings.diagnosticLoggingEnabled,
-      watchSampleFps: cachedSettings.watchSampleFps,
-    });
-  }
+  void (async () => {
+    await loadInitialState();
 
-  if (rulesChanged || anySettingsChanged) {
-    // Reset per-tab counters when rules or masterEnabled change so counts recount cleanly
-    if (rulesChanged || masterToggled) {
-      resetAllTabStats();
+    let rulesChanged = false;
+    let anySettingsChanged = false;
+    let modelSettingsChanged = false;
+    let masterToggled = false;
+
+    if (changes[STORAGE_KEYS.RULES]) {
+      cachedRules = normalizeRules(changes[STORAGE_KEYS.RULES].newValue);
+      currentRuleSetHash = computeRuleSetHash(cachedRules);
+      rulesChanged = true;
     }
-    // Always sync Offscreen worker BEFORE telling tabs to re-evaluate!
-    if (rulesChanged) {
-      lastOffscreenRuleSetHash = currentRuleSetHash;
-      sendToOffscreen({ type: 'CANCEL_ALL_VIDEO_JOBS' });
-      sendToOffscreen({
-        type: 'UPDATE_RULES',
+    if (changes[STORAGE_KEYS.SETTINGS]) {
+      const prevPack = cachedSettings.modelPack;
+      const prevBackend = cachedSettings.backendPreference;
+      const prevAi = cachedSettings.aiEnabled;
+      const prevMaster = cachedSettings.masterEnabled;
+      const prevHideShortsAds = cachedSettings.hideShortsAds;
+      const prevDiag = cachedSettings.diagnosticLoggingEnabled;
+      cachedSettings = {
+        ...DEFAULT_SETTINGS,
+        ...((changes[STORAGE_KEYS.SETTINGS].newValue as Partial<ExtensionSettings>) ?? {}),
+      };
+      swDiag.setEnabled(cachedSettings.diagnosticLoggingEnabled ?? true);
+      anySettingsChanged = true;
+      masterToggled =
+        cachedSettings.masterEnabled !== prevMaster ||
+        cachedSettings.hideShortsAds !== prevHideShortsAds;
+      modelSettingsChanged =
+        cachedSettings.modelPack !== prevPack ||
+        cachedSettings.backendPreference !== prevBackend ||
+        cachedSettings.aiEnabled !== prevAi ||
+        cachedSettings.diagnosticLoggingEnabled !== prevDiag;
+      swDiag.log('settings', 'info', 'settings_updated', 'Extension settings updated', {
+        masterEnabled: cachedSettings.masterEnabled,
+        hideShortsAds: cachedSettings.hideShortsAds,
+        aiEnabled: cachedSettings.aiEnabled,
+        modelPack: cachedSettings.modelPack,
+        backendPreference: cachedSettings.backendPreference,
+        diagnosticLoggingEnabled: cachedSettings.diagnosticLoggingEnabled,
+        watchSampleFps: cachedSettings.watchSampleFps,
+      });
+    }
+
+    if (rulesChanged || anySettingsChanged) {
+      // Reset per-tab counters when rules or masterEnabled change so counts recount cleanly
+      if (rulesChanged || masterToggled) {
+        resetAllTabStats();
+      }
+      // Always sync Offscreen worker BEFORE telling tabs to re-evaluate!
+      if (rulesChanged) {
+        if (offscreenPort && offscreenReady) {
+          lastOffscreenRuleSetHash = currentRuleSetHash;
+          sendToOffscreen({ type: 'CANCEL_ALL_VIDEO_JOBS' });
+          sendToOffscreen({
+            type: 'UPDATE_RULES',
+            rules: cachedRules,
+            ruleSetHash: currentRuleSetHash,
+          });
+        } else {
+          // Purge stale queued jobs so a pre-boot queue never cancels newly scheduled jobs
+          for (let i = pendingOffscreenQueue.length - 1; i >= 0; i--) {
+            const t = pendingOffscreenQueue[i].type;
+            if (
+              t === 'CANCEL_ALL_VIDEO_JOBS' ||
+              t === 'UPDATE_RULES' ||
+              t === 'EVALUATE_VIDEO_JOB' ||
+              t === 'EVALUATE_VIDEO_VISUAL_JOB'
+            ) {
+              pendingOffscreenQueue.splice(i, 1);
+            }
+          }
+          lastOffscreenRuleSetHash = '';
+          if (cachedRules.some((r) => r.enabled)) {
+            void bootOffscreen(false);
+          }
+        }
+      }
+      if (modelSettingsChanged) {
+        sendToOffscreen({
+          type: 'UPDATE_SETTINGS',
+          settings: cachedSettings,
+        });
+      }
+      broadcastToAllTabs({
+        type: 'RULES_OR_SETTINGS_UPDATED',
         rules: cachedRules,
+        settings: cachedSettings,
         ruleSetHash: currentRuleSetHash,
       });
     }
-    if (modelSettingsChanged) {
-      sendToOffscreen({
-        type: 'UPDATE_SETTINGS',
-        settings: cachedSettings,
-      });
-    }
-    broadcastToAllTabs({
-      type: 'RULES_OR_SETTINGS_UPDATED',
-      rules: cachedRules,
-      settings: cachedSettings,
-      ruleSetHash: currentRuleSetHash,
-    });
-  }
+  })();
 });
 
 async function getActiveTabId(): Promise<number | null> {
@@ -1017,12 +1126,16 @@ chrome.runtime.onMessage.addListener(
         await loadInitialState();
         switch (msg.type) {
         case 'UI_GET_SNAPSHOT': {
-          const [freshRules, freshSettings, cacheStats, activeTabId] = await Promise.all([
-            getRules(),
-            getSettings(),
-            getCacheStats(),
-            getActiveTabId(),
-          ]);
+          const [freshRules, freshSettings, cacheStats, activeTabId, cacheInventory] =
+            await Promise.all([
+              getRules(),
+              getSettings(),
+              getCacheStats(),
+              getActiveTabId(),
+              currentModelStatus.state === 'deleting' || currentModelStatus.state === 'downloading'
+                ? Promise.resolve(null)
+                : inspectTransformersCache(),
+            ]);
           cachedRules = freshRules;
           cachedSettings = freshSettings;
           currentRuleSetHash = computeRuleSetHash(freshRules);
@@ -1031,13 +1144,31 @@ chrome.runtime.onMessage.addListener(
           const pageStats = activeTabId !== null ? buildTabStatsSnapshot(activeTabId) : null;
 
           await ensureOffscreenDocument();
-          sendToOffscreen({ type: 'GET_STATUS' });
+          if (currentModelStatus.state !== 'deleting') {
+            sendToOffscreen({ type: 'GET_STATUS' });
+          }
+
+          let enrichedModelStatus = currentModelStatus;
+          if (cacheInventory) {
+            const cachedPacks =
+              currentModelStatus.cachedPacks !== undefined &&
+              currentModelStatus.cacheFileCount === cacheInventory.fileCount
+                ? currentModelStatus.cachedPacks
+                : detectCachedPacksFromUrls(cacheInventory.urls);
+            enrichedModelStatus = {
+              ...currentModelStatus,
+              cachedPacks,
+              cacheFileCount: cacheInventory.fileCount,
+              cacheTotalBytes: cacheInventory.totalBytes,
+            };
+          }
+
           const response: UiSnapshotResponse = {
             rules: freshRules,
             settings: freshSettings,
             stats: buildSessionStats(),
             pageStats,
-            modelStatus: currentModelStatus,
+            modelStatus: enrichedModelStatus,
             cacheStats,
             activeWatchContext,
           };
@@ -1127,7 +1258,11 @@ chrome.runtime.onMessage.addListener(
               modelStatus: currentModelStatus,
               settings,
               cacheStats,
-              transformersCache,
+              transformersCache: {
+                fileCount: transformersCache.fileCount,
+                totalBytes: transformersCache.totalBytes,
+                files: transformersCache.files,
+              },
             },
           });
 
@@ -1146,6 +1281,14 @@ chrome.runtime.onMessage.addListener(
         }
 
         case 'UI_DOWNLOAD_MODELS': {
+          const targetPack = getModelPack(msg.modelPack);
+          const isBundledPack =
+            currentModelStatus.bundledModels.includes(targetPack.textRepoId) &&
+            (!targetPack.visionRepoId ||
+              currentModelStatus.bundledModels.includes(targetPack.visionRepoId));
+          const isAlreadyCached =
+            isBundledPack || Boolean(currentModelStatus.cachedPacks?.includes(msg.modelPack));
+
           // Update cachedSettings BEFORE saveSettings() so chrome.storage.onChanged
           // does not fire a competing UPDATE_SETTINGS -> initEngine(false) call.
           cachedSettings = {
@@ -1160,11 +1303,15 @@ chrome.runtime.onMessage.addListener(
           cachedSettings = nextSettings;
           currentModelStatus = {
             ...currentModelStatus,
-            state: 'downloading',
+            state: isAlreadyCached ? 'loading' : 'downloading',
             modelPack: msg.modelPack,
-            modelId: getModelPack(msg.modelPack).repoId,
-            downloadProgress: 1,
-            downloadFile: 'Starting Smart AI setup...',
+            modelId: targetPack.repoId,
+            visionReady: false,
+            downloadProgress: isAlreadyCached ? 15 : 1,
+            downloadFile: isAlreadyCached
+              ? `Switching to ${targetPack.label}...`
+              : 'Starting Smart AI download...',
+            warning: undefined,
             error: undefined,
           };
           await ensureOffscreenDocument();
@@ -1174,9 +1321,61 @@ chrome.runtime.onMessage.addListener(
         }
 
         case 'UI_CLEAR_MODEL_CACHE': {
+          const requestId = crypto.randomUUID();
+          currentModelStatus = {
+            ...currentModelStatus,
+            state: 'deleting',
+            activeBackend: 'keyword-only',
+            visionReady: false,
+            downloadProgress: 5,
+            downloadFile: 'Preparing to delete downloaded models...',
+            warning: undefined,
+            error: undefined,
+          };
+
+          const clearPromise = new Promise<UiClearModelCacheResponse>((resolve) => {
+            const fallbackTimer = setTimeout(async () => {
+              if (!pendingModelCacheClears.has(requestId)) return;
+              pendingModelCacheClears.delete(requestId);
+              // Safety fallback: delete Cache Storage directly in SW if offscreen worker stalled
+              let deletedFiles = 0;
+              let freedBytes = 0;
+              try {
+                const inv = await inspectTransformersCache();
+                deletedFiles = inv.fileCount;
+                freedBytes = inv.totalBytes;
+                if (typeof caches !== 'undefined') {
+                  await caches.delete('transformers-cache');
+                }
+              } catch {
+                // Ignore fallback error
+              }
+              currentModelStatus = {
+                ...currentModelStatus,
+                state: 'not_downloaded',
+                activeBackend: 'keyword-only',
+                visionReady: false,
+                downloadProgress: 0,
+                downloadFile: undefined,
+                warning: undefined,
+                error: undefined,
+                cachedPacks: [],
+                cacheFileCount: 0,
+                cacheTotalBytes: 0,
+              };
+              resolve({ ok: true, deletedFiles, freedBytes });
+            }, 15000);
+
+            pendingModelCacheClears.set(requestId, (result) => {
+              clearTimeout(fallbackTimer);
+              resolve(result);
+            });
+          });
+
           await ensureOffscreenDocument();
-          sendToOffscreen({ type: 'CLEAR_MODEL_CACHE' });
-          sendResponse({ ok: true });
+          sendToOffscreen({ type: 'CLEAR_MODEL_CACHE', requestId });
+          const clearResult = await clearPromise;
+          sendResponse(clearResult);
           break;
         }
 

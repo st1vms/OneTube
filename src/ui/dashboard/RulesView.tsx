@@ -18,6 +18,8 @@ import { requestTestRule } from '../shared/api';
 
 interface RulesViewProps {
   rules: Rule[];
+  hideShortsAds: boolean;
+  onToggleHideShortsAds: (enabled: boolean) => Promise<void>;
   advancedMode: boolean;
   onRefresh: () => Promise<void>;
 }
@@ -78,6 +80,8 @@ function formatTimestamp(sec: number | null | undefined): string {
 
 export function RulesView({
   rules,
+  hideShortsAds,
+  onToggleHideShortsAds,
   advancedMode,
   onRefresh,
 }: RulesViewProps): React.JSX.Element {
@@ -836,6 +840,39 @@ export function RulesView({
             )}
           </div>
         )}
+      </div>
+
+      <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+          <strong>Built-in Rules</strong>
+          <span className="muted" style={{ fontSize: 12 }}>
+            Instant, zero-AI structural filters
+          </span>
+        </div>
+        <div className="rule-row" style={{ padding: '12px 14px' }}>
+          <div className="rule-row-info">
+            <div className="rule-row-title">
+              <span className="badge badge-hide">Hide</span>
+              <span>Hide Ads in Shorts</span>
+              <span className="badge badge-neutral">Shorts</span>
+            </div>
+            <div className="rule-row-keywords" style={{ whiteSpace: 'normal', marginTop: 4 }}>
+              Automatically hide, mute, and pause Sponsored / Ad videos while scrolling YouTube
+              Shorts.
+            </div>
+          </div>
+          <label
+            className="switch"
+            title={hideShortsAds ? 'Disable Hide Ads in Shorts' : 'Enable Hide Ads in Shorts'}
+          >
+            <input
+              type="checkbox"
+              checked={hideShortsAds}
+              onChange={(e) => void onToggleHideShortsAds(e.target.checked)}
+            />
+            <span className="switch-track" />
+          </label>
+        </div>
       </div>
 
       <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>

@@ -42,7 +42,12 @@ export const YT_SELECTORS = {
 } as const;
 
 export function classifyYouTubeRoute(pathname: string): PageRoute {
-  if (pathname === '/' || pathname.startsWith('/feed/') || pathname === '/results') {
+  if (
+    pathname === '/' ||
+    pathname.startsWith('/feed/') ||
+    pathname === '/results' ||
+    pathname.startsWith('/results/')
+  ) {
     return 'feed';
   }
   if (pathname === '/watch') {
@@ -233,45 +238,160 @@ export function extractCardInput(
 const SHORTS_AD_ELEMENT_SELECTOR = [
   AD_ELEMENT_SELECTOR,
   '[is-ad]',
+  'ytd-reel-video-ad-renderer',
+  'reel-ad-overlay-renderer',
   'yt-ad-badge-view-model',
+  'ytw-ad-badge-view-model',
   'ad-button-view-model',
+  'yt-ad-button-view-model',
+  'ytw-ad-button-view-model',
+  'ad-avatar-lockup-view-model',
+  'yt-ad-avatar-lockup-view-model',
+  'ytw-ad-avatar-lockup-view-model',
+  'ytw-ad-slot-renderer',
+  'ad-details-line-view-model',
+  'ad-metadata-view-model',
+  'ad-player-overlay-view-model',
+  'yt-ads-engagement-panel-content-renderer',
   'ytd-reel-player-overlay-renderer[is-ad]',
   'reel-player-overlay-renderer[is-ad]',
   'yt-shorts-ad-overlay',
   'shorts-ad-overlay',
   '[class*="shorts-ad"]',
   '[class*="ShortsAd"]',
+  '[class*="reel-ad"]',
+  '[class*="ReelAd"]',
+  '[class*="ad-avatar"]',
+  '[class*="AdAvatar"]',
+  '[class*="ad-button"]',
+  '[class*="AdButton"]',
+  '[class*="ad-details-line"]',
+  '[class*="AdDetailsLine"]',
   'a[href*="googleadservices.com"]',
   'a[href*="doubleclick.net"]',
+  'a[href*="/pagead/"]',
+  'a[href*="adurl="]',
   '[aria-label="Anzeige"]',
+  '[aria-label="Gesponsert"]',
+  '[aria-label="Gesponsord"]',
   '[aria-label="Sponsorisé"]',
   '[aria-label="Patrocinado"]',
   '[aria-label="Anuncio"]',
+  '[aria-label="Annuncio"]',
+  '[aria-label="Reklama"]',
+  '[aria-label="Реклама"]',
+  '[aria-label="スポンサー"]',
+  '[aria-label="広告"]',
+  '[aria-label="광고"]',
+  '[aria-label="贊助"]',
+  '[aria-label="赞助"]',
 ].join(', ');
 
 const SPONSORED_BADGE_TEXT_REGEX =
-  /^(?:sponsored|sponsorizzato|anzeige|sponsoris[eé]|patrocinado|anuncio|promoted|annuncio|reklama|реклама|スポンサー|広告)$/i;
+  /^(?:sponsored|sponsorizzato|anzeige|gesponsert|gesponsord|sponsoris[eé]|patrocinado|anuncio|promoted|annuncio|sponsoreret|sponsrad|sponsorlu|sponsorowane|reklama|реклама|スポンサー|広告|광고|贊助|赞助|إعلان|ممول|प्रायोजित)(?:\s*[·•|—-].{0,24})?$/i;
 
 export function isShortsAdElement(reelEl: HTMLElement): boolean {
   if (
     reelEl.hasAttribute('is-ad') ||
     reelEl.getAttribute('data-ytai-reel-ad') === 'true' ||
-    reelEl.matches(SHORTS_AD_ELEMENT_SELECTOR) ||
-    Boolean(reelEl.querySelector(SHORTS_AD_ELEMENT_SELECTOR))
+    reelEl.matches(SHORTS_AD_ELEMENT_SELECTOR)
   ) {
     return true;
   }
-  // Check lightweight badge/subtitle nodes inside the reel overlay for localized "Sponsored"/"Sponsorizzato"
+  // Ignore our own mask overlay and the shared #shorts-player so we never self-match or cross-match reels
+  const adNodes = reelEl.querySelectorAll(SHORTS_AD_ELEMENT_SELECTOR);
+  for (const adNode of adNodes) {
+    if (adNode.closest('[data-ytai-role="mask-overlay"], #shorts-player')) continue;
+    return true;
+  }
+  // Check lightweight badge/subtitle/metapanel nodes inside the reel overlay for localized "Sponsored"/"Sponsorizzato"
   const badgeNodes = reelEl.querySelectorAll(
-    'badge-shape, .badge, [class*="badge"], [class*="Badge"], [class*="sponsor"], [class*="Sponsor"], [class*="subtitle"], [class*="Subtitle"], ytd-reel-player-header-renderer span, yt-reel-channel-bar-view-model span, #metapanel span'
+    [
+      'badge-shape',
+      '.badge',
+      '[class*="badge"]',
+      '[class*="Badge"]',
+      '[class*="sponsor"]',
+      '[class*="Sponsor"]',
+      '[class*="subtitle"]',
+      '[class*="Subtitle"]',
+      '[class*="subhead"]',
+      '[class*="Subhead"]',
+      'ytd-reel-player-header-renderer span',
+      'yt-reel-channel-bar-view-model span',
+      'yt-reel-metapanel-view-model span',
+      '#metapanel span',
+      'ytd-reel-player-overlay-renderer span',
+      'reel-player-overlay-renderer span',
+      'yt-formatted-string',
+    ].join(', ')
   );
   for (const node of badgeNodes) {
+    if (
+      node.closest(
+        '[data-ytai-role="mask-overlay"], #shorts-player, yt-shorts-video-title-view-model, h2'
+      )
+    ) {
+      continue;
+    }
+    if (node.children.length > 2) continue;
     const txt = getCleanText(node);
-    if (txt && txt.length <= 24 && SPONSORED_BADGE_TEXT_REGEX.test(txt)) {
+    if (txt && txt.length <= 36 && SPONSORED_BADGE_TEXT_REGEX.test(txt)) {
       return true;
     }
   }
   return false;
+}
+
+/**
+ * Extracts best-effort advertiser/channel name and caption from a Shorts Ad reel
+ * (strictly excluding our own mask overlay and the shared #shorts-player).
+ */
+export function extractShortsAdMeta(
+  reelEl: HTMLElement,
+  metaFallback?: ShortMetaFallback
+): { title: string; channelName: string } {
+  const findOwnText = (selector: string): string => {
+    const nodes = reelEl.querySelectorAll(selector);
+    for (const node of nodes) {
+      if (node.closest('[data-ytai-role="mask-overlay"], #shorts-player')) continue;
+      const txt = getCleanText(node);
+      if (txt && !SPONSORED_BADGE_TEXT_REGEX.test(txt)) {
+        return txt;
+      }
+    }
+    return '';
+  };
+
+  const domTitle = findOwnText(
+    [
+      'yt-shorts-video-title-view-model h2',
+      'yt-shorts-video-title-view-model span.yt-core-attributed-string',
+      '.ytShortsVideoTitleViewModelShortsVideoTitle',
+      'h2.title',
+      'ytd-reel-player-header-renderer h2',
+      'reel-player-header-renderer h2',
+      '#overlay h2',
+    ].join(', ')
+  );
+  const domChannel = findOwnText(
+    [
+      'ad-avatar-lockup-view-model span',
+      'yt-ad-avatar-lockup-view-model span',
+      'ytw-ad-avatar-lockup-view-model span',
+      'yt-reel-channel-bar-view-model a',
+      '.ytReelChannelBarViewModelChannelName a',
+      '.ytReelChannelBarViewModelChannelName span',
+      'ytd-channel-name a',
+      'ytd-channel-name #text',
+      '#channel-name a',
+    ].join(', ')
+  );
+
+  return {
+    title: domTitle || metaFallback?.title?.trim() || '',
+    channelName: domChannel || metaFallback?.channelName?.trim() || '',
+  };
 }
 
 export interface ShortMetaFallback {
@@ -516,8 +636,10 @@ export interface ShelfMountPoint {
 
 export function findFeedScanRoot(): ParentNode | null {
   if (isSearchResultsPage()) {
-    const searchEl = document.querySelector('ytd-search:not([hidden])');
-    if (searchEl && !isInsideHiddenYouTubePage(searchEl)) return searchEl;
+    const searchCandidates = document.querySelectorAll('ytd-search:not([hidden])');
+    for (const el of searchCandidates) {
+      if (!isInsideHiddenYouTubePage(el)) return el;
+    }
     // Wait for ytd-search instead of leaking cards from hidden ytd-browse
     if (document.querySelector('ytd-browse, ytd-search')) return null;
     return document;
@@ -543,24 +665,31 @@ export function findFeedShelfMountTarget(): HTMLElement | null {
 export function findFeedShelfMountPoint(): ShelfMountPoint | null {
   if (isSearchResultsPage()) {
     // On /results, insert cleanly right below the filter-chips #header and BEFORE #contents
-    // so our shelf is always visible and completely outside Polymer's paginated #contents list.
-    const searchContents = document.querySelector<HTMLElement>(
-      'ytd-search:not([hidden]) ytd-section-list-renderer > #contents'
-    );
-    if (searchContents?.parentElement && !isInsideHiddenYouTubePage(searchContents)) {
-      return { parent: searchContents.parentElement, insertBefore: searchContents };
+    // inside #primary so our shelf is always visible and never trapped in #secondary or a hidden container.
+    for (const sel of [
+      'ytd-search:not([hidden]) ytd-two-column-search-results-renderer #primary ytd-section-list-renderer > #contents',
+      'ytd-search:not([hidden]) ytd-section-list-renderer > #contents',
+    ]) {
+      const candidates = document.querySelectorAll<HTMLElement>(sel);
+      for (const el of candidates) {
+        if (el.closest('#secondary')) continue;
+        if (el.parentElement && !isInsideHiddenYouTubePage(el)) {
+          return { parent: el.parentElement, insertBefore: el };
+        }
+      }
     }
-    const searchPrimary = document.querySelector<HTMLElement>(
-      'ytd-search:not([hidden]) ytd-two-column-search-results-renderer #primary'
-    );
-    if (searchPrimary && !isInsideHiddenYouTubePage(searchPrimary)) {
-      return { parent: searchPrimary, insertBefore: searchPrimary.firstElementChild };
-    }
-    const searchSection = document.querySelector<HTMLElement>(
-      'ytd-search:not([hidden]) ytd-section-list-renderer'
-    );
-    if (searchSection && !isInsideHiddenYouTubePage(searchSection)) {
-      return { parent: searchSection, insertBefore: searchSection.firstElementChild };
+    for (const sel of [
+      'ytd-search:not([hidden]) ytd-two-column-search-results-renderer #primary',
+      'ytd-search:not([hidden]) ytd-section-list-renderer',
+      'ytd-search:not([hidden])',
+    ]) {
+      const candidates = document.querySelectorAll<HTMLElement>(sel);
+      for (const el of candidates) {
+        if (el.closest('#secondary')) continue;
+        if (!isInsideHiddenYouTubePage(el)) {
+          return { parent: el, insertBefore: el.firstElementChild };
+        }
+      }
     }
     return null;
   }

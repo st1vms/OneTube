@@ -27,7 +27,7 @@ interface TrackedCard {
 }
 
 const OWN_OVERLAY_SELECTOR =
-  '.ytai-shelf, [data-ytai-role="mask-overlay"], [data-ytai-role="inline-pill"]';
+  '.ytai-shelf, [data-ytai-role="mask-overlay"], [data-ytai-role="inline-pill"], [data-ytai-role="highlight-toast"]';
 
 function applyInlineHighlight(el: HTMLElement, highlighter: RuleMatch): void {
   const color = highlighter.glowColor || '#38bdf8';
@@ -253,8 +253,8 @@ export class CardSurfaceScanner {
   public applyEvaluationResult(result: VideoEvaluationResult): void {
     if (!this.active || result.surface !== this.surface) return;
     if (!this.masterEnabled) return;
-    // Ignore stale in-flight results from a previous ruleset
-    if (this.ruleSetHash && result.ruleSetHash && result.ruleSetHash !== this.ruleSetHash) return;
+    // Ignore stale in-flight or pre-boot empty-hash results from a previous ruleset
+    if (this.ruleSetHash && result.ruleSetHash !== this.ruleSetHash) return;
 
     const rec = this.trackedByVideoId.get(result.videoId);
     if (!rec) return;
@@ -402,6 +402,10 @@ export class CardSurfaceScanner {
       } else if (!rec.element.isConnected || isInsideHiddenYouTubePage(rec.element)) {
         rec.element = rec.elements.values().next().value!;
       }
+    }
+
+    if (this.shelf.getSortedEntries().length > 0) {
+      this.shelf.ensureVisiblyMounted();
     }
 
     const elements = scanRoot.querySelectorAll<HTMLElement>(this.cardSelector);

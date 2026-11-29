@@ -44,6 +44,11 @@ export function PopupApp(): React.JSX.Element {
     await refresh();
   };
 
+  const toggleHideShortsAds = async (enabled: boolean) => {
+    await saveSettings({ hideShortsAds: enabled });
+    await refresh();
+  };
+
   const toggleRule = async (ruleId: string, enabled: boolean) => {
     await toggleRuleAtomic(ruleId, enabled);
     await refresh();
@@ -95,6 +100,7 @@ export function PopupApp(): React.JSX.Element {
   const stats = snapshot?.pageStats ?? snapshot?.stats;
   const modelStatus = snapshot?.modelStatus;
   const masterEnabled = snapshot?.settings.masterEnabled ?? true;
+  const hideShortsAds = snapshot?.settings.hideShortsAds ?? false;
   const advancedMode = snapshot?.settings.advancedMode ?? false;
 
   return (
@@ -160,17 +166,24 @@ export function PopupApp(): React.JSX.Element {
         </div>
       )}
 
-      {(modelStatus?.state === 'downloading' || modelStatus?.state === 'loading') && (
+      {(modelStatus?.state === 'downloading' ||
+        modelStatus?.state === 'loading' ||
+        modelStatus?.state === 'deleting') && (
         <div className="banner banner-soft">
           <span>
-            {modelStatus.state === 'downloading'
-              ? `Setting up Smart AI (${modelStatus.downloadProgress}%)...`
-              : 'Getting Smart AI ready...'}
+            {modelStatus.state === 'deleting'
+              ? `Deleting downloaded models (${modelStatus.downloadProgress}%)...`
+              : modelStatus.state === 'downloading'
+                ? `Setting up Smart AI (${modelStatus.downloadProgress}%)...`
+                : 'Getting Smart AI ready...'}
           </span>
           <div className="progress-bar">
             <div
               className="progress-bar-fill"
-              style={{ width: `${Math.max(8, modelStatus.downloadProgress)}%` }}
+              style={{
+                width: `${Math.max(8, modelStatus.downloadProgress)}%`,
+                background: modelStatus.state === 'deleting' ? 'var(--hide)' : undefined,
+              }}
             />
           </div>
         </div>
@@ -199,6 +212,27 @@ export function PopupApp(): React.JSX.Element {
             <div className="stat-label">Latency</div>
           </div>
         )}
+      </div>
+
+      <div className="rule-row" style={{ padding: '9px 11px' }}>
+        <div className="rule-row-info">
+          <div className="rule-row-title">
+            <span className="badge badge-hide">Hide</span>
+            <span>Hide Ads in Shorts</span>
+          </div>
+          <div className="rule-row-keywords">Mute &amp; hide Sponsored Shorts</div>
+        </div>
+        <label
+          className="switch"
+          title={hideShortsAds ? 'Disable Hide Ads in Shorts' : 'Enable Hide Ads in Shorts'}
+        >
+          <input
+            type="checkbox"
+            checked={hideShortsAds}
+            onChange={(e) => void toggleHideShortsAds(e.target.checked)}
+          />
+          <span className="switch-track" />
+        </label>
       </div>
 
       <form

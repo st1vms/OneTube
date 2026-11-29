@@ -7,6 +7,7 @@ import {
   type MainWorldRequestPayload,
   type SwToContentMessage,
 } from '../shared/messages';
+import { computeRuleSetHash, normalizeRules, STORAGE_KEYS } from '../shared/storage';
 import {
   DEFAULT_SETTINGS,
   type CaptionCue,
@@ -122,7 +123,18 @@ const sidebarScanner = new CardSurfaceScanner({
   onDiagnostic: (level, event, message, data) => contentDiag.log('dom', level, event, message, data),
 });
 
-const shortsScanner = new PreloadedShortsScanner(sendVideoBatch, requestMainWorldShortsControl);
+const shortsScanner = new PreloadedShortsScanner(
+  sendVideoBatch,
+  requestMainWorldShortsControl,
+  (adInfo) => {
+    postToSw({
+      type: 'RECORD_SHORTS_AD_BLOCKED',
+      videoId: adInfo.videoId,
+      title: adInfo.title,
+      channelName: adInfo.channelName,
+    });
+  }
+);
 
 const watchMonitor = new WatchPageMonitor({
   onWatchContext: (context) => {
@@ -155,16 +167,38 @@ const watchMonitor = new WatchPageMonitor({
   },
 });
 
+let reconnectTimer: number | null = null;
+let storageFallbackTimer: number | null = null;
+
+function clearStorageFallbackTimer(): void {
+  if (storageFallbackTimer !== null) {
+    window.clearTimeout(storageFallbackTimer);
+    storageFallbackTimer = null;
+  }
+}
+
+function applyRulesOrSettingsUpdate(
+  nextRuleSetHash: string,
+  nextSettings: ExtensionSettings
+): void {
+  clearStorageFallbackTimer();
+  currentSettings = nextSettings;
+  currentRuleSetHash = nextRuleSetHash;
+  contentDiag.setEnabled(currentSettings.diagnosticLoggingEnabled ?? true);
+  feedScanner.onRulesOrSettingsUpdated(currentRuleSetHash, currentSettings.masterEnabled);
+  sidebarScanner.onRulesOrSettingsUpdated(currentRuleSetHash, currentSettings.masterEnabled);
+  shortsScanner.onRulesOrSettingsUpdated(
+    currentRuleSetHash,
+    currentSettings.masterEnabled,
+    currentSettings.hideShortsAds
+  );
+  watchMonitor.onRulesOrSettingsUpdated(currentSettings, currentRuleSetHash);
+}
+
 function handleSwMessage(msg: SwToContentMessage): void {
   switch (msg.type) {
     case 'RULES_OR_SETTINGS_UPDATED': {
-      currentSettings = msg.settings;
-      currentRuleSetHash = msg.ruleSetHash;
-      contentDiag.setEnabled(currentSettings.diagnosticLoggingEnabled ?? true);
-      feedScanner.onRulesOrSettingsUpdated(currentRuleSetHash, currentSettings.masterEnabled);
-      sidebarScanner.onRulesOrSettingsUpdated(currentRuleSetHash, currentSettings.masterEnabled);
-      shortsScanner.onRulesOrSettingsUpdated(currentRuleSetHash, currentSettings.masterEnabled);
-      watchMonitor.onRulesOrSettingsUpdated(currentSettings, currentRuleSetHash);
+      applyRulesOrSettingsUpdate(msg.ruleSetHash, msg.settings);
       break;
     }
 
@@ -194,8 +228,18 @@ function handleSwMessage(msg: SwToContentMessage): void {
   }
 }
 
+function scheduleReconnect(delayMs = 1000): void {
+  if (reconnectTimer !== null) return;
+  if (!chrome.runtime?.id) return;
+  reconnectTimer = window.setTimeout(() => {
+    reconnectTimer = null;
+    connectPort();
+  }, delayMs);
+}
+
 function connectPort(): void {
   if (port) return;
+  if (!chrome.runtime?.id) return;
   try {
     port = chrome.runtime.connect({ name: PORT_NAMES.CONTENT });
     port.onMessage.addListener((msg: SwToContentMessage) => {
@@ -203,12 +247,11 @@ function connectPort(): void {
     });
     port.onDisconnect.addListener(() => {
       port = null;
-      setTimeout(() => {
-        connectPort();
-      }, 1000);
+      scheduleReconnect(1000);
     });
   } catch {
     port = null;
+    scheduleReconnect(1500);
   }
 }
 
@@ -258,7 +301,11 @@ function activateRoute(): void {
       watchMonitor.onCaptionTracksReceived(videoId, tracks);
     }
   } else if (route === 'shorts') {
-    shortsScanner.start(currentRuleSetHash, currentSettings.masterEnabled);
+    shortsScanner.start(
+      currentRuleSetHash,
+      currentSettings.masterEnabled,
+      currentSettings.hideShortsAds
+    );
   }
 }
 
@@ -317,6 +364,52 @@ window.setInterval(() => {
     activateRoute();
   }
 }, 250);
+
+// Direct chrome.storage.onChanged resilience: if the MV3 service worker slept or disconnected
+// while the user was viewing YouTube (or editing rules in the Dashboard tab), reconnect and
+// apply the updated rules/settings immediately without requiring a page reload.
+if (typeof chrome !== 'undefined' && chrome.storage?.onChanged) {
+  chrome.storage.onChanged.addListener((changes, areaName) => {
+    if (areaName !== 'local') return;
+    const rulesChange = changes[STORAGE_KEYS.RULES];
+    const settingsChange = changes[STORAGE_KEYS.SETTINGS];
+    if (!rulesChange && !settingsChange) return;
+
+    const nextHash = rulesChange
+      ? computeRuleSetHash(normalizeRules(rulesChange.newValue))
+      : currentRuleSetHash;
+    const nextSettings: ExtensionSettings = settingsChange
+      ? {
+          ...DEFAULT_SETTINGS,
+          ...((settingsChange.newValue as Partial<ExtensionSettings>) ?? {}),
+        }
+      : currentSettings;
+
+    if (!port) {
+      connectPort();
+    }
+
+    clearStorageFallbackTimer();
+    storageFallbackTimer = window.setTimeout(() => {
+      storageFallbackTimer = null;
+      const hashDiffers = nextHash !== currentRuleSetHash;
+      const settingsDiffer =
+        nextSettings.masterEnabled !== currentSettings.masterEnabled ||
+        nextSettings.hideShortsAds !== currentSettings.hideShortsAds ||
+        nextSettings.aiEnabled !== currentSettings.aiEnabled ||
+        nextSettings.watchSampleFps !== currentSettings.watchSampleFps;
+      if (hashDiffers || settingsDiffer) {
+        applyRulesOrSettingsUpdate(nextHash, nextSettings);
+      }
+    }, 150);
+  });
+}
+
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden && !port) {
+    connectPort();
+  }
+});
 
 connectPort();
 activateRoute();

@@ -371,6 +371,77 @@ function emitShortsVideoMeta(
   });
 }
 
+const SHORTS_AD_POLYMER_KEYS = new Set([
+  'adBadge',
+  'adSlotRenderer',
+  'shortsAdRenderer',
+  'reelAdRenderer',
+  'adLayoutRenderer',
+  'inFeedAdLayoutRenderer',
+  'shortsAdOverlayRenderer',
+  'reelAdOverlayRenderer',
+  'adBadgeViewModel',
+  'adButtonViewModel',
+  'adAvatarLockupViewModel',
+  'adDetailsLineViewModel',
+  'adMetadataViewModel',
+  'adPlayerOverlayViewModel',
+  'adClientParams',
+  'adInfoRenderer',
+  'sponsoredBadge',
+  'sponsoredLabel',
+]);
+
+// Skip playerResponse & generic mid-roll slot fields that exist on normal organic videos/Shorts
+const SKIP_AD_MARKER_SUBTREE_KEYS = new Set([
+  'playerResponse',
+  'adPlacements',
+  'playerAds',
+  'adSlots',
+  'adBreakHeartbeatParams',
+  'responseContext',
+  'trackingParams',
+  'loggingDirectives',
+]);
+
+function hasShortsAdMarker(root: unknown, maxDepth = 6): boolean {
+  if (!root || typeof root !== 'object') return false;
+  const visited = new Set<object>();
+  let inspected = 0;
+
+  const walk = (node: unknown, depth: number): boolean => {
+    if (!node || typeof node !== 'object' || depth > maxDepth || inspected > 160) return false;
+    if (visited.has(node as object)) return false;
+    visited.add(node as object);
+    inspected++;
+
+    if (Array.isArray(node)) {
+      for (let i = 0; i < Math.min(node.length, 8); i++) {
+        if (walk(node[i], depth + 1)) return true;
+      }
+      return false;
+    }
+
+    const rec = node as Record<string, unknown>;
+    if (rec.isAd === true) return true;
+
+    for (const key of Object.keys(rec)) {
+      if (SKIP_AD_MARKER_SUBTREE_KEYS.has(key)) continue;
+      const val = rec[key];
+      if (!val) continue;
+      if (SHORTS_AD_POLYMER_KEYS.has(key)) {
+        return true;
+      }
+      if (typeof val === 'object' && walk(val, depth + 1)) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  return walk(root, 0);
+}
+
 function inspectReelItemWatchResponse(resp: unknown): void {
   if (!resp || typeof resp !== 'object') return;
   const obj = resp as {
@@ -394,7 +465,7 @@ function inspectReelItemWatchResponse(resp: unknown): void {
   }
   if (!videoId) return;
   const overlay = obj.overlay?.reelPlayerOverlayRenderer;
-  const isAd = Boolean(overlay?.adBadge);
+  const isAd = Boolean(overlay?.adBadge || hasShortsAdMarker(obj));
   const header = overlay?.reelPlayerHeaderSupportedRenderers?.reelPlayerHeaderRenderer;
   const overlayTitle =
     header?.reelTitleText?.simpleText ??
@@ -596,7 +667,7 @@ function readPolymerReelInfo(
       }
 
       const overlay = src.reelWatchEndpoint?.overlay?.reelPlayerOverlayRenderer;
-      if (src.isAd || src.adSlotRenderer || overlay?.adBadge) {
+      if (src.isAd || src.adSlotRenderer || overlay?.adBadge || hasShortsAdMarker(src)) {
         isAd = true;
       }
 
@@ -641,6 +712,21 @@ function readPolymerReelInfo(
             .filter((k): k is string => typeof k === 'string' && Boolean(k.trim()))
             .map((k) => k.trim())
             .slice(0, 40);
+        }
+      }
+    }
+
+    if (!isAd) {
+      const overlayEl = reelEl.querySelector<
+        HTMLElement & { data?: unknown; __data?: { data?: unknown } }
+      >('ytd-reel-player-overlay-renderer, reel-player-overlay-renderer');
+      if (overlayEl && !overlayEl.closest('#shorts-player')) {
+        if (
+          overlayEl.hasAttribute('is-ad') ||
+          hasShortsAdMarker(overlayEl.data) ||
+          hasShortsAdMarker(overlayEl.__data?.data ?? overlayEl.__data)
+        ) {
+          isAd = true;
         }
       }
     }
@@ -947,7 +1033,7 @@ if (typeof MutationObserver !== 'undefined') {
       childList: true,
       subtree: true,
       attributes: true,
-      attributeFilter: ['is-active'],
+      attributeFilter: ['is-active', 'is-ad'],
     });
   };
   if (document.body) {

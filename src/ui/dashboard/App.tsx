@@ -21,13 +21,21 @@ export function DashboardApp(): React.JSX.Element {
     }
   }, []);
 
+  const isModelTransitioning =
+    snapshot?.modelStatus.state === 'downloading' ||
+    snapshot?.modelStatus.state === 'loading' ||
+    snapshot?.modelStatus.state === 'deleting';
+
   useEffect(() => {
     void refresh();
-    const timer = window.setInterval(() => {
-      void refresh();
-    }, 2000);
+    const timer = window.setInterval(
+      () => {
+        void refresh();
+      },
+      isModelTransitioning ? 300 : 2000
+    );
     return () => window.clearInterval(timer);
-  }, [refresh]);
+  }, [refresh, isModelTransitioning]);
 
   const toggleMaster = async (enabled: boolean) => {
     await saveSettings({ masterEnabled: enabled });
@@ -39,8 +47,14 @@ export function DashboardApp(): React.JSX.Element {
     await refresh();
   };
 
+  const toggleHideShortsAds = async (enabled: boolean) => {
+    await saveSettings({ hideShortsAds: enabled });
+    await refresh();
+  };
+
   const advancedMode = snapshot?.settings.advancedMode ?? false;
   const masterEnabled = snapshot?.settings.masterEnabled ?? true;
+  const hideShortsAds = snapshot?.settings.hideShortsAds ?? false;
 
   return (
     <div className="dash-shell">
@@ -179,6 +193,8 @@ export function DashboardApp(): React.JSX.Element {
         ) : tab === 'rules' ? (
           <RulesView
             rules={snapshot.rules}
+            hideShortsAds={hideShortsAds}
+            onToggleHideShortsAds={toggleHideShortsAds}
             advancedMode={advancedMode}
             onRefresh={refresh}
           />

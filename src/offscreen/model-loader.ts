@@ -10,7 +10,12 @@ import {
   type PreTrainedModel,
   type PreTrainedTokenizer,
 } from '@huggingface/transformers';
-import { getModelPack, type ModelPackDescriptor } from '../shared/model-catalog';
+import {
+  detectCachedPacksFromUrls,
+  getModelPack,
+  isPackCachedInUrls,
+  type ModelPackDescriptor,
+} from '../shared/model-catalog';
 import type {
   ActiveBackend,
   DiagnosticLevel,
@@ -21,22 +26,6 @@ import type {
 import { l2Normalize } from './scorer';
 
 const TRANSFORMERS_CACHE_NAME = 'transformers-cache';
-
-const DTYPE_TO_ONNX_SUFFIX: Record<string, string> = {
-  fp32: '',
-  fp16: '_fp16',
-  int8: '_int8',
-  uint8: '_uint8',
-  q8: '_quantized',
-  q4: '_q4',
-  q4f16: '_q4f16',
-  bnb4: '_bnb4',
-};
-
-function onnxFilenameForDtype(base: string, dtype: string): string {
-  const suffix = DTYPE_TO_ONNX_SUFFIX[dtype] ?? `_${dtype}`;
-  return `${base}${suffix}.onnx`;
-}
 
 /**
  * Generic non-topical YouTube strings encoded once in MiniLM space
@@ -267,47 +256,175 @@ export function isPackBundled(pack: ModelPackDescriptor, bundledModels: string[]
   return hasText && bundledModels.includes(pack.visionRepoId);
 }
 
-export async function isPackCachedInBrowser(pack: ModelPackDescriptor): Promise<boolean> {
-  if (typeof caches === 'undefined') return false;
+export interface CachedModelInventory {
+  cachedPacks: ModelPackId[];
+  fileCount: number;
+  totalBytes: number;
+}
+
+export interface CacheDeleteProgress {
+  deletedFiles: number;
+  totalFiles: number;
+  freedBytes: number;
+  currentFile: string;
+  progress: number; // 0 - 100
+}
+
+function extractReadableCacheFilename(url: string): string {
   try {
+    const u = new URL(url);
+    const parts = u.pathname.split('/').filter(Boolean);
+    return parts[parts.length - 1] || u.pathname;
+  } catch {
+    const parts = url.split('/').filter(Boolean);
+    return parts[parts.length - 1] || 'model file';
+  }
+}
+
+export async function inspectCachedModelPacks(options?: {
+  preferWebGpuFp16?: boolean;
+}): Promise<CachedModelInventory> {
+  if (typeof caches === 'undefined') {
+    return { cachedPacks: [], fileCount: 0, totalBytes: 0 };
+  }
+  try {
+    const exists = await caches.has(TRANSFORMERS_CACHE_NAME);
+    if (!exists) {
+      return { cachedPacks: [], fileCount: 0, totalBytes: 0 };
+    }
     const cache = await caches.open(TRANSFORMERS_CACHE_NAME);
     const keys = await cache.keys();
-    const textTag = onnxFilenameForDtype('model', pack.textDtype);
-    const hasText = keys.some(
-      (req) => req.url.includes(pack.textRepoId) && req.url.includes(textTag)
-    );
-    if (!hasText) return false;
-    if (!pack.visionRepoId) return true;
+    const urls = keys.map((req) => req.url);
+    let totalBytes = 0;
+    for (const req of keys) {
+      try {
+        const resp = await cache.match(req);
+        const cl = resp?.headers.get('content-length');
+        if (cl && /^\d+$/.test(cl)) {
+          totalBytes += parseInt(cl, 10);
+        }
+      } catch {
+        // Ignore individual header read failure
+      }
+    }
+    return {
+      cachedPacks: detectCachedPacksFromUrls(urls, options),
+      fileCount: keys.length,
+      totalBytes,
+    };
+  } catch {
+    return { cachedPacks: [], fileCount: 0, totalBytes: 0 };
+  }
+}
 
-    const visionTextTag = pack.visionTextDtype
-      ? onnxFilenameForDtype('text_model', pack.visionTextDtype)
-      : 'text_model';
-    const hasVisionText = keys.some(
-      (req) => req.url.includes(pack.visionRepoId!) && req.url.includes(visionTextTag)
+export async function isPackCachedInBrowser(
+  pack: ModelPackDescriptor,
+  options?: { preferWebGpuFp16?: boolean }
+): Promise<boolean> {
+  if (typeof caches === 'undefined') return false;
+  try {
+    const exists = await caches.has(TRANSFORMERS_CACHE_NAME);
+    if (!exists) return false;
+    const cache = await caches.open(TRANSFORMERS_CACHE_NAME);
+    const keys = await cache.keys();
+    return isPackCachedInUrls(
+      pack,
+      keys.map((req) => req.url),
+      options
     );
-    const visionImgTags = [
-      ...new Set(
-        [pack.webgpuVisionDtype, pack.wasmVisionDtype]
-          .filter((d): d is string => Boolean(d))
-          .map((d) => onnxFilenameForDtype('vision_model', d))
-      ),
-    ];
-    const hasVisionImg = keys.some(
-      (req) =>
-        req.url.includes(pack.visionRepoId!) &&
-        (visionImgTags.length > 0
-          ? visionImgTags.some((tag) => req.url.includes(tag))
-          : req.url.includes('vision_model') && req.url.endsWith('.onnx'))
-    );
-    return hasVisionText && hasVisionImg;
   } catch {
     return false;
   }
 }
 
-export async function clearTransformersBrowserCache(): Promise<void> {
-  if (typeof caches === 'undefined') return;
-  await caches.delete(TRANSFORMERS_CACHE_NAME);
+export async function clearTransformersBrowserCache(
+  onProgress?: (info: CacheDeleteProgress) => void
+): Promise<{ deletedFiles: number; freedBytes: number }> {
+  if (typeof caches === 'undefined') {
+    return { deletedFiles: 0, freedBytes: 0 };
+  }
+
+  let deletedFiles = 0;
+  let freedBytes = 0;
+
+  try {
+    const cacheNames = await caches.keys();
+    const targetNames = cacheNames.filter(
+      (name) => name === TRANSFORMERS_CACHE_NAME || name.toLowerCase().includes('transformers')
+    );
+
+    const entries: Array<{ cacheName: string; cache: Cache; req: Request }> = [];
+    for (const name of targetNames) {
+      try {
+        const cache = await caches.open(name);
+        const keys = await cache.keys();
+        for (const req of keys) {
+          entries.push({ cacheName: name, cache, req });
+        }
+      } catch {
+        // Continue clearing remaining caches
+      }
+    }
+
+    const totalFiles = entries.length;
+    for (let i = 0; i < totalFiles; i++) {
+      const { cache, req } = entries[i];
+      const currentFile = extractReadableCacheFilename(req.url);
+      try {
+        const resp = await cache.match(req);
+        const cl = resp?.headers.get('content-length');
+        if (cl && /^\d+$/.test(cl)) {
+          freedBytes += parseInt(cl, 10);
+        }
+      } catch {
+        // Ignore header inspection failure
+      }
+      try {
+        await cache.delete(req);
+      } catch {
+        // Cache bucket deletion below will clean up any stragglers
+      }
+      deletedFiles++;
+      const progress = 18 + Math.round((deletedFiles / Math.max(1, totalFiles)) * 74);
+      onProgress?.({
+        deletedFiles,
+        totalFiles,
+        freedBytes,
+        currentFile,
+        progress,
+      });
+    }
+
+    for (const name of targetNames) {
+      try {
+        await caches.delete(name);
+      } catch {
+        // Ignore bucket delete error
+      }
+    }
+    // Always attempt explicit deletion of primary cache bucket as well
+    try {
+      await caches.delete(TRANSFORMERS_CACHE_NAME);
+    } catch {
+      // Ignore
+    }
+
+    onProgress?.({
+      deletedFiles,
+      totalFiles,
+      freedBytes,
+      currentFile: 'Finalizing storage cleanup',
+      progress: 96,
+    });
+  } catch {
+    try {
+      await caches.delete(TRANSFORMERS_CACHE_NAME);
+    } catch {
+      // Ignore
+    }
+  }
+
+  return { deletedFiles, freedBytes };
 }
 
 interface TensorLike {
@@ -438,8 +555,10 @@ export async function loadInferenceEngine(options: {
   const meta = await readBuildMeta(paths.buildMetaUrl);
   const webgpuCaps = await detectWebGpuCapabilities();
   const webgpuAvailable = webgpuCaps.available;
+  const preferWebGpuFp16 = backendPreference !== 'wasm' && webgpuCaps.available && webgpuCaps.hasF16;
   const bundled = isPackBundled(pack, meta.bundledModels);
-  const isCached = bundled || (await isPackCachedInBrowser(pack));
+  const initialInventory = await inspectCachedModelPacks({ preferWebGpuFp16 });
+  const isCached = bundled || initialInventory.cachedPacks.includes(pack.id);
 
   // CRITICAL FOR CHROME MV3:
   // Extension offscreen pages do not have COOP/COEP headers (`crossOriginIsolated === false`),
@@ -486,6 +605,9 @@ export async function loadInferenceEngine(options: {
     visionReady: false,
     downloadProgress: isCached ? 100 : 0,
     bundledModels: meta.bundledModels,
+    cachedPacks: initialInventory.cachedPacks,
+    cacheFileCount: initialInventory.fileCount,
+    cacheTotalBytes: initialInventory.totalBytes,
   };
 
   if (!isCached && !downloadIfMissing) {
@@ -549,7 +671,7 @@ export async function loadInferenceEngine(options: {
           ? basePct + spanPct * (0.15 + 0.85 * (info.progress / 100))
           : basePct + spanPct * 0.15 * (info.progress / 100);
         const state: 'downloading' | 'loading' =
-          isOnnx && info.progress >= 100 ? 'loading' : 'downloading';
+          isCached || (isOnnx && info.progress >= 100) ? 'loading' : 'downloading';
         emitStage(
           state,
           weightedPct,
@@ -971,6 +1093,7 @@ export async function loadInferenceEngine(options: {
       console.warn('[ytai-loader] Vision stage skipped; MiniLM text AI remains active:', visionErr);
     }
 
+    const finalInventory = await inspectCachedModelPacks({ preferWebGpuFp16 });
     const readyStatus: ModelStatus = {
       ...baseStatus,
       state: 'ready',
@@ -978,6 +1101,9 @@ export async function loadInferenceEngine(options: {
       visionReady: Boolean(engine.encodeImage),
       warning: visionWarning,
       downloadProgress: 100,
+      cachedPacks: finalInventory.cachedPacks,
+      cacheFileCount: finalInventory.fileCount,
+      cacheTotalBytes: finalInventory.totalBytes,
     };
     onDiagnostic?.('info', 'model_init_ready', `Engine ready (${activeBackend}, vision=${Boolean(engine.encodeImage)})`, {
       packId,
@@ -996,12 +1122,16 @@ export async function loadInferenceEngine(options: {
       error: err instanceof Error ? err : errMsg,
       totalMs: Math.round(performance.now() - initStartedAt),
     });
+    const errInventory = await inspectCachedModelPacks({ preferWebGpuFp16 });
     const errStatus: ModelStatus = {
       ...baseStatus,
       state: 'error',
       activeBackend: 'keyword-only',
       visionReady: false,
       error: errMsg,
+      cachedPacks: errInventory.cachedPacks,
+      cacheFileCount: errInventory.fileCount,
+      cacheTotalBytes: errInventory.totalBytes,
     };
     onStatus(errStatus);
     return { engine: null, status: errStatus };

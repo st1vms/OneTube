@@ -54,6 +54,12 @@ export type ContentToSwMessage =
       match: RuleMatch;
     }
   | {
+      type: 'RECORD_SHORTS_AD_BLOCKED';
+      videoId: string;
+      title: string;
+      channelName: string;
+    }
+  | {
       type: 'DIAGNOSTIC_LOG_BATCH';
       entries: Array<Omit<DiagnosticLogEntry, 'id'>>;
     };
@@ -129,7 +135,7 @@ export type SwToOffscreenMessage =
       videoMeta?: TestVideoMeta;
     }
   | { type: 'DOWNLOAD_MODEL_PACK'; modelPack: ModelPackId }
-  | { type: 'CLEAR_MODEL_CACHE' }
+  | { type: 'CLEAR_MODEL_CACHE'; requestId?: string }
   | { type: 'CLEAR_EMBEDDING_CACHE' }
   | { type: 'GET_STATUS' };
 
@@ -180,6 +186,13 @@ export type OffscreenToSwMessage =
       timestampSec: number;
       match: RuleMatch | null;
       inferenceMs: number;
+    }
+  | {
+      type: 'MODEL_CACHE_CLEARED';
+      requestId?: string;
+      deletedFiles: number;
+      freedBytes: number;
+      error?: string;
     }
   | {
       type: 'DIAGNOSTIC_LOG_BATCH';
@@ -242,6 +255,13 @@ export type UiExportDiagnosticsResponse = {
   filename: string;
   bundle: DiagnosticExportBundle;
 };
+
+export interface UiClearModelCacheResponse {
+  ok: boolean;
+  deletedFiles: number;
+  freedBytes: number;
+  error?: string;
+}
 
 export type MainWorldBridgePayload =
   | {

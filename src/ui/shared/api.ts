@@ -6,6 +6,7 @@ import {
 import { getActivityLogs, getCacheStats, getDiagnosticLogs } from '../../shared/idb';
 import type {
   TestRuleResultPayload,
+  UiClearModelCacheResponse,
   UiDiagnosticLogsResponse,
   UiExportDiagnosticsResponse,
   UiLogsResponse,
@@ -117,6 +118,10 @@ async function inspectTransformersCacheFromUi(): Promise<{
     return { fileCount: 0, totalBytes: 0, files: [] };
   }
   try {
+    const exists = await caches.has('transformers-cache');
+    if (!exists) {
+      return { fileCount: 0, totalBytes: 0, files: [] };
+    }
     const cache = await caches.open('transformers-cache');
     const keys = await cache.keys();
     const files: DiagnosticCacheInventoryItem[] = [];
@@ -252,8 +257,8 @@ export function requestDownloadModelPack(modelPack: ModelPackId): Promise<{ ok: 
   return sendUiMessage<{ ok: boolean }>({ type: 'UI_DOWNLOAD_MODELS', modelPack });
 }
 
-export function requestClearModelCache(): Promise<{ ok: boolean }> {
-  return sendUiMessage<{ ok: boolean }>({ type: 'UI_CLEAR_MODEL_CACHE' });
+export function requestClearModelCache(): Promise<UiClearModelCacheResponse> {
+  return sendUiMessage<UiClearModelCacheResponse>({ type: 'UI_CLEAR_MODEL_CACHE' });
 }
 
 export function requestTestRule(

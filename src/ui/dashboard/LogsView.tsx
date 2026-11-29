@@ -46,6 +46,8 @@ function friendlyModality(modality: MatchModality): string {
       return 'Video captions';
     case 'video_frame':
       return 'Video scene';
+    case 'shorts_ad':
+      return 'Shorts ad';
   }
 }
 

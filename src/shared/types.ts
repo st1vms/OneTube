@@ -6,7 +6,11 @@ export type MatchModality =
   | 'description_tags'
   | 'visual_thumbnail'
   | 'caption'
-  | 'video_frame';
+  | 'video_frame'
+  | 'shorts_ad';
+
+export const SHORTS_AD_RULE_ID = 'builtin:hide-shorts-ads';
+export const SHORTS_AD_RULE_NAME = 'Hide Ads in Shorts';
 export type HardwareBackend = 'auto' | 'webgpu' | 'wasm';
 export type ActiveBackend = 'webgpu' | 'wasm' | 'keyword-only';
 export type ModelPackId = 'multilingual-lite' | 'multilingual-balanced' | 'text-only-lite';
@@ -101,6 +105,7 @@ export interface WatchContext {
 
 export interface ExtensionSettings {
   masterEnabled: boolean;
+  hideShortsAds: boolean;
   advancedMode: boolean;
   backendPreference: HardwareBackend;
   watchSampleFps: number; // 0.25 - 2.0
@@ -113,7 +118,14 @@ export interface ExtensionSettings {
 }
 
 export interface ModelStatus {
-  state: 'uninitialized' | 'not_downloaded' | 'downloading' | 'loading' | 'ready' | 'error';
+  state:
+    | 'uninitialized'
+    | 'not_downloaded'
+    | 'downloading'
+    | 'loading'
+    | 'deleting'
+    | 'ready'
+    | 'error';
   buildMode: 'cws' | 'bundled';
   modelPack: ModelPackId;
   modelId: string;
@@ -125,6 +137,12 @@ export interface ModelStatus {
   warning?: string;
   error?: string;
   bundledModels: string[];
+  /** Packs whose required weights are currently cached locally in browser Cache Storage */
+  cachedPacks?: ModelPackId[];
+  /** Number of files currently stored in browser Cache Storage ('transformers-cache') */
+  cacheFileCount?: number;
+  /** Total size in bytes of files stored in browser Cache Storage ('transformers-cache') */
+  cacheTotalBytes?: number;
 }
 
 export interface SessionStats {
@@ -264,6 +282,7 @@ export const DEFAULT_GLOW_PRESETS: readonly string[] = [
 
 export const DEFAULT_SETTINGS: ExtensionSettings = {
   masterEnabled: true,
+  hideShortsAds: false,
   advancedMode: false,
   backendPreference: 'auto',
   watchSampleFps: 0.5,
