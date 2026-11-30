@@ -363,6 +363,36 @@ export function extractCardInput(
     cardTags.push('Mix');
   }
 
+  let hasMusicCardBadge =
+    cardEl.getAttribute('data-ytai-music') === '1' ||
+    Boolean(
+      cardEl.querySelector(
+        'ytd-thumbnail-overlay-time-status-renderer[overlay-style="MUSIC"], [data-icon-name="MUSIC"], yt-icon[icon="music" i], ytd-badge-supported-renderer [aria-label*="Official Artist" i], [aria-label*="Official Artist Channel" i]'
+      )
+    );
+  if (!hasMusicCardBadge && !isMixCard && !seedVideoId) {
+    const musicLink = cardEl.querySelector<HTMLAnchorElement>('a[href*="/watch?v="][href*="list=RD"]');
+    if (musicLink) {
+      try {
+        const u = new URL(musicLink.href, 'https://www.youtube.com');
+        const listParam = u.searchParams.get('list') ?? '';
+        const vParam = u.searchParams.get('v') ?? '';
+        if (
+          vParam === videoId &&
+          (listParam === `RD${videoId}` ||
+            (u.searchParams.get('start_radio') === '1' && /^RD/.test(listParam)))
+        ) {
+          hasMusicCardBadge = true;
+        }
+      } catch {
+        // Ignore invalid URL
+      }
+    }
+  }
+  if (hasMusicCardBadge && !cardTags.some((t) => t.toLowerCase() === 'music')) {
+    cardTags.push('Music');
+  }
+
   return {
     videoId,
     seedVideoId,
@@ -372,6 +402,7 @@ export function extractCardInput(
     snippet,
     description: snippet,
     tags: cardTags.length > 0 ? cardTags : undefined,
+    category: hasMusicCardBadge ? 'Music' : undefined,
     isLive: isLiveCard || undefined,
     isMix: isMixCard || undefined,
     thumbnailUrl,

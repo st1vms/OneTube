@@ -57,6 +57,7 @@ import {
 } from '../shared/types';
 import {
   ensureYouTubeInnertubeHeaderRule,
+  extractVideoIdFromInput,
   fetchCaptionsPayload,
   fetchCardMusicAttribution,
   fetchVideoMetadataForCard,
@@ -840,7 +841,7 @@ function mergeCardMetadata(video: VideoCardInput, meta: CardVideoMetadata): Vide
     channelName: video.channelName || meta.channelName,
     description: descParts.join('\n') || video.description,
     tags: mergedTags.length > 0 ? mergedTags : video.tags,
-    category: meta.category ?? video.category,
+    category: meta.category || video.category || undefined,
     isLive: Boolean(video.isLive || meta.isLive) || undefined,
   };
 }
@@ -1080,6 +1081,7 @@ async function processSinglePass2Item(item: QueuedPass2Item): Promise<void> {
   const shouldCheckMusicAttr = Boolean(
     item.fetchVid &&
       (item.needDesc || item.needMusicAttr) &&
+      !latestVideo.category &&
       (!resolvedMeta || (!resolvedMeta.category && !resolvedMeta.musicAttributionChecked)) &&
       needsDescriptionForSurface(latestVideo.surface) &&
       !isSwCardFullySatisfied(tabId, navGen, jobHash, latestVideo.videoId, latestVideo.surface)
@@ -1307,6 +1309,7 @@ async function handleContentMessage(tabId: number, msg: ContentToSwMessage): Pro
         const needDesc = wantsDesc && cachedMeta === undefined;
         const needMusicAttr = Boolean(
           wantsDesc &&
+            !pass1Video.category &&
             cachedMeta &&
             !cachedMeta.category &&
             !cachedMeta.musicAttributionChecked
@@ -2321,8 +2324,14 @@ chrome.runtime.onMessage.addListener(
               msg.rule.type === 'filter' &&
               msg.rule.surfaces.watch &&
               msg.rule.modalities.captions;
+            const parsedSampleId = extractVideoIdFromInput(msg.sampleUrl.trim());
+            const preCaptured =
+              includeCaptions && parsedSampleId
+                ? watchCaptionsCache.get(parsedSampleId)
+                : undefined;
             const fetched = await fetchYouTubeVideoBundle(msg.sampleUrl.trim(), {
               includeCaptions,
+              preCapturedCaptions: preCaptured,
             });
             if ('error' in fetched) {
               const errResp: TestRuleResultPayload = {
@@ -2360,6 +2369,8 @@ chrome.runtime.onMessage.addListener(
               channelName: fetched.channelName,
               thumbnailUrl: fetched.thumbnailUrl,
               captionLanguage: fetched.captionLanguage,
+              captionsStatus: fetched.captionsStatus,
+              availableCaptionLangs: fetched.availableCaptionLangs,
               descriptionPreview: fetched.description
                 ? fetched.description.replace(/\s+/g, ' ').slice(0, 140)
                 : undefined,

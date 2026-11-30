@@ -1,4 +1,5 @@
 import {
+  extractMusicVideoIdsFromYouTubeData,
   extractVerifiedMusicCategoryFromInitialData,
   normalizeYouTubeCategoryTag,
 } from '../shared/description-utils';
@@ -894,7 +895,10 @@ export async function fetchCardMusicAttribution(
           : undefined,
         4500
       );
-      const promotedCategory = nextRes?.category ?? null;
+      let promotedCategory = nextRes?.category ?? null;
+      if (!promotedCategory) {
+        promotedCategory = await fetchSearchMusicClassification(videoId);
+      }
       const existing = cardMetaCache.get(videoId)?.meta ?? currentMeta;
       if (existing) {
         const nextTags =
@@ -1030,6 +1034,148 @@ export interface FetchedCaptions {
   languageCode: string;
 }
 
+interface CaptionsFetchOutcome {
+  captions: FetchedCaptions | null;
+  blockedByRateLimit: boolean;
+}
+
+function getPreferredCaptionLangPrefix(): string {
+  try {
+    if (typeof chrome !== 'undefined' && chrome.i18n?.getUILanguage) {
+      const ui = chrome.i18n.getUILanguage().toLowerCase().split(/[-_]/)[0];
+      if (ui) return ui;
+    }
+    if (typeof navigator !== 'undefined' && navigator.language) {
+      const nav = navigator.language.toLowerCase().split(/[-_]/)[0];
+      if (nav) return nav;
+    }
+  } catch {
+    // Ignore environment access issues
+  }
+  return 'en';
+}
+
+export function prioritizeCaptionTracks(tracks: CaptionTrackInfo[]): CaptionTrackInfo[] {
+  const uiLang = getPreferredCaptionLangPrefix();
+  const isLang = (code: string, target: string) => {
+    const low = code.toLowerCase();
+    return low === target || low.startsWith(`${target}-`) || low.startsWith(`${target}_`);
+  };
+  const rank = (t: CaptionTrackInfo): number => {
+    const isAsr = t.kind === 'asr';
+    const matchesUi = isLang(t.languageCode, uiLang);
+    const matchesEn = isLang(t.languageCode, 'en');
+    if (!isAsr && matchesUi) return 0;
+    if (!isAsr && matchesEn) return 1;
+    if (!isAsr) return 2;
+    if (matchesUi) return 3;
+    if (matchesEn) return 4;
+    return 5;
+  };
+  return [...tracks].sort((a, b) => rank(a) - rank(b));
+}
+
+async function fetchTimedtextUrl(
+  url: string,
+  languageCode: string,
+  credentials: RequestCredentials
+): Promise<{ captions: FetchedCaptions | null; status: number }> {
+  try {
+    const res = await fetchWithTimeout(url, { credentials });
+    if (!res.ok) {
+      return { captions: null, status: res.status };
+    }
+    const text = await res.text();
+    const trimmed = text.trim();
+    if (trimmed.startsWith('{')) {
+      return {
+        captions: { rawPayload: text, format: 'json3', languageCode },
+        status: res.status,
+      };
+    }
+    if (trimmed.startsWith('<')) {
+      return {
+        captions: { rawPayload: text, format: 'xml', languageCode },
+        status: res.status,
+      };
+    }
+    return { captions: null, status: res.status };
+  } catch {
+    return { captions: null, status: 0 };
+  }
+}
+
+async function fetchCaptionsPayloadWithStatus(
+  tracks: CaptionTrackInfo[],
+  credentials: RequestCredentials = 'include'
+): Promise<CaptionsFetchOutcome> {
+  if (!tracks || tracks.length === 0) {
+    return { captions: null, blockedByRateLimit: false };
+  }
+  await ensureYouTubeInnertubeHeaderRule();
+
+  const sorted = prioritizeCaptionTracks(tracks);
+  let rateLimitedCount = 0;
+  let loggedBlock = false;
+
+  for (const track of sorted.slice(0, 8)) {
+    if (!track.baseUrl) continue;
+    const hasFmt = /[?&]fmt=/.test(track.baseUrl);
+    const json3Url = hasFmt ? track.baseUrl : `${track.baseUrl}&fmt=json3`;
+
+    let attempt = await fetchTimedtextUrl(json3Url, track.languageCode, credentials);
+    if (attempt.captions) {
+      return { captions: attempt.captions, blockedByRateLimit: false };
+    }
+
+    // If uncookied timedtext hits HTTP 429/403 ("Sorry..."), retry once with Chrome cookies
+    // (DNR removes Origin & sets youtube.com Referer for /api/timedtext).
+    if ((attempt.status === 429 || attempt.status === 403) && credentials === 'omit') {
+      attempt = await fetchTimedtextUrl(json3Url, track.languageCode, 'include');
+      if (attempt.captions) {
+        return { captions: attempt.captions, blockedByRateLimit: false };
+      }
+    }
+
+    if (attempt.status === 429 || attempt.status === 403) {
+      rateLimitedCount++;
+      if (!loggedBlock) {
+        loggedBlock = true;
+        diagLog?.(
+          'network',
+          'warn',
+          'caption_timedtext_http_blocked',
+          `Timedtext fetch returned HTTP ${attempt.status}`,
+          {
+            languageCode: track.languageCode,
+            httpStatus: attempt.status,
+            credentials,
+          }
+        );
+      }
+      if (rateLimitedCount >= 2) {
+        return { captions: null, blockedByRateLimit: true };
+      }
+      continue;
+    }
+
+    if (!hasFmt) {
+      const xmlAttempt = await fetchTimedtextUrl(track.baseUrl, track.languageCode, credentials);
+      if (xmlAttempt.captions) {
+        return { captions: xmlAttempt.captions, blockedByRateLimit: false };
+      }
+      if (xmlAttempt.status === 429 || xmlAttempt.status === 403) {
+        rateLimitedCount++;
+        if (rateLimitedCount >= 2) {
+          return { captions: null, blockedByRateLimit: true };
+        }
+      }
+    }
+  }
+
+  return { captions: null, blockedByRateLimit: rateLimitedCount > 0 };
+}
+
 /**
  * Fetches YouTube timedtext captions reusing the exact signed baseUrl
  * intercepted from MAIN world, watch HTML, or Innertube player API.
@@ -1038,58 +1184,8 @@ export async function fetchCaptionsPayload(
   tracks: CaptionTrackInfo[],
   credentials: RequestCredentials = 'include'
 ): Promise<FetchedCaptions | null> {
-  if (!tracks || tracks.length === 0) return null;
-  await ensureYouTubeInnertubeHeaderRule();
-
-  // Prefer human-authored tracks over ASR when available (stable sort keeps YouTube's default language first)
-  const sorted = [...tracks].sort((a, b) => {
-    const aAsr = a.kind === 'asr' ? 1 : 0;
-    const bAsr = b.kind === 'asr' ? 1 : 0;
-    return aAsr - bAsr;
-  });
-
-  for (const track of sorted.slice(0, 3)) {
-    if (!track.baseUrl) continue;
-    const hasFmt = /[?&]fmt=/.test(track.baseUrl);
-    const json3Url = hasFmt ? track.baseUrl : `${track.baseUrl}&fmt=json3`;
-
-    try {
-      const res = await fetchWithTimeout(json3Url, { credentials });
-      if (res.ok) {
-        const text = await res.text();
-        const trimmed = text.trim();
-        if (trimmed.startsWith('{')) {
-          return { rawPayload: text, format: 'json3', languageCode: track.languageCode };
-        }
-        if (trimmed.startsWith('<')) {
-          return { rawPayload: text, format: 'xml', languageCode: track.languageCode };
-        }
-      }
-    } catch {
-      // Fallback to raw untouched signed URL
-    }
-
-    if (!hasFmt) {
-      try {
-        const res = await fetchWithTimeout(track.baseUrl, { credentials });
-        if (res.ok) {
-          const text = await res.text();
-          const trimmed = text.trim();
-          if (trimmed.length > 0) {
-            return {
-              rawPayload: text,
-              format: trimmed.startsWith('{') ? 'json3' : 'xml',
-              languageCode: track.languageCode,
-            };
-          }
-        }
-      } catch {
-        // Try next track
-      }
-    }
-  }
-
-  return null;
+  const outcome = await fetchCaptionsPayloadWithStatus(tracks, credentials);
+  return outcome.captions;
 }
 
 interface AndroidPlayerBundle {
@@ -1099,16 +1195,15 @@ interface AndroidPlayerBundle {
   tags: string[];
   tracks: CaptionTrackInfo[];
   captions: FetchedCaptions | null;
+  playabilityStatus: string | null;
+  blockedByRateLimit: boolean;
 }
 
-/**
- * Queries YouTube's Innertube ANDROID player endpoint, whose captionTrack baseUrls
- * do not require a web `pot` token (web HTML timedtext URLs return empty 0-byte bodies
- * without a browser-minted `pot`).
- */
-async function fetchAndroidPlayerCaptions(
+async function fetchSingleInnertubePlayerCaptions(
   videoId: string,
-  apiKey?: string | null
+  client: { clientName: 'ANDROID' | 'IOS'; clientVersion: string },
+  apiKey?: string | null,
+  fetchCaptionBody = true
 ): Promise<AndroidPlayerBundle | null> {
   await ensureYouTubeInnertubeHeaderRule();
   try {
@@ -1123,8 +1218,8 @@ async function fetchAndroidPlayerCaptions(
         videoId,
         context: {
           client: {
-            clientName: 'ANDROID',
-            clientVersion: '20.10.38',
+            clientName: client.clientName,
+            clientVersion: client.clientVersion,
             hl: 'en',
             gl: 'US',
           },
@@ -1132,10 +1227,17 @@ async function fetchAndroidPlayerCaptions(
       }),
     });
     if (!res.ok) {
-      diagLog?.('network', 'warn', 'caption_android_player_http_error', `ANDROID player HTTP ${res.status}`, {
-        videoId,
-        httpStatus: res.status,
-      });
+      diagLog?.(
+        'network',
+        'warn',
+        'caption_android_player_http_error',
+        `${client.clientName} player HTTP ${res.status}`,
+        {
+          videoId,
+          clientName: client.clientName,
+          httpStatus: res.status,
+        }
+      );
       return null;
     }
     const data = (await res.json()) as {
@@ -1183,67 +1285,132 @@ async function fetchAndroidPlayerCaptions(
       });
     }
 
-    const captions = tracks.length > 0 ? await fetchCaptionsPayload(tracks, 'omit') : null;
+    const playabilityStatus = data.playabilityStatus?.status ?? null;
+    const outcome: CaptionsFetchOutcome =
+      fetchCaptionBody && tracks.length > 0
+        ? await fetchCaptionsPayloadWithStatus(tracks, 'omit')
+        : { captions: null, blockedByRateLimit: false };
+    const captions = outcome.captions;
     diagLog?.(
       'network',
       captions ? 'info' : 'warn',
       'caption_android_player_result',
       captions
-        ? `Fetched ANDROID captions (${captions.format}, ${captions.rawPayload.length} bytes)`
-        : `ANDROID player returned ${tracks.length} track(s) but no caption payload`,
+        ? `Fetched ${client.clientName} captions (${captions.format}, ${captions.rawPayload.length} bytes)`
+        : `${client.clientName} player returned ${tracks.length} track(s) but no caption payload`,
       {
         videoId,
-        playabilityStatus: data.playabilityStatus?.status ?? null,
+        clientName: client.clientName,
+        playabilityStatus,
         trackCount: tracks.length,
         hasCaptions: Boolean(captions),
         captionFormat: captions?.format ?? null,
         captionBytes: captions?.rawPayload.length ?? 0,
         languageCode: captions?.languageCode ?? tracks[0]?.languageCode ?? null,
+        blockedByRateLimit: outcome.blockedByRateLimit,
       }
     );
-    const androidMicroDesc =
+    const microDesc =
       data.microformat?.playerMicroformatRenderer?.description?.simpleText ??
       data.microformat?.playerMicroformatRenderer?.description?.runs
         ?.map((r) => r.text ?? '')
         .join('') ??
       '';
-    const androidDescRaw = (data.videoDetails?.shortDescription || androidMicroDesc || '').trim();
-    const androidTags = Array.isArray(data.videoDetails?.keywords)
+    const descRaw = (data.videoDetails?.shortDescription || microDesc || '').trim();
+    const tags = Array.isArray(data.videoDetails?.keywords)
       ? data.videoDetails.keywords
           .filter((k): k is string => typeof k === 'string' && Boolean(k.trim()))
           .map((k) => k.trim())
           .slice(0, 40)
       : [];
-    const androidCategory = normalizeYouTubeCategoryTag(
+    const normalizedCategory = normalizeYouTubeCategoryTag(
       data.microformat?.playerMicroformatRenderer?.category
     );
     if (
-      androidCategory &&
-      !androidTags.some((t) => t.toLocaleLowerCase() === androidCategory.toLocaleLowerCase())
+      normalizedCategory &&
+      !tags.some((t) => t.toLocaleLowerCase() === normalizedCategory.toLocaleLowerCase())
     ) {
-      androidTags.push(androidCategory);
+      tags.push(normalizedCategory);
     }
     if (
       (data.videoDetails?.isLive || data.videoDetails?.isLiveContent) &&
-      !androidTags.some((t) => t.toLocaleLowerCase() === 'live')
+      !tags.some((t) => t.toLocaleLowerCase() === 'live')
     ) {
-      androidTags.push('Live');
+      tags.push('Live');
     }
     return {
       title: data.videoDetails?.title?.trim() ?? '',
       channelName: data.videoDetails?.author?.trim() ?? '',
-      description: androidDescRaw.length > 3000 ? androidDescRaw.slice(0, 3000) : androidDescRaw,
-      tags: androidTags,
+      description: descRaw.length > 3000 ? descRaw.slice(0, 3000) : descRaw,
+      tags,
       tracks,
       captions,
+      playabilityStatus,
+      blockedByRateLimit: outcome.blockedByRateLimit,
     };
   } catch (err) {
-    diagLog?.('network', 'warn', 'caption_android_player_exception', 'ANDROID player fetch threw', {
-      videoId,
-      error: err instanceof Error ? err : String(err),
-    });
+    diagLog?.(
+      'network',
+      'warn',
+      'caption_android_player_exception',
+      `${client.clientName} player fetch threw`,
+      {
+        videoId,
+        clientName: client.clientName,
+        error: err instanceof Error ? err : String(err),
+      }
+    );
     return null;
   }
+}
+
+/**
+ * Queries YouTube's Innertube ANDROID player endpoint (with IOS fallback if unplayable
+ * or caption tracks fail without IP rate-limiting), whose captionTrack baseUrls
+ * do not require a web `pot` token.
+ */
+async function fetchAndroidPlayerCaptions(
+  videoId: string,
+  apiKey?: string | null,
+  expectTracksFromWatch = false,
+  fetchCaptionBody = true
+): Promise<AndroidPlayerBundle | null> {
+  const androidBundle = await fetchSingleInnertubePlayerCaptions(
+    videoId,
+    { clientName: 'ANDROID', clientVersion: '20.10.38' },
+    apiKey,
+    fetchCaptionBody
+  );
+  if (androidBundle?.captions || !fetchCaptionBody) return androidBundle;
+
+  const androidOkNoTracks =
+    androidBundle &&
+    androidBundle.playabilityStatus === 'OK' &&
+    androidBundle.tracks.length === 0 &&
+    !expectTracksFromWatch;
+  if (androidOkNoTracks || androidBundle?.blockedByRateLimit) {
+    return androidBundle;
+  }
+
+  const iosBundle = await fetchSingleInnertubePlayerCaptions(
+    videoId,
+    { clientName: 'IOS', clientVersion: '20.10.4' },
+    apiKey,
+    fetchCaptionBody
+  );
+  if (!androidBundle) return iosBundle;
+  if (!iosBundle) return androidBundle;
+
+  return {
+    title: androidBundle.title || iosBundle.title,
+    channelName: androidBundle.channelName || iosBundle.channelName,
+    description: androidBundle.description || iosBundle.description,
+    tags: androidBundle.tags.length > 0 ? androidBundle.tags : iosBundle.tags,
+    tracks: iosBundle.tracks.length > 0 ? iosBundle.tracks : androidBundle.tracks,
+    captions: iosBundle.captions ?? androidBundle.captions,
+    playabilityStatus: iosBundle.playabilityStatus ?? androidBundle.playabilityStatus,
+    blockedByRateLimit: androidBundle.blockedByRateLimit || iosBundle.blockedByRateLimit,
+  };
 }
 
 const WEB_INNERTUBE_CONTEXT = {
@@ -1254,6 +1421,38 @@ const WEB_INNERTUBE_CONTEXT = {
     gl: 'US',
   },
 };
+
+async function fetchSearchMusicClassification(
+  videoId: string,
+  apiKey?: string | null
+): Promise<'Music' | null> {
+  if (!videoId || !/^[a-zA-Z0-9_-]{11}$/.test(videoId)) return null;
+  await ensureYouTubeInnertubeHeaderRule();
+  try {
+    const endpoint = apiKey
+      ? `https://www.youtube.com/youtubei/v1/search?key=${encodeURIComponent(apiKey)}&prettyPrint=false`
+      : 'https://www.youtube.com/youtubei/v1/search?prettyPrint=false';
+    const res = await fetchWithTimeout(
+      endpoint,
+      {
+        method: 'POST',
+        credentials: 'omit',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          context: WEB_INNERTUBE_CONTEXT,
+          query: videoId,
+        }),
+      },
+      5500
+    );
+    if (!res.ok) return null;
+    const json = await res.json();
+    const matched = extractMusicVideoIdsFromYouTubeData(json, videoId);
+    return matched.has(videoId) ? 'Music' : null;
+  } catch {
+    return null;
+  }
+}
 
 async function fetchWatchNextInnertube(
   videoId: string,
@@ -1395,7 +1594,7 @@ export async function fetchWatchCaptionsFallback(
       return {
         tracks: parsed.captionTracks,
         cues,
-        languageCode: parsed.captionTracks[0]?.languageCode,
+        languageCode: prioritizeCaptionTracks(parsed.captionTracks)[0]?.languageCode,
       };
     }
   }
@@ -1404,6 +1603,16 @@ export async function fetchWatchCaptionsFallback(
     return { tracks: parsed.captionTracks };
   }
   return androidBundle && androidBundle.tracks.length > 0 ? { tracks: androidBundle.tracks } : null;
+}
+
+export type BundleCaptionsStatus = 'fetched' | 'no_tracks' | 'fetch_blocked';
+
+export interface PreCapturedWatchCaptions {
+  tracks?: CaptionTrackInfo[];
+  rawPayload?: string;
+  format?: 'json3' | 'xml';
+  cues?: CaptionCue[];
+  languageCode?: string;
 }
 
 export interface FetchedYouTubeVideoBundle {
@@ -1421,11 +1630,15 @@ export interface FetchedYouTubeVideoBundle {
   captionFormat?: 'json3' | 'xml';
   captionCues?: CaptionCue[];
   captionLanguage?: string;
+  captionsStatus?: BundleCaptionsStatus;
+  availableCaptionLangs?: string[];
 }
 
 export interface FetchVideoBundleOptions {
   /** Whether to fetch timedtext/Innertube captions (skip when rule does not scan watch captions) */
   includeCaptions?: boolean;
+  /** Optional already-captured live /watch captions from sw cache to avoid duplicate/blocked network fetches */
+  preCapturedCaptions?: PreCapturedWatchCaptions;
 }
 
 /**
@@ -1445,10 +1658,20 @@ export async function fetchYouTubeVideoBundle(
   }
 
   const cachedEntry = videoBundleCache.get(videoId);
+  const preCap = options.preCapturedCaptions;
+  const hasPreCapturedBody = Boolean(
+    includeCaptions &&
+      preCap &&
+      ((preCap.cues && preCap.cues.length > 0) || (preCap.rawPayload && preCap.format))
+  );
   if (
     cachedEntry &&
     Date.now() - cachedEntry.fetchedAt < VIDEO_BUNDLE_CACHE_TTL_MS &&
-    (!includeCaptions || cachedEntry.hasCaptionsFetched)
+    (!includeCaptions ||
+      (cachedEntry.hasCaptionsFetched &&
+        !hasPreCapturedBody &&
+        (cachedEntry.bundle.captionsStatus !== 'fetch_blocked' ||
+          Date.now() - cachedEntry.fetchedAt < 15_000)))
   ) {
     return cachedEntry.bundle;
   }
@@ -1471,6 +1694,26 @@ export async function fetchYouTubeVideoBundle(
   let captionCues: CaptionCue[] | undefined;
   let captionLanguage: string | undefined;
   let parsedWatch: ParsedWatchHtml | null = null;
+  let androidTracks: CaptionTrackInfo[] = [];
+
+  if (includeCaptions && preCap) {
+    if (preCap.cues && preCap.cues.length > 0) {
+      captionCues = preCap.cues;
+      captionLanguage =
+        preCap.languageCode ??
+        (preCap.tracks && preCap.tracks.length > 0
+          ? prioritizeCaptionTracks(preCap.tracks)[0]?.languageCode
+          : undefined);
+    } else if (preCap.rawPayload && preCap.format) {
+      rawCaptionPayload = preCap.rawPayload;
+      captionFormat = preCap.format;
+      captionLanguage =
+        preCap.languageCode ??
+        (preCap.tracks && preCap.tracks.length > 0
+          ? prioritizeCaptionTracks(preCap.tracks)[0]?.languageCode
+          : undefined);
+    }
+  }
   const applyCategoryTag = (nextCategory?: string | null) => {
     if (!nextCategory) return;
     if (!category) category = nextCategory;
@@ -1508,7 +1751,7 @@ export async function fetchYouTubeVideoBundle(
         applyCategoryTag(parsedWatch.category);
         if (!isLive && parsedWatch.isLive) isLive = true;
 
-        if (includeCaptions && parsedWatch.captionTracks.length > 0) {
+        if (includeCaptions && !rawCaptionPayload && !captionCues && parsedWatch.captionTracks.length > 0) {
           const fetched = await fetchCaptionsPayload(parsedWatch.captionTracks, 'include');
           if (fetched) {
             rawCaptionPayload = fetched.rawPayload;
@@ -1522,15 +1765,22 @@ export async function fetchYouTubeVideoBundle(
     }
   }
 
-  // 3. Innertube ANDROID player fallback for captions (or missing metadata)
-  if ((includeCaptions && !rawCaptionPayload) || !title || !channelName || (!description && tags.length === 0)) {
-    const androidBundle = await fetchAndroidPlayerCaptions(videoId, parsedWatch?.innertubeApiKey);
+  // 3. Innertube ANDROID / IOS player fallback for captions (or missing metadata)
+  const missingCaptionBody = includeCaptions && !rawCaptionPayload && !captionCues?.length;
+  if (missingCaptionBody || !title || !channelName || (!description && tags.length === 0)) {
+    const androidBundle = await fetchAndroidPlayerCaptions(
+      videoId,
+      parsedWatch?.innertubeApiKey,
+      Boolean(parsedWatch?.captionTracks.length),
+      missingCaptionBody
+    );
     if (androidBundle) {
+      androidTracks = androidBundle.tracks;
       if (!title && androidBundle.title) title = androidBundle.title;
       if (!channelName && androidBundle.channelName) channelName = androidBundle.channelName;
       if (!description && androidBundle.description) description = androidBundle.description;
       if (tags.length === 0 && androidBundle.tags.length > 0) tags = androidBundle.tags;
-      if (includeCaptions && !rawCaptionPayload && androidBundle.captions) {
+      if (missingCaptionBody && androidBundle.captions) {
         rawCaptionPayload = androidBundle.captions.rawPayload;
         captionFormat = androidBundle.captions.format;
         captionLanguage = androidBundle.captions.languageCode;
@@ -1538,12 +1788,13 @@ export async function fetchYouTubeVideoBundle(
     }
   }
 
-  // 4. Innertube /next enrichment:
-  //    - Checks Content-ID Music attribution when upload category was generic/missing (e.g. "People & Blogs")
+  // 4. Innertube /next + /search enrichment:
+  //    - Checks Content-ID Music attribution and Search♪ Music icon when upload category was generic/missing
   //    - Fetches /get_transcript params if watch captions are enabled and still missing
   let transcriptParams = parsedWatch?.transcriptParams ?? null;
+  const stillMissingCaptions = includeCaptions && !rawCaptionPayload && !captionCues?.length;
   const needNextForCaptions = Boolean(
-    includeCaptions && !rawCaptionPayload && (!transcriptParams || (!title && !description))
+    stillMissingCaptions && (!transcriptParams || (!title && !description))
   );
   const needNextForCategory = Boolean(!category && !parsedWatch);
   if (needNextForCaptions || needNextForCategory) {
@@ -1558,7 +1809,14 @@ export async function fetchYouTubeVideoBundle(
       }
     }
   }
-  if (includeCaptions && !rawCaptionPayload && transcriptParams) {
+  if (!category) {
+    const searchCategory = await fetchSearchMusicClassification(
+      videoId,
+      parsedWatch?.innertubeApiKey
+    );
+    applyCategoryTag(searchCategory);
+  }
+  if (stillMissingCaptions && transcriptParams) {
     const cues = await fetchTranscriptInnertubeFromSw(
       parsedWatch?.innertubeApiKey ?? null,
       parsedWatch?.innertubeContext ?? WEB_INNERTUBE_CONTEXT,
@@ -1566,7 +1824,7 @@ export async function fetchYouTubeVideoBundle(
     );
     if (cues && cues.length > 0) {
       captionCues = cues;
-      captionLanguage = parsedWatch?.captionTracks[0]?.languageCode;
+      captionLanguage = prioritizeCaptionTracks(parsedWatch?.captionTracks ?? [])[0]?.languageCode;
     }
   }
 
@@ -1618,6 +1876,27 @@ export async function fetchYouTubeVideoBundle(
     };
   }
 
+  const availableCaptionLangs = Array.from(
+    new Set(
+      [
+        ...(parsedWatch?.captionTracks ?? []),
+        ...androidTracks,
+        ...(preCap?.tracks ?? []),
+      ]
+        .map((t) => t.languageCode)
+        .filter((lang): lang is string => Boolean(lang))
+    )
+  ).slice(0, 6);
+
+  const hasResolvedCaptions = Boolean(rawCaptionPayload || (captionCues && captionCues.length > 0));
+  const captionsStatus: BundleCaptionsStatus | undefined = includeCaptions
+    ? hasResolvedCaptions
+      ? 'fetched'
+      : availableCaptionLangs.length > 0
+        ? 'fetch_blocked'
+        : 'no_tracks'
+    : undefined;
+
   const bundle: FetchedYouTubeVideoBundle = {
     videoId,
     title: title || videoId,
@@ -1633,6 +1912,8 @@ export async function fetchYouTubeVideoBundle(
     captionFormat,
     captionCues,
     captionLanguage,
+    captionsStatus,
+    availableCaptionLangs: availableCaptionLangs.length > 0 ? availableCaptionLangs : undefined,
   };
 
   if (videoBundleCache.size >= MAX_VIDEO_BUNDLE_CACHE) {

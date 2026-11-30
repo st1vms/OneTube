@@ -3489,4 +3489,44 @@ describe('Feed Card Masking, Multi-Filter Support & Hover Isolation', () => {
       window.history.replaceState({}, '', '/');
     }
   });
+
+  it('extractCardInput classifies cards with music-note overlays, Artist badges, data-ytai-music, or single-track RD radio links as Music', () => {
+    document.body.innerHTML = `
+      <div id="grid">
+        <ytd-video-renderer id="card-note">
+          <a id="video-title" href="/watch?v=pmanD_s7G3U">Demon Slayer | OP | "Gurenge" by LiSA HD</a>
+          <ytd-channel-name><a href="/@animelab">animelab</a></ytd-channel-name>
+          <ytd-thumbnail-overlay-time-status-renderer overlay-style="MUSIC"><span id="text">1:31</span></ytd-thumbnail-overlay-time-status-renderer>
+        </ytd-video-renderer>
+        <ytd-video-renderer id="card-stamped" data-ytai-music="1">
+          <a id="video-title" href="/watch?v=r6570POcTg0">Uploaded Fan AMV Track</a>
+          <ytd-channel-name><a href="/@uploader">Uploader</a></ytd-channel-name>
+        </ytd-video-renderer>
+        <ytd-video-renderer id="card-rd-link">
+          <a id="video-title" href="/watch?v=tLQLa6lM3Us&list=RDtLQLa6lM3Us&start_radio=1">Aimer - Zankyosanka</a>
+          <ytd-channel-name><a href="/@aimer" aria-label="Official Artist Channel">Aimer</a></ytd-channel-name>
+        </ytd-video-renderer>
+        <ytd-video-renderer id="card-regular">
+          <a id="video-title" href="/watch?v=n53gUiJDmXo">Demon Slayer Episode 1</a>
+          <ytd-channel-name><a href="/@crunchyroll">Crunchyroll</a></ytd-channel-name>
+        </ytd-video-renderer>
+      </div>
+    `;
+
+    const c1 = extractCardInput(document.getElementById('card-note')!, 'feed', 0)!;
+    expect(c1.category).toBe('Music');
+    expect(c1.tags).toContain('Music');
+
+    const c2 = extractCardInput(document.getElementById('card-stamped')!, 'feed', 1)!;
+    expect(c2.category).toBe('Music');
+    expect(c2.tags).toContain('Music');
+
+    const c3 = extractCardInput(document.getElementById('card-rd-link')!, 'feed', 2)!;
+    expect(c3.category).toBe('Music');
+    expect(c3.tags).toContain('Music');
+
+    const c4 = extractCardInput(document.getElementById('card-regular')!, 'feed', 3)!;
+    expect(c4.category).toBeUndefined();
+    expect(c4.tags ?? []).not.toContain('Music');
+  });
 });

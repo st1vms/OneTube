@@ -10,9 +10,11 @@ import {
   fetchYouTubeVideoBundle,
   getCachedCardMetadata,
   parseYouTubeWatchHtml,
+  prioritizeCaptionTracks,
 } from '../../src/background/fetcher';
 import {
   buildTagsSemanticText,
+  extractMusicVideoIdsFromYouTubeData,
   normalizeYouTubeCategoryTag,
   sanitizeVideoDescription,
   sanitizeVideoTags,
@@ -2071,5 +2073,227 @@ describe('Descriptions & Tags Sanitization and Scoring', () => {
         'title'
       )
     ).toBeGreaterThanOrEqual(0.7);
+  });
+
+  it('rescues real topical prose after leading Subscribe CTAs and detects YouTube Search music-note badges for generic-category videos', async () => {
+    // 1. Descriptions starting with a "Subscribe ...: <url>" opener keep trailing topic prose
+    const rescued = sanitizeVideoDescription(
+      "Subscribe to Funimation's YouTube Channel for trailers, clips & more: https://weareani.me/sjvgdsLiSA is performing the series' opening theme song \"Gurenge\" (紅蓮華). Join us in watching 'Demon Slayer' on FunimationNow: https://weareani.me/DemonSlayerStream#DemonSlayer"
+    );
+    expect(rescued.lines.join(' ')).toContain('opening theme song');
+    expect(rescued.lines.join(' ')).toContain('Demon Slayer');
+
+    // Pure CTA-only subscribe lines remain stripped
+    expect(sanitizeVideoDescription('Subscribe and hit the bell for more!').lines).toEqual([]);
+    expect(sanitizeVideoDescription('Subscribe to my channel: https://youtube.com/@foo').lines).toEqual([]);
+
+    // 2. Language-independent music-note / AUDIO_BADGE / RD<videoId> detection ignores non-music episodes
+    const detected = extractMusicVideoIdsFromYouTubeData({
+      contents: [
+        {
+          videoRenderer: {
+            videoId: 'pmanD_s7G3U',
+            thumbnailOverlays: [
+              { thumbnailOverlayTimeStatusRenderer: { icon: { iconType: 'MUSIC' } } },
+            ],
+            navigationEndpoint: {
+              watchEndpoint: { videoId: 'pmanD_s7G3U', playlistId: 'RDpmanD_s7G3U' },
+            },
+          },
+        },
+        {
+          lockupViewModel: {
+            contentId: 'lockMusic01',
+            contentType: 'LOCKUP_CONTENT_TYPE_VIDEO',
+            contentImage: {
+              thumbnailViewModel: {
+                overlays: [
+                  {
+                    thumbnailOverlayBadgeViewModel: {
+                      thumbnailBadges: [
+                        {
+                          thumbnailBadgeViewModel: {
+                            icon: { sources: [{ clientResource: { imageName: 'MUSIC' } }] },
+                          },
+                        },
+                      ],
+                    },
+                  },
+                ],
+              },
+            },
+          },
+        },
+        {
+          videoRenderer: {
+            videoId: 'n53gUiJDmXo',
+            thumbnailOverlays: [{ thumbnailOverlayTimeStatusRenderer: {} }],
+            navigationEndpoint: { watchEndpoint: { videoId: 'n53gUiJDmXo' } },
+          },
+        },
+      ],
+    });
+    expect(detected.has('pmanD_s7G3U')).toBe(true);
+    expect(detected.has('lockMusic01')).toBe(true);
+    expect(detected.has('n53gUiJDmXo')).toBe(false);
+
+    // 3. Server-side /youtubei/v1/search fallback promotes generic "Entertainment" music videos in Sandbox & cards
+    const mockFetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input);
+      const body = String(init?.body ?? '');
+      if (url.includes('i.ytimg.com')) {
+        return new Response(new Uint8Array([255, 216, 255]), {
+          status: 200,
+          headers: { 'content-type': 'image/jpeg' },
+        });
+      }
+      if (url.includes('/youtubei/v1/player') && body.includes('pmanD_s7G3U')) {
+        return new Response(
+          JSON.stringify({
+            playabilityStatus: { status: 'OK' },
+            videoDetails: {
+              videoId: 'pmanD_s7G3U',
+              title: 'Demon Slayer | OP | "Gurenge" by LiSA HD',
+              author: 'animelab',
+              shortDescription:
+                "Subscribe to Funimation's YouTube Channel: https://weareani.me/sjvgds LiSA performs Gurenge opening theme song.",
+              keywords: ['Anime'],
+            },
+            microformat: { playerMicroformatRenderer: { category: 'Entertainment' } },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      }
+      if (url.includes('/youtubei/v1/search') && body.includes('pmanD_s7G3U')) {
+        return new Response(
+          JSON.stringify({
+            contents: {
+              twoColumnSearchResultsRenderer: {
+                primaryContents: {
+                  sectionListRenderer: {
+                    contents: [
+                      {
+                        itemSectionRenderer: {
+                          contents: [
+                            {
+                              videoRenderer: {
+                                videoId: 'pmanD_s7G3U',
+                                thumbnailOverlays: [
+                                  { thumbnailOverlayTimeStatusRenderer: { icon: { iconType: 'MUSIC' } } },
+                                ],
+                              },
+                            },
+                          ],
+                        },
+                      },
+                    ],
+                  },
+                },
+              },
+            },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      }
+      return new Response('', { status: 404 });
+    });
+
+    try {
+      const bundle = await fetchYouTubeVideoBundle('https://www.youtube.com/watch?v=pmanD_s7G3U', {
+        includeCaptions: true,
+      });
+      expect('error' in bundle).toBe(false);
+      if (!('error' in bundle)) {
+        expect(bundle.category).toBe('Music');
+        expect(bundle.tags).toContain('Music');
+        expect(bundle.captionsStatus).toBe('no_tracks');
+      }
+
+      const promoted = await fetchCardMusicAttribution('pmanD_s7G3U');
+      expect(promoted).toBe('Music');
+    } finally {
+      mockFetch.mockRestore();
+    }
+  });
+
+  it('prioritizes English/UI caption tracks beyond index 3, reports blocked tracks clearly, and reuses preCapturedCaptions', async () => {
+    const ordered = prioritizeCaptionTracks([
+      { baseUrl: 'https://www.youtube.com/api/timedtext?lang=ar', languageCode: 'ar', name: 'Arabic' },
+      { baseUrl: 'https://www.youtube.com/api/timedtext?lang=zh', languageCode: 'zh-Hans', name: 'Chinese' },
+      { baseUrl: 'https://www.youtube.com/api/timedtext?lang=fr', languageCode: 'fr', name: 'French' },
+      { baseUrl: 'https://www.youtube.com/api/timedtext?lang=cs', languageCode: 'cs', name: 'Czech' },
+      { baseUrl: 'https://www.youtube.com/api/timedtext?lang=en-asr', languageCode: 'en', name: 'English (auto)', kind: 'asr' },
+      { baseUrl: 'https://www.youtube.com/api/timedtext?lang=en', languageCode: 'en', name: 'English' },
+    ]);
+    expect(ordered[0].languageCode).toBe('en');
+    expect(ordered[0].kind).toBeUndefined();
+
+    // 1. When tracks exist (e.g. ANDROID has zh, en) but /api/timedtext returns HTTP 429,
+    //    report captionsStatus='fetch_blocked' & availableCaptionLangs (and retry later when unblocked).
+    const mockBlocked = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input);
+      const body = String(init?.body ?? '');
+      if (url.includes('i.ytimg.com')) {
+        return new Response(new Uint8Array([255, 216, 255]), {
+          status: 200,
+          headers: { 'content-type': 'image/jpeg' },
+        });
+      }
+      if (url.includes('/youtubei/v1/player') && body.includes('capBlk00001')) {
+        return new Response(
+          JSON.stringify({
+            playabilityStatus: { status: 'OK' },
+            videoDetails: {
+              videoId: 'capBlk00001',
+              title: 'Captioned Song Video',
+              author: 'Artist',
+              shortDescription: 'Official release',
+            },
+            microformat: { playerMicroformatRenderer: { category: 'Music' } },
+            captions: {
+              playerCaptionsTracklistRenderer: {
+                captionTracks: [
+                  { baseUrl: 'https://www.youtube.com/api/timedtext?v=capBlk00001&lang=zh', languageCode: 'zh' },
+                  { baseUrl: 'https://www.youtube.com/api/timedtext?v=capBlk00001&lang=en', languageCode: 'en' },
+                ],
+              },
+            },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      }
+      if (url.includes('/api/timedtext')) {
+        return new Response('Too Many Requests', { status: 429 });
+      }
+      return new Response('', { status: 404 });
+    });
+
+    try {
+      const blockedBundle = await fetchYouTubeVideoBundle('https://www.youtube.com/watch?v=capBlk00001', {
+        includeCaptions: true,
+      });
+      expect('error' in blockedBundle).toBe(false);
+      if (!('error' in blockedBundle)) {
+        expect(blockedBundle.captionsStatus).toBe('fetch_blocked');
+        expect(blockedBundle.availableCaptionLangs).toEqual(['zh', 'en']);
+      }
+
+      // 2. When preCapturedCaptions from an open /watch tab are passed, bypass blocked timedtext!
+      const reused = await fetchYouTubeVideoBundle('https://www.youtube.com/watch?v=capBlk00001', {
+        includeCaptions: true,
+        preCapturedCaptions: {
+          tracks: [{ baseUrl: 'https://www.youtube.com/api/timedtext?v=capBlk00001&lang=en', languageCode: 'en', name: 'English' }],
+          cues: [{ startSec: 12, endSec: 16, text: 'Singing the chorus together' }],
+        },
+      });
+      expect('error' in reused).toBe(false);
+      if (!('error' in reused)) {
+        expect(reused.captionsStatus).toBe('fetched');
+        expect(reused.captionLanguage).toBe('en');
+        expect(reused.captionCues?.[0].text).toBe('Singing the chorus together');
+      }
+    } finally {
+      mockBlocked.mockRestore();
+    }
   });
 });

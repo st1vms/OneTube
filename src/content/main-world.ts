@@ -1,4 +1,5 @@
 import {
+  extractMusicVideoIdsFromYouTubeData,
   extractVerifiedMusicCategoryFromInitialData,
   normalizeYouTubeCategoryTag,
 } from '../shared/description-utils';
@@ -244,8 +245,104 @@ function extractWatchNextBasicMeta(initialData: unknown): {
   return { title, channelName, description };
 }
 
+const MAX_TRACKED_MUSIC_IDS = 2000;
+const trackedMusicVideoIds = new Set<string>();
+let cardMusicSyncTimer: number | null = null;
+
+const FEED_CARD_MUSIC_SELECTOR =
+  'ytd-video-renderer, ytd-compact-video-renderer, yt-lockup-view-model, ytd-rich-item-renderer, ytd-grid-video-renderer, ytd-playlist-video-renderer';
+
+function rememberMusicVideoIds(ids: Set<string>): number {
+  let added = 0;
+  for (const vid of ids) {
+    if (trackedMusicVideoIds.has(vid)) continue;
+    if (trackedMusicVideoIds.size >= MAX_TRACKED_MUSIC_IDS) {
+      const oldest = trackedMusicVideoIds.values().next().value;
+      if (oldest) trackedMusicVideoIds.delete(oldest);
+    }
+    trackedMusicVideoIds.add(vid);
+    added++;
+  }
+  return added;
+}
+
+function resolveDomCardVideoId(cardEl: HTMLElement): string | null {
+  if (cardEl.querySelector('yt-collection-thumbnail-view-model, yt-collections-stack-view-model')) {
+    return null;
+  }
+  const anyEl = cardEl as HTMLElement & {
+    data?: { videoId?: unknown; contentId?: unknown };
+    __data?: {
+      data?: { videoId?: unknown; contentId?: unknown };
+      videoId?: unknown;
+      contentId?: unknown;
+    };
+  };
+  const dataCandidates = [anyEl.data, anyEl.__data?.data, anyEl.__data];
+  for (const d of dataCandidates) {
+    if (!d || typeof d !== 'object') continue;
+    if (typeof d.videoId === 'string' && VALID_YT_VIDEO_ID_RE.test(d.videoId)) return d.videoId;
+    if (typeof d.contentId === 'string' && VALID_YT_VIDEO_ID_RE.test(d.contentId)) return d.contentId;
+  }
+  const link = cardEl.querySelector<HTMLAnchorElement>('a[href*="/watch?v="]');
+  if (link) {
+    try {
+      const u = new URL(link.href, 'https://www.youtube.com');
+      const v = u.searchParams.get('v');
+      if (v && VALID_YT_VIDEO_ID_RE.test(v)) return v;
+    } catch {
+      // Ignore malformed href
+    }
+  }
+  return null;
+}
+
+function syncCardMusicAttributes(): void {
+  if (window.location.pathname.startsWith('/shorts')) return;
+  const cards = document.querySelectorAll<HTMLElement>(FEED_CARD_MUSIC_SELECTOR);
+  for (const card of cards) {
+    if (card.getAttribute('data-ytai-music') === '1') continue;
+    const vid = resolveDomCardVideoId(card);
+    if (!vid) continue;
+    if (trackedMusicVideoIds.has(vid)) {
+      card.setAttribute('data-ytai-music', '1');
+      continue;
+    }
+    const anyEl = card as HTMLElement & {
+      data?: unknown;
+      __data?: { data?: unknown };
+    };
+    const polymerData = anyEl.data ?? anyEl.__data?.data ?? anyEl.__data;
+    if (polymerData) {
+      const found = extractMusicVideoIdsFromYouTubeData(polymerData, vid);
+      if (found.has(vid)) {
+        rememberMusicVideoIds(found);
+        card.setAttribute('data-ytai-music', '1');
+      }
+    }
+  }
+}
+
+function scheduleCardMusicSync(): void {
+  if (cardMusicSyncTimer !== null) return;
+  cardMusicSyncTimer = window.setTimeout(() => {
+    cardMusicSyncTimer = null;
+    syncCardMusicAttributes();
+  }, 80);
+}
+
+function ingestCardMusicData(data: unknown): void {
+  if (!data || typeof data !== 'object') return;
+  const ids = extractMusicVideoIdsFromYouTubeData(data);
+  if (ids.size > 0) {
+    rememberMusicVideoIds(ids);
+    scheduleCardMusicSync();
+  }
+}
+
 function inspectNextData(data: unknown, explicitVideoId?: string | null): void {
   if (!data || typeof data !== 'object') return;
+  ingestCardMusicData(data);
   const videoId =
     explicitVideoId ??
     (data as { currentVideoEndpoint?: { watchEndpoint?: { videoId?: string } } })
@@ -1049,6 +1146,12 @@ window.fetch = async function ytaiFetch(...args: Parameters<typeof fetch>): Prom
           }
         })
         .catch(() => {});
+    } else if (reqUrl.includes('/youtubei/v1/search') || reqUrl.includes('/youtubei/v1/browse')) {
+      void response
+        .clone()
+        .json()
+        .then((json) => ingestCardMusicData(json))
+        .catch(() => {});
     } else if (reqUrl.includes('/api/timedtext')) {
       const videoId = extractVideoIdFromTimedtextUrl(reqUrl);
       void response
@@ -1082,6 +1185,8 @@ XMLHttpRequest.prototype.send = function ytaiSend(body?: Document | XMLHttpReque
     url.includes('/youtubei/v1/player') ||
     url.includes('/youtubei/v1/reel/reel_item_watch') ||
     url.includes('/youtubei/v1/next') ||
+    url.includes('/youtubei/v1/search') ||
+    url.includes('/youtubei/v1/browse') ||
     url.includes('/api/timedtext')
   ) {
     this.addEventListener('load', () => {
@@ -1095,6 +1200,11 @@ XMLHttpRequest.prototype.send = function ytaiSend(body?: Document | XMLHttpReque
           inspectPlayerResponse(JSON.parse(this.responseText));
         } else if (url.includes('/youtubei/v1/next') && this.responseText.startsWith('{')) {
           inspectNextData(JSON.parse(this.responseText));
+        } else if (
+          (url.includes('/youtubei/v1/search') || url.includes('/youtubei/v1/browse')) &&
+          this.responseText.startsWith('{')
+        ) {
+          ingestCardMusicData(JSON.parse(this.responseText));
         }
       } catch {
         // Ignore parse errors
@@ -1124,14 +1234,17 @@ document.addEventListener('DOMContentLoaded', () => {
 window.addEventListener('yt-navigate-finish', () => {
   probeGlobalPlayer();
   syncShortsReelAttributes();
+  syncCardMusicAttributes();
   setTimeout(() => {
     probeGlobalPlayer();
     syncShortsReelAttributes();
+    syncCardMusicAttributes();
   }, 600);
 });
 window.addEventListener('yt-page-data-updated', () => {
   probeGlobalPlayer();
   syncShortsReelAttributes();
+  syncCardMusicAttributes();
 });
 
 if (typeof MutationObserver !== 'undefined') {
@@ -1139,6 +1252,8 @@ if (typeof MutationObserver !== 'undefined') {
     if (window.location.pathname.startsWith('/shorts')) {
       // Sync synchronously (0ms) on DOM/is-active mutations so recycled reels never keep a stale ID for a frame
       syncShortsReelAttributes();
+    } else {
+      scheduleCardMusicSync();
     }
   });
   const startShortsObserver = () => {
@@ -1164,6 +1279,8 @@ if (typeof document !== 'undefined') {
     () => {
       if (window.location.pathname.startsWith('/shorts')) {
         scheduleShortsReelSync();
+      } else {
+        scheduleCardMusicSync();
       }
     },
     { capture: true, passive: true }
@@ -1172,7 +1289,9 @@ if (typeof document !== 'undefined') {
 
 probeGlobalPlayer();
 syncShortsReelAttributes();
+syncCardMusicAttributes();
 setTimeout(() => {
   probeGlobalPlayer();
   syncShortsReelAttributes();
+  syncCardMusicAttributes();
 }, 1000);

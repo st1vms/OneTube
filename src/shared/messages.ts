@@ -164,6 +164,8 @@ export interface TestVideoMeta {
   channelName: string;
   thumbnailUrl: string;
   captionLanguage?: string;
+  captionsStatus?: 'fetched' | 'no_tracks' | 'fetch_blocked';
+  availableCaptionLangs?: string[];
   descriptionPreview?: string;
   tagsCount?: number;
   category?: string;

@@ -794,7 +794,14 @@ export function RulesView({
                                 : testResult.captionsAvailable
                                   ? 'Scanned captions'
                                   : 'No captions available'),
-                            emptyLabel: testResult.captionsDetail ? 'Not active' : 'No captions',
+                            emptyLabel:
+                              testResult.videoMeta?.captionsStatus === 'fetch_blocked'
+                                ? 'Blocked'
+                                : testResult.videoMeta?.captionsStatus === 'no_tracks'
+                                  ? 'No tracks'
+                                  : testResult.captionsDetail
+                                    ? 'Not active'
+                                    : 'No captions',
                           },
                         ] as const
                       ).map((row) => {

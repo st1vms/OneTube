@@ -44,6 +44,9 @@ const PLATFORM_SPAM_TAGS = new Set([
   'official',
 ]);
 
+const LEADING_CTA_CLAUSE_REGEX =
+  /^(?:please\s+)?(?:don'?t\s+forget\s+to\s+)?(?:like|subscribe|hit\s+the\s+bell|turn\s+on\s+notifications|comment\s+below|thanks?\s+for\s+watching)\b/i;
+
 const BOILERPLATE_LINE_PATTERNS: readonly RegExp[] = [
   /\b(?:copyright\s+disclaimer|section\s+107|fair\s+use|all\s+rights?\s+reserved)\b/i,
   /\b(?:business\s+inquir(?:y|ies)|for\s+business|sponsorships?|collab(?:oration)?s?\s*:|contact\s+me\s*:)\b/i,
@@ -53,7 +56,7 @@ const BOILERPLATE_LINE_PATTERNS: readonly RegExp[] = [
   /^(?:follow\s+(?:me|us)|connect\s+with\s+(?:me|us)|social\s+media|my\s+socials?|links?\s*:|gear\s+i\s+use|equipment\s*:|camera\s+gear|chapters?\s*:|timestamps?\s*:|credits?\s*:)\b/i,
   /^(?:instagram|tiktok|twitter|x|facebook|snapchat|discord|twitch|patreon|paypal|venmo|cashapp|spotify|soundcloud|bandcamp|apple\s+music|linktree|merch|shop|store|website|music|song|songs|track|tracks|bgm|ost|audio|soundtrack)\s*[:|\-–—]?\s*$/i,
   /^(?:intro|outro|introduction|conclusion|credits?)\s*[:|\-–—]?\s*$/i,
-  /^(?:please\s+)?(?:don'?t\s+forget\s+to\s+)?(?:like|subscribe|hit\s+the\s+bell|turn\s+on\s+notifications|comment\s+below|thanks?\s+for\s+watching)\b/i,
+  LEADING_CTA_CLAUSE_REGEX,
   /^(?:provided\s+to\s+youtube\s+by|auto-generated\s+by\s+youtube)\b/i,
   /^℗(?=\s|$)/,
   /^released\s+on:\s*\d{4}-\d{2}-\d{2}\b/i,
@@ -189,6 +192,158 @@ export function extractVerifiedMusicCategoryFromInitialData(
   return null;
 }
 
+const VALID_CARD_VIDEO_ID_RE = /^[a-zA-Z0-9_-]{11}$/;
+const CARD_CONTAINER_RENDERER_KEYS = [
+  'videoRenderer',
+  'compactVideoRenderer',
+  'gridVideoRenderer',
+  'playlistVideoRenderer',
+  'playlistPanelVideoRenderer',
+  'lockupViewModel',
+] as const;
+const SKIP_MUSIC_SCAN_KEYS = new Set([
+  'responseContext',
+  'trackingParams',
+  'clickTrackingParams',
+  'loggingDirectives',
+  'serviceTrackingParams',
+  'topbar',
+  'hotkeyDialog',
+]);
+
+function hasCardMusicSignal(cardNode: unknown, cardVideoId: string): boolean {
+  const visited = new Set<object>();
+  let budget = 0;
+
+  const inspect = (node: unknown, depth: number): boolean => {
+    if (!node || typeof node !== 'object' || depth > 16 || budget > 600) return false;
+    if (visited.has(node as object)) return false;
+    visited.add(node as object);
+    budget++;
+
+    if (Array.isArray(node)) {
+      for (const item of node) {
+        if (inspect(item, depth + 1)) return true;
+      }
+      return false;
+    }
+
+    const rec = node as Record<string, unknown>;
+    if (
+      rec.iconType === 'MUSIC' ||
+      rec.iconType === 'AUDIO_BADGE' ||
+      rec.imageName === 'MUSIC' ||
+      rec.style === 'BADGE_STYLE_TYPE_VERIFIED_ARTIST'
+    ) {
+      return true;
+    }
+    const clientResource = rec.clientResource as { imageName?: unknown } | undefined;
+    if (clientResource?.imageName === 'MUSIC') {
+      return true;
+    }
+    const we = rec.watchEndpoint as { videoId?: unknown; playlistId?: unknown } | undefined;
+    if (
+      we &&
+      we.videoId === cardVideoId &&
+      typeof we.playlistId === 'string' &&
+      we.playlistId === `RD${cardVideoId}`
+    ) {
+      return true;
+    }
+
+    for (const key of Object.keys(rec)) {
+      if (SKIP_MUSIC_SCAN_KEYS.has(key)) continue;
+      if (depth > 0 && CARD_CONTAINER_RENDERER_KEYS.includes(key as (typeof CARD_CONTAINER_RENDERER_KEYS)[number])) {
+        continue;
+      }
+      const val = rec[key];
+      if (val && typeof val === 'object' && inspect(val, depth + 1)) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  return inspect(cardNode, 0);
+}
+
+/**
+ * Scans YouTube `ytInitialData`, `/youtubei/v1/search`, `/browse`, `/next`, or Polymer card data
+ * for language-independent card-level Music indicators:
+ *   - Thumbnail `♪` time-status/badge icons (`iconType: "MUSIC"`, `clientResource.imageName: "MUSIC"`)
+ *   - Official Artist Channel owner badges (`AUDIO_BADGE` / `BADGE_STYLE_TYPE_VERIFIED_ARTIST`)
+ *   - Single-track YouTube Music radio endpoints (`watchEndpoint.playlistId === "RD" + videoId`)
+ */
+export function extractMusicVideoIdsFromYouTubeData(
+  root: unknown,
+  targetVideoId?: string
+): Set<string> {
+  const out = new Set<string>();
+  if (!root || typeof root !== 'object') return out;
+  const visited = new Set<object>();
+  let steps = 0;
+
+  const resolveCardVideoId = (rec: Record<string, unknown>, isLockup: boolean): string | null => {
+    if (typeof rec.videoId === 'string' && VALID_CARD_VIDEO_ID_RE.test(rec.videoId)) {
+      return rec.videoId;
+    }
+    if (isLockup && typeof rec.contentId === 'string' && VALID_CARD_VIDEO_ID_RE.test(rec.contentId)) {
+      const ctype = rec.contentType;
+      if (!ctype || ctype === 'LOCKUP_CONTENT_TYPE_VIDEO') {
+        return rec.contentId;
+      }
+    }
+    return null;
+  };
+
+  const walk = (node: unknown, depth: number) => {
+    if (!node || typeof node !== 'object' || depth > 28 || steps > 40000) return;
+    if (targetVideoId && out.has(targetVideoId)) return;
+    if (visited.has(node as object)) return;
+    visited.add(node as object);
+    steps++;
+
+    if (Array.isArray(node)) {
+      for (const item of node) walk(item, depth + 1);
+      return;
+    }
+
+    const rec = node as Record<string, unknown>;
+    const directCardId = resolveCardVideoId(rec, Boolean(rec.contentId));
+    if (directCardId && (!targetVideoId || directCardId === targetVideoId)) {
+      if (hasCardMusicSignal(rec, directCardId)) {
+        out.add(directCardId);
+        if (targetVideoId && directCardId === targetVideoId) return;
+      }
+    }
+
+    for (const key of CARD_CONTAINER_RENDERER_KEYS) {
+      const cardObj = rec[key];
+      if (cardObj && typeof cardObj === 'object' && !Array.isArray(cardObj)) {
+        const vid = resolveCardVideoId(
+          cardObj as Record<string, unknown>,
+          key === 'lockupViewModel'
+        );
+        if (vid && (!targetVideoId || vid === targetVideoId)) {
+          if (hasCardMusicSignal(cardObj, vid)) {
+            out.add(vid);
+            if (targetVideoId && vid === targetVideoId) return;
+          }
+        }
+      }
+    }
+
+    for (const key of Object.keys(rec)) {
+      if (SKIP_MUSIC_SCAN_KEYS.has(key)) continue;
+      const val = rec[key];
+      if (val && typeof val === 'object') walk(val, depth + 1);
+    }
+  };
+
+  walk(root, 0);
+  return out;
+}
+
 const MAX_CLEAN_TAGS = 30;
 const MAX_TAG_LENGTH = 60;
 const MAX_DESCRIPTION_LINES = 16;
@@ -304,6 +459,26 @@ function splitLongLine(line: string, maxLen: number): string[] {
   return chunks.filter(Boolean);
 }
 
+function stripLeadingPromoCta(trimmed: string): string | null {
+  // Preserve multi-sentence / multi-clause descriptions that begin with a "Subscribe ..." CTA
+  // followed by real topical prose after the CTA URL or sentence punctuation.
+  const withUrlMarkers = trimmed.replace(URL_REGEX, ' \u0000 ');
+  const ctaCut =
+    /^(?:please\s+)?(?:don'?t\s+forget\s+to\s+)?(?:like|subscribe|hit\s+the\s+bell|turn\s+on\s+notifications|comment\s+below|thanks?\s+for\s+watching)\b[^.!?\u0000]*(?:[.!?]+|\u0000)+/i.exec(
+      withUrlMarkers
+    );
+  if (!ctaCut) return null;
+  const remainder = withUrlMarkers
+    .slice(ctaCut[0].length)
+    .replace(/\u0000/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const proseCheck = remainder.replace(HASHTAG_REGEX, '').replace(/\s+/g, ' ').trim();
+  if (proseCheck.length < 20 || proseCheck.split(/\s+/).length < 4) return null;
+  if (BOILERPLATE_LINE_PATTERNS.some((re) => re.test(remainder))) return null;
+  return remainder;
+}
+
 /**
  * Strips URLs, emails, timestamps, copyright/promo boilerplate, and generic viral hashtags
  * from a YouTube description so matching focuses on actual topic content.
@@ -321,10 +496,17 @@ export function sanitizeVideoDescription(rawDescription?: string | null): Saniti
     if (lines.length >= MAX_DESCRIPTION_LINES) break;
     const trimmedRaw = rawLine.trim();
     if (!trimmedRaw) continue;
-    if (BOILERPLATE_LINE_PATTERNS.some((re) => re.test(trimmedRaw))) continue;
+    let candidate = trimmedRaw;
+    if (LEADING_CTA_CLAUSE_REGEX.test(trimmedRaw)) {
+      const rescued = stripLeadingPromoCta(trimmedRaw);
+      if (!rescued) continue;
+      candidate = rescued;
+    } else if (BOILERPLATE_LINE_PATTERNS.some((re) => re.test(trimmedRaw))) {
+      continue;
+    }
 
     // Strip URLs, emails, timestamps, and generic spam hashtags
-    let cleaned = trimmedRaw
+    let cleaned = candidate
       .replace(URL_REGEX, ' ')
       .replace(EMAIL_REGEX, ' ')
       .replace(TIMESTAMP_REGEX, ' ')

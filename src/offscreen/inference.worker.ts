@@ -1885,6 +1885,14 @@ async function runRuleTestInternal(
     } else {
       captionsDetail = 'Watch Playback (/watch) unchecked';
     }
+  } else if (!captionsAvailable) {
+    const status = msg.videoMeta?.captionsStatus;
+    const langs = msg.videoMeta?.availableCaptionLangs;
+    if (status === 'fetch_blocked' && langs && langs.length > 0) {
+      captionsDetail = `YouTube listed tracks (${langs.join(', ')}) but blocked offline fetch — still evaluates live on /watch`;
+    } else if (status === 'no_tracks') {
+      captionsDetail = 'Video has no YouTube caption tracks (burnt-in screen text is not CC)';
+    }
   } else if (captionsAvailable) {
     const probeCaptionRule: Rule = {
       ...tempRule,

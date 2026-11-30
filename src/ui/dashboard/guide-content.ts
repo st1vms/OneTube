@@ -131,7 +131,7 @@ export const DASHBOARD_TAB_GUIDES: Record<DashboardTabKey, TabGuideSpec> = {
           },
           {
             label: 'Mix, Music & Live cards',
-            text: 'YouTube Mixes, music uploads without "music" in the title, and live streams are enriched automatically with YouTube category & live metadata.',
+            text: 'YouTube Mixes, music uploads flagged by YouTube (via category, the music-note duration badge, or Content-ID credits), and live streams are enriched automatically with Music & Live metadata.',
           },
         ],
       },
@@ -145,7 +145,7 @@ export const DASHBOARD_TAB_GUIDES: Record<DashboardTabKey, TabGuideSpec> = {
         items: [
           {
             label: 'Live Rule Sandbox',
-            text: 'Paste any YouTube /watch or /shorts URL to inspect exact per-source scores (Title, Channel, Description & Tags, Thumbnail, Captions) before saving.',
+            text: 'Paste any YouTube /watch or /shorts URL to inspect exact per-source scores (Title, Channel, Description & Tags, Thumbnail, Captions) before saving. Captions run on "Hide videos about this" rules with Watch Playback enabled and report when a video has no CC tracks or blocked offline download.',
           },
           {
             label: 'Per-rule modalities & surfaces',

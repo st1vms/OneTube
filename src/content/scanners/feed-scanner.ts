@@ -246,7 +246,7 @@ export class CardSurfaceScanner {
       subtree: true,
       characterData: true,
       attributes: true,
-      attributeFilter: ['href', 'title', 'src', 'hidden', 'role'],
+      attributeFilter: ['href', 'title', 'src', 'hidden', 'role', 'data-ytai-music'],
     });
     // Also observe inline `style` visibility toggles directly on YouTube top-level page shells
     // (`subtree: false` keeps zero noise from video players while catching display:none swaps at 0ms!)
@@ -740,6 +740,7 @@ export class CardSurfaceScanner {
           existing.input.channelName !== input.channelName ||
           existing.input.snippet !== input.snippet ||
           existing.input.seedVideoId !== input.seedVideoId ||
+          (existing.input.category ?? '') !== (input.category ?? '') ||
           (!existing.input.thumbnailUrl && Boolean(input.thumbnailUrl)) ||
           (existing.input.tags?.join('|') ?? '') !== (input.tags?.join('|') ?? '');
 
