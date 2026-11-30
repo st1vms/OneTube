@@ -1,6 +1,8 @@
+import { formatMatchReason } from '../../shared/match-reason';
 import type { RuleMatch } from '../../shared/types';
 import { YT_SELECTORS } from '../selectors';
-import { formatModalityLabel } from './mask-overlay';
+import { createFilterRulePill, formatModalityLabel } from './mask-overlay';
+import { dismissDisconnectedTagTooltip } from './tag-tooltip';
 
 export class WatchOverlayController {
   private overlayEl: HTMLDivElement | null = null;
@@ -22,6 +24,8 @@ export class WatchOverlayController {
     this.activeMatch = match;
     playerContainer.classList.add('ytai-player-blurred');
 
+    const formatted = formatMatchReason(match);
+
     const overlay = document.createElement('div');
     overlay.className = 'ytai-watch-overlay';
     overlay.setAttribute('data-ytai-role', 'watch-overlay');
@@ -42,18 +46,22 @@ export class WatchOverlayController {
     title.className = 'ytai-watch-dialog-title';
     title.textContent = `Paused by rule: ${match.ruleName}`;
 
+    const tagsRow = document.createElement('div');
+    tagsRow.className = 'ytai-mask-tags ytai-mask-tags--centered';
+    tagsRow.appendChild(createFilterRulePill(match));
+
     const reason = document.createElement('p');
     reason.className = 'ytai-watch-dialog-reason';
-    reason.textContent = `${formatModalityLabel(match.modality)} (${Math.round(
+    reason.textContent = `${formatted.heading} · ${formatModalityLabel(match.modality)} (${Math.round(
       match.score * 100
     )}% confidence)`;
 
-    dialog.append(badge, title, reason);
+    dialog.append(badge, title, tagsRow, reason);
 
-    if (match.matchedExcerpt) {
+    if (formatted.detail || match.matchedExcerpt) {
       const excerpt = document.createElement('div');
       excerpt.className = 'ytai-watch-dialog-excerpt';
-      excerpt.textContent = `Reason: ${match.matchedExcerpt}`;
+      excerpt.textContent = formatted.detail ?? `Reason: ${match.matchedExcerpt}`;
       dialog.appendChild(excerpt);
     }
 
@@ -85,6 +93,7 @@ export class WatchOverlayController {
     if (this.overlayEl) {
       this.overlayEl.remove();
       this.overlayEl = null;
+      dismissDisconnectedTagTooltip();
     }
     this.activeMatch = null;
   }

@@ -52,7 +52,7 @@ export const DASHBOARD_TAB_GUIDES: Record<DashboardTabKey, TabGuideSpec> = {
         items: [
           {
             label: 'Hide (Filter)',
-            text: 'Masks matching cards on Home, Subscriptions, Search, and Up Next with a placeholder overlay (click "Reveal anyway" anytime), pre-masks preloaded Shorts before you scroll to them, and can pause & blur Watch playback.',
+            text: 'Masks matching cards on Home, Subscriptions, Search, and Up Next with a placeholder overlay showing descriptive match tags and hover tooltips for every triggered rule (click "Reveal anyway" anytime), pre-masks preloaded Shorts before you scroll to them, and can pause & blur Watch playback.',
           },
           {
             label: 'Highlight & Pin',

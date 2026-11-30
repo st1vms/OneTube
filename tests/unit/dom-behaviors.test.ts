@@ -2812,4 +2812,157 @@ describe('Feed Card Masking, Multi-Filter Support & Hover Isolation', () => {
       vi.useRealTimers();
     }
   });
+
+  it('renders descriptive per-rule match tags and floating tooltips on hidden Feed, Shorts, and Shelf conflict cards', () => {
+    document.body.innerHTML = `
+      <div id="feed-root">
+        <div id="shelf-mount"></div>
+        <ytd-rich-item-renderer id="hidden-card-1">
+          <a id="video-title-link" href="/watch?v=hidVid00001" title="Finale Ending Explained">Finale Ending Explained</a>
+          <ytd-channel-name><a href="/@recaps">Recap Channel</a></ytd-channel-name>
+        </ytd-rich-item-renderer>
+        <ytd-rich-item-renderer id="conflict-card-2">
+          <a id="video-title-link" href="/watch?v=confVid0002" title="Anime Finale Spoilers">Anime Finale Spoilers</a>
+          <ytd-channel-name><a href="/@anime">Anime Hub</a></ytd-channel-name>
+        </ytd-rich-item-renderer>
+      </div>
+    `;
+
+    const scanner = new CardSurfaceScanner({
+      surface: 'feed',
+      cardSelector: YT_SELECTORS.feedCards,
+      scanRootResolver: () => document.getElementById('feed-root'),
+      mountResolver: () => document.getElementById('shelf-mount'),
+      onRequestEvaluate: () => {},
+    });
+
+    try {
+      scanner.start('hash-hidden-tags', true);
+
+      const fSpoilers = {
+        ruleId: 'f-spoilers',
+        ruleName: 'Spoilers',
+        ruleType: 'filter' as const,
+        score: 0.98,
+        modality: 'exact_text' as const,
+        matchSource: 'title' as const,
+        matchedExcerpt: 'ending explained',
+      };
+      const fLeaks = {
+        ruleId: 'f-leaks',
+        ruleName: 'Leaks',
+        ruleType: 'filter' as const,
+        score: 0.84,
+        modality: 'description_tags' as const,
+        matchSource: 'tag' as const,
+        matchedExcerpt: '#leakedfinale',
+        matchDetail: '2 matching tags',
+      };
+      const fVisual = {
+        ruleId: 'f-spiders',
+        ruleName: 'Spiders',
+        ruleType: 'filter' as const,
+        score: 0.79,
+        modality: 'visual_thumbnail' as const,
+        matchSource: 'thumbnail' as const,
+        matchedExcerpt: 'tarantula',
+      };
+
+      scanner.applyEvaluationResult({
+        videoId: 'hidVid00001',
+        surface: 'feed',
+        ruleSetHash: 'hash-hidden-tags',
+        topFilter: fSpoilers,
+        topHighlighter: null,
+        allMatches: [fVisual, fSpoilers, fLeaks],
+        inferenceMs: 2,
+        fromCache: false,
+      });
+
+      const hiddenCard = document.getElementById('hidden-card-1')!;
+      const mask = hiddenCard.querySelector<HTMLElement>('.ytai-mask-overlay')!;
+      expect(mask).not.toBeNull();
+      expect(mask.querySelector('.ytai-mask-badge')?.textContent).toBe('Hidden · 3 rules');
+      expect(mask.querySelector('.ytai-mask-meta')?.textContent).toBe(
+        'Matched in Title · Keyword: "ending explained"'
+      );
+
+      // Sorted descending by score, one pill per matched filter rule
+      const pills = [...mask.querySelectorAll<HTMLElement>('.ytai-mask-rule-pill')];
+      expect(pills.map((p) => p.textContent)).toEqual([
+        '98% · Spoilers',
+        '84% · Leaks',
+        '79% · Spiders',
+      ]);
+
+      // Hovering pills must NOT bubble hover events to YouTube's underlying card
+      const cardHoverSpy = vi.fn();
+      hiddenCard.addEventListener('mouseover', cardHoverSpy);
+      pills[1].dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
+      expect(cardHoverSpy).not.toHaveBeenCalled();
+
+      // Hovering tag #2 ("Leaks") opens the floating tooltip with rose dot & tag details
+      pills[1].dispatchEvent(new MouseEvent('mouseenter'));
+      let tooltip = document.getElementById('ytai-tag-tooltip')!;
+      expect(tooltip).not.toBeNull();
+      expect(tooltip.querySelector<HTMLElement>('.ytai-tag-tooltip-dot')?.style.backgroundColor).toBe(
+        'rgb(244, 63, 94)'
+      );
+      expect(tooltip.querySelector('.ytai-tag-tooltip-rule')?.textContent).toBe('Leaks · 84%');
+      expect(tooltip.querySelector('.ytai-tag-tooltip-heading')?.textContent).toBe(
+        'Matched in Video Tags'
+      );
+      expect(tooltip.querySelector('.ytai-tag-tooltip-detail')?.textContent).toBe(
+        'Tag: #leakedfinale (2 matching tags)'
+      );
+
+      // Hovering tag #3 ("Spiders") updates tooltip to Visual AI reason
+      pills[2].dispatchEvent(new MouseEvent('mouseenter'));
+      tooltip = document.getElementById('ytai-tag-tooltip')!;
+      expect(tooltip.querySelector('.ytai-tag-tooltip-heading')?.textContent).toBe(
+        'Matched in Thumbnail (Visual AI)'
+      );
+      expect(tooltip.querySelector('.ytai-tag-tooltip-detail')?.textContent).toBe(
+        'Visual match: "tarantula"'
+      );
+
+      // Clicking "Reveal anyway" while tooltip is open removes mask AND cleans up orphaned tooltip!
+      mask.querySelector<HTMLButtonElement>('.ytai-btn')!.click();
+      expect(hiddenCard.querySelector('.ytai-mask-overlay')).toBeNull();
+      expect(document.getElementById('ytai-tag-tooltip')).toBeNull();
+
+      // Filter + Highlighter conflict card inside Highlighted Shelf also renders filter match tags + tooltips
+      scanner.applyEvaluationResult({
+        videoId: 'confVid0002',
+        surface: 'feed',
+        ruleSetHash: 'hash-hidden-tags',
+        topFilter: fSpoilers,
+        topHighlighter: {
+          ruleId: 'h-anime',
+          ruleName: 'Anime',
+          ruleType: 'highlighter',
+          score: 0.98,
+          modality: 'exact_text',
+          matchSource: 'title',
+          matchedExcerpt: 'anime',
+          glowColor: '#38bdf8',
+        },
+        allMatches: [fSpoilers, fLeaks],
+        inferenceMs: 2,
+        fromCache: false,
+      });
+
+      const shelfConflictPills = [
+        ...document.querySelectorAll<HTMLElement>(
+          '#ytai-feed-highlight-shelf .ytai-mask-overlay .ytai-mask-rule-pill'
+        ),
+      ];
+      expect(shelfConflictPills.map((p) => p.textContent)).toEqual([
+        '98% · Spoilers',
+        '84% · Leaks',
+      ]);
+    } finally {
+      scanner.stop();
+    }
+  });
 });

@@ -5,104 +5,15 @@ import {
   YT_SELECTORS,
   type ShelfMountPoint,
 } from '../selectors';
-import { createMaskOverlayElement } from './mask-overlay';
+import { createMaskOverlayElement, getMatchedFilters } from './mask-overlay';
+import {
+  dismissDisconnectedTagTooltip,
+  getReadablePillTextColor,
+  hideTagTooltip,
+  showTagTooltip,
+} from './tag-tooltip';
 
-let activeTooltipEl: HTMLDivElement | null = null;
-let activeTooltipAnchor: HTMLElement | null = null;
-let tooltipGlobalListenersAttached = false;
-
-const dismissTooltipOnScrollOrBlur = (): void => {
-  hideTagTooltip();
-};
-
-function positionTagTooltip(tooltip: HTMLDivElement, anchor: HTMLElement): void {
-  const rect = anchor.getBoundingClientRect();
-  const vw = window.innerWidth || document.documentElement.clientWidth || 1024;
-  const tipRect = tooltip.getBoundingClientRect();
-  const tipWidth = tipRect.width || 220;
-  const tipHeight = tipRect.height || 56;
-
-  let left = rect.left + rect.width / 2 - tipWidth / 2;
-  left = Math.max(10, Math.min(left, Math.max(10, vw - tipWidth - 10)));
-
-  const aboveTop = rect.top - tipHeight - 8;
-  const placeBelow = aboveTop < HEADER_SAFE_OFFSET_PX + 8;
-  const top = placeBelow ? rect.bottom + 8 : aboveTop;
-
-  tooltip.classList.toggle('ytai-tag-tooltip--below', placeBelow);
-  tooltip.style.left = `${Math.round(left)}px`;
-  tooltip.style.top = `${Math.round(Math.max(8, top))}px`;
-}
-
-export function showTagTooltip(anchor: HTMLElement, match: RuleMatch): void {
-  if (!anchor.isConnected) return;
-  const reason = formatMatchReason(match);
-
-  if (!activeTooltipEl || !activeTooltipEl.isConnected) {
-    const stale = document.getElementById('ytai-tag-tooltip');
-    if (stale) stale.remove();
-    const el = document.createElement('div');
-    el.id = 'ytai-tag-tooltip';
-    el.className = 'ytai-tag-tooltip';
-    el.setAttribute('role', 'tooltip');
-    el.setAttribute('data-ytai-role', 'tag-tooltip');
-    document.body.appendChild(el);
-    activeTooltipEl = el;
-  }
-
-  activeTooltipAnchor = anchor;
-  const pillColor = match.glowColor || '#38bdf8';
-  const pct = Math.round(match.score * 100);
-
-  const header = document.createElement('div');
-  header.className = 'ytai-tag-tooltip-header';
-
-  const dot = document.createElement('span');
-  dot.className = 'ytai-tag-tooltip-dot';
-  dot.style.backgroundColor = pillColor;
-
-  const ruleLabel = document.createElement('span');
-  ruleLabel.className = 'ytai-tag-tooltip-rule';
-  ruleLabel.textContent = `${match.ruleName} · ${pct}%`;
-
-  header.append(dot, ruleLabel);
-
-  const heading = document.createElement('div');
-  heading.className = 'ytai-tag-tooltip-heading';
-  heading.textContent = reason.heading;
-
-  const children: HTMLElement[] = [header, heading];
-  if (reason.detail) {
-    const detail = document.createElement('div');
-    detail.className = 'ytai-tag-tooltip-detail';
-    detail.textContent = reason.detail;
-    children.push(detail);
-  }
-
-  activeTooltipEl.replaceChildren(...children);
-  activeTooltipEl.setAttribute('data-ytai-rule-id', match.ruleId);
-  positionTagTooltip(activeTooltipEl, anchor);
-
-  if (!tooltipGlobalListenersAttached && typeof window !== 'undefined') {
-    window.addEventListener('scroll', dismissTooltipOnScrollOrBlur, { passive: true });
-    window.addEventListener('blur', dismissTooltipOnScrollOrBlur);
-    tooltipGlobalListenersAttached = true;
-  }
-}
-
-export function hideTagTooltip(anchor?: HTMLElement): void {
-  if (anchor && activeTooltipAnchor && activeTooltipAnchor !== anchor) return;
-  activeTooltipAnchor = null;
-  if (activeTooltipEl) {
-    activeTooltipEl.remove();
-    activeTooltipEl = null;
-  }
-  if (tooltipGlobalListenersAttached && typeof window !== 'undefined') {
-    window.removeEventListener('scroll', dismissTooltipOnScrollOrBlur);
-    window.removeEventListener('blur', dismissTooltipOnScrollOrBlur);
-    tooltipGlobalListenersAttached = false;
-  }
-}
+export { getReadablePillTextColor, hideTagTooltip, showTagTooltip };
 
 export interface ShelfItemRecord {
   card: VideoCardInput;
@@ -173,17 +84,6 @@ export function getMatchedHighlighters(result: VideoEvaluationResult): RuleMatch
   return [...byRuleId.values()].sort((a, b) => b.score - a.score);
 }
 
-export function getReadablePillTextColor(hexColor: string): string {
-  const m = /^#?([0-9a-f]{6})$/i.exec(hexColor.trim());
-  if (!m) return '#0f172a';
-  const num = parseInt(m[1], 16);
-  const r = (num >> 16) & 255;
-  const g = (num >> 8) & 255;
-  const b = num & 255;
-  const luminance = 0.299 * r + 0.587 * g + 0.114 * b;
-  return luminance >= 145 ? '#0f172a' : '#f8fafc';
-}
-
 function computeShelfItemSignature(card: VideoCardInput, result: VideoEvaluationResult): string {
   // Deliberately exclude card.thumbnailUrl so YouTube lazy-loading/hover thumbnail swaps
   // never tear down and flash already-rendered shelf cards.
@@ -193,13 +93,23 @@ function computeShelfItemSignature(card: VideoCardInput, result: VideoEvaluation
         `${m.ruleId}:${m.ruleName}:${Math.round(m.score * 100)}:${m.glowColor ?? ''}:${m.matchSource ?? ''}:${m.matchedExcerpt ?? ''}:${m.matchDetail ?? ''}`
     )
     .join(',');
+  const filterSig = result.topFilter
+    ? getMatchedFilters(
+        result.topFilter,
+        result.allMatches.filter((m) => m.ruleType === 'filter')
+      )
+        .map(
+          (m) =>
+            `${m.ruleId}:${m.ruleName}:${Math.round(m.score * 100)}:${m.modality}:${m.matchSource ?? ''}:${m.matchedExcerpt ?? ''}:${m.matchDetail ?? ''}`
+        )
+        .join(',')
+    : '';
   return [
     card.videoId,
     card.title,
     result.ruleSetHash,
     hlSig,
-    result.topFilter?.ruleId ?? '',
-    result.topFilter ? Math.round(result.topFilter.score * 100) : '',
+    filterSig,
   ].join('|');
 }
 
@@ -526,7 +436,7 @@ export class HighlightShelfController {
       const listEl = document.createElement('div');
       listEl.className =
         this.orientation === 'vertical' ? 'ytai-shelf-list' : 'ytai-shelf-grid';
-      listEl.addEventListener('scroll', dismissTooltipOnScrollOrBlur, { passive: true });
+      listEl.addEventListener('scroll', () => hideTagTooltip(), { passive: true });
 
       el.append(header, listEl);
       this.shelfEl = el;
@@ -862,9 +772,7 @@ export class HighlightShelfController {
         this.listEl.insertBefore(cardEl, currentAtIndex ?? null);
       }
     }
-    if (activeTooltipAnchor && !activeTooltipAnchor.isConnected) {
-      hideTagTooltip();
-    }
+    dismissDisconnectedTagTooltip();
   }
 
   private renderCard(entry: ShelfItemRecord): HTMLDivElement {

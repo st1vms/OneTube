@@ -1,4 +1,6 @@
+import { formatMatchReason } from '../../shared/match-reason';
 import type { MatchModality, RuleMatch } from '../../shared/types';
+import { bindTagTooltipEvents, dismissDisconnectedTagTooltip } from './tag-tooltip';
 
 export type MaskOverlayVariant = 'feed' | 'search-row' | 'compact' | 'shorts-card' | 'shorts';
 
@@ -49,10 +51,28 @@ function isolateHoverEvents(el: HTMLElement): void {
   });
 }
 
-function buildRuleSummary(primary: RuleMatch, allMatches?: RuleMatch[]): string {
-  const uniqueNames: string[] = [];
+/**
+ * Returns all distinct matched filter rules deduplicated by `ruleId`
+ * (keeping the highest-scoring match per rule) and sorted descending by confidence score.
+ */
+export function getMatchedFilters(primary: RuleMatch, allMatches?: RuleMatch[]): RuleMatch[] {
+  const byRuleId = new Map<string, RuleMatch>();
   const source = allMatches && allMatches.length > 0 ? allMatches : [primary];
   for (const m of source) {
+    const prev = byRuleId.get(m.ruleId);
+    if (!prev || m.score > prev.score) {
+      byRuleId.set(m.ruleId, m);
+    }
+  }
+  if (byRuleId.size === 0) {
+    byRuleId.set(primary.ruleId, primary);
+  }
+  return [...byRuleId.values()].sort((a, b) => b.score - a.score);
+}
+
+function buildRuleSummary(matchedFilters: RuleMatch[]): string {
+  const uniqueNames: string[] = [];
+  for (const m of matchedFilters) {
     if (!uniqueNames.includes(m.ruleName)) {
       uniqueNames.push(m.ruleName);
     }
@@ -63,10 +83,49 @@ function buildRuleSummary(primary: RuleMatch, allMatches?: RuleMatch[]): string 
   return `${uniqueNames.slice(0, 2).join(', ')} +${uniqueNames.length - 2}`;
 }
 
+function buildDescriptiveMetaText(match: RuleMatch): string {
+  if (match.modality === 'shorts_ad') {
+    return match.matchedExcerpt
+      ? `${formatModalityLabel(match.modality)} · ${match.matchedExcerpt}`
+      : formatModalityLabel(match.modality);
+  }
+  const reason = formatMatchReason(match);
+  return reason.detail ? `${reason.heading} · ${reason.detail}` : reason.heading;
+}
+
+export function createFilterRulePill(match: RuleMatch): HTMLSpanElement {
+  const reason = formatMatchReason(match);
+  const pill = document.createElement('span');
+  pill.className = 'ytai-mask-rule-pill';
+  pill.setAttribute('data-ytai-rule-id', match.ruleId);
+  if (match.matchSource) {
+    pill.setAttribute('data-ytai-match-source', match.matchSource);
+  }
+  pill.setAttribute('data-ytai-match-reason', reason.summary);
+  pill.setAttribute('aria-label', reason.summary);
+  pill.textContent =
+    match.modality === 'shorts_ad'
+      ? `Ad · ${match.ruleName}`
+      : `${Math.round(match.score * 100)}% · ${match.ruleName}`;
+  bindTagTooltipEvents(pill, match);
+  return pill;
+}
+
+function buildFilterTagsRow(matchedFilters: RuleMatch[]): HTMLDivElement {
+  const tagsRow = document.createElement('div');
+  tagsRow.className = 'ytai-mask-tags';
+  for (const f of matchedFilters) {
+    tagsRow.appendChild(createFilterRulePill(f));
+  }
+  return tagsRow;
+}
+
 export function createMaskOverlayElement(options: MaskOverlayOptions): HTMLDivElement {
   const { match, allFilterMatches, variant, buttonLabel = 'Reveal anyway', onReveal } = options;
-  const pct = Math.round(match.score * 100);
-  const rulesText = buildRuleSummary(match, allFilterMatches);
+  const matchedFilters = getMatchedFilters(match, allFilterMatches);
+  const topMatch = matchedFilters[0] ?? match;
+  const pct = Math.round(topMatch.score * 100);
+  const rulesText = buildRuleSummary(matchedFilters);
 
   const overlay = document.createElement('div') as HTMLDivElement & {
     __ytaiOnReveal?: () => void;
@@ -91,14 +150,18 @@ export function createMaskOverlayElement(options: MaskOverlayOptions): HTMLDivEl
 
   // Preloaded Shorts player: centered 9:16 frame matching surrounding Shorts at any zoom level
   if (variant === 'shorts') {
-    const isShortsAd = match.modality === 'shorts_ad';
+    const isShortsAd = topMatch.modality === 'shorts_ad';
     const frame = document.createElement('div');
     frame.className = 'ytai-shorts-frame';
     isolateHoverEvents(frame);
 
     const badge = document.createElement('span');
     badge.className = 'ytai-mask-badge';
-    badge.textContent = isShortsAd ? 'Ad Hidden' : 'Hidden';
+    badge.textContent = isShortsAd
+      ? 'Ad Hidden'
+      : matchedFilters.length > 1
+        ? `Hidden · ${matchedFilters.length} rules`
+        : 'Hidden';
 
     const reason = document.createElement('div');
     reason.className = 'ytai-mask-title';
@@ -108,26 +171,31 @@ export function createMaskOverlayElement(options: MaskOverlayOptions): HTMLDivEl
 
     const meta = document.createElement('div');
     meta.className = 'ytai-mask-meta';
-    meta.textContent = match.matchedExcerpt
-      ? isShortsAd
-        ? `${formatModalityLabel(match.modality)} · ${match.matchedExcerpt}`
-        : `${formatModalityLabel(match.modality)} · "${match.matchedExcerpt}"`
-      : formatModalityLabel(match.modality);
+    meta.textContent = buildDescriptiveMetaText(topMatch);
 
-    frame.append(badge, reason, meta, makeRevealButton(buttonLabel));
+    const tagsRow = buildFilterTagsRow(matchedFilters);
+
+    frame.append(badge, reason, meta, tagsRow, makeRevealButton(buttonLabel));
     overlay.appendChild(frame);
     return overlay;
   }
 
   // Two-part native YouTube card layout:
   // 1) Exact aspect-ratio blocked thumbnail (16:9 for videos, 9:16 for feed Shorts)
-  // 2) Custom title/metadata section matching surrounding YouTube cards
+  // 2) Custom title/metadata section matching surrounding YouTube cards + descriptive match tags
   const thumbBox = document.createElement('div');
   thumbBox.className = 'ytai-mask-thumb';
 
   const badge = document.createElement('span');
   badge.className = 'ytai-mask-badge';
-  badge.textContent = variant === 'compact' ? 'Hidden' : `Hidden · ${pct}%`;
+  badge.textContent =
+    variant === 'compact'
+      ? matchedFilters.length > 1
+        ? `Hidden · ${matchedFilters.length}`
+        : 'Hidden'
+      : matchedFilters.length > 1
+        ? `Hidden · ${matchedFilters.length} rules`
+        : `Hidden · ${pct}%`;
 
   thumbBox.append(badge, makeRevealButton(variant === 'compact' ? 'Reveal' : buttonLabel));
 
@@ -151,11 +219,11 @@ export function createMaskOverlayElement(options: MaskOverlayOptions): HTMLDivEl
 
   const meta = document.createElement('div');
   meta.className = 'ytai-mask-meta';
-  meta.textContent = match.matchedExcerpt
-    ? `${formatModalityLabel(match.modality)} · "${match.matchedExcerpt}"`
-    : `${formatModalityLabel(match.modality)} · ${pct}% match`;
+  meta.textContent = buildDescriptiveMetaText(topMatch);
 
-  textCol.append(title, meta);
+  const tagsRow = buildFilterTagsRow(matchedFilters);
+
+  textCol.append(title, meta, tagsRow);
   details.appendChild(textCol);
 
   overlay.append(thumbBox, details);
@@ -164,9 +232,14 @@ export function createMaskOverlayElement(options: MaskOverlayOptions): HTMLDivEl
 
 function computeMaskSignature(options: MaskOverlayOptions): string {
   const { match, allFilterMatches, variant, buttonLabel = 'Reveal anyway' } = options;
-  const rulesText = buildRuleSummary(match, allFilterMatches);
-  const pct = Math.round(match.score * 100);
-  return `${variant}|${rulesText}|${pct}|${match.modality}|${match.matchedExcerpt ?? ''}|${buttonLabel}`;
+  const matchedFilters = getMatchedFilters(match, allFilterMatches);
+  const filterSig = matchedFilters
+    .map(
+      (m) =>
+        `${m.ruleId}:${m.ruleName}:${Math.round(m.score * 100)}:${m.modality}:${m.matchSource ?? ''}:${m.matchedExcerpt ?? ''}:${m.matchDetail ?? ''}`
+    )
+    .join(',');
+  return `${variant}|${filterSig}|${buttonLabel}`;
 }
 
 export function mountMaskOnCard(host: HTMLElement, options: MaskOverlayOptions): void {
@@ -193,5 +266,6 @@ export function removeMaskFromCard(host: HTMLElement): void {
   const existing = host.querySelector(':scope > [data-ytai-role="mask-overlay"]');
   if (existing) {
     existing.remove();
+    dismissDisconnectedTagTooltip();
   }
 }
