@@ -57,7 +57,36 @@ interface QueuedJob {
     | Extract<SwToOffscreenMessage, { type: 'EVALUATE_VIDEO_VISUAL_JOB' }>
     | Extract<SwToOffscreenMessage, { type: 'EVALUATE_CAPTIONS_JOB' }>
     | Extract<SwToOffscreenMessage, { type: 'EVALUATE_LIVE_CAPTION_JOB' }>
-    | Extract<SwToOffscreenMessage, { type: 'EVALUATE_FRAME_JOB' }>;
+    | Extract<SwToOffscreenMessage, { type: 'EVALUATE_FRAME_JOB' }>
+    | Extract<SwToOffscreenMessage, { type: 'TEST_RULE_PREVIEW' }>;
+}
+
+function safeIdb<T>(promise: Promise<T>, fallback: T, timeoutMs = 4000): Promise<T> {
+  return new Promise<T>((resolve) => {
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (!settled) {
+        settled = true;
+        resolve(fallback);
+      }
+    }, timeoutMs);
+    promise.then(
+      (val) => {
+        if (!settled) {
+          settled = true;
+          clearTimeout(timer);
+          resolve(val);
+        }
+      },
+      () => {
+        if (!settled) {
+          settled = true;
+          clearTimeout(timer);
+          resolve(fallback);
+        }
+      }
+    );
+  });
 }
 
 let loaderPaths: LoaderPaths | null = null;
@@ -88,6 +117,7 @@ const MAX_CHANNEL_EMBEDDINGS = 500;
 let ruleEmbeddingMutex: Promise<void> | null = null;
 const jobQueue: QueuedJob[] = [];
 let processingQueue = false;
+let completedJobsCount = 0;
 const tabJobGeneration = new Map<number, number>();
 let globalJobGeneration = 0;
 
@@ -138,18 +168,25 @@ async function dataUrlToBlob(dataUrl: string): Promise<Blob> {
     }
     return new Blob([bytes], { type: mime });
   }
-  const res = await fetch(dataUrl);
-  return res.blob();
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = controller ? setTimeout(() => controller.abort(), 5000) : null;
+  try {
+    const res = await fetch(dataUrl, controller ? { signal: controller.signal } : undefined);
+    return await res.blob();
+  } finally {
+    if (timer !== null) clearTimeout(timer);
+  }
 }
 
 async function ensureRuleEmbeddings(): Promise<void> {
   if (!engine) return;
-  if (ruleEmbeddingMutex) {
+  while (ruleEmbeddingMutex) {
     await ruleEmbeddingMutex;
   }
   const run = (async () => {
-    if (!engine) return;
-    const modelId = engine.cacheModelId;
+    const activeEngine = engine;
+    if (!activeEngine) return;
+    const modelId = activeEngine.cacheModelId;
     const activeIds = new Set<string>();
     // Snapshot rules so concurrent UPDATE_RULES mid-await can't tear iteration
     const rulesSnapshot = [...currentRules];
@@ -165,7 +202,7 @@ async function ensureRuleEmbeddings(): Promise<void> {
 
       const kwHash = computeKeywordsHash(rule.keywords);
       const cacheKey = `${rule.id}:${kwHash}:${modelId}`;
-      const expectsVisual = Boolean(engine.encodeVisualPrompts);
+      const expectsVisual = Boolean(activeEngine.encodeVisualPrompts);
 
       const inMem = ruleEmbeddingsByCacheKey.get(cacheKey);
       if (inMem && (!expectsVisual || inMem.visualVectors.length === rule.keywords.length)) {
@@ -173,7 +210,7 @@ async function ensureRuleEmbeddings(): Promise<void> {
         continue;
       }
 
-      const cached = await getRuleEmbedding(cacheKey);
+      const cached = await safeIdb(getRuleEmbedding(cacheKey), null);
       const cachedHasVisual = Boolean(
         cached?.visualVectors && cached.visualVectors.length === rule.keywords.length
       );
@@ -196,7 +233,7 @@ async function ensureRuleEmbeddings(): Promise<void> {
           inMem?.textVectors ??
           (cached && cached.vectors.length === rule.keywords.length
             ? cached.vectors
-            : await engine.encodeText(rule.keywords));
+            : await activeEngine.encodeText(rule.keywords));
 
         // Immediately publish MiniLM text vectors so Pass 1 text semantic matching works right away
         const provisionalBundle: RuleEmbeddingBundle = { textVectors, visualVectors: [] };
@@ -205,7 +242,7 @@ async function ensureRuleEmbeddings(): Promise<void> {
 
         if (expectsVisual) {
           // Check if Step 2 already pre-encoded every CLIP-compatible keyword for this rule!
-          const preMap = engine.preEncodedVisualPrompts;
+          const preMap = activeEngine.preEncodedVisualPrompts;
           const allPreEncoded =
             preMap &&
             rule.keywords.every((k) => {
@@ -222,26 +259,32 @@ async function ensureRuleEmbeddings(): Promise<void> {
             const bundle: RuleEmbeddingBundle = { textVectors, visualVectors };
             ruleEmbeddingsByCacheKey.set(cacheKey, bundle);
             ruleEmbeddingsMemory.set(rule.id, bundle);
-            await putRuleEmbedding({
-              cacheKey,
-              ruleId: rule.id,
-              modelId,
-              vectors: textVectors,
-              visualVectors,
-              updatedAt: Date.now(),
-            });
+            await safeIdb(
+              putRuleEmbedding({
+                cacheKey,
+                ruleId: rule.id,
+                modelId,
+                vectors: textVectors,
+                visualVectors,
+                updatedAt: Date.now(),
+              }),
+              undefined
+            );
           } else {
             needVisualRules.push({ rule, cacheKey, textVectors });
           }
         } else {
-          await putRuleEmbedding({
-            cacheKey,
-            ruleId: rule.id,
-            modelId,
-            vectors: textVectors,
-            visualVectors: [],
-            updatedAt: Date.now(),
-          });
+          await safeIdb(
+            putRuleEmbedding({
+              cacheKey,
+              ruleId: rule.id,
+              modelId,
+              vectors: textVectors,
+              visualVectors: [],
+              updatedAt: Date.now(),
+            }),
+            undefined
+          );
         }
       } catch (err) {
         workerDiag.log('eval', 'warn', 'rule_text_encode_error', `Failed encoding rule keywords`, {
@@ -254,7 +297,7 @@ async function ensureRuleEmbeddings(): Promise<void> {
     }
 
     // Batch-encode ALL rules missing CLIP visual prompt vectors in ONE single pass
-    if (needVisualRules.length > 0 && engine?.encodeVisualPrompts) {
+    if (needVisualRules.length > 0 && activeEngine.encodeVisualPrompts) {
       const visStart = performance.now();
       try {
         const flatKeywords: string[] = [];
@@ -265,7 +308,7 @@ async function ensureRuleEmbeddings(): Promise<void> {
         }
         const totalKw = flatKeywords.length;
         // encodeVisualPrompts returns 1 ensembled vector per keyword (or empty sentinel for non-Latin)
-        const allVisualVecs = await engine.encodeVisualPrompts(flatKeywords);
+        const allVisualVecs = await activeEngine.encodeVisualPrompts(flatKeywords);
         let offset = 0;
         for (let i = 0; i < needVisualRules.length; i++) {
           const item = needVisualRules[i];
@@ -279,14 +322,17 @@ async function ensureRuleEmbeddings(): Promise<void> {
           };
           ruleEmbeddingsByCacheKey.set(item.cacheKey, bundle);
           ruleEmbeddingsMemory.set(item.rule.id, bundle);
-          await putRuleEmbedding({
-            cacheKey: item.cacheKey,
-            ruleId: item.rule.id,
-            modelId,
-            vectors: item.textVectors,
-            visualVectors,
-            updatedAt: Date.now(),
-          });
+          await safeIdb(
+            putRuleEmbedding({
+              cacheKey: item.cacheKey,
+              ruleId: item.rule.id,
+              modelId,
+              vectors: item.textVectors,
+              visualVectors,
+              updatedAt: Date.now(),
+            }),
+            undefined
+          );
         }
         workerDiag.log('eval', 'info', 'rule_visual_prompts_encoded', `Encoded visual prompts for ${needVisualRules.length} rule(s)`, {
           ruleCount: needVisualRules.length,
@@ -409,8 +455,7 @@ async function initEngine(downloadIfMissing: boolean): Promise<void> {
   if (engine) {
     // Populate rule embeddings (using Step 2 pre-encoded visual vectors with zero reload!)
     // BEFORE emitting MODEL_STATUS: ready so Pass 2 thumbnail jobs never race empty visualVectors!
-    ruleEmbeddingsByCacheKey.clear();
-    ruleEmbeddingsMemory.clear();
+    // Existing MiniLM text vectors stay available in ruleEmbeddingsMemory while visual vectors fill in.
     await ensureRuleEmbeddings();
   }
   if (myGen === loadGeneration && status.state === 'ready') {
@@ -445,15 +490,39 @@ async function drainQueue(): Promise<void> {
   try {
     while (jobQueue.length > 0) {
       const next = jobQueue.shift()!;
-      await processJob(next);
+      try {
+        await processJob(next);
+      } catch (err) {
+        workerDiag.log('eval', 'warn', 'worker_job_error', `Job ${next.message.type} failed`, {
+          jobType: next.message.type,
+          tabId: next.tabId,
+          error: err instanceof Error ? err : String(err),
+        });
+        console.warn('[ytai-worker] Job processing error:', next.message.type, err);
+      } finally {
+        completedJobsCount++;
+      }
+      // Yield a macrotask between jobs so high-priority Sandbox previews, cancellations,
+      // and rule updates are ingested by self.onmessage immediately without waiting on backlog.
+      if (jobQueue.length > 0) {
+        await new Promise<void>((resolve) => setTimeout(resolve, 0));
+      }
     }
   } finally {
     processingQueue = false;
+    if (jobQueue.length > 0) {
+      void drainQueue();
+    }
   }
 }
 
 async function processJob(job: QueuedJob): Promise<void> {
   const { message } = job;
+
+  if (message.type === 'TEST_RULE_PREVIEW') {
+    await handleRuleTest(message);
+    return;
+  }
 
   if (message.type === 'EVALUATE_VIDEO_JOB') {
     // Skip stale jobs queued before a ruleset update
@@ -462,6 +531,7 @@ async function processJob(job: QueuedJob): Promise<void> {
     }
     const start = performance.now();
     const { video, thumbnailBase64, tabId } = message;
+    const startTabGen = tabJobGeneration.get(tabId) ?? 0;
     const titleOnly = video.title.trim();
     // Stage 0 exact/fuzzy matcher scans title + channel; search snippets belong strictly to `video.description`
     // so they respect the "Descriptions & Tags" modality toggle and never taint cached title embeddings.
@@ -491,119 +561,128 @@ async function processJob(job: QueuedJob): Promise<void> {
 
     if (engine && currentSettings.aiEnabled && (wantTextVec || wantDescVec || wantImageVec)) {
       await ensureRuleEmbeddings();
-      const modelId = engine.cacheModelId;
-      const cached = await getVideoEmbedding(video.videoId, modelId);
-      textVec = cached?.textVec;
-      imageVec = cached?.imageVec;
-      const cachedDescValid = Boolean(descHash && cached?.descriptionHash === descHash);
-      if (cachedDescValid) {
-        descVec = cached?.descriptionVec;
-        tagsVec = cached?.tagsVec;
-      }
+      const activeEngine = engine;
+      if (activeEngine) {
+        const modelId = activeEngine.cacheModelId;
+        const cached = await safeIdb(getVideoEmbedding(video.videoId, modelId), null);
+        textVec = cached?.textVec;
+        imageVec = cached?.imageVec;
+        const cachedDescValid = Boolean(descHash && cached?.descriptionHash === descHash);
+        if (cachedDescValid) {
+          descVec = cached?.descriptionVec;
+          tagsVec = cached?.tagsVec;
+        }
 
-      const trimmedChannel = video.channelName.trim();
-      const channelKey = trimmedChannel ? `${trimmedChannel.toLowerCase()}:${modelId}` : '';
-      if (wantTextVec && channelKey) {
-        channelVec = channelEmbeddingsMemory.get(channelKey);
-      }
+        const trimmedChannel = video.channelName.trim();
+        const channelKey = trimmedChannel ? `${trimmedChannel.toLowerCase()}:${modelId}` : '';
+        if (wantTextVec && channelKey) {
+          channelVec = channelEmbeddingsMemory.get(channelKey);
+        }
 
-      const needTitleEncode = wantTextVec && (!textVec || textVec.length === 0) && Boolean(semanticText);
-      const needChannelEncode = wantTextVec && Boolean(trimmedChannel) && !channelVec;
-      const needDescEncode =
-        wantDescVec && Boolean(sanitizedDesc.summaryText) && (!descVec || descVec.length === 0);
-      const needTagsEncode =
-        wantDescVec && Boolean(tagsSemanticText) && (!tagsVec || tagsVec.length === 0);
+        const needTitleEncode = wantTextVec && (!textVec || textVec.length === 0) && Boolean(semanticText);
+        const needChannelEncode = wantTextVec && Boolean(trimmedChannel) && !channelVec;
+        const needDescEncode =
+          wantDescVec && Boolean(sanitizedDesc.summaryText) && (!descVec || descVec.length === 0);
+        const needTagsEncode =
+          wantDescVec && Boolean(tagsSemanticText) && (!tagsVec || tagsVec.length === 0);
 
-      let cacheMutated = false;
-      if (cached && !needTitleEncode && !needDescEncode && !needTagsEncode) {
-        fromCache = true;
-      }
+        let cacheMutated = false;
+        if (cached && !needTitleEncode && !needDescEncode && !needTagsEncode) {
+          fromCache = true;
+        }
 
-      if (needTitleEncode || needChannelEncode || needDescEncode || needTagsEncode) {
-        try {
-          const batch: string[] = [];
-          if (needTitleEncode) batch.push(semanticText);
-          if (needChannelEncode) batch.push(trimmedChannel);
-          if (needDescEncode) batch.push(sanitizedDesc.summaryText);
-          if (needTagsEncode) batch.push(tagsSemanticText);
-          const encoded = await engine.encodeText(batch);
-          let idx = 0;
-          if (needTitleEncode) {
-            const tv = encoded[idx++];
-            if (tv && tv.length > 0) {
-              textVec = tv;
-              cacheMutated = true;
-            }
-          }
-          if (needChannelEncode) {
-            const cv = encoded[idx++];
-            if (cv && cv.length > 0) {
-              channelVec = cv;
-              if (channelEmbeddingsMemory.size >= MAX_CHANNEL_EMBEDDINGS) {
-                const oldest = channelEmbeddingsMemory.keys().next().value;
-                if (oldest) channelEmbeddingsMemory.delete(oldest);
+        if (needTitleEncode || needChannelEncode || needDescEncode || needTagsEncode) {
+          try {
+            const batch: string[] = [];
+            if (needTitleEncode) batch.push(semanticText);
+            if (needChannelEncode) batch.push(trimmedChannel);
+            if (needDescEncode) batch.push(sanitizedDesc.summaryText);
+            if (needTagsEncode) batch.push(tagsSemanticText);
+            const encoded = await activeEngine.encodeText(batch);
+            let idx = 0;
+            if (needTitleEncode) {
+              const tv = encoded[idx++];
+              if (tv && tv.length > 0) {
+                textVec = tv;
+                cacheMutated = true;
               }
-              channelEmbeddingsMemory.set(channelKey, cv);
             }
+            if (needChannelEncode) {
+              const cv = encoded[idx++];
+              if (cv && cv.length > 0) {
+                channelVec = cv;
+                if (channelEmbeddingsMemory.size >= MAX_CHANNEL_EMBEDDINGS) {
+                  const oldest = channelEmbeddingsMemory.keys().next().value;
+                  if (oldest) channelEmbeddingsMemory.delete(oldest);
+                }
+                channelEmbeddingsMemory.set(channelKey, cv);
+              }
+            }
+            if (needDescEncode) {
+              const dv = encoded[idx++];
+              if (dv && dv.length > 0) {
+                descVec = dv;
+                cacheMutated = true;
+              }
+            }
+            if (needTagsEncode) {
+              const tgv = encoded[idx++];
+              if (tgv && tgv.length > 0) {
+                tagsVec = tgv;
+                cacheMutated = true;
+              }
+            }
+          } catch (err) {
+            console.warn('[ytai-worker] Text encode error:', err);
           }
-          if (needDescEncode) {
-            const dv = encoded[idx++];
-            if (dv && dv.length > 0) {
-              descVec = dv;
+        }
+
+        // If thumbnail was passed inline on Pass 1, encode only if not cached (Pass 2 handles background visual)
+        if (
+          wantImageVec &&
+          (!imageVec || imageVec.length === 0) &&
+          thumbnailBase64 &&
+          activeEngine.encodeImage
+        ) {
+          try {
+            const blob = await dataUrlToBlob(thumbnailBase64);
+            const encoded = await activeEngine.encodeImage(blob);
+            if (encoded && encoded.length > 0) {
+              imageVec = encoded;
               cacheMutated = true;
             }
+          } catch (err) {
+            console.warn('[ytai-worker] Thumbnail encode error:', err);
           }
-          if (needTagsEncode) {
-            const tgv = encoded[idx++];
-            if (tgv && tgv.length > 0) {
-              tagsVec = tgv;
-              cacheMutated = true;
-            }
-          }
-        } catch (err) {
-          console.warn('[ytai-worker] Text encode error:', err);
         }
-      }
 
-      // If thumbnail was passed inline on Pass 1, encode only if not cached (Pass 2 handles background visual)
-      if (
-        wantImageVec &&
-        (!imageVec || imageVec.length === 0) &&
-        thumbnailBase64 &&
-        engine.encodeImage
-      ) {
-        try {
-          const blob = await dataUrlToBlob(thumbnailBase64);
-          const encoded = await engine.encodeImage(blob);
-          if (encoded && encoded.length > 0) {
-            imageVec = encoded;
-            cacheMutated = true;
-          }
-        } catch (err) {
-          console.warn('[ytai-worker] Thumbnail encode error:', err);
+        if (cacheMutated) {
+          await safeIdb(
+            putVideoEmbedding(
+              {
+                videoId: video.videoId,
+                modelId,
+                textVec,
+                descriptionVec: descVec ?? cached?.descriptionVec,
+                tagsVec: tagsVec ?? cached?.tagsVec,
+                descriptionHash: descHash || cached?.descriptionHash,
+                imageVec,
+                updatedAt: Date.now(),
+              },
+              currentSettings.maxCachedVideos
+            ),
+            undefined
+          );
         }
-      }
-
-      if (cacheMutated) {
-        await putVideoEmbedding(
-          {
-            videoId: video.videoId,
-            modelId,
-            textVec,
-            descriptionVec: descVec ?? cached?.descriptionVec,
-            tagsVec: tagsVec ?? cached?.tagsVec,
-            descriptionHash: descHash || cached?.descriptionHash,
-            imageVec,
-            updatedAt: Date.now(),
-          },
-          currentSettings.maxCachedVideos
-        );
       }
     }
 
-    // Re-check staleness after async encoding so a job from a previous ruleset never emits
-    // a misleading result stamped with a newer ruleset whose embeddings haven't been loaded yet!
-    if (message.ruleSetHash && currentRuleSetHash && message.ruleSetHash !== currentRuleSetHash) {
+    // Re-check staleness after async encoding so a job from a previous ruleset or abandoned
+    // Back/Forward route never emits a stale result onto the newly navigated page!
+    if (
+      (message.ruleSetHash && currentRuleSetHash && message.ruleSetHash !== currentRuleSetHash) ||
+      (tabJobGeneration.get(tabId) ?? 0) !== startTabGen
+    ) {
       return;
     }
 
@@ -671,14 +750,17 @@ async function processJob(job: QueuedJob): Promise<void> {
 
     const start = performance.now();
     const { video, thumbnailBase64, tabId } = message;
+    const startTabGen = tabJobGeneration.get(tabId) ?? 0;
     const surfaceRules = currentRules.filter(
       (r) => r.enabled && r.surfaces[video.surface] && r.modalities.visual && r.threshold < 0.95
     );
     if (surfaceRules.length === 0) return;
 
     await ensureRuleEmbeddings();
-    const modelId = engine.cacheModelId;
-    const cached = await getVideoEmbedding(video.videoId, modelId);
+    const activeEngine = engine;
+    if (!activeEngine || !activeEngine.encodeImage) return;
+    const modelId = activeEngine.cacheModelId;
+    const cached = await safeIdb(getVideoEmbedding(video.videoId, modelId), null);
     const textVec = cached?.textVec;
     const sanitizedDesc = sanitizeVideoDescription(video.description);
     const cleanTags = sanitizeVideoTags(video.tags, video.description);
@@ -698,21 +780,24 @@ async function processJob(job: QueuedJob): Promise<void> {
     if (!imageVec || imageVec.length === 0) {
       try {
         const blob = await dataUrlToBlob(thumbnailBase64);
-        const encoded = await engine.encodeImage(blob);
+        const encoded = await activeEngine.encodeImage(blob);
         if (encoded && encoded.length > 0) {
           imageVec = encoded;
-          await putVideoEmbedding(
-            {
-              videoId: video.videoId,
-              modelId,
-              textVec,
-              descriptionVec: cached?.descriptionVec,
-              tagsVec: cached?.tagsVec,
-              descriptionHash: cached?.descriptionHash,
-              imageVec,
-              updatedAt: Date.now(),
-            },
-            currentSettings.maxCachedVideos
+          await safeIdb(
+            putVideoEmbedding(
+              {
+                videoId: video.videoId,
+                modelId,
+                textVec,
+                descriptionVec: cached?.descriptionVec,
+                tagsVec: cached?.tagsVec,
+                descriptionHash: cached?.descriptionHash,
+                imageVec,
+                updatedAt: Date.now(),
+              },
+              currentSettings.maxCachedVideos
+            ),
+            undefined
           );
         }
       } catch (err) {
@@ -730,9 +815,12 @@ async function processJob(job: QueuedJob): Promise<void> {
 
     const titleOnly = video.title.trim();
     const combinedText = [titleOnly, video.channelName].filter(Boolean).join(' — ');
-    // Re-check staleness after async encoding so a job from a previous ruleset never emits
-    // a misleading result stamped with a newer ruleset whose embeddings haven't been loaded yet!
-    if (message.ruleSetHash && currentRuleSetHash && message.ruleSetHash !== currentRuleSetHash) {
+    // Re-check staleness after async encoding so a job from a previous ruleset or abandoned
+    // Back/Forward route never emits a stale result onto the newly navigated page!
+    if (
+      (message.ruleSetHash && currentRuleSetHash && message.ruleSetHash !== currentRuleSetHash) ||
+      (tabJobGeneration.get(tabId) ?? 0) !== startTabGen
+    ) {
       return;
     }
 
@@ -992,6 +1080,36 @@ async function handleRuleTest(
   msg: Extract<SwToOffscreenMessage, { type: 'TEST_RULE_PREVIEW' }>
 ): Promise<void> {
   const start = performance.now();
+  try {
+    await runRuleTestInternal(msg, start);
+  } catch (err) {
+    const errMsg = err instanceof Error ? err.message : String(err);
+    workerDiag.log('eval', 'error', 'sandbox_rule_test_error', `Live Rule Sandbox error: ${errMsg}`, {
+      videoId: msg.videoMeta?.videoId ?? '__manual__',
+      error: err instanceof Error ? err : errMsg,
+    });
+    emit({
+      type: 'TEST_RULE_RESULT',
+      requestId: msg.requestId,
+      match: null,
+      textScore: 0,
+      titleScore: null,
+      channelScore: null,
+      descriptionScore: null,
+      imageScore: null,
+      captionsScore: null,
+      captionsAvailable: false,
+      videoMeta: msg.videoMeta,
+      error: `Evaluation error: ${errMsg}`,
+      inferenceMs: Math.max(0, Math.round(performance.now() - start)),
+    });
+  }
+}
+
+async function runRuleTestInternal(
+  msg: Extract<SwToOffscreenMessage, { type: 'TEST_RULE_PREVIEW' }>,
+  start: number
+): Promise<void> {
   const tempRule: Rule = {
     ...msg.rule,
     enabled: true,
@@ -1467,7 +1585,7 @@ self.onmessage = (event: MessageEvent<WorkerInbound>) => {
           (currentStatus.state === 'ready' && (engine !== null || !currentSettings.aiEnabled)));
 
       if (alreadyActiveOrLoading && !msg.downloadIfMissing) {
-        emit({ type: 'MODEL_STATUS', status: currentStatus });
+        emit({ type: 'MODEL_STATUS', status: currentStatus, reconnected: true });
         break;
       }
       void initEngine(msg.downloadIfMissing);
@@ -1647,6 +1765,18 @@ self.onmessage = (event: MessageEvent<WorkerInbound>) => {
       break;
     }
 
+    case 'WORKER_PING': {
+      emit({
+        type: 'WORKER_PONG',
+        pingId: msg.pingId,
+        queueDepth: jobQueue.length,
+        processingQueue,
+        completedJobsCount,
+        modelState: currentStatus.state,
+      });
+      break;
+    }
+
     case 'CANCEL_ALL_VIDEO_JOBS': {
       globalJobGeneration++;
       for (let i = jobQueue.length - 1; i >= 0; i--) {
@@ -1727,7 +1857,14 @@ self.onmessage = (event: MessageEvent<WorkerInbound>) => {
     }
 
     case 'TEST_RULE_PREVIEW': {
-      void handleRuleTest(msg);
+      // Highest priority (-100) so Live Rule Sandbox runs immediately ahead of background
+      // YouTube feed/thumbnail jobs while remaining serialized with ONNX Runtime inference!
+      enqueueJob({
+        priority: -100,
+        tabId: -1,
+        enqueuedAt: Date.now(),
+        message: msg,
+      });
       break;
     }
   }

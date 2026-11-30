@@ -384,9 +384,7 @@ function computeVisualCompetingBaseline(
   if (!domVis || domVis.length === 0) return null;
   const domTxt = ctx?.domainTextVectors;
 
-  let top1 = -Infinity;
-  let top2 = -Infinity;
-  let count = 0;
+  const competingSims: number[] = [];
 
   for (let d = 0; d < domVis.length; d++) {
     const dv = domVis[d];
@@ -404,18 +402,20 @@ function computeVisualCompetingBaseline(
       if (overlapsRule) continue;
     }
 
-    const sim = cosineSimilarity(imageVec, dv);
-    count++;
-    if (sim >= top1) {
-      top2 = top1;
-      top1 = sim;
-    } else if (sim > top2) {
-      top2 = sim;
-    }
+    competingSims.push(cosineSimilarity(imageVec, dv));
   }
 
-  if (count === 0) return null;
-  let baseline = count === 1 ? top1 : (top1 + top2) / 2;
+  if (competingSims.length === 0) return null;
+  competingSims.sort((a, b) => b - a);
+  // Average up to top-4 competing domains so one adjacent sibling (e.g. gaming or album art on
+  // stylized dark anime thumbnails) cannot single-handedly veto a clear visual winner while
+  // blank/dark frames and unrelated topics remain strongly suppressed.
+  const topK = Math.min(4, competingSims.length);
+  let sum = 0;
+  for (let i = 0; i < topK; i++) {
+    sum += competingSims[i];
+  }
+  let baseline = sum / topK;
 
   // If the rule targets a country/region, also compete visually against other countries/regions
   // (e.g. an Indian TV sitcom thumbnail scoring higher on "India" than "Pakistan").

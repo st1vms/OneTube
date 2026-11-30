@@ -5,6 +5,7 @@ import {
   type ContentToSwMessage,
   type MainWorldBridgePayload,
   type MainWorldRequestPayload,
+  type RulesUpdateReason,
   type SwToContentMessage,
 } from '../shared/messages';
 import { computeRuleSetHash, normalizeRules, STORAGE_KEYS } from '../shared/storage';
@@ -33,6 +34,7 @@ let port: chrome.runtime.Port | null = null;
 let currentRoute: PageRoute = 'other';
 let currentHref = '';
 let currentRuleSetHash = '';
+let hasReceivedInitialRules = false;
 let currentSettings: ExtensionSettings = { ...DEFAULT_SETTINGS };
 
 // Cache intercepted caption & video metadata in case MAIN world fires before route handler finishes
@@ -176,6 +178,21 @@ const watchMonitor = new WatchPageMonitor({
 
 let reconnectTimer: number | null = null;
 let storageFallbackTimer: number | null = null;
+let spaNavTimer: number | null = null;
+
+function clearReconnectTimer(): void {
+  if (reconnectTimer !== null) {
+    window.clearTimeout(reconnectTimer);
+    reconnectTimer = null;
+  }
+}
+
+function clearSpaNavTimer(): void {
+  if (spaNavTimer !== null) {
+    window.clearTimeout(spaNavTimer);
+    spaNavTimer = null;
+  }
+}
 
 function clearStorageFallbackTimer(): void {
   if (storageFallbackTimer !== null) {
@@ -186,12 +203,36 @@ function clearStorageFallbackTimer(): void {
 
 function applyRulesOrSettingsUpdate(
   nextRuleSetHash: string,
-  nextSettings: ExtensionSettings
+  nextSettings: ExtensionSettings,
+  reason?: RulesUpdateReason
 ): void {
   clearStorageFallbackTimer();
+  const prevRuleSetHash = currentRuleSetHash;
+  const prevSettings = currentSettings;
+  const isReconnectNoop =
+    hasReceivedInitialRules &&
+    reason === 'init' &&
+    nextRuleSetHash === prevRuleSetHash &&
+    nextSettings.masterEnabled === prevSettings.masterEnabled &&
+    nextSettings.hideShortsAds === prevSettings.hideShortsAds &&
+    nextSettings.aiEnabled === prevSettings.aiEnabled &&
+    nextSettings.modelPack === prevSettings.modelPack &&
+    nextSettings.backendPreference === prevSettings.backendPreference &&
+    nextSettings.watchSampleFps === prevSettings.watchSampleFps;
+
+  hasReceivedInitialRules = true;
   currentSettings = nextSettings;
   currentRuleSetHash = nextRuleSetHash;
   contentDiag.setEnabled(currentSettings.diagnosticLoggingEnabled ?? true);
+
+  if (isReconnectNoop) {
+    // Port reconnected after MV3 service worker idle sleep with unchanged rules/settings:
+    // avoid resetting already-evaluated masks/shelves (prevents periodic unhide flicker) and
+    // only scan any newly hydrated/pending cards.
+    rescanActiveRoute();
+    return;
+  }
+
   feedScanner.onRulesOrSettingsUpdated(currentRuleSetHash, currentSettings.masterEnabled);
   sidebarScanner.onRulesOrSettingsUpdated(currentRuleSetHash, currentSettings.masterEnabled);
   shortsScanner.onRulesOrSettingsUpdated(
@@ -205,7 +246,7 @@ function applyRulesOrSettingsUpdate(
 function handleSwMessage(msg: SwToContentMessage): void {
   switch (msg.type) {
     case 'RULES_OR_SETTINGS_UPDATED': {
-      applyRulesOrSettingsUpdate(msg.ruleSetHash, msg.settings);
+      applyRulesOrSettingsUpdate(msg.ruleSetHash, msg.settings, msg.reason);
       break;
     }
 
@@ -247,14 +288,19 @@ function scheduleReconnect(delayMs = 1000): void {
 function connectPort(): void {
   if (port) return;
   if (!chrome.runtime?.id) return;
+  clearReconnectTimer();
   try {
-    port = chrome.runtime.connect({ name: PORT_NAMES.CONTENT });
-    port.onMessage.addListener((msg: SwToContentMessage) => {
+    const nextPort = chrome.runtime.connect({ name: PORT_NAMES.CONTENT });
+    port = nextPort;
+    nextPort.onMessage.addListener((msg: SwToContentMessage) => {
       handleSwMessage(msg);
     });
-    port.onDisconnect.addListener(() => {
-      port = null;
-      scheduleReconnect(1000);
+    nextPort.onDisconnect.addListener(() => {
+      // Guard against an older port's delayed disconnect clobbering a freshly reconnected port
+      if (port === nextPort) {
+        port = null;
+        scheduleReconnect(500);
+      }
     });
   } catch {
     port = null;
@@ -262,18 +308,30 @@ function connectPort(): void {
   }
 }
 
-function activateRoute(): void {
+function rescanActiveRoute(): void {
+  if (!currentSettings.masterEnabled) return;
+  if (currentRoute === 'feed') {
+    feedScanner.refresh();
+  } else if (currentRoute === 'watch') {
+    watchMonitor.refresh();
+    sidebarScanner.refresh();
+  } else if (currentRoute === 'shorts') {
+    shortsScanner.onShortsUrlChanged();
+  }
+}
+
+function activateRoute(force = false): void {
   const href = window.location.href;
   const route = classifyYouTubeRoute(window.location.pathname);
 
-  if (href === currentHref && route === currentRoute) return;
+  if (!force && href === currentHref && route === currentRoute) return;
   const prevRoute = currentRoute;
   currentHref = href;
   currentRoute = route;
 
   // Scrolling from one Short to another inside /shorts/* must NOT stop/restart shortsScanner,
   // otherwise pre-evaluated masks, tracked reels, and pause guards get wiped out!
-  if (prevRoute === 'shorts' && route === 'shorts') {
+  if (!force && prevRoute === 'shorts' && route === 'shorts') {
     shortsScanner.onShortsUrlChanged();
     return;
   }
@@ -354,18 +412,61 @@ window.addEventListener('message', (event: MessageEvent) => {
   }
 });
 
-// Listen for YouTube SPA navigation lifecycle
-function handleSpaNavigation(): void {
+// Listen for YouTube SPA navigation lifecycle (including Back/Forward history transitions)
+function handleSpaNavigation(triggerRescanIfUnchanged = false, delayMs = 30): void {
   // Inside /shorts/*, react synchronously (0ms) so Shorts scroll transitions are silky smooth
   if (currentRoute === 'shorts' && classifyYouTubeRoute(window.location.pathname) === 'shorts') {
     activateRoute();
     return;
   }
-  setTimeout(activateRoute, 120);
+  const run = () => {
+    const prevHref = currentHref;
+    const prevRoute = currentRoute;
+    activateRoute();
+    // On Back/Forward (`popstate` / 250ms poll), `currentHref` often updates BEFORE YouTube's
+    // Polymer router unhides the destination page; when `yt-navigate-finish` or
+    // `yt-page-data-updated` fires next, force an immediate rescan of the now-visible page!
+    if (triggerRescanIfUnchanged && currentHref === prevHref && currentRoute === prevRoute) {
+      rescanActiveRoute();
+    }
+  };
+  clearSpaNavTimer();
+  if (delayMs <= 0) {
+    run();
+    return;
+  }
+  spaNavTimer = window.setTimeout(() => {
+    spaNavTimer = null;
+    run();
+  }, delayMs);
 }
 
-window.addEventListener('yt-navigate-finish', handleSpaNavigation);
-window.addEventListener('popstate', handleSpaNavigation);
+window.addEventListener('yt-navigate-finish', () => handleSpaNavigation(true, 0));
+window.addEventListener('yt-page-data-updated', () => handleSpaNavigation(true, 0));
+window.addEventListener('popstate', () => handleSpaNavigation(true, 0));
+
+// Handle Chrome BFCache (Back/Forward Cache) restore when navigating Back/Forward across pages
+window.addEventListener('pagehide', () => {
+  clearReconnectTimer();
+  clearSpaNavTimer();
+});
+
+window.addEventListener('pageshow', (event: PageTransitionEvent) => {
+  if (!event.persisted) return;
+  contentDiag.log('dom', 'info', 'bfcache_pageshow', 'Page restored from BFCache; reconnecting port & reactivating route', {
+    pathname: window.location.pathname,
+  });
+  // Force a fresh runtime Port because Chrome disconnects ports upon entering BFCache
+  const stalePort = port;
+  port = null;
+  try {
+    stalePort?.disconnect();
+  } catch {
+    // Ignore already-disconnected port
+  }
+  connectPort();
+  activateRoute(true);
+});
 
 // Lightweight URL change guard in case YouTube updates history silently
 window.setInterval(() => {
@@ -415,8 +516,11 @@ if (typeof chrome !== 'undefined' && chrome.storage?.onChanged) {
 }
 
 document.addEventListener('visibilitychange', () => {
-  if (!document.hidden && !port) {
-    connectPort();
+  if (!document.hidden) {
+    if (!port) {
+      connectPort();
+    }
+    rescanActiveRoute();
   }
 });
 

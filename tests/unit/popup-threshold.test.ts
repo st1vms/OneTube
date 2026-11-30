@@ -1,6 +1,7 @@
 import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import packageJson from '../../package.json';
 import type { UiSnapshotResponse } from '../../src/shared/messages';
 import {
   createNewRule,
@@ -218,5 +219,9 @@ describe('Popup Rule Threshold Picker', () => {
     const rulesAfterSlide = store[STORAGE_KEYS.RULES] as Rule[];
     expect(rulesAfterSlide.find((r) => r.id === r1.id)?.threshold).toBe(0.77);
     expect(rulesAfterSlide.find((r) => r.id === r2.id)?.threshold).toBe(0.82);
+
+    const footer = container.querySelector('.popup-footer');
+    expect(footer?.textContent).toContain(`v${packageJson.version}`);
+    expect(footer?.textContent).not.toContain('100% private & local');
   });
 });

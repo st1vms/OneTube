@@ -1273,4 +1273,147 @@ describe('Descriptions & Tags Sanitization and Scoring', () => {
     expect(parsedApos.title).toBe("Don't Miss L'Anime 2026");
     expect(parsedApos.description).toBe("Here's why l'anime scene in 2026 is wild!");
   });
+
+  it('passes AbortSignal timeouts to YouTube fetches and cleanly recovers when one endpoint aborts', async () => {
+    let observedSignalCount = 0;
+    const mockFetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      if (init?.signal instanceof AbortSignal) {
+        observedSignalCount++;
+      }
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      if (url.includes('/watch?v=')) {
+        const abortErr = new Error('The operation was aborted.');
+        abortErr.name = 'AbortError';
+        throw abortErr;
+      }
+      if (url.includes('/youtubei/v1/player')) {
+        return new Response(
+          JSON.stringify({
+            videoDetails: {
+              videoId: '0rCwP6SnrmM',
+              title: 'Naruto vs Pain Full Fight',
+              author: 'Anime Moments',
+              shortDescription: 'Naruto Shippuden iconic anime scene.',
+              keywords: ['naruto', 'anime', 'shippuden'],
+            },
+            microformat: {
+              playerMicroformatRenderer: {
+                category: 'Film & Animation',
+              },
+            },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      }
+      if (url.includes('i.ytimg.com')) {
+        return new Response(new Uint8Array([255, 216, 255]), {
+          status: 200,
+          headers: { 'content-type': 'image/jpeg' },
+        });
+      }
+      return new Response('', { status: 404 });
+    });
+
+    try {
+      const bundle = await fetchYouTubeVideoBundle(
+        'https://www.youtube.com/watch?v=0rCwP6SnrmM',
+        { includeCaptions: false }
+      );
+      expect(observedSignalCount).toBeGreaterThanOrEqual(2);
+      expect('error' in bundle).toBe(false);
+      if (!('error' in bundle)) {
+        expect(bundle.videoId).toBe('0rCwP6SnrmM');
+        expect(bundle.title).toBe('Naruto vs Pain Full Fight');
+        expect(bundle.tags).toContain('anime');
+        expect(bundle.thumbnailBase64).toMatch(/^data:image\/jpeg;base64,/);
+      }
+    } finally {
+      mockFetch.mockRestore();
+    }
+  });
+
+  it('matches stylized/dark anime thumbnails via top-4 competing visual baseline while rejecting blank/off-topic frames', () => {
+    const animeRule = createNewRule({
+      name: 'Anime',
+      type: 'highlighter',
+      keywords: ['anime'],
+      threshold: 0.65,
+      modalities: { text: true, description: true, visual: true, captions: false },
+    });
+
+    // 7-d orthogonal basis: [0]=anime, [1]=gaming, [2]=dark_screen, [3]=music_cover, [4]=logo, [5]=sports, [6]=residual
+    const basis = (i: number) => {
+      const v = new Float32Array(7);
+      v[i] = 1;
+      return v;
+    };
+    const animeVis = basis(0);
+    const domainVisualVectors = [basis(1), basis(2), basis(3), basis(4), basis(5)];
+    const domainTextVectors = [basis(1), basis(2), basis(3), basis(4), basis(5)];
+    const ruleEmbeddingsMap = new Map([
+      [animeRule.id, { textVectors: [basis(0)], visualVectors: [animeVis] }],
+    ]);
+    const visualDomainContext = { domainVisualVectors, domainTextVectors };
+
+    // jfR6zNCLQZ8 real measured CLIP cosines under 3-prompt ensemble:
+    // anime=0.246 vs music=0.223, dark=0.214, gaming=0.212, logo=0.197 -> top4=0.2115 -> ~70% (clears Balanced 65%)
+    const makeImg = (c: number[]) => {
+      const sumSq = c.reduce((s, x) => s + x * x, 0);
+      return l2Normalize(new Float32Array([...c, Math.sqrt(Math.max(0.01, 1 - sumSq))]));
+    };
+
+    const hinataNarutoThumb = makeImg([0.246, 0.212, 0.214, 0.223, 0.197, 0.18]);
+    const hinataRes = evaluateRulesHybrid({
+      videoId: 'jfR6zNCLQZ8',
+      surface: 'feed',
+      ruleSetHash: 'h-anime-vis',
+      combinedText: 'Naruto Showed Mercy to No One but Hinata — Plot Jutsu',
+      titleText: 'Naruto Showed Mercy to No One but Hinata',
+      channelText: 'Plot Jutsu',
+      rules: [animeRule],
+      imageEmbedding: hinataNarutoThumb,
+      visualDomainContext,
+      ruleEmbeddingsMap,
+      inferenceMs: 3,
+      fromCache: false,
+    });
+    expect(hinataRes.topHighlighter?.ruleName).toBe('Anime');
+    expect(hinataRes.topHighlighter?.modality).toBe('visual_thumbnail');
+    expect(hinataRes.topHighlighter?.score).toBeGreaterThanOrEqual(0.68);
+
+    // 0rCwP6SnrmM real measured CLIP cosines: anime=0.272 vs gaming=0.235, dark=0.226, music=0.221, sports=0.196 -> ~82%
+    const kakashiNarutoThumb = makeImg([0.272, 0.235, 0.226, 0.221, 0.185, 0.196]);
+    const kakashiRes = evaluateRulesHybrid({
+      videoId: '0rCwP6SnrmM',
+      surface: 'feed',
+      ruleSetHash: 'h-anime-vis',
+      combinedText: "Naruto Granted Kakashi Kurama's Chakra — 777 VINES",
+      titleText: "Naruto Granted Kakashi Kurama's Chakra",
+      channelText: '777 VINES',
+      rules: [animeRule],
+      imageEmbedding: kakashiNarutoThumb,
+      visualDomainContext,
+      ruleEmbeddingsMap,
+      inferenceMs: 3,
+      fromCache: false,
+    });
+    expect(kakashiRes.topHighlighter?.ruleName).toBe('Anime');
+    expect(kakashiRes.topHighlighter?.score).toBeGreaterThanOrEqual(0.8);
+
+    // Pure black frame (anime=0.239 vs dark=0.279, music=0.254, logo=0.240, gaming=0.240) must NOT match!
+    const blackFrame = makeImg([0.239, 0.24, 0.279, 0.254, 0.24, 0.19]);
+    const blackRes = evaluateRulesHybrid({
+      videoId: 'blackFrm001',
+      surface: 'feed',
+      ruleSetHash: 'h-anime-vis',
+      combinedText: 'Dark Screen',
+      rules: [animeRule],
+      imageEmbedding: blackFrame,
+      visualDomainContext,
+      ruleEmbeddingsMap,
+      inferenceMs: 2,
+      fromCache: false,
+    });
+    expect(blackRes.topHighlighter).toBeNull();
+  });
 });

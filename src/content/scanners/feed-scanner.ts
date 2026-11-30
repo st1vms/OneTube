@@ -34,8 +34,19 @@ interface TrackedCard {
   lastResult?: VideoEvaluationResult;
 }
 
+interface CachedCardResult {
+  result: VideoEvaluationResult;
+  title: string;
+  channelName: string;
+  evalCount: number;
+}
+
 const OWN_OVERLAY_SELECTOR =
   '.ytai-shelf, [data-ytai-role="mask-overlay"], [data-ytai-role="inline-pill"], [data-ytai-role="highlight-toast"], [data-ytai-role="tag-tooltip"]';
+
+const ROOT_PENDING_RETRY_DELAYS_MS = [50, 100, 150, 250, 400, 700, 1200] as const;
+const UNEVALUATED_RETRY_DELAYS_MS = [2000, 4500] as const;
+const MAX_RECENT_RESULTS = 400;
 
 function applyInlineHighlight(el: HTMLElement, highlighters: RuleMatch[]): void {
   if (highlighters.length === 0) return;
@@ -119,11 +130,16 @@ export class CardSurfaceScanner {
   private readonly trackedByVideoId = new Map<string, TrackedCard>();
   private readonly elementToVideoId = new WeakMap<HTMLElement, string>();
   private readonly revealedFeedMasks = new Set<string>();
+  private readonly recentResultsByKey = new Map<string, CachedCardResult>();
   private readonly visibleElements = new WeakSet<Element>();
 
   private mutationObserver: MutationObserver | null = null;
   private intersectionObserver: IntersectionObserver | null = null;
   private scanTimer: number | null = null;
+  private rootRetryTimer: number | null = null;
+  private rootRetryAttempt = 0;
+  private retryTimer: number | null = null;
+  private retryAttempt = 0;
   private active = false;
   private ruleSetHash = '';
   private masterEnabled = true;
@@ -207,10 +223,122 @@ export class CardSurfaceScanner {
       childList: true,
       subtree: true,
       attributes: true,
-      attributeFilter: ['href', 'title', 'hidden'],
+      attributeFilter: ['href', 'title', 'hidden', 'role'],
     });
+    // Also observe inline `style` visibility toggles directly on YouTube top-level page shells
+    // (`subtree: false` keeps zero noise from video players while catching display:none swaps at 0ms!)
+    for (const pageEl of document.querySelectorAll('ytd-search, ytd-browse, ytd-watch-flexy')) {
+      this.mutationObserver.observe(pageEl, {
+        attributes: true,
+        attributeFilter: ['hidden', 'style', 'role'],
+      });
+    }
 
     this.scanNow();
+    this.scheduleUnevaluatedRetry(true);
+  }
+
+  /**
+   * Called after YouTube SPA navigation finishes (`yt-navigate-finish` / `yt-page-data-updated`)
+   * or when a tab returns from visibility/BFCache so cards revealed after `popstate` are scanned immediately.
+   */
+  public refresh(): void {
+    if (!this.active || !this.masterEnabled) return;
+    this.scanNow();
+    if (this.hasPendingOrMissingCards()) {
+      this.scheduleUnevaluatedRetry(true);
+    }
+  }
+
+  private clearRootRetryTimer(): void {
+    if (this.rootRetryTimer !== null) {
+      window.clearTimeout(this.rootRetryTimer);
+      this.rootRetryTimer = null;
+    }
+    this.rootRetryAttempt = 0;
+  }
+
+  private scheduleRootDiscoveryRetry(resetAttempts = false): void {
+    if (!this.active || !this.masterEnabled) return;
+    if (resetAttempts) {
+      this.clearRootRetryTimer();
+    }
+    if (this.rootRetryTimer !== null) return;
+    if (this.rootRetryAttempt >= ROOT_PENDING_RETRY_DELAYS_MS.length) return;
+    const delayMs = ROOT_PENDING_RETRY_DELAYS_MS[this.rootRetryAttempt];
+    this.rootRetryTimer = window.setTimeout(() => {
+      this.rootRetryTimer = null;
+      if (!this.active || !this.masterEnabled) return;
+      this.rootRetryAttempt++;
+      if (this.trackedByVideoId.size > 0) {
+        this.clearRootRetryTimer();
+        return;
+      }
+      this.scanNow();
+      if (this.trackedByVideoId.size === 0) {
+        this.scheduleRootDiscoveryRetry(false);
+      } else {
+        this.clearRootRetryTimer();
+        this.scheduleUnevaluatedRetry(true);
+      }
+    }, delayMs);
+  }
+
+  private clearRetryTimer(): void {
+    if (this.retryTimer !== null) {
+      window.clearTimeout(this.retryTimer);
+      this.retryTimer = null;
+    }
+    this.retryAttempt = 0;
+  }
+
+  private clearAllRetryTimers(): void {
+    this.clearRootRetryTimer();
+    this.clearRetryTimer();
+  }
+
+  private hasPendingOrMissingCards(): boolean {
+    if (this.trackedByVideoId.size === 0) return true;
+    for (const rec of this.trackedByVideoId.values()) {
+      if (rec.lastResult !== undefined) continue;
+      for (const el of rec.elements) {
+        if (el.isConnected && !isInsideHiddenYouTubePage(el)) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  private scheduleUnevaluatedRetry(resetAttempts = false): void {
+    if (!this.active || !this.masterEnabled) return;
+    if (resetAttempts) {
+      this.clearRetryTimer();
+    }
+    if (this.retryTimer !== null) return;
+    if (this.retryAttempt >= UNEVALUATED_RETRY_DELAYS_MS.length) return;
+    const delayMs = UNEVALUATED_RETRY_DELAYS_MS[this.retryAttempt];
+    this.retryTimer = window.setTimeout(() => {
+      this.retryTimer = null;
+      if (!this.active || !this.masterEnabled) return;
+      this.retryAttempt++;
+      if (!this.hasPendingOrMissingCards()) {
+        return;
+      }
+      this.onDiagnostic?.(
+        'debug',
+        'unevaluated_retry_sweep',
+        `Retrying scan for unevaluated ${this.surface} cards (attempt ${this.retryAttempt})`,
+        {
+          surface: this.surface,
+          trackedTotal: this.trackedByVideoId.size,
+        }
+      );
+      this.scanNow();
+      if (this.hasPendingOrMissingCards()) {
+        this.scheduleUnevaluatedRetry(false);
+      }
+    }, delayMs);
   }
 
   public stop(): void {
@@ -219,6 +347,7 @@ export class CardSurfaceScanner {
       window.clearTimeout(this.scanTimer);
       this.scanTimer = null;
     }
+    this.clearAllRetryTimers();
     this.mutationObserver?.disconnect();
     this.mutationObserver = null;
     this.intersectionObserver?.disconnect();
@@ -240,9 +369,11 @@ export class CardSurfaceScanner {
   public onRulesOrSettingsUpdated(ruleSetHash: string, masterEnabled: boolean): void {
     this.ruleSetHash = ruleSetHash;
     this.masterEnabled = masterEnabled;
+    this.recentResultsByKey.clear();
     if (!this.active) return;
 
     if (!masterEnabled) {
+      this.clearAllRetryTimers();
       for (const rec of this.trackedByVideoId.values()) {
         for (const el of rec.elements) {
           removeMaskFromCard(el);
@@ -268,6 +399,7 @@ export class CardSurfaceScanner {
       }
     }
     this.scanNow();
+    this.scheduleUnevaluatedRetry(true);
   }
 
   private resolveMaskVariant(el: HTMLElement): MaskOverlayVariant {
@@ -297,7 +429,7 @@ export class CardSurfaceScanner {
     return 'feed';
   }
 
-  public applyEvaluationResult(result: VideoEvaluationResult): void {
+  public applyEvaluationResult(result: VideoEvaluationResult, fromLocalCache = false): void {
     if (!this.active || result.surface !== this.surface) return;
     if (!this.masterEnabled) return;
     // Ignore stale in-flight or pre-boot empty-hash results from a previous ruleset
@@ -319,14 +451,59 @@ export class CardSurfaceScanner {
       rec.element = connectedEls[0];
     }
 
-    rec.lastResult = result;
-    rec.lastEvaluatedHash = result.ruleSetHash;
+    const prevResult = rec.lastResult;
+    const prevHadPass2Filter = Boolean(
+      prevResult &&
+        prevResult.ruleSetHash === result.ruleSetHash &&
+        prevResult.topFilter &&
+        (prevResult.topFilter.modality === 'visual_thumbnail' ||
+          prevResult.topFilter.modality === 'description_tags')
+    );
+    let effectiveResult = result;
+    if (prevHadPass2Filter && prevResult?.topFilter && !result.topFilter) {
+      // Preserve an already-confirmed Pass 2 (description/tags or thumbnail) filter match when a
+      // Pass 1 re-evaluation arrives under the same ruleSetHash, preventing hidden cards from
+      // briefly flashing visible until Pass 2 re-runs.
+      const prevFilters = prevResult.allMatches.filter((m) => m.ruleType === 'filter');
+      effectiveResult = {
+        ...result,
+        topFilter: prevResult.topFilter,
+        allMatches: [
+          ...result.allMatches,
+          ...(prevFilters.length > 0 ? prevFilters : [prevResult.topFilter]),
+        ],
+      };
+    }
 
-    const allFilters = result.allMatches.filter((m) => m.ruleType === 'filter');
+    rec.lastResult = effectiveResult;
+    rec.lastEvaluatedHash = effectiveResult.ruleSetHash;
+
+    // Cache evaluated result for this ruleSetHash so Back/Forward navigation restores masks &
+    // Highlighted Shelf synchronously at 0ms without waiting on a full worker round-trip!
+    if (!fromLocalCache && effectiveResult.ruleSetHash) {
+      const cacheKey = `${effectiveResult.ruleSetHash}:${effectiveResult.videoId}`;
+      const prevCached = this.recentResultsByKey.get(cacheKey);
+      if (this.recentResultsByKey.size >= MAX_RECENT_RESULTS && !prevCached) {
+        const oldestKey = this.recentResultsByKey.keys().next().value;
+        if (oldestKey) this.recentResultsByKey.delete(oldestKey);
+      }
+      this.recentResultsByKey.set(cacheKey, {
+        result: effectiveResult,
+        title: rec.input.title,
+        channelName: rec.input.channelName,
+        evalCount: (prevCached?.evalCount ?? 0) + 1,
+      });
+    }
+
+    const allFilters = effectiveResult.allMatches.filter((m) => m.ruleType === 'filter');
     const activeFilters =
-      allFilters.length > 0 ? allFilters : result.topFilter ? [result.topFilter] : [];
+      allFilters.length > 0
+        ? allFilters
+        : effectiveResult.topFilter
+          ? [effectiveResult.topFilter]
+          : [];
     const unrevealedFilters = activeFilters.filter(
-      (f) => !this.revealedFeedMasks.has(`${result.videoId}:${f.ruleId}`)
+      (f) => !this.revealedFeedMasks.has(`${effectiveResult.videoId}:${f.ruleId}`)
     );
 
     const shouldDedup = this.deduplicateOriginal();
@@ -336,16 +513,16 @@ export class CardSurfaceScanner {
     //    On Search Results (/results), original search rows & Shorts shelves stay intact
     //    with zero-layout-shift inline glow (or filter mask on conflict) to prevent empty
     //    Shorts shelves and runaway infinite-scroll pagination!
-    if (result.topHighlighter) {
-      const matchedHighlighters = getMatchedHighlighters(result);
-      this.shelf.upsertHighlighted(rec.input, result, rec.element, connectedEls);
+    if (effectiveResult.topHighlighter) {
+      const matchedHighlighters = getMatchedHighlighters(effectiveResult);
+      this.shelf.upsertHighlighted(rec.input, effectiveResult, rec.element, connectedEls);
 
       if (shouldDedup) {
         for (const el of connectedEls) {
           removeMaskFromCard(el);
           removeInlineHighlight(el);
         }
-      } else if (result.topFilter && unrevealedFilters.length > 0) {
+      } else if (effectiveResult.topFilter && unrevealedFilters.length > 0) {
         const primaryFilter = unrevealedFilters[0];
         for (const el of connectedEls) {
           removeInlineHighlight(el);
@@ -356,9 +533,9 @@ export class CardSurfaceScanner {
             buttonLabel: 'Reveal anyway',
             onReveal: () => {
               for (const f of activeFilters) {
-                this.revealedFeedMasks.add(`${result.videoId}:${f.ruleId}`);
+                this.revealedFeedMasks.add(`${effectiveResult.videoId}:${f.ruleId}`);
               }
-              this.shelf.markRevealed(result.videoId);
+              this.shelf.markRevealed(effectiveResult.videoId);
               for (const targetEl of rec.elements) {
                 if (!targetEl.isConnected) continue;
                 removeMaskFromCard(targetEl);
@@ -379,13 +556,13 @@ export class CardSurfaceScanner {
     }
 
     // Not highlighted -> ensure it is removed from shelf & inline highlight cleared
-    this.shelf.removeVideo(result.videoId);
+    this.shelf.removeVideo(effectiveResult.videoId);
     for (const el of connectedEls) {
       removeInlineHighlight(el);
     }
 
     // 2. Filter only -> mask in place unless every matching filter rule was already revealed
-    if (result.topFilter && unrevealedFilters.length > 0) {
+    if (effectiveResult.topFilter && unrevealedFilters.length > 0) {
       const primaryFilter = unrevealedFilters[0];
       for (const el of connectedEls) {
         mountMaskOnCard(el, {
@@ -395,7 +572,7 @@ export class CardSurfaceScanner {
           buttonLabel: 'Reveal anyway',
           onReveal: () => {
             for (const f of activeFilters) {
-              this.revealedFeedMasks.add(`${result.videoId}:${f.ruleId}`);
+              this.revealedFeedMasks.add(`${effectiveResult.videoId}:${f.ruleId}`);
             }
             for (const targetEl of rec.elements) {
               if (targetEl.isConnected) removeMaskFromCard(targetEl);
@@ -412,13 +589,27 @@ export class CardSurfaceScanner {
     }
   }
 
+  private isElementNearViewport(el: HTMLElement): boolean {
+    if (this.visibleElements.has(el)) return true;
+    if (typeof window === 'undefined' || typeof el.getBoundingClientRect !== 'function') {
+      return false;
+    }
+    const rect = el.getBoundingClientRect();
+    if (rect.width === 0 && rect.height === 0) return false;
+    const vh = window.innerHeight || document.documentElement.clientHeight || 0;
+    if (vh <= 0) return false;
+    return rect.bottom >= -250 && rect.top <= vh + 250;
+  }
+
   private scheduleScan(): void {
     if (!this.active) return;
     if (this.scanTimer !== null) return;
+    // React near-instantly (25ms) when a newly navigated page hasn't discovered any cards yet
+    const delayMs = this.trackedByVideoId.size === 0 ? 25 : 180;
     this.scanTimer = window.setTimeout(() => {
       this.scanTimer = null;
       this.scanNow();
-    }, 180);
+    }, delayMs);
   }
 
   public scanNow(): void {
@@ -433,6 +624,7 @@ export class CardSurfaceScanner {
           pathname: typeof window !== 'undefined' ? window.location.pathname : '',
         });
       }
+      this.scheduleRootDiscoveryRetry(false);
       return;
     }
     this.lastScanMissingRootLogged = false;
@@ -467,7 +659,7 @@ export class CardSurfaceScanner {
       if (el.parentElement?.closest(this.cardSelector)) continue;
 
       this.intersectionObserver?.observe(el);
-      const priority = this.visibleElements.has(el) ? 2 : 3;
+      const priority = this.isElementNearViewport(el) ? 2 : 3;
       const input = extractCardInput(el, this.surface, priority);
       if (!input) continue;
 
@@ -502,7 +694,7 @@ export class CardSurfaceScanner {
           // Another DOM copy of the same videoId (common on /results across shelves):
           // apply existing result directly without overwriting primary metadata or re-evaluating!
           if (existing.lastEvaluatedHash === this.ruleSetHash && existing.lastResult) {
-            this.applyEvaluationResult(existing.lastResult);
+            this.applyEvaluationResult(existing.lastResult, true);
           }
           continue;
         }
@@ -520,7 +712,7 @@ export class CardSurfaceScanner {
           existing.lastEvaluatedHash = '';
         } else if (existing.lastEvaluatedHash === this.ruleSetHash && existing.lastResult) {
           // Re-apply in case Polymer re-rendered the DOM element
-          this.applyEvaluationResult(existing.lastResult);
+          this.applyEvaluationResult(existing.lastResult, true);
           continue;
         }
       } else {
@@ -531,6 +723,23 @@ export class CardSurfaceScanner {
           input,
           lastEvaluatedHash: '',
         });
+
+        // Instant 0ms Back/Forward restoration: if we already evaluated this exact card under
+        // the current ruleSetHash, re-apply its masks & shelf entry synchronously right now!
+        if (this.ruleSetHash) {
+          const cached = this.recentResultsByKey.get(`${this.ruleSetHash}:${input.videoId}`);
+          if (
+            cached &&
+            cached.title === input.title &&
+            cached.channelName === input.channelName &&
+            cached.result.ruleSetHash === this.ruleSetHash
+          ) {
+            this.applyEvaluationResult(cached.result, true);
+            if (cached.result.topFilter || cached.result.topHighlighter || cached.evalCount >= 2) {
+              continue;
+            }
+          }
+        }
       }
 
       if (!seenInThisScan.has(input.videoId)) {
@@ -539,7 +748,15 @@ export class CardSurfaceScanner {
       }
     }
 
+    if (this.trackedByVideoId.size === 0) {
+      this.scheduleRootDiscoveryRetry(false);
+    } else {
+      this.clearRootRetryTimer();
+    }
+
     if (toEvaluate.length > 0) {
+      // Evaluate cards currently inside the user's viewport before off-screen cards
+      toEvaluate.sort((a, b) => a.priority - b.priority);
       this.onDiagnostic?.('debug', 'cards_queued_for_eval', `Queued ${toEvaluate.length} card(s) on ${this.surface}`, {
         surface: this.surface,
         pathname: typeof window !== 'undefined' ? window.location.pathname : '',

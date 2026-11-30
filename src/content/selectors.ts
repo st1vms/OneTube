@@ -786,25 +786,36 @@ export interface ShelfMountPoint {
 
 export function findFeedScanRoot(): ParentNode | null {
   if (isSearchResultsPage()) {
-    const searchCandidates = document.querySelectorAll('ytd-search:not([hidden])');
-    for (const el of searchCandidates) {
-      if (!isInsideHiddenYouTubePage(el)) return el;
+    for (const sel of ['ytd-search[role="main"]:not([hidden])', 'ytd-search:not([hidden])']) {
+      const searchCandidates = document.querySelectorAll(sel);
+      for (const el of searchCandidates) {
+        if (!isInsideHiddenYouTubePage(el)) return el;
+      }
     }
     // Wait for ytd-search instead of leaking cards from hidden ytd-browse
     if (document.querySelector('ytd-browse, ytd-search')) return null;
     return document;
   }
 
-  const browseCandidates = document.querySelectorAll('ytd-browse:not([hidden])');
-  for (const el of browseCandidates) {
-    if (!isInsideHiddenYouTubePage(el)) return el;
+  for (const sel of ['ytd-browse[role="main"]:not([hidden])', 'ytd-browse:not([hidden])']) {
+    const browseCandidates = document.querySelectorAll(sel);
+    for (const el of browseCandidates) {
+      if (!isInsideHiddenYouTubePage(el)) return el;
+    }
   }
   if (document.querySelector('ytd-browse, ytd-search')) return null;
   return document;
 }
 
-export function findSidebarScanRoot(): ParentNode {
-  return document.querySelector('#related') ?? document;
+export function findSidebarScanRoot(): ParentNode | null {
+  for (const sel of ['ytd-watch-flexy:not([hidden]) #related', '#related']) {
+    const candidates = document.querySelectorAll(sel);
+    for (const el of candidates) {
+      if (!isInsideHiddenYouTubePage(el)) return el;
+    }
+  }
+  if (document.querySelector('ytd-watch-flexy')) return null;
+  return document;
 }
 
 export function findFeedShelfMountTarget(): HTMLElement | null {

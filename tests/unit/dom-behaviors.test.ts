@@ -11,6 +11,7 @@ import {
   extractVideoIdFromUrl,
   findFeedScanRoot,
   findFeedShelfMountPoint,
+  findSidebarScanRoot,
   isSearchResultsPage,
   isShortsAdElement,
   YT_SELECTORS,
@@ -2964,6 +2965,331 @@ describe('Feed Card Masking, Multi-Filter Support & Hover Isolation', () => {
       ]);
     } finally {
       scanner.stop();
+    }
+  });
+
+  it('retries unevaluated cards after reload and stops retrying once results arrive', () => {
+    vi.useFakeTimers();
+    const batches: string[][] = [];
+    document.body.innerHTML = `
+      <div id="feed-root">
+        <div id="shelf-mount"></div>
+        <ytd-rich-item-renderer id="reload-card-1">
+          <a id="video-title-link" href="/watch?v=0rCwP6SnrmM" title="Naruto Shippuden Epic Fight">Naruto Shippuden Epic Fight</a>
+          <ytd-channel-name><a href="/@animeclips">Anime Clips</a></ytd-channel-name>
+        </ytd-rich-item-renderer>
+      </div>
+    `;
+
+    const scanner = new CardSurfaceScanner({
+      surface: 'feed',
+      cardSelector: YT_SELECTORS.feedCards,
+      scanRootResolver: () => document.getElementById('feed-root'),
+      mountResolver: () => document.getElementById('shelf-mount'),
+      onRequestEvaluate: (videos) => {
+        batches.push(videos.map((v) => v.videoId));
+      },
+    });
+
+    try {
+      scanner.start('hash-reload', true);
+      expect(batches).toEqual([['0rCwP6SnrmM']]);
+
+      // Simulate dropped initial evaluation during reload/worker restart: retry sweep fires at 2s
+      vi.advanceTimersByTime(2000);
+      expect(batches).toEqual([['0rCwP6SnrmM'], ['0rCwP6SnrmM']]);
+
+      // Once a result arrives, the follow-up 4.5s retry sweep does nothing
+      scanner.applyEvaluationResult({
+        videoId: '0rCwP6SnrmM',
+        surface: 'feed',
+        ruleSetHash: 'hash-reload',
+        topFilter: null,
+        topHighlighter: null,
+        allMatches: [],
+        inferenceMs: 3,
+        fromCache: false,
+      });
+
+      vi.advanceTimersByTime(10000);
+      expect(batches).toEqual([['0rCwP6SnrmM'], ['0rCwP6SnrmM']]);
+    } finally {
+      scanner.stop();
+      vi.useRealTimers();
+    }
+  });
+
+  it('prefers active [role="main"] page roots and scans cards via refresh() after Back/Forward transitions', () => {
+    window.history.replaceState({}, '', '/');
+    document.body.innerHTML = `
+      <ytd-browse id="stale-browse" style="display: none">
+        <ytd-rich-item-renderer>
+          <a id="video-title-link" href="/watch?v=staleVid001" title="Stale Hidden Card">Stale Hidden Card</a>
+        </ytd-rich-item-renderer>
+      </ytd-browse>
+      <ytd-browse id="home-browse" role="main" hidden>
+        <div id="shelf-mount"></div>
+        <ytd-rich-item-renderer>
+          <a id="video-title-link" href="/watch?v=backNav0001" title="Anime Returned After Back">Anime Returned After Back</a>
+          <ytd-channel-name><a href="/@anime">Anime Hub</a></ytd-channel-name>
+        </ytd-rich-item-renderer>
+      </ytd-browse>
+      <ytd-watch-flexy id="watch-page" hidden>
+        <div id="related">
+          <ytd-compact-video-renderer>
+            <a id="video-title" href="/watch?v=sideVid0001" title="Sidebar Video">Sidebar Video</a>
+          </ytd-compact-video-renderer>
+        </div>
+      </ytd-watch-flexy>
+    `;
+
+    // While transitioning via Back/Forward, hidden browse & watch pages return null scan roots
+    expect(findFeedScanRoot()).toBeNull();
+    expect(findSidebarScanRoot()).toBeNull();
+
+    const batches: string[][] = [];
+    const scanner = new CardSurfaceScanner({
+      surface: 'feed',
+      cardSelector: YT_SELECTORS.feedCards,
+      scanRootResolver: findFeedScanRoot,
+      mountResolver: () => document.getElementById('shelf-mount'),
+      onRequestEvaluate: (videos) => batches.push(videos.map((v) => v.videoId)),
+    });
+
+    try {
+      // Simulate start() firing on popstate BEFORE YouTube removes [hidden] from ytd-browse
+      scanner.start('hash-back-nav', true);
+      expect(batches).toEqual([]);
+
+      // Simulate YouTube revealing ytd-browse[role="main"] via style/attribute swap & firing yt-navigate-finish
+      const homeBrowse = document.getElementById('home-browse')!;
+      homeBrowse.removeAttribute('hidden');
+      // Even if a stale non-main browse temporarily loses display:none, [role="main"] still wins
+      document.getElementById('stale-browse')!.removeAttribute('style');
+      expect((findFeedScanRoot() as Element | null)?.id).toBe('home-browse');
+
+      scanner.refresh();
+      expect(batches).toEqual([['backNav0001']]);
+
+      // Unhiding ytd-watch-flexy makes #related discoverable for sidebar scanning
+      document.getElementById('watch-page')!.removeAttribute('hidden');
+      expect((findSidebarScanRoot() as Element | null)?.id).toBe('related');
+    } finally {
+      scanner.stop();
+    }
+  });
+
+  it('rapidly polls hidden /results root after Back navigation and prevents Pass-1 unhide flicker on Pass-2 masked cards', () => {
+    vi.useFakeTimers();
+    window.history.replaceState({}, '', '/results?search_query=anime');
+    document.body.innerHTML = `
+      <ytd-search id="search-page" role="main" hidden>
+        <div id="primary">
+          <div id="contents">
+            <ytd-video-renderer id="res-card-1">
+              <a id="video-title" href="/watch?v=flickerVid1" title="Episode Review">Episode Review</a>
+              <ytd-channel-name><a href="/@chan">Creator</a></ytd-channel-name>
+            </ytd-video-renderer>
+          </div>
+        </div>
+      </ytd-search>
+    `;
+
+    const batches: string[][] = [];
+    const scanner = new CardSurfaceScanner({
+      surface: 'feed',
+      cardSelector: YT_SELECTORS.feedCards,
+      scanRootResolver: findFeedScanRoot,
+      mountResolver: () => document.getElementById('primary'),
+      onRequestEvaluate: (videos) => batches.push(videos.map((v) => v.videoId)),
+    });
+
+    try {
+      // 1. Back navigation lands while <ytd-search> is still hidden -> fast 100ms poll discovers it immediately
+      scanner.start('hash-results', true);
+      expect(batches).toEqual([]);
+
+      document.getElementById('search-page')!.removeAttribute('hidden');
+      vi.advanceTimersByTime(100);
+      expect(batches).toEqual([['flickerVid1']]);
+
+      // 2. Card is hidden by Pass 2 (description/tags)
+      scanner.applyEvaluationResult({
+        videoId: 'flickerVid1',
+        surface: 'feed',
+        ruleSetHash: 'hash-results',
+        topFilter: {
+          ruleId: 'f-spoilers',
+          ruleName: 'Spoilers',
+          ruleType: 'filter',
+          score: 0.85,
+          modality: 'description_tags',
+          matchSource: 'tag',
+          matchedExcerpt: '#spoilers',
+        },
+        topHighlighter: null,
+        allMatches: [
+          {
+            ruleId: 'f-spoilers',
+            ruleName: 'Spoilers',
+            ruleType: 'filter',
+            score: 0.85,
+            modality: 'description_tags',
+            matchSource: 'tag',
+            matchedExcerpt: '#spoilers',
+          },
+        ],
+        inferenceMs: 4,
+        fromCache: false,
+      });
+
+      const cardEl = document.getElementById('res-card-1')!;
+      expect(cardEl.querySelector('[data-ytai-role="mask-overlay"]')).not.toBeNull();
+
+      // 3. A subsequent Pass-1 result (topFilter: null) under the SAME ruleSetHash must NOT flash the card visible!
+      scanner.applyEvaluationResult({
+        videoId: 'flickerVid1',
+        surface: 'feed',
+        ruleSetHash: 'hash-results',
+        topFilter: null,
+        topHighlighter: null,
+        allMatches: [],
+        inferenceMs: 2,
+        fromCache: false,
+      });
+      expect(cardEl.querySelector('[data-ytai-role="mask-overlay"]')).not.toBeNull();
+
+      // 4. When rules genuinely change, unmasking works cleanly
+      scanner.onRulesOrSettingsUpdated('hash-results-v2', true);
+      scanner.applyEvaluationResult({
+        videoId: 'flickerVid1',
+        surface: 'feed',
+        ruleSetHash: 'hash-results-v2',
+        topFilter: null,
+        topHighlighter: null,
+        allMatches: [],
+        inferenceMs: 2,
+        fromCache: false,
+      });
+      expect(cardEl.querySelector('[data-ytai-role="mask-overlay"]')).toBeNull();
+    } finally {
+      scanner.stop();
+      vi.useRealTimers();
+    }
+  });
+
+  it('restores /results masks and Highlighted Shelf at 0ms when navigating Back from /watch and prioritizes viewport cards first', () => {
+    window.history.replaceState({}, '', '/results?search_query=anime');
+    document.body.innerHTML = `
+      <ytd-search id="search-page" role="main">
+        <div id="primary">
+          <div id="contents">
+            <ytd-video-renderer id="res-hidden">
+              <a id="video-title" href="/watch?v=backHid0001" title="Spoilers Video">Spoilers Video</a>
+              <ytd-channel-name><a href="/@chan">Creator</a></ytd-channel-name>
+            </ytd-video-renderer>
+            <ytd-video-renderer id="res-hl">
+              <a id="video-title" href="/watch?v=backHl00002" title="Anime Top 10">Anime Top 10</a>
+              <ytd-channel-name><a href="/@anime">Anime Hub</a></ytd-channel-name>
+            </ytd-video-renderer>
+          </div>
+        </div>
+      </ytd-search>
+    `;
+
+    const batches: string[][] = [];
+    const scanner = new CardSurfaceScanner({
+      surface: 'feed',
+      cardSelector: YT_SELECTORS.feedCards,
+      scanRootResolver: findFeedScanRoot,
+      mountResolver: findFeedShelfMountPoint,
+      deduplicateOriginal: () => !isSearchResultsPage(),
+      onRequestEvaluate: (videos) => batches.push(videos.map((v) => v.videoId)),
+    });
+
+    try {
+      // 1. Initial visit to /results evaluates both cards
+      scanner.start('hash-instant-back', true);
+      expect(batches).toEqual([['backHid0001', 'backHl00002']]);
+
+      scanner.applyEvaluationResult({
+        videoId: 'backHid0001',
+        surface: 'feed',
+        ruleSetHash: 'hash-instant-back',
+        topFilter: {
+          ruleId: 'f-spoilers',
+          ruleName: 'Spoilers',
+          ruleType: 'filter',
+          score: 0.96,
+          modality: 'exact_text',
+          matchSource: 'title',
+          matchedExcerpt: 'spoilers',
+        },
+        topHighlighter: null,
+        allMatches: [
+          {
+            ruleId: 'f-spoilers',
+            ruleName: 'Spoilers',
+            ruleType: 'filter',
+            score: 0.96,
+            modality: 'exact_text',
+            matchSource: 'title',
+            matchedExcerpt: 'spoilers',
+          },
+        ],
+        inferenceMs: 2,
+        fromCache: false,
+      });
+      scanner.applyEvaluationResult({
+        videoId: 'backHl00002',
+        surface: 'feed',
+        ruleSetHash: 'hash-instant-back',
+        topFilter: null,
+        topHighlighter: {
+          ruleId: 'h-anime',
+          ruleName: 'Anime',
+          ruleType: 'highlighter',
+          score: 0.98,
+          modality: 'exact_text',
+          matchSource: 'title',
+          matchedExcerpt: 'anime',
+          glowColor: '#38bdf8',
+        },
+        allMatches: [
+          {
+            ruleId: 'h-anime',
+            ruleName: 'Anime',
+            ruleType: 'highlighter',
+            score: 0.98,
+            modality: 'exact_text',
+            matchSource: 'title',
+            matchedExcerpt: 'anime',
+            glowColor: '#38bdf8',
+          },
+        ],
+        inferenceMs: 2,
+        fromCache: false,
+      });
+
+      // 2. User clicks a video -> /watch (stop removes overlays & shelf)
+      scanner.stop();
+      expect(document.getElementById('res-hidden')!.querySelector('[data-ytai-role="mask-overlay"]')).toBeNull();
+      expect(document.getElementById('ytai-feed-highlight-shelf')).toBeNull();
+
+      // 3. User clicks Back to /results -> BOTH mask and Highlighted Shelf restore at 0ms with ZERO worker calls!
+      batches.length = 0;
+      scanner.start('hash-instant-back', true);
+      expect(batches).toEqual([]);
+      expect(document.getElementById('res-hidden')!.querySelector('[data-ytai-role="mask-overlay"]')).not.toBeNull();
+      expect(document.getElementById('ytai-feed-highlight-shelf')).not.toBeNull();
+      expect(document.getElementById('res-hl')!.getAttribute('data-ytai-inline-highlight')).toBe('true');
+
+      // 4. Editing rules clears the local cache and re-evaluates fresh
+      scanner.onRulesOrSettingsUpdated('hash-instant-back-v2', true);
+      expect(batches).toEqual([['backHid0001', 'backHl00002']]);
+    } finally {
+      scanner.stop();
+      window.history.replaceState({}, '', '/');
     }
   });
 });

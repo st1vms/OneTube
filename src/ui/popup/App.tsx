@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import packageJson from '../../../package.json';
 import type { UiSnapshotResponse } from '../../shared/messages';
 import {
   addRuleAtomic,
@@ -655,7 +656,7 @@ export function PopupApp(): React.JSX.Element {
           <span>Advanced mode</span>
         </label>
         <span className="muted" style={{ fontSize: 11 }}>
-          100% private &amp; local
+          v{packageJson.version}
         </span>
       </div>
     </div>

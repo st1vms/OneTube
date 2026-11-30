@@ -42,6 +42,7 @@ export class WatchPageMonitor {
   private ruleSetHash = '';
   private captionMatches: WatchCaptionMatch[] = [];
   private captionsReceivedForVideo = false;
+  private metadataEvaluatedForVideo = false;
   private dismissedRuleIds = new Set<string>();
   private lastLiveCaptionSent = '';
 
@@ -112,6 +113,7 @@ export class WatchPageMonitor {
     this.dismissedRuleIds.clear();
     this.captionMatches = [];
     this.captionsReceivedForVideo = false;
+    this.metadataEvaluatedForVideo = false;
     this.lastLiveCaptionSent = '';
     this.drmBlockedFrames = false;
     this.consecutiveBlankFrames = 0;
@@ -132,6 +134,13 @@ export class WatchPageMonitor {
         this.attachLiveCaptionObserver();
         this.emitVisibleLiveCaption();
         this.sampleCurrentFrame(true);
+        if (
+          delayMs >= 2000 &&
+          !this.metadataEvaluatedForVideo &&
+          (this.title || this.description || this.tags.length > 0)
+        ) {
+          this.evaluateCurrentMetadata();
+        }
         if (!this.captionsReceivedForVideo) {
           this.callbacks.onRecheckCaptions(newVideoId);
         }
@@ -169,6 +178,7 @@ export class WatchPageMonitor {
     this.isLive = false;
     this.captionMatches = [];
     this.captionsReceivedForVideo = false;
+    this.metadataEvaluatedForVideo = false;
     this.dismissedRuleIds.clear();
     this.lastLiveCaptionSent = '';
     this.callbacks.onWatchContext(null);
@@ -189,6 +199,7 @@ export class WatchPageMonitor {
       return;
     }
 
+    this.metadataEvaluatedForVideo = false;
     this.bindVideoAndMetadata();
     this.attachLiveCaptionObserver();
     this.restartFrameSampler();
@@ -204,6 +215,20 @@ export class WatchPageMonitor {
       this.emitVisibleLiveCaption();
     }
     this.lastSampledVideoTime = -1;
+    this.sampleCurrentFrame(true);
+  }
+
+  public refresh(): void {
+    if (!this.active || !this.videoId || !this.settings?.masterEnabled) return;
+    this.bindVideoAndMetadata();
+    this.attachLiveCaptionObserver();
+    this.emitVisibleLiveCaption();
+    if (!this.metadataEvaluatedForVideo && (this.title || this.description || this.tags.length > 0)) {
+      this.evaluateCurrentMetadata();
+    }
+    if (!this.captionsReceivedForVideo) {
+      this.callbacks.onRecheckCaptions(this.videoId);
+    }
     this.sampleCurrentFrame(true);
   }
 
@@ -288,6 +313,7 @@ export class WatchPageMonitor {
     if (!this.active || result.surface !== 'watch' || result.videoId !== this.videoId) return;
     if (!this.settings?.masterEnabled) return;
     if (this.ruleSetHash && result.ruleSetHash && result.ruleSetHash !== this.ruleSetHash) return;
+    this.metadataEvaluatedForVideo = true;
     if (result.topFilter) {
       this.triggerPauseIntervention(result.topFilter);
     }

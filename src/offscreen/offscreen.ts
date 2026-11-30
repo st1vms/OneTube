@@ -12,6 +12,7 @@ const bootPaths = {
 
 let worker: Worker = spawnWorker();
 let port: chrome.runtime.Port | null = null;
+let reconnectTimer: number | null = null;
 let workerReady = false;
 let lastKnownRulesMsg: Extract<SwToOffscreenMessage, { type: 'UPDATE_RULES' }> | null = null;
 let lastKnownSettingsMsg: Extract<SwToOffscreenMessage, { type: 'UPDATE_SETTINGS' }> | null = null;
@@ -60,6 +61,31 @@ function reportWorkerCrash(detail: string): void {
   }
 }
 
+function scheduleReconnect(delayMs = 500): void {
+  if (reconnectTimer !== null) return;
+  reconnectTimer = window.setTimeout(() => {
+    reconnectTimer = null;
+    connectToServiceWorker();
+  }, delayMs);
+}
+
+function announceReadyOnPort(): boolean {
+  if (!port || !workerReady) return false;
+  try {
+    // Always announce OFFSCREEN_READY so the service worker never stalls with offscreenReady=false
+    // (even after a prior worker crash, keyword-only evaluation and sandbox previews stay responsive).
+    port.postMessage({ type: 'OFFSCREEN_READY' } satisfies OffscreenToSwMessage);
+    if (lastCrashStatus) {
+      port.postMessage(lastCrashStatus);
+    }
+    return true;
+  } catch {
+    port = null;
+    scheduleReconnect(500);
+    return false;
+  }
+}
+
 function spawnWorker(): Worker {
   const w = new Worker(workerUrl, { type: 'module' });
   w.onmessage = (event: MessageEvent<OffscreenToSwMessage>) => {
@@ -87,7 +113,7 @@ function spawnWorker(): Worker {
       modelPack: lastKnownSettingsMsg?.settings.modelPack ?? DEFAULT_SETTINGS.modelPack,
     });
     reportWorkerCrash(crashDetail);
-    // Respawn a clean worker silently so the error stays visible until the user retries
+    // Respawn a clean worker so evaluations and Sandbox recover instead of hanging indefinitely
     setTimeout(() => {
       try {
         w.terminate();
@@ -100,6 +126,7 @@ function spawnWorker(): Worker {
         worker.postMessage(lastKnownRulesMsg);
       }
       workerReady = true;
+      announceReadyOnPort();
       emitOffscreenDiag('lifecycle', 'info', 'worker_respawned', 'Respawned inference worker after crash');
     }, 800);
   };
@@ -111,42 +138,60 @@ function spawnWorker(): Worker {
 }
 
 function connectToServiceWorker(): void {
-  port = chrome.runtime.connect({ name: PORT_NAMES.OFFSCREEN });
-  port.onMessage.addListener((msg: SwToOffscreenMessage) => {
-    if (msg.type === 'UPDATE_RULES') {
-      lastKnownRulesMsg = msg;
-    } else if (msg.type === 'UPDATE_SETTINGS') {
-      lastKnownSettingsMsg = msg;
-      diagnosticLoggingEnabled = msg.settings.diagnosticLoggingEnabled ?? true;
-      lastCrashStatus = null;
-    } else if (msg.type === 'INIT_ENGINE') {
-      lastKnownSettingsMsg = { type: 'UPDATE_SETTINGS', settings: msg.settings };
-      lastKnownRulesMsg = { type: 'UPDATE_RULES', rules: msg.rules, ruleSetHash: '' };
-      diagnosticLoggingEnabled = msg.settings.diagnosticLoggingEnabled ?? true;
-    } else if (msg.type === 'DOWNLOAD_MODEL_PACK' || msg.type === 'CLEAR_MODEL_CACHE') {
-      lastCrashStatus = null;
-    } else if (msg.type === 'GET_STATUS' && lastCrashStatus) {
-      try {
-        port?.postMessage(lastCrashStatus);
-      } catch {
-        // Ignore
+  if (port) return;
+  try {
+    const nextPort = chrome.runtime.connect({ name: PORT_NAMES.OFFSCREEN });
+    port = nextPort;
+    nextPort.onMessage.addListener((msg: SwToOffscreenMessage) => {
+      if (msg.type === 'UPDATE_RULES') {
+        lastKnownRulesMsg = msg;
+      } else if (msg.type === 'UPDATE_SETTINGS') {
+        lastKnownSettingsMsg = msg;
+        diagnosticLoggingEnabled = msg.settings.diagnosticLoggingEnabled ?? true;
+        lastCrashStatus = null;
+      } else if (msg.type === 'INIT_ENGINE') {
+        lastKnownSettingsMsg = { type: 'UPDATE_SETTINGS', settings: msg.settings };
+        lastKnownRulesMsg = { type: 'UPDATE_RULES', rules: msg.rules, ruleSetHash: '' };
+        diagnosticLoggingEnabled = msg.settings.diagnosticLoggingEnabled ?? true;
+      } else if (msg.type === 'DOWNLOAD_MODEL_PACK' || msg.type === 'CLEAR_MODEL_CACHE') {
+        lastCrashStatus = null;
+      } else if (msg.type === 'GET_STATUS' && lastCrashStatus) {
+        try {
+          port?.postMessage(lastCrashStatus);
+        } catch {
+          // Ignore
+        }
+        return;
       }
-      return;
-    }
-    worker.postMessage(msg);
-  });
-  port.onDisconnect.addListener(() => {
+      worker.postMessage(msg);
+    });
+    nextPort.onDisconnect.addListener(() => {
+      if (port === nextPort) {
+        port = null;
+      }
+      scheduleReconnect(500);
+    });
+    announceReadyOnPort();
+  } catch {
     port = null;
-    setTimeout(connectToServiceWorker, 500);
-  });
-  if (workerReady) {
-    if (lastCrashStatus) {
-      port.postMessage(lastCrashStatus);
-    } else {
-      port.postMessage({ type: 'OFFSCREEN_READY' } satisfies OffscreenToSwMessage);
-    }
+    scheduleReconnect(800);
   }
 }
+
+// Allow the MV3 service worker to nudge an already-open offscreen document after cold wake
+// so handshake readiness never stalls waiting on a disconnect timer.
+chrome.runtime.onMessage.addListener((msg: { type?: string }, _sender, sendResponse) => {
+  if (msg?.type === 'YTAI_OFFSCREEN_PING') {
+    if (!port) {
+      connectToServiceWorker();
+    } else if (!announceReadyOnPort() && !port) {
+      connectToServiceWorker();
+    }
+    sendResponse({ ok: true, workerReady, connected: Boolean(port) });
+    return false;
+  }
+  return false;
+});
 
 connectToServiceWorker();
 worker.postMessage({ type: 'WORKER_BOOT', paths: bootPaths });

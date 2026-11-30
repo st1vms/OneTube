@@ -137,7 +137,7 @@ const VISUAL_COMPETING_DOMAIN_LABELS = [
   'animal, pet, wildlife',
   'landscape, city, nature travel',
   'logo, poster, text graphic',
-  'blank dark screen',
+  'solid black empty screen with nothing on it',
   'abstract solid color geometric pattern',
 ];
 
@@ -492,31 +492,45 @@ function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise
   });
 }
 
+const CLIP_PROMPT_TEMPLATES: ReadonlyArray<(label: string) => string> = [
+  (label) => `a photo of ${label}`,
+  (label) => `a scene showing ${label}`,
+  (label) => `a thumbnail of ${label}`,
+];
+
 function buildSymmetricClipPrompts(labels: string[]): string[] {
-  return [
-    ...labels.map((label) => `a photo of ${label.trim().toLowerCase()}`),
-    ...labels.map((label) => `a YouTube video showing ${label.trim().toLowerCase()}`),
-  ];
+  const normalized = labels.map((label) => label.trim().toLowerCase());
+  const out: string[] = [];
+  for (const template of CLIP_PROMPT_TEMPLATES) {
+    for (const label of normalized) {
+      out.push(template(label));
+    }
+  }
+  return out;
 }
 
-function combinePairedClipVectors(vecs: Float32Array[], labelCount: number): Float32Array[] {
+function combineEnsembledClipVectors(
+  vecs: Float32Array[],
+  labelCount: number,
+  templateCount = CLIP_PROMPT_TEMPLATES.length
+): Float32Array[] {
   const out: Float32Array[] = [];
   for (let i = 0; i < labelCount; i++) {
-    const a = vecs[i];
-    const b = vecs[labelCount + i];
-    if (!a || a.length === 0) {
-      out.push(new Float32Array(0));
-      continue;
+    let dim = 0;
+    let sum: Float32Array | null = null;
+    for (let t = 0; t < templateCount; t++) {
+      const v = vecs[t * labelCount + i];
+      if (!v || v.length === 0) continue;
+      if (!sum) {
+        dim = v.length;
+        sum = new Float32Array(dim);
+      }
+      if (v.length !== dim) continue;
+      for (let j = 0; j < dim; j++) {
+        sum[j] += v[j];
+      }
     }
-    if (!b || b.length !== a.length) {
-      out.push(a);
-      continue;
-    }
-    const avg = new Float32Array(a.length);
-    for (let j = 0; j < a.length; j++) {
-      avg[j] = a[j] + b[j];
-    }
-    out.push(l2Normalize(avg));
+    out.push(sum ? l2Normalize(sum) : new Float32Array(0));
   }
   return out;
 }
@@ -708,13 +722,31 @@ export async function loadInferenceEngine(options: {
 
     emitStage('loading', 2 + textSpan, `Step 1/${totalSteps}: Warming up text AI...`, 'wasm');
 
-    const encodeText = async (texts: string[]): Promise<Float32Array[]> => {
-      if (texts.length === 0) return [];
-      const out = (await textExtractor(texts, {
-        pooling: 'mean',
-        normalize: true,
-      })) as unknown as TensorLike;
-      return extractRowsFromTensor(out);
+    let textOpQueue: Promise<void> = Promise.resolve();
+    let textDisposed = false;
+    const runTextSerialized = <T>(fn: () => Promise<T>): Promise<T> => {
+      const next = textOpQueue.then(fn);
+      textOpQueue = next.then(
+        () => undefined,
+        () => undefined
+      );
+      return next;
+    };
+
+    const encodeText = (texts: string[]): Promise<Float32Array[]> => {
+      if (texts.length === 0) return Promise.resolve([]);
+      return runTextSerialized(async () => {
+        if (textDisposed) return [];
+        const out = (await withTimeout(
+          textExtractor(texts, {
+            pooling: 'mean',
+            normalize: true,
+          }) as Promise<unknown>,
+          20000,
+          'MiniLM text inference'
+        )) as TensorLike;
+        return extractRowsFromTensor(out);
+      });
     };
 
     // Warmup + encode UI noise anchors, topic, geographic & code-cluster text calibration anchors,
@@ -768,8 +800,12 @@ export async function loadInferenceEngine(options: {
       visualDomainTextVectors,
       visualGeoTextVectors,
       dispose: async () => {
-        const dispText = textExtractor as unknown as { dispose?: () => Promise<void> };
-        await Promise.all([dispText.dispose?.(), disposeVision?.()]);
+        const disposeText = runTextSerialized(async () => {
+          textDisposed = true;
+          const dispText = textExtractor as unknown as { dispose?: () => Promise<void> };
+          await dispText.dispose?.();
+        });
+        await Promise.all([disposeText, disposeVision?.()]);
       },
     };
 
@@ -844,12 +880,14 @@ export async function loadInferenceEngine(options: {
       const encodeEnsembledClipLabels = async (labels: string[]): Promise<Float32Array[]> => {
         if (labels.length === 0 || !clipTextModel) return [];
         const out: Float32Array[] = [];
-        const CHUNK = 32;
+        const CHUNK = 24;
         for (let i = 0; i < labels.length; i += CHUNK) {
           const slice = labels.slice(i, i + CHUNK);
-          const pairedPrompts = buildSymmetricClipPrompts(slice);
-          const rawVecs = await runClipTextPrompts(pairedPrompts);
-          out.push(...combinePairedClipVectors(rawVecs, slice.length));
+          const ensembledPrompts = buildSymmetricClipPrompts(slice);
+          const rawVecs = await runClipTextPrompts(ensembledPrompts);
+          out.push(
+            ...combineEnsembledClipVectors(rawVecs, slice.length, CLIP_PROMPT_TEMPLATES.length)
+          );
         }
         return out;
       };
@@ -1039,7 +1077,11 @@ export async function loadInferenceEngine(options: {
             }
           }
           if (missing.length > 0) {
-            const encoded = await encodeEnsembledClipLabels(missing);
+            const encoded = await withTimeout(
+              encodeEnsembledClipLabels(missing),
+              25000,
+              'CLIP visual prompt encoding'
+            );
             for (let i = 0; i < missing.length; i++) {
               const vec = encoded[i];
               if (vec && vec.length > 0) {
@@ -1060,15 +1102,22 @@ export async function loadInferenceEngine(options: {
       engine.encodeImage = (blob: Blob) =>
         runSerialized(async () => {
           if (!clipVisionModel) return new Float32Array(0);
-          const image = await RawImage.fromBlob(blob);
-          const imageInputs = await clipImageProcessor(image);
-          const out = (await (
-            clipVisionModel as unknown as (inp: unknown) => Promise<Record<string, unknown>>
-          )(imageInputs)) as Record<string, unknown>;
-          const tensor = pickEmbeddingTensor(out);
-          return tensor
-            ? (extractRowsFromTensor(tensor)[0] ?? new Float32Array(0))
-            : new Float32Array(0);
+          const model = clipVisionModel;
+          return withTimeout(
+            (async () => {
+              const image = await RawImage.fromBlob(blob);
+              const imageInputs = await clipImageProcessor(image);
+              const out = (await (
+                model as unknown as (inp: unknown) => Promise<Record<string, unknown>>
+              )(imageInputs)) as Record<string, unknown>;
+              const tensor = pickEmbeddingTensor(out);
+              return tensor
+                ? (extractRowsFromTensor(tensor)[0] ?? new Float32Array(0))
+                : new Float32Array(0);
+            })(),
+            20000,
+            'CLIP image encoding'
+          );
         });
       disposeVision = () =>
         runSerialized(async () => {

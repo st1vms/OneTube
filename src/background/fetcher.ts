@@ -149,6 +149,23 @@ function arrayBufferToBase64(buffer: ArrayBuffer): string {
   return btoa(binary);
 }
 
+async function fetchWithTimeout(
+  url: string,
+  init: RequestInit = {},
+  timeoutMs = 10000
+): Promise<Response> {
+  if (typeof AbortController === 'undefined') {
+    return fetch(url, init);
+  }
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...init, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /**
  * Extracts an 11-character YouTube video ID from any YouTube URL (watch, shorts,
  * youtu.be, embed, live, m.youtube.com) or a raw 11-character ID.
@@ -573,6 +590,20 @@ export function parseYouTubeWatchHtml(html: string): ParsedWatchHtml {
  *    Live Rule Sandbox 100%, including `category` / `<meta itemprop="genre">`).
  * 3. Falls back to Innertube `ANDROID` player only if both WEB and watch HTML fail.
  */
+/**
+ * Synchronous RAM lookup for recently fetched card metadata so Pass 1 can enrich
+ * previously visited cards (e.g. navigating Back to /results) with zero delay and zero flicker.
+ * Returns `undefined` on cache miss, or `CardVideoMetadata | null` on cache hit.
+ */
+export function getCachedCardMetadata(videoId: string): CardVideoMetadata | null | undefined {
+  if (!videoId || !/^[a-zA-Z0-9_-]{11}$/.test(videoId)) return undefined;
+  const cached = cardMetaCache.get(videoId);
+  if (cached && Date.now() - cached.fetchedAt < CARD_META_CACHE_TTL_MS) {
+    return cached.meta;
+  }
+  return undefined;
+}
+
 export async function fetchVideoMetadataForCard(
   videoId: string
 ): Promise<CardVideoMetadata | null> {
@@ -592,7 +623,7 @@ export async function fetchVideoMetadataForCard(
     credentials: RequestCredentials
   ): Promise<{ meta: CardVideoMetadata | null; botBlocked: boolean; hasRawCategory: boolean }> => {
     try {
-      const res = await fetch('https://www.youtube.com/youtubei/v1/player?prettyPrint=false', {
+      const res = await fetchWithTimeout('https://www.youtube.com/youtubei/v1/player?prettyPrint=false', {
         method: 'POST',
         credentials,
         headers: { 'content-type': 'application/json' },
@@ -691,7 +722,7 @@ export async function fetchVideoMetadataForCard(
 
   const fetchFromWatchHtml = async (): Promise<CardVideoMetadata | null> => {
     try {
-      const res = await fetch(`https://www.youtube.com/watch?v=${encodeURIComponent(videoId)}`, {
+      const res = await fetchWithTimeout(`https://www.youtube.com/watch?v=${encodeURIComponent(videoId)}`, {
         credentials: 'include',
       });
       if (!res.ok) return null;
@@ -811,7 +842,7 @@ export async function fetchThumbnailAsBase64(
     if (cached) return cached;
 
     try {
-      const res = await fetch(candidateUrl, { credentials: 'omit' });
+      const res = await fetchWithTimeout(candidateUrl, { credentials: 'omit' }, 8000);
       if (!res.ok) continue;
       const contentType = res.headers.get('content-type') || 'image/jpeg';
       const buf = await res.arrayBuffer();
@@ -861,7 +892,7 @@ export async function fetchCaptionsPayload(
     const json3Url = hasFmt ? track.baseUrl : `${track.baseUrl}&fmt=json3`;
 
     try {
-      const res = await fetch(json3Url, { credentials });
+      const res = await fetchWithTimeout(json3Url, { credentials });
       if (res.ok) {
         const text = await res.text();
         const trimmed = text.trim();
@@ -878,7 +909,7 @@ export async function fetchCaptionsPayload(
 
     if (!hasFmt) {
       try {
-        const res = await fetch(track.baseUrl, { credentials });
+        const res = await fetchWithTimeout(track.baseUrl, { credentials });
         if (res.ok) {
           const text = await res.text();
           const trimmed = text.trim();
@@ -922,7 +953,7 @@ async function fetchAndroidPlayerCaptions(
     const endpoint = apiKey
       ? `https://www.youtube.com/youtubei/v1/player?key=${encodeURIComponent(apiKey)}&prettyPrint=false`
       : 'https://www.youtube.com/youtubei/v1/player?prettyPrint=false';
-    const res = await fetch(endpoint, {
+    const res = await fetchWithTimeout(endpoint, {
       method: 'POST',
       credentials: 'omit',
       headers: { 'content-type': 'application/json' },
@@ -1070,7 +1101,7 @@ async function fetchWatchNextInnertube(videoId: string): Promise<{
 } | null> {
   await ensureYouTubeInnertubeHeaderRule();
   try {
-    const res = await fetch('https://www.youtube.com/youtubei/v1/next?prettyPrint=false', {
+    const res = await fetchWithTimeout('https://www.youtube.com/youtubei/v1/next?prettyPrint=false', {
       method: 'POST',
       credentials: 'include',
       headers: { 'content-type': 'application/json' },
@@ -1106,7 +1137,7 @@ async function fetchTranscriptInnertubeFromSw(
     const endpoint = apiKey
       ? `https://www.youtube.com/youtubei/v1/get_transcript?key=${encodeURIComponent(apiKey)}&prettyPrint=false`
       : 'https://www.youtube.com/youtubei/v1/get_transcript?prettyPrint=false';
-    const res = await fetch(endpoint, {
+    const res = await fetchWithTimeout(endpoint, {
       method: 'POST',
       credentials: 'include',
       headers: { 'content-type': 'application/json' },
@@ -1138,9 +1169,13 @@ export async function fetchWatchCaptionsFallback(
 ): Promise<WatchCaptionsFallbackResult | null> {
   let parsed: ParsedWatchHtml | null = null;
   try {
-    const res = await fetch(`https://www.youtube.com/watch?v=${encodeURIComponent(videoId)}`, {
-      credentials: 'include',
-    });
+    const res = await fetchWithTimeout(
+      `https://www.youtube.com/watch?v=${encodeURIComponent(videoId)}`,
+      {
+        credentials: 'include',
+      },
+      10000
+    );
     if (res.ok) {
       const html = await res.text();
       parsed = parseYouTubeWatchHtml(html);
@@ -1270,7 +1305,7 @@ export async function fetchYouTubeVideoBundle(
   // 2. Fetch watch HTML only when captions are requested or metadata fields are still missing
   if (includeCaptions || !title || !channelName || (!description && tags.length === 0)) {
     try {
-      const res = await fetch(`https://www.youtube.com/watch?v=${encodeURIComponent(videoId)}`, {
+      const res = await fetchWithTimeout(`https://www.youtube.com/watch?v=${encodeURIComponent(videoId)}`, {
         credentials: 'include',
       });
       if (res.ok) {
@@ -1343,7 +1378,7 @@ export async function fetchYouTubeVideoBundle(
   // Fallback to YouTube oEmbed if watch HTML didn't expose videoDetails (e.g. consent screen)
   if (!title || !channelName) {
     try {
-      const oembedRes = await fetch(
+      const oembedRes = await fetchWithTimeout(
         `https://www.youtube.com/oembed?url=${encodeURIComponent(
           `https://www.youtube.com/watch?v=${videoId}`
         )}&format=json`,

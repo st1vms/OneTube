@@ -22,7 +22,8 @@ export async function ensureOffscreenDocument(): Promise<void> {
     .createDocument({
       url: OFFSCREEN_DOCUMENT_PATH,
       reasons: [chrome.offscreen.Reason.WORKERS],
-      justification: 'Host YoutubeOne local WebGPU/WASM AI inference worker for YouTube filtering and highlighting.',
+      justification:
+        'Host YoutubeOne local WebGPU/WASM AI inference worker for YouTube filtering and highlighting.',
     })
     .catch((err) => {
       // Ignore race if another call created it simultaneously
@@ -36,4 +37,15 @@ export async function ensureOffscreenDocument(): Promise<void> {
     });
 
   return creatingPromise;
+}
+
+export async function recreateOffscreenDocument(): Promise<void> {
+  try {
+    if (await hasOffscreenDocument()) {
+      await chrome.offscreen.closeDocument();
+    }
+  } catch {
+    // Document may already be closed
+  }
+  await ensureOffscreenDocument();
 }

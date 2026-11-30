@@ -62,10 +62,15 @@ import {
   fetchVideoMetadataForCard,
   fetchWatchCaptionsFallback,
   fetchYouTubeVideoBundle,
+  getCachedCardMetadata,
   setFetcherDiagnosticLogger,
   type CardVideoMetadata,
 } from './fetcher';
-import { ensureOffscreenDocument } from './offscreen-manager';
+import {
+  ensureOffscreenDocument,
+  hasOffscreenDocument,
+  recreateOffscreenDocument,
+} from './offscreen-manager';
 
 interface TabPageStats {
   ruleSetHash: string;
@@ -78,7 +83,7 @@ interface TabPageStats {
   cacheHits: number;
 }
 
-const contentPorts = new Map<number, chrome.runtime.Port>();
+const contentPorts = new Map<number, Set<chrome.runtime.Port>>();
 const activeWatchContexts = new Map<number, WatchContext>();
 const videoMetaIndex = new Map<string, { title: string; channelName: string }>();
 const loggedSessionEvents = new Set<string>();
@@ -139,6 +144,17 @@ function resetAllTabStats(): void {
 
 let offscreenPort: chrome.runtime.Port | null = null;
 let offscreenReady = false;
+let offscreenBootInFlight: Promise<void> | null = null;
+let offscreenRecoveryTimer: ReturnType<typeof setTimeout> | null = null;
+let offscreenRecoveryInFlight = false;
+let needsTabReevalAfterRecovery = false;
+let lastWorkerActivityAt = Date.now();
+let awaitingWorkerResponseSince: number | null = null;
+let lastObservedWorkerCompletedJobs = -1;
+let lastObservedWorkerProgressAt = Date.now();
+let workerLivenessTimer: ReturnType<typeof setTimeout> | null = null;
+let workerPingTimeoutTimer: ReturnType<typeof setTimeout> | null = null;
+let activeWorkerPingId: string | null = null;
 const pendingOffscreenQueue: SwToOffscreenMessage[] = [];
 
 let cachedRules: Rule[] = [];
@@ -171,6 +187,10 @@ const sessionCounters = {
 const pendingRuleTests = new Map<
   string,
   (result: Extract<OffscreenToSwMessage, { type: 'TEST_RULE_RESULT' }>) => void
+>();
+const pendingRuleTestPayloads = new Map<
+  string,
+  Extract<SwToOffscreenMessage, { type: 'TEST_RULE_PREVIEW' }>
 >();
 const pendingModelCacheClears = new Map<string, (result: UiClearModelCacheResponse) => void>();
 
@@ -280,19 +300,177 @@ async function loadInitialState(): Promise<void> {
         masterEnabled: settings.masterEnabled,
         buildMode: __BUILD_MODE__,
       });
-    })();
+    })().catch((err) => {
+      stateLoadedPromise = null;
+      throw err;
+    });
   }
   return stateLoadedPromise;
+}
+
+function clearOffscreenRecoveryTimer(): void {
+  if (offscreenRecoveryTimer !== null) {
+    clearTimeout(offscreenRecoveryTimer);
+    offscreenRecoveryTimer = null;
+  }
+}
+
+function clearWorkerLivenessTimers(): void {
+  if (workerLivenessTimer !== null) {
+    clearTimeout(workerLivenessTimer);
+    workerLivenessTimer = null;
+  }
+  if (workerPingTimeoutTimer !== null) {
+    clearTimeout(workerPingTimeoutTimer);
+    workerPingTimeoutTimer = null;
+  }
+  activeWorkerPingId = null;
+}
+
+function noteWorkerActivity(clearAwaiting: boolean): void {
+  lastWorkerActivityAt = Date.now();
+  lastObservedWorkerProgressAt = lastWorkerActivityAt;
+  if (clearAwaiting) {
+    awaitingWorkerResponseSince = null;
+    clearWorkerLivenessTimers();
+  }
+}
+
+function requeuePendingRuleTests(): void {
+  for (const [reqId, payload] of pendingRuleTestPayloads) {
+    const alreadyQueued = pendingOffscreenQueue.some(
+      (q) => q.type === 'TEST_RULE_PREVIEW' && q.requestId === reqId
+    );
+    if (!alreadyQueued) {
+      pendingOffscreenQueue.push(payload);
+    }
+  }
+}
+
+function recoverStalledOffscreen(reason: string, extra?: Record<string, unknown>): void {
+  if (offscreenRecoveryInFlight) return;
+  offscreenRecoveryInFlight = true;
+  clearOffscreenRecoveryTimer();
+  clearWorkerLivenessTimers();
+  awaitingWorkerResponseSince = null;
+  needsTabReevalAfterRecovery = true;
+
+  const prevPort = offscreenPort;
+  offscreenPort = null;
+  offscreenReady = false;
+  lastOffscreenRuleSetHash = '';
+  try {
+    prevPort?.disconnect();
+  } catch {
+    // Ignore
+  }
+
+  requeuePendingRuleTests();
+  swDiag.log(
+    'lifecycle',
+    'error',
+    'offscreen_stall_recovery',
+    `Recreating offscreen worker after stall (${reason})`,
+    {
+      reason,
+      queuedCount: pendingOffscreenQueue.length,
+      pendingRuleTests: pendingRuleTests.size,
+      modelState: currentModelStatus.state,
+      activeBackend: currentModelStatus.activeBackend,
+      ...extra,
+    }
+  );
+
+  void recreateOffscreenDocument()
+    .catch((err) => {
+      swDiag.log('lifecycle', 'error', 'offscreen_recovery_failed', 'Failed recreating offscreen document', {
+        reason,
+        error: err instanceof Error ? err : String(err),
+      });
+    })
+    .finally(() => {
+      offscreenRecoveryInFlight = false;
+      if (!offscreenReady && (pendingOffscreenQueue.length > 0 || pendingRuleTests.size > 0 || contentPorts.size > 0)) {
+        scheduleOffscreenRecoveryWatchdog();
+      }
+    });
+}
+
+function scheduleWorkerLivenessCheck(delayMs = 10000): void {
+  if (!offscreenReady || !offscreenPort || awaitingWorkerResponseSince === null) return;
+  if (workerLivenessTimer !== null || workerPingTimeoutTimer !== null) return;
+  workerLivenessTimer = setTimeout(() => {
+    workerLivenessTimer = null;
+    if (!offscreenReady || !offscreenPort || awaitingWorkerResponseSince === null) return;
+
+    const now = Date.now();
+    const isBusyLifecycle =
+      currentModelStatus.state === 'downloading' ||
+      currentModelStatus.state === 'loading' ||
+      currentModelStatus.state === 'deleting';
+    if (isBusyLifecycle && now - lastWorkerActivityAt < 45000) {
+      scheduleWorkerLivenessCheck(10000);
+      return;
+    }
+
+    const pingId = crypto.randomUUID();
+    activeWorkerPingId = pingId;
+    try {
+      offscreenPort.postMessage({ type: 'WORKER_PING', pingId } satisfies SwToOffscreenMessage);
+    } catch {
+      recoverStalledOffscreen('worker_ping_post_failed');
+      return;
+    }
+
+    workerPingTimeoutTimer = setTimeout(() => {
+      workerPingTimeoutTimer = null;
+      if (activeWorkerPingId !== pingId) return;
+      activeWorkerPingId = null;
+      recoverStalledOffscreen('worker_ping_timeout', {
+        awaitingMs: awaitingWorkerResponseSince ? Date.now() - awaitingWorkerResponseSince : 0,
+      });
+    }, 4000);
+  }, delayMs);
+}
+
+function isResponseExpectedJob(msg: SwToOffscreenMessage): boolean {
+  return (
+    msg.type === 'EVALUATE_VIDEO_JOB' ||
+    msg.type === 'TEST_RULE_PREVIEW' ||
+    msg.type === 'EVALUATE_LIVE_CAPTION_JOB' ||
+    msg.type === 'EVALUATE_FRAME_JOB'
+  );
+}
+
+function markJobDispatchedToWorker(msg: SwToOffscreenMessage): void {
+  if (!isResponseExpectedJob(msg)) return;
+  if (awaitingWorkerResponseSince === null) {
+    awaitingWorkerResponseSince = Date.now();
+  }
+  scheduleWorkerLivenessCheck(10000);
+}
+
+function scheduleOffscreenRecoveryWatchdog(): void {
+  if (offscreenReady || offscreenRecoveryTimer !== null) return;
+  offscreenRecoveryTimer = setTimeout(() => {
+    offscreenRecoveryTimer = null;
+    if (offscreenReady || offscreenRecoveryInFlight) return;
+    if (pendingOffscreenQueue.length === 0 && pendingRuleTests.size === 0) return;
+
+    recoverStalledOffscreen('offscreen_ready_timeout');
+  }, 4500);
 }
 
 function sendToOffscreen(msg: SwToOffscreenMessage): void {
   if (offscreenPort && offscreenReady) {
     try {
       offscreenPort.postMessage(msg);
+      markJobDispatchedToWorker(msg);
       return;
     } catch {
       offscreenPort = null;
       offscreenReady = false;
+      clearWorkerLivenessTimers();
     }
   }
   pendingOffscreenQueue.push(msg);
@@ -300,16 +478,53 @@ function sendToOffscreen(msg: SwToOffscreenMessage): void {
 }
 
 async function bootOffscreen(downloadIfMissing: boolean): Promise<void> {
-  await loadInitialState();
-  await ensureOffscreenDocument();
   if (offscreenPort && offscreenReady) {
-    offscreenPort.postMessage({
-      type: 'INIT_ENGINE',
-      settings: cachedSettings,
-      rules: cachedRules,
-      downloadIfMissing,
-    } satisfies SwToOffscreenMessage);
+    if (downloadIfMissing) {
+      await loadInitialState();
+      offscreenPort.postMessage({
+        type: 'INIT_ENGINE',
+        settings: cachedSettings,
+        rules: cachedRules,
+        downloadIfMissing: true,
+      } satisfies SwToOffscreenMessage);
+    }
+    return;
   }
+
+  scheduleOffscreenRecoveryWatchdog();
+
+  if (offscreenBootInFlight && !downloadIfMissing) {
+    return offscreenBootInFlight;
+  }
+
+  const run = (async () => {
+    await loadInitialState();
+    const alreadyOpen = await hasOffscreenDocument();
+    await ensureOffscreenDocument();
+    if (alreadyOpen && !offscreenReady && typeof chrome !== 'undefined' && chrome.runtime?.sendMessage) {
+      // Nudge already-open offscreen page after MV3 SW cold wake so it reconnects immediately
+      try {
+        await chrome.runtime.sendMessage({ type: 'YTAI_OFFSCREEN_PING' });
+      } catch {
+        // Offscreen may still be initializing; watchdog handles recovery if needed
+      }
+    }
+    if (offscreenPort && offscreenReady && downloadIfMissing) {
+      offscreenPort.postMessage({
+        type: 'INIT_ENGINE',
+        settings: cachedSettings,
+        rules: cachedRules,
+        downloadIfMissing: true,
+      } satisfies SwToOffscreenMessage);
+    }
+  })().finally(() => {
+    if (offscreenBootInFlight === run) {
+      offscreenBootInFlight = null;
+    }
+  });
+
+  offscreenBootInFlight = run;
+  return run;
 }
 
 function flushOffscreenQueue(): void {
@@ -317,18 +532,55 @@ function flushOffscreenQueue(): void {
   while (pendingOffscreenQueue.length > 0) {
     const next = pendingOffscreenQueue.shift();
     if (next) {
-      offscreenPort.postMessage(next);
+      try {
+        offscreenPort.postMessage(next);
+        markJobDispatchedToWorker(next);
+      } catch {
+        pendingOffscreenQueue.unshift(next);
+        offscreenPort = null;
+        offscreenReady = false;
+        clearWorkerLivenessTimers();
+        void bootOffscreen(false);
+        return;
+      }
     }
   }
 }
 
-function sendToTab(tabId: number, msg: SwToContentMessage): void {
-  const port = contentPorts.get(tabId);
-  if (!port) return;
-  try {
-    port.postMessage(msg);
-  } catch {
+function registerContentPort(tabId: number, port: chrome.runtime.Port): void {
+  let set = contentPorts.get(tabId);
+  if (!set) {
+    set = new Set();
+    contentPorts.set(tabId, set);
+  }
+  set.add(port);
+}
+
+function removeContentPort(tabId: number, port: chrome.runtime.Port): boolean {
+  const set = contentPorts.get(tabId);
+  if (!set) return false;
+  set.delete(port);
+  if (set.size === 0) {
     contentPorts.delete(tabId);
+    return true;
+  }
+  return false;
+}
+
+function hasLiveContentPort(tabId: number): boolean {
+  const set = contentPorts.get(tabId);
+  return Boolean(set && set.size > 0);
+}
+
+function sendToTab(tabId: number, msg: SwToContentMessage): void {
+  const ports = contentPorts.get(tabId);
+  if (!ports || ports.size === 0) return;
+  for (const port of [...ports]) {
+    try {
+      port.postMessage(msg);
+    } catch {
+      removeContentPort(tabId, port);
+    }
   }
 }
 
@@ -352,7 +604,7 @@ function buildSessionStats(): SessionStats {
 }
 
 function buildTabStatsSnapshot(tabId: number): SessionStats | null {
-  if (!contentPorts.has(tabId)) return null;
+  if (!hasLiveContentPort(tabId)) return null;
   const stats = getOrCreateTabStats(tabId);
   return {
     videosScanned: stats.scannedIds.size,
@@ -434,6 +686,10 @@ async function dispatchCachedWatchCaptions(tabId: number, videoId: string): Prom
   );
   if (!hasWatchCaptionRule) return;
 
+  const navGen = tabNavGeneration.get(tabId) ?? 0;
+  const isStaleWatch = () =>
+    (tabNavGeneration.get(tabId) ?? 0) !== navGen || !hasLiveContentPort(tabId);
+
   let cached = watchCaptionsCache.get(videoId);
 
   if (!cached || (!cached.cues && !cached.rawPayload)) {
@@ -444,6 +700,7 @@ async function dispatchCachedWatchCaptions(tabId: number, videoId: string): Prom
         cached.rawPayload = fetched.rawPayload;
         cached.format = fetched.format;
       }
+      if (isStaleWatch()) return;
     }
 
     // If still missing (e.g. brand-new /watch load before player fetched timedtext),
@@ -467,6 +724,7 @@ async function dispatchCachedWatchCaptions(tabId: number, videoId: string): Prom
         watchCaptionFallbackInFlight.set(videoId, pending);
       }
       await pending;
+      if (isStaleWatch()) return;
       cached = watchCaptionsCache.get(videoId);
     }
   }
@@ -474,6 +732,7 @@ async function dispatchCachedWatchCaptions(tabId: number, videoId: string): Prom
   if (!cached || (!cached.cues && !cached.rawPayload)) return;
 
   await ensureOffscreenDocument();
+  if (isStaleWatch()) return;
   if (lastOffscreenRuleSetHash !== currentRuleSetHash) {
     lastOffscreenRuleSetHash = currentRuleSetHash;
     sendToOffscreen({
@@ -504,6 +763,10 @@ async function handleContentMessage(tabId: number, msg: ContentToSwMessage): Pro
       if (msg.surface !== 'watch') {
         activeWatchContexts.delete(tabId);
       }
+      swDiag.log('dom', 'debug', 'page_navigated', `Tab navigated to ${msg.surface}`, {
+        tabId,
+        surface: msg.surface,
+      });
       break;
     }
 
@@ -546,8 +809,18 @@ async function handleContentMessage(tabId: number, msg: ContentToSwMessage): Pro
         return;
       }
 
-      await ensureOffscreenDocument();
+      // Capture navigation generation & rule hash BEFORE awaiting offscreen creation so rapid
+      // Back/Forward clicks never dispatch stale jobs from an abandoned page after CANCEL_TAB_JOBS!
+      const navGen = tabNavGeneration.get(tabId) ?? 0;
       const jobHash = currentRuleSetHash;
+      await ensureOffscreenDocument();
+      if (
+        currentRuleSetHash !== jobHash ||
+        (tabNavGeneration.get(tabId) ?? 0) !== navGen ||
+        !hasLiveContentPort(tabId)
+      ) {
+        return;
+      }
       if (lastOffscreenRuleSetHash !== jobHash) {
         lastOffscreenRuleSetHash = jobHash;
         sendToOffscreen({
@@ -557,46 +830,55 @@ async function handleContentMessage(tabId: number, msg: ContentToSwMessage): Pro
         });
       }
 
-      // Pass 1 (Instant, zero thumbnail network wait): dispatch fast text + cached-embedding jobs immediately!
+      // Pass 1 (Instant, zero network wait): merge any RAM-cached metadata synchronously so
+      // navigating Back to /results evaluates in a single pass with zero mask flicker!
+      const pass2Items: Array<{
+        video: VideoCardInput;
+        fetchVid: string | null;
+        needVisual: boolean;
+        needDesc: boolean;
+      }> = [];
+
       for (const video of msg.videos) {
         videoMetaIndex.set(video.videoId, {
           title: video.title,
           channelName: video.channelName,
         });
+
+        const fetchVid =
+          video.seedVideoId || (/^[a-zA-Z0-9_-]{11}$/.test(video.videoId) ? video.videoId : null);
+        const needVisual = needsVisualForSurface(video.surface);
+        const hasAuthoritativeMeta =
+          (video.surface === 'watch' || video.surface === 'shorts') &&
+          Boolean(
+            video.tags &&
+              video.tags.length > 0 &&
+              video.description &&
+              video.description.length >= 120
+          );
+        const wantsDesc = Boolean(
+          fetchVid && needsDescriptionForSurface(video.surface) && !hasAuthoritativeMeta
+        );
+
+        const cachedMeta = wantsDesc && fetchVid ? getCachedCardMetadata(fetchVid) : undefined;
+        const pass1Video =
+          cachedMeta &&
+          (cachedMeta.description || cachedMeta.tags.length > 0 || cachedMeta.title || cachedMeta.category)
+            ? mergeCardMetadata(video, cachedMeta)
+            : video;
+
         sendToOffscreen({
           type: 'EVALUATE_VIDEO_JOB',
           tabId,
           ruleSetHash: jobHash,
-          video,
+          video: pass1Video,
         });
-      }
 
-      // Pass 2 (Background visual + YouTube description/tags/category enrichment):
-      // Fetch thumbnails & lightweight cached player metadata concurrently so Mix, music,
-      // and live cards match consistently with Live Rule Sandbox without delaying Pass 1!
-      const navGen = tabNavGeneration.get(tabId) ?? 0;
-      const pass2Items = msg.videos
-        .map((video) => {
-          const fetchVid =
-            video.seedVideoId || (/^[a-zA-Z0-9_-]{11}$/.test(video.videoId) ? video.videoId : null);
-          const needVisual = needsVisualForSurface(video.surface);
-          // Feed & Sidebar DOM cards never expose YouTube's authoritative microformat category (e.g. "Music")
-          // or hidden video tags — even when a /results snippet has a #hashtag or Mix/Live badge!
-          // Always enrich feed/sidebar cards (cached 30 min in RAM); only skip watch/shorts that already hydrated full metadata.
-          const hasAuthoritativeMeta =
-            (video.surface === 'watch' || video.surface === 'shorts') &&
-            Boolean(
-              video.tags &&
-                video.tags.length > 0 &&
-                video.description &&
-                video.description.length >= 120
-            );
-          const needDesc = Boolean(
-            fetchVid && needsDescriptionForSurface(video.surface) && !hasAuthoritativeMeta
-          );
-          return { video, fetchVid, needVisual, needDesc };
-        })
-        .filter((item) => item.needVisual || item.needDesc);
+        const needDesc = wantsDesc && cachedMeta === undefined;
+        if (needVisual || needDesc) {
+          pass2Items.push({ video: pass1Video, fetchVid, needVisual, needDesc });
+        }
+      }
 
       if (pass2Items.length > 0) {
         // Stream Pass 2 results through a bounded worker pool so each card highlights immediately
@@ -606,7 +888,7 @@ async function handleContentMessage(tabId: number, msg: ContentToSwMessage): Pro
         const isStale = () =>
           currentRuleSetHash !== jobHash ||
           (tabNavGeneration.get(tabId) ?? 0) !== navGen ||
-          !contentPorts.has(tabId);
+          !hasLiveContentPort(tabId);
 
         const worker = async () => {
           while (nextIndex < pass2Items.length) {
@@ -621,21 +903,26 @@ async function handleContentMessage(tabId: number, msg: ContentToSwMessage): Pro
                 : Promise.resolve(null),
             ]);
             if (isStale()) return;
-            if (meta && (meta.description || meta.tags.length > 0 || meta.title || meta.category)) {
-              const enriched = mergeCardMetadata(item.video, meta);
+            const enrichedVideo =
+              meta && (meta.description || meta.tags.length > 0 || meta.title || meta.category)
+                ? mergeCardMetadata(item.video, meta)
+                : null;
+            if (enrichedVideo) {
+              // Fast Pass 2A: evaluate full description/tags/category immediately without blocking on CLIP vision
               sendToOffscreen({
                 type: 'EVALUATE_VIDEO_JOB',
                 tabId,
                 ruleSetHash: jobHash,
-                video: { ...enriched, priority: item.video.priority + 5 },
-                thumbnailBase64: thumb,
+                video: { ...enrichedVideo, priority: item.video.priority + 4 },
               });
-            } else if (thumb) {
+            }
+            if (thumb) {
+              // Background Pass 2B: CLIP thumbnail vision runs after fast text/description passes finish
               sendToOffscreen({
                 type: 'EVALUATE_VIDEO_VISUAL_JOB',
                 tabId,
                 ruleSetHash: jobHash,
-                video: item.video,
+                video: enrichedVideo ?? item.video,
                 thumbnailBase64: thumb,
               });
             }
@@ -686,7 +973,9 @@ async function handleContentMessage(tabId: number, msg: ContentToSwMessage): Pro
       );
       if (!hasWatchCaptionRule) return;
 
+      const navGen = tabNavGeneration.get(tabId) ?? 0;
       await ensureOffscreenDocument();
+      if ((tabNavGeneration.get(tabId) ?? 0) !== navGen || !hasLiveContentPort(tabId)) return;
       if (lastOffscreenRuleSetHash !== currentRuleSetHash) {
         lastOffscreenRuleSetHash = currentRuleSetHash;
         sendToOffscreen({
@@ -719,7 +1008,9 @@ async function handleContentMessage(tabId: number, msg: ContentToSwMessage): Pro
         return;
       }
 
+      const navGen = tabNavGeneration.get(tabId) ?? 0;
       await ensureOffscreenDocument();
+      if ((tabNavGeneration.get(tabId) ?? 0) !== navGen || !hasLiveContentPort(tabId)) return;
       if (lastOffscreenRuleSetHash !== currentRuleSetHash) {
         lastOffscreenRuleSetHash = currentRuleSetHash;
         sendToOffscreen({
@@ -802,6 +1093,9 @@ async function handleContentMessage(tabId: number, msg: ContentToSwMessage): Pro
 function handleOffscreenMessage(msg: OffscreenToSwMessage): void {
   switch (msg.type) {
     case 'OFFSCREEN_READY': {
+      clearOffscreenRecoveryTimer();
+      lastObservedWorkerCompletedJobs = -1;
+      noteWorkerActivity(true);
       swDiag.log('lifecycle', 'info', 'offscreen_ready', 'Offscreen document & worker signaled ready');
       // Keep offscreenReady = false until INIT_ENGINE is posted AND pendingOffscreenQueue is drained,
       // so new EVALUATE_VIDEO_JOB messages can NEVER jump ahead of INIT_ENGINE or get cancelled by a
@@ -830,19 +1124,94 @@ function handleOffscreenMessage(msg: OffscreenToSwMessage): void {
             pendingOffscreenQueue.splice(i, 1);
           }
         }
-        offscreenPort.postMessage({
-          type: 'INIT_ENGINE',
-          settings: cachedSettings,
-          rules: cachedRules,
-          downloadIfMissing: hasQueuedDownload,
-        } satisfies SwToOffscreenMessage);
+        try {
+          offscreenPort.postMessage({
+            type: 'INIT_ENGINE',
+            settings: cachedSettings,
+            rules: cachedRules,
+            downloadIfMissing: hasQueuedDownload,
+          } satisfies SwToOffscreenMessage);
+        } catch {
+          offscreenPort = null;
+          offscreenReady = false;
+          clearWorkerLivenessTimers();
+          void bootOffscreen(hasQueuedDownload);
+          return;
+        }
         offscreenReady = true;
         flushOffscreenQueue();
+        if (needsTabReevalAfterRecovery) {
+          needsTabReevalAfterRecovery = false;
+          if (cachedSettings.masterEnabled) {
+            resetAllTabStats();
+            broadcastToAllTabs({
+              type: 'RULES_OR_SETTINGS_UPDATED',
+              rules: cachedRules,
+              settings: cachedSettings,
+              ruleSetHash: currentRuleSetHash,
+              reason: 'recovery',
+            });
+          }
+        }
       });
       break;
     }
 
+    case 'WORKER_PONG': {
+      if (workerPingTimeoutTimer !== null) {
+        clearTimeout(workerPingTimeoutTimer);
+        workerPingTimeoutTimer = null;
+      }
+      if (activeWorkerPingId && msg.pingId !== activeWorkerPingId) {
+        break;
+      }
+      activeWorkerPingId = null;
+
+      if (awaitingWorkerResponseSince === null) {
+        break;
+      }
+
+      if (!msg.processingQueue && msg.queueDepth === 0 && pendingRuleTests.size === 0) {
+        // Worker already finished or dropped stale/cancelled jobs cleanly
+        lastObservedWorkerCompletedJobs = msg.completedJobsCount;
+        lastObservedWorkerProgressAt = Date.now();
+        awaitingWorkerResponseSince = null;
+        clearWorkerLivenessTimers();
+        break;
+      }
+
+      const now = Date.now();
+      if (msg.completedJobsCount !== lastObservedWorkerCompletedJobs) {
+        // Worker is actively finishing jobs (e.g. background CLIP thumbnails that didn't match):
+        // update progress timestamp and never falsely restart a healthy busy worker!
+        lastObservedWorkerCompletedJobs = msg.completedJobsCount;
+        lastObservedWorkerProgressAt = now;
+        scheduleWorkerLivenessCheck(10000);
+        break;
+      }
+
+      const stalledMs = now - Math.max(awaitingWorkerResponseSince, lastObservedWorkerProgressAt);
+      const isBusyLifecycle =
+        msg.modelState === 'downloading' ||
+        msg.modelState === 'loading' ||
+        msg.modelState === 'deleting';
+      const maxAllowedStallMs = isBusyLifecycle ? 60000 : 30000;
+      if (msg.processingQueue && stalledMs >= maxAllowedStallMs) {
+        recoverStalledOffscreen('worker_queue_stalled', {
+          stalledMs,
+          queueDepth: msg.queueDepth,
+          processingQueue: msg.processingQueue,
+          completedJobsCount: msg.completedJobsCount,
+          workerModelState: msg.modelState,
+        });
+      } else {
+        scheduleWorkerLivenessCheck(8000);
+      }
+      break;
+    }
+
     case 'MODEL_STATUS': {
+      noteWorkerActivity(false);
       const prevState = currentModelStatus.state;
       const prevVisionReady = Boolean(currentModelStatus.visionReady);
       const prevBackend = currentModelStatus.activeBackend;
@@ -874,9 +1243,11 @@ function handleOffscreenMessage(msg: OffscreenToSwMessage): void {
           }
         );
       }
-      // When Smart AI (or Vision AI) finishes loading/downloading, automatically re-evaluate open YouTube tabs
-      // so videos previously scanned in keyword-only or text-only mode get full semantic + visual matching!
+      // When Smart AI (or Vision AI) genuinely finishes loading/downloading (NOT merely syncing state
+      // after an MV3 service worker 30s idle wake), re-evaluate open YouTube tabs so previously
+      // keyword-only or text-only cards get full semantic + visual matching without periodic mask flicker!
       if (
+        !msg.reconnected &&
         msg.status.state === 'ready' &&
         (prevState !== 'ready' || (!prevVisionReady && Boolean(msg.status.visionReady))) &&
         cachedSettings.masterEnabled
@@ -887,12 +1258,14 @@ function handleOffscreenMessage(msg: OffscreenToSwMessage): void {
           rules: cachedRules,
           settings: cachedSettings,
           ruleSetHash: currentRuleSetHash,
+          reason: 'ai_ready',
         });
       }
       break;
     }
 
     case 'VIDEO_RESULT': {
+      noteWorkerActivity(true);
       const { tabId, result } = msg;
       sendToTab(tabId, { type: 'VIDEO_EVALUATED', result });
 
@@ -997,6 +1370,7 @@ function handleOffscreenMessage(msg: OffscreenToSwMessage): void {
     }
 
     case 'CAPTIONS_RESULT': {
+      noteWorkerActivity(true);
       sendToTab(msg.tabId, {
         type: 'WATCH_CAPTION_MATCHES',
         videoId: msg.videoId,
@@ -1006,6 +1380,7 @@ function handleOffscreenMessage(msg: OffscreenToSwMessage): void {
     }
 
     case 'FRAME_RESULT': {
+      noteWorkerActivity(true);
       totalInferences++;
       totalInferenceMs += msg.inferenceMs;
       sendToTab(msg.tabId, {
@@ -1018,7 +1393,9 @@ function handleOffscreenMessage(msg: OffscreenToSwMessage): void {
     }
 
     case 'TEST_RULE_RESULT': {
+      noteWorkerActivity(true);
       const resolver = pendingRuleTests.get(msg.requestId);
+      pendingRuleTestPayloads.delete(msg.requestId);
       if (resolver) {
         pendingRuleTests.delete(msg.requestId);
         resolver(msg);
@@ -1053,6 +1430,7 @@ chrome.runtime.onConnect.addListener((port) => {
   if (port.name === PORT_NAMES.OFFSCREEN) {
     offscreenPort = port;
     offscreenReady = false;
+    clearWorkerLivenessTimers();
     swDiag.log('lifecycle', 'info', 'offscreen_connected', 'Offscreen document connected to SW');
     port.onMessage.addListener((msg: OffscreenToSwMessage) => {
       handleOffscreenMessage(msg);
@@ -1062,7 +1440,14 @@ chrome.runtime.onConnect.addListener((port) => {
         offscreenPort = null;
         offscreenReady = false;
         lastOffscreenRuleSetHash = '';
+        clearWorkerLivenessTimers();
+        awaitingWorkerResponseSince = null;
         swDiag.log('lifecycle', 'warn', 'offscreen_disconnected', 'Offscreen document disconnected from SW');
+        // Re-queue any in-flight Sandbox tests so they auto-resume once the worker reconnects
+        requeuePendingRuleTests();
+        if (pendingOffscreenQueue.length > 0 || pendingRuleTests.size > 0) {
+          void bootOffscreen(false);
+        }
       }
     });
     return;
@@ -1071,24 +1456,48 @@ chrome.runtime.onConnect.addListener((port) => {
   if (port.name === PORT_NAMES.CONTENT) {
     const tabId = port.sender?.tab?.id;
     if (typeof tabId !== 'number') return;
+    const docLifecycle = (
+      port.sender as (chrome.runtime.MessageSender & { documentLifecycle?: string }) | undefined
+    )?.documentLifecycle;
+    const isPrerender = docLifecycle === 'prerender';
 
-    contentPorts.set(tabId, port);
-    resetTabStats(tabId);
+    registerContentPort(tabId, port);
+    if (!isPrerender) {
+      resetTabStats(tabId);
+    }
+    swDiag.log('lifecycle', 'debug', 'content_port_connected', 'YouTube content port connected', {
+      tabId,
+      docLifecycle: docLifecycle ?? 'active',
+      portCountForTab: contentPorts.get(tabId)?.size ?? 0,
+    });
+
     void loadInitialState().then(() => {
-      sendToTab(tabId, {
-        type: 'RULES_OR_SETTINGS_UPDATED',
-        rules: cachedRules,
-        settings: cachedSettings,
-        ruleSetHash: currentRuleSetHash,
-      });
+      try {
+        port.postMessage({
+          type: 'RULES_OR_SETTINGS_UPDATED',
+          rules: cachedRules,
+          settings: cachedSettings,
+          ruleSetHash: currentRuleSetHash,
+          reason: 'init',
+        } satisfies SwToContentMessage);
+      } catch {
+        removeContentPort(tabId, port);
+      }
     });
 
     port.onMessage.addListener((msg: ContentToSwMessage) => {
+      // Self-heal registration in case a sibling port (BFCache/prerender/reload) disconnected earlier
+      registerContentPort(tabId, port);
       void handleContentMessage(tabId, msg);
     });
     port.onDisconnect.addListener(() => {
-      if (contentPorts.get(tabId) === port) {
-        contentPorts.delete(tabId);
+      const wasLastPort = removeContentPort(tabId, port);
+      swDiag.log('lifecycle', 'debug', 'content_port_disconnected', 'YouTube content port disconnected', {
+        tabId,
+        wasLastPort,
+        remainingPortsForTab: contentPorts.get(tabId)?.size ?? 0,
+      });
+      if (wasLastPort) {
         tabPageStats.delete(tabId);
         tabNavGeneration.delete(tabId);
         clearTabSessionLogKeys(tabId);
@@ -1193,6 +1602,7 @@ chrome.storage.onChanged.addListener((changes, areaName) => {
         rules: cachedRules,
         settings: cachedSettings,
         ruleSetHash: currentRuleSetHash,
+        reason: rulesChanged ? 'rules_changed' : 'settings_changed',
       });
     }
   })();
@@ -1547,11 +1957,47 @@ chrome.runtime.onMessage.addListener(
             };
           }
 
+          const previewMsg: Extract<SwToOffscreenMessage, { type: 'TEST_RULE_PREVIEW' }> = {
+            type: 'TEST_RULE_PREVIEW',
+            requestId,
+            rule: msg.rule,
+            sampleText,
+            sampleTitle,
+            sampleChannel,
+            sampleDescription,
+            sampleTags,
+            sampleCategory,
+            sampleIsLive,
+            sampleImageBase64,
+            rawCaptionPayload,
+            captionFormat,
+            captionCues,
+            videoMeta,
+          };
+          pendingRuleTestPayloads.set(requestId, previewMsg);
           const resultPromise = new Promise<TestRuleResultPayload>((resolve) => {
             pendingRuleTests.set(requestId, resolve);
             setTimeout(() => {
               if (pendingRuleTests.has(requestId)) {
                 pendingRuleTests.delete(requestId);
+                pendingRuleTestPayloads.delete(requestId);
+                swDiag.log(
+                  'eval',
+                  'error',
+                  'sandbox_eval_timeout',
+                  'Live Rule Sandbox evaluation timed out after 45s',
+                  {
+                    offscreenReady,
+                    hasOffscreenPort: Boolean(offscreenPort),
+                    queuedCount: pendingOffscreenQueue.length,
+                    modelState: currentModelStatus.state,
+                    activeBackend: currentModelStatus.activeBackend,
+                    visionReady: Boolean(currentModelStatus.visionReady),
+                  }
+                );
+                if (!offscreenReady) {
+                  void bootOffscreen(false);
+                }
                 resolve({
                   type: 'TEST_RULE_RESULT',
                   requestId,
@@ -1569,23 +2015,7 @@ chrome.runtime.onMessage.addListener(
               }
             }, 45000);
           });
-          sendToOffscreen({
-            type: 'TEST_RULE_PREVIEW',
-            requestId,
-            rule: msg.rule,
-            sampleText,
-            sampleTitle,
-            sampleChannel,
-            sampleDescription,
-            sampleTags,
-            sampleCategory,
-            sampleIsLive,
-            sampleImageBase64,
-            rawCaptionPayload,
-            captionFormat,
-            captionCues,
-            videoMeta,
-          });
+          sendToOffscreen(previewMsg);
           const result = await resultPromise;
           sendResponse(result);
           break;

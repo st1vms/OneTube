@@ -64,12 +64,25 @@ export type ContentToSwMessage =
       entries: Array<Omit<DiagnosticLogEntry, 'id'>>;
     };
 
+export type RulesUpdateReason =
+  | 'init'
+  | 'rules_changed'
+  | 'settings_changed'
+  | 'ai_ready'
+  | 'recovery';
+
 // Messages from Service Worker -> Content Script (over Port)
 export type SwToContentMessage =
   | { type: 'VIDEO_EVALUATED'; result: VideoEvaluationResult }
   | { type: 'WATCH_CAPTION_MATCHES'; videoId: string; matches: WatchCaptionMatch[] }
   | { type: 'WATCH_FRAME_MATCH'; videoId: string; timestampSec: number; match: RuleMatch | null }
-  | { type: 'RULES_OR_SETTINGS_UPDATED'; rules: Rule[]; settings: ExtensionSettings; ruleSetHash: string };
+  | {
+      type: 'RULES_OR_SETTINGS_UPDATED';
+      rules: Rule[];
+      settings: ExtensionSettings;
+      ruleSetHash: string;
+      reason?: RulesUpdateReason;
+    };
 
 // Messages from Service Worker -> Offscreen Document (over Port)
 export type SwToOffscreenMessage =
@@ -139,7 +152,8 @@ export type SwToOffscreenMessage =
   | { type: 'DOWNLOAD_MODEL_PACK'; modelPack: ModelPackId }
   | { type: 'CLEAR_MODEL_CACHE'; requestId?: string }
   | { type: 'CLEAR_EMBEDDING_CACHE' }
-  | { type: 'GET_STATUS' };
+  | { type: 'GET_STATUS' }
+  | { type: 'WORKER_PING'; pingId: string };
 
 export interface TestVideoMeta {
   videoId: string;
@@ -180,7 +194,15 @@ export interface TestRuleResultPayload {
 // Messages from Offscreen Document -> Service Worker (over Port)
 export type OffscreenToSwMessage =
   | { type: 'OFFSCREEN_READY' }
-  | { type: 'MODEL_STATUS'; status: ModelStatus }
+  | {
+      type: 'WORKER_PONG';
+      pingId: string;
+      queueDepth: number;
+      processingQueue: boolean;
+      completedJobsCount: number;
+      modelState: ModelStatus['state'];
+    }
+  | { type: 'MODEL_STATUS'; status: ModelStatus; reconnected?: boolean }
   | { type: 'VIDEO_RESULT'; tabId: number; result: VideoEvaluationResult }
   | { type: 'CAPTIONS_RESULT'; tabId: number; videoId: string; matches: WatchCaptionMatch[] }
   | {
