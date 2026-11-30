@@ -181,8 +181,8 @@ export function createMaskOverlayElement(options: MaskOverlayOptions): HTMLDivEl
   }
 
   // Two-part native YouTube card layout:
-  // 1) Exact aspect-ratio blocked thumbnail (16:9 for videos, 9:16 for feed Shorts)
-  // 2) Custom title/metadata section matching surrounding YouTube cards + descriptive match tags
+  // 1) Exact aspect-ratio blocked thumbnail window with status badge, per-rule match tags, and Reveal button
+  // 2) Clean title/metadata section matching surrounding YouTube cards
   const thumbBox = document.createElement('div');
   thumbBox.className = 'ytai-mask-thumb';
 
@@ -195,9 +195,11 @@ export function createMaskOverlayElement(options: MaskOverlayOptions): HTMLDivEl
         : 'Hidden'
       : matchedFilters.length > 1
         ? `Hidden · ${matchedFilters.length} rules`
-        : `Hidden · ${pct}%`;
+        : 'Hidden';
 
-  thumbBox.append(badge, makeRevealButton(variant === 'compact' ? 'Reveal' : buttonLabel));
+  const tagsRow = buildFilterTagsRow(matchedFilters);
+
+  thumbBox.append(badge, tagsRow, makeRevealButton(variant === 'compact' ? 'Reveal' : buttonLabel));
 
   const details = document.createElement('div');
   details.className = 'ytai-mask-details';
@@ -221,9 +223,7 @@ export function createMaskOverlayElement(options: MaskOverlayOptions): HTMLDivEl
   meta.className = 'ytai-mask-meta';
   meta.textContent = buildDescriptiveMetaText(topMatch);
 
-  const tagsRow = buildFilterTagsRow(matchedFilters);
-
-  textCol.append(title, meta, tagsRow);
+  textCol.append(title, meta);
   details.appendChild(textCol);
 
   overlay.append(thumbBox, details);

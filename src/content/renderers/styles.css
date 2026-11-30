@@ -208,8 +208,13 @@ ytd-reel-video-renderer:not([data-ytai-masked="true"]) .ytai-shorts-player-hidde
   max-width: 46%;
   aspect-ratio: 16 / 9;
   border-radius: 8px;
-  gap: 6px;
-  padding: 6px 8px;
+  gap: 4px;
+  padding: 5px 6px;
+}
+
+.ytai-mask-overlay--compact .ytai-mask-badge {
+  font-size: 9.5px;
+  padding: 1px 7px;
 }
 
 /* Custom Masked Title & Metadata Section */
@@ -301,29 +306,26 @@ html:not([dark]) .ytai-mask-badge {
   line-height: 1.35;
   color: var(--ytai-text-muted);
   display: -webkit-box;
-  -webkit-line-clamp: 1;
+  -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
   overflow: hidden;
   word-break: break-word;
 }
 
-.ytai-mask-overlay--shorts .ytai-mask-meta,
-.ytai-mask-overlay--search-row .ytai-mask-meta {
-  -webkit-line-clamp: 2;
-}
-
 .ytai-mask-overlay--compact .ytai-mask-meta {
   font-size: 11px;
-  -webkit-line-clamp: 1;
+  -webkit-line-clamp: 2;
 }
 
 .ytai-mask-tags {
   display: flex;
   flex-wrap: wrap;
   gap: 5px;
-  margin-top: 3px;
+  margin-top: 0;
+  max-width: 100%;
 }
 
+.ytai-mask-thumb .ytai-mask-tags,
 .ytai-mask-overlay--shorts .ytai-mask-tags,
 .ytai-mask-tags--centered {
   justify-content: center;

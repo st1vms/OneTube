@@ -2887,8 +2887,9 @@ describe('Feed Card Masking, Multi-Filter Support & Hover Isolation', () => {
         'Matched in Title · Keyword: "ending explained"'
       );
 
-      // Sorted descending by score, one pill per matched filter rule
-      const pills = [...mask.querySelectorAll<HTMLElement>('.ytai-mask-rule-pill')];
+      // Sorted descending by score, one pill per matched filter rule inside the blocked thumbnail window (not below the title)
+      expect(mask.querySelectorAll('.ytai-mask-details .ytai-mask-rule-pill')).toHaveLength(0);
+      const pills = [...mask.querySelectorAll<HTMLElement>('.ytai-mask-thumb .ytai-mask-rule-pill')];
       expect(pills.map((p) => p.textContent)).toEqual([
         '98% · Spoilers',
         '84% · Leaks',
