@@ -149,6 +149,8 @@ export interface TestVideoMeta {
   captionLanguage?: string;
   descriptionPreview?: string;
   tagsCount?: number;
+  category?: string;
+  hasDescription?: boolean;
 }
 
 export interface TestRuleResultPayload {

@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { formatMatchReason } from '../../shared/match-reason';
 import type { TestRuleResultPayload } from '../../shared/messages';
 import {
   addRuleAtomic,
@@ -708,6 +709,10 @@ export function RulesView({
                       </div>
                       <div className="muted" style={{ fontSize: 11, marginTop: 2 }}>
                         {testResult.videoMeta.channelName || 'Unknown channel'}
+                        {testResult.videoMeta.category
+                          ? ` · Category: ${testResult.videoMeta.category}`
+                          : ''}
+                        {testResult.videoMeta.hasDescription ? ' · Description' : ''}
                         {testResult.videoMeta.tagsCount
                           ? ` · ${testResult.videoMeta.tagsCount} tag${testResult.videoMeta.tagsCount === 1 ? '' : 's'}`
                           : ''}
@@ -726,9 +731,12 @@ export function RulesView({
                     >
                       <strong>
                         {testResult.match
-                          ? `Triggered — ${testResult.match.modality} (${Math.round(
-                              testResult.match.score * 100
-                            )}%)`
+                          ? (() => {
+                              const reason = formatMatchReason(testResult.match);
+                              return `Triggered — ${reason.heading} (${Math.round(
+                                testResult.match.score * 100
+                              )}%)${reason.detail ? ` · ${reason.detail}` : ''}`;
+                            })()
                           : `Below threshold (≥ ${Math.round(
                               draft.threshold * 100
                             )}%) — would not trigger`}

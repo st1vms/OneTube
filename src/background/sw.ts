@@ -20,6 +20,7 @@ import {
   type SwToContentMessage,
   type SwToOffscreenMessage,
   type TestRuleResultPayload,
+  type TestVideoMeta,
   type UiClearModelCacheResponse,
   type UiDiagnosticLogsResponse,
   type UiExportDiagnosticsResponse,
@@ -1492,17 +1493,7 @@ chrome.runtime.onMessage.addListener(
           let rawCaptionPayload: string | undefined;
           let captionFormat: 'json3' | 'xml' | undefined;
           let captionCues: CaptionCue[] | undefined;
-          let videoMeta:
-            | {
-                videoId: string;
-                title: string;
-                channelName: string;
-                thumbnailUrl: string;
-                captionLanguage?: string;
-                descriptionPreview?: string;
-                tagsCount?: number;
-              }
-            | undefined;
+          let videoMeta: TestVideoMeta | undefined;
 
           if (msg.sampleUrl && msg.sampleUrl.trim()) {
             const includeCaptions =
@@ -1551,6 +1542,8 @@ chrome.runtime.onMessage.addListener(
                 ? fetched.description.replace(/\s+/g, ' ').slice(0, 140)
                 : undefined,
               tagsCount: fetched.tags?.length ?? 0,
+              category: fetched.category,
+              hasDescription: Boolean(fetched.description?.trim()),
             };
           }
 

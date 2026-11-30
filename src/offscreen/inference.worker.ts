@@ -462,12 +462,11 @@ async function processJob(job: QueuedJob): Promise<void> {
     }
     const start = performance.now();
     const { video, thumbnailBase64, tabId } = message;
-    // Stage 0 exact/fuzzy matcher scans title + channel + snippet so channel names always match.
-    const combinedText = [video.title, video.channelName, video.snippet ?? '']
-      .filter(Boolean)
-      .join(' — ');
-    // Semantic embedding uses ONLY clean title (+ snippet) to avoid channel-name proper-noun dilution!
-    const semanticText = [video.title, video.snippet ?? ''].filter(Boolean).join('. ');
+    const titleOnly = video.title.trim();
+    // Stage 0 exact/fuzzy matcher scans title + channel; search snippets belong strictly to `video.description`
+    // so they respect the "Descriptions & Tags" modality toggle and never taint cached title embeddings.
+    const combinedText = [titleOnly, video.channelName].filter(Boolean).join(' — ');
+    const semanticText = titleOnly;
 
     // Sanitize description & tags separately to eliminate URL/promo/copyright boilerplate noise
     const sanitizedDesc = sanitizeVideoDescription(video.description);
@@ -608,7 +607,7 @@ async function processJob(job: QueuedJob): Promise<void> {
       return;
     }
 
-    const titleText = [video.title, video.snippet ?? ''].filter(Boolean).join(' — ');
+    const titleText = titleOnly;
     const inferenceMs = Math.max(0, Math.round(performance.now() - start));
     const result = evaluateRulesHybrid({
       videoId: video.videoId,
@@ -729,16 +728,15 @@ async function processJob(job: QueuedJob): Promise<void> {
 
     if (!imageVec || imageVec.length === 0) return;
 
-    const combinedText = [video.title, video.channelName, video.snippet ?? '']
-      .filter(Boolean)
-      .join(' — ');
+    const titleOnly = video.title.trim();
+    const combinedText = [titleOnly, video.channelName].filter(Boolean).join(' — ');
     // Re-check staleness after async encoding so a job from a previous ruleset never emits
     // a misleading result stamped with a newer ruleset whose embeddings haven't been loaded yet!
     if (message.ruleSetHash && currentRuleSetHash && message.ruleSetHash !== currentRuleSetHash) {
       return;
     }
 
-    const titleText = [video.title, video.snippet ?? ''].filter(Boolean).join(' — ');
+    const titleText = titleOnly;
     const inferenceMs = Math.max(0, Math.round(performance.now() - start));
     const result = evaluateRulesHybrid({
       videoId: video.videoId,
@@ -1101,6 +1099,7 @@ async function handleRuleTest(
         surface: 'feed',
         ruleSetHash: 'preview',
         combinedText: titleInput,
+        titleText: titleInput,
         rules: [
           {
             ...tempRule,
@@ -1118,13 +1117,14 @@ async function handleRuleTest(
     : null;
   const titleBest = titleEval?.allMatches[0] ?? null;
 
-  // 2. Individual Channel Name score (evaluated as channelEmbedding to match production scoring)
+  // 2. Individual Channel Name score (evaluated as channelText + channelEmbedding to match production scoring)
   const channelEval = channelInput
     ? evaluateRulesHybrid({
         videoId: '__preview__',
         surface: 'feed',
         ruleSetHash: 'preview',
         combinedText: channelInput,
+        channelText: channelInput,
         rules: [
           {
             ...tempRule,

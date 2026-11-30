@@ -48,9 +48,10 @@ const BOILERPLATE_LINE_PATTERNS: readonly RegExp[] = [
   /\b(?:copyright\s+disclaimer|section\s+107|fair\s+use|all\s+rights?\s+reserved)\b/i,
   /\b(?:business\s+inquir(?:y|ies)|for\s+business|sponsorships?|collab(?:oration)?s?\s*:|contact\s+me\s*:)\b/i,
   /\b(?:affiliate\s+links?|amazon\s+associates?|commission\s+at\s+no\s+extra\s+cost|paid\s+promotion)\b/i,
-  /\b(?:music\s+(?:provided|licensed)\s+by|epidemic\s+sound|artlist\.io|audio\s+library|ncs\s+release)\b/i,
+  /\b(?:music\s+(?:provided|licensed|used|credits?|courtesy)\b|background\s+music\b|(?:intro|outro)\s+(?:music|song|track)s?\b|songs?\s+used\b|tracks?\s+used\b|music\s+in\s+this\s+video\b|licensed\s+to\s+youtube\s+by\b|epidemic\s+sound|artlist\.io|audio\s+library|ncs\s+release)\b/i,
+  /^(?:background\s+music|bgm|music\s+by|audio\s+by|soundtrack\s+used|ost\s+used|music\s*(?:&|and|\/)\s*sfx)\b/i,
   /^(?:follow\s+(?:me|us)|connect\s+with\s+(?:me|us)|social\s+media|my\s+socials?|links?\s*:|gear\s+i\s+use|equipment\s*:|camera\s+gear|chapters?\s*:|timestamps?\s*:|credits?\s*:)\b/i,
-  /^(?:instagram|tiktok|twitter|facebook|snapchat|discord|twitch|patreon|paypal|venmo|cashapp|spotify|linktree|merch|shop|store|website)\s*[:|\-–—]?\s*$/i,
+  /^(?:instagram|tiktok|twitter|x|facebook|snapchat|discord|twitch|patreon|paypal|venmo|cashapp|spotify|soundcloud|bandcamp|apple\s+music|linktree|merch|shop|store|website|music|song|songs|track|tracks|bgm|ost|audio|soundtrack)\s*[:|\-–—]?\s*$/i,
   /^(?:intro|outro|introduction|conclusion|credits?)\s*[:|\-–—]?\s*$/i,
   /^(?:please\s+)?(?:don'?t\s+forget\s+to\s+)?(?:like|subscribe|hit\s+the\s+bell|turn\s+on\s+notifications|comment\s+below|thanks?\s+for\s+watching)\b/i,
 ];

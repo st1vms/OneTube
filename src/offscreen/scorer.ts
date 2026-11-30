@@ -61,20 +61,28 @@ export function cosineSimilarity(a: Float32Array, b: Float32Array): number {
  *   while ads, music covers, dark screens, and off-topic frames stay <= 52%.
  *   Capped at 0.94 so high thresholds stay strictly respected.
  */
+export type TextFieldKind = 'title' | 'channel' | 'description' | 'tags' | 'caption';
+
 export function calibrateCosineToConfidence(
   rawCosine: number,
-  kind: 'image_text' | 'text_text'
+  kind: 'image_text' | 'text_text',
+  fieldKind: TextFieldKind = 'title'
 ): number {
   const clamped = Math.max(-1, Math.min(1, rawCosine));
   if (kind === 'image_text') {
     const z = (clamped - 0.228) * 28;
     return Math.min(0.94, 1 / (1 + Math.exp(-z)));
   }
+  // Bare YouTube channel handles/usernames ("ViniiTube", "Muse Asia", "Gigguk") are short proper nouns
+  // prone to subword hubness (~0.38..0.48) in MiniLM; require genuine semantic synonymy (>= ~0.54)
+  // while Stage 0A deterministic keyword matching still catches exact/prefix channel names at 90%–98%.
+  if (fieldKind === 'channel') {
+    const z = (clamped - 0.5) * 15;
+    return Math.min(0.92, 1 / (1 + Math.exp(-z)));
+  }
   const z = (clamped - 0.305) * 8.5;
   return Math.min(0.95, 1 / (1 + Math.exp(-z)));
 }
-
-export type TextFieldKind = 'title' | 'channel' | 'description' | 'tags' | 'caption';
 
 export interface TextCalibrationContext {
   /** Generic non-topical YouTube UI strings ("Watch video", "Guarda", "Il mio mix", ...) */
@@ -90,6 +98,7 @@ export interface TextCalibrationContext {
 export interface TextAnchorMetrics {
   uiMax: number | null;
   hubBaseline: number | null;
+  topCompetingTopic?: number | null;
   geoSiblingMax: number | null;
   geoSiblingSecond: number | null;
   kwCodeHub?: number | null;
@@ -98,9 +107,10 @@ export interface TextAnchorMetrics {
 
 export function calibrateTextWithAnchors(
   rawCosine: number,
-  textAnchorMaxCosine: number | null
+  textAnchorMaxCosine: number | null,
+  fieldKind: TextFieldKind = 'title'
 ): number {
-  const rawConf = calibrateCosineToConfidence(rawCosine, 'text_text');
+  const rawConf = calibrateCosineToConfidence(rawCosine, 'text_text', fieldKind);
   // Suppress generic non-topical YouTube UI strings ("Guarda", "Guarda ora", "Watch",
   // "Il mio mix", "My Mix") whose max cosine to generic noise anchors is >= 0.68,
   // without penalizing genuine channel names like "SAMAA TV" or "CNN" (max ~0.48).
@@ -113,34 +123,40 @@ export function calibrateTextWithAnchors(
 }
 
 /**
- * Calibrates MiniLM text-text cosine similarity using three general, language-agnostic guards:
+ * Calibrates MiniLM text-text cosine similarity using general, language-agnostic guards:
  * 1. Generic YouTube UI noise anchor suppression (`uiMax >= 0.68`).
- * 2. CSLS-style hubness/anisotropy debiasing (`hubBaseline > 0.25`): short proper nouns and
- *    colloquial non-English snippets often act as embedding hubs with inflated similarity to
- *    dozens of unrelated concepts; require `rawCosine` to meaningfully rise above the text's
- *    own background similarity baseline (slightly stricter for channel names & ASR captions).
- * 3. Mutually-exclusive geographic sibling competition: when a rule keyword identifies with a
- *    country/region, require it to remain competitive against other countries (while still
- *    allowing genuine two-country co-mentions like "India vs Pakistan" when `rawCosine` clearly
- *    beats the 2nd-closest competing country).
+ * 2. CSLS-style hubness/anisotropy debiasing & competing-domain check for short channel handles.
+ * 3. Mutually-exclusive geographic sibling competition.
+ * 4. Alphanumeric code-cluster guard.
  */
 export function calibrateTextWithContext(
   rawCosine: number,
   metrics: TextAnchorMetrics,
   fieldKind: TextFieldKind = 'title'
 ): number {
-  let conf = calibrateTextWithAnchors(rawCosine, metrics.uiMax);
+  let conf = calibrateTextWithAnchors(rawCosine, metrics.uiMax, fieldKind);
 
-  if (metrics.hubBaseline !== null && metrics.hubBaseline > 0.25) {
+  const hubFloor = fieldKind === 'channel' ? 0.2 : 0.25;
+  if (metrics.hubBaseline !== null && metrics.hubBaseline > hubFloor) {
     const hubMid =
       fieldKind === 'channel'
-        ? 0.085
+        ? 0.155
         : fieldKind === 'caption' || fieldKind === 'description' || fieldKind === 'tags'
           ? 0.08
           : 0.065;
     const hubMargin = rawCosine - metrics.hubBaseline;
     const hubConf = Math.min(0.95, 1 / (1 + Math.exp(-(hubMargin - hubMid) * 14)));
     conf = Math.min(conf, hubConf);
+  }
+
+  if (
+    fieldKind === 'channel' &&
+    metrics.topCompetingTopic !== undefined &&
+    metrics.topCompetingTopic !== null
+  ) {
+    const topicMargin = rawCosine - metrics.topCompetingTopic;
+    const topicConf = Math.min(0.92, 1 / (1 + Math.exp(-(topicMargin - 0.03) * 14)));
+    conf = Math.min(conf, topicConf);
   }
 
   if (metrics.geoSiblingMax !== null && metrics.geoSiblingMax >= 0.34) {
@@ -245,6 +261,7 @@ function computeTextAnchorMetricsForKeyword(
   ctx?: TextCalibrationContext
 ): TextAnchorMetrics {
   let hubBaseline: number | null = null;
+  let topCompetingTopic: number | null = null;
   const refVecs = ctx?.referenceVectors;
   if (refVecs && refVecs.length > 0 && refItemSims) {
     const bgSims: number[] = [];
@@ -252,11 +269,12 @@ function computeTextAnchorMetricsForKeyword(
       const rv = refVecs[i];
       if (rv.length !== kwVec.length) continue;
       // Exclude anchors closely overlapping the target keyword itself
-      if (cosineSimilarity(kwVec, rv) >= 0.55) continue;
+      if (cosineSimilarity(kwVec, rv) >= 0.48) continue;
       bgSims.push(refItemSims[i]);
     }
     if (bgSims.length > 0) {
       bgSims.sort((a, b) => b - a);
+      topCompetingTopic = bgSims[0];
       // Skip top 2 anchors so dual-topic videos (e.g. "Lahore Street Food") are not penalized
       // by their legitimate orthogonal topic, then average the next 5 anchors as hub baseline.
       const start = bgSims.length > 2 ? 2 : 0;
@@ -335,7 +353,15 @@ function computeTextAnchorMetricsForKeyword(
     }
   }
 
-  return { uiMax, hubBaseline, geoSiblingMax, geoSiblingSecond, kwCodeHub, codeSiblingMax };
+  return {
+    uiMax,
+    hubBaseline,
+    topCompetingTopic,
+    geoSiblingMax,
+    geoSiblingSecond,
+    kwCodeHub,
+    codeSiblingMax,
+  };
 }
 
 export interface VisualDomainContext {
@@ -511,7 +537,7 @@ export function bestEmbeddingSimilarity(
       );
       calibrated = calibrateTextWithContext(raw, metrics, textFieldKind);
     } else {
-      calibrated = calibrateTextWithAnchors(raw, textUiMax);
+      calibrated = calibrateTextWithAnchors(raw, textUiMax, textFieldKind);
     }
 
     if (calibrated > bestScore) {
@@ -838,19 +864,77 @@ export function evaluateRulesHybrid(params: ScoreVideoParams): VideoEvaluationRe
           ? primaryDetScore
           : null;
 
+    // Precompute semantic Description & Tags scores so deterministic line weighting can also check
+    // whether the overall description summary is genuinely about the rule topic vs an incidental word.
+    let rawDescSemScore = 0;
+    let rawDescSemIdx = -1;
+    let rawTagsSemScore = 0;
+    let rawTagsSemIdx = -1;
+    if (descriptionEnabled && bundle && bundle.textVectors.length > 0) {
+      if (descriptionEmbedding && descriptionEmbedding.length > 0) {
+        const res = bestEmbeddingSimilarity(
+          descriptionEmbedding,
+          bundle.textVectors,
+          'text_text',
+          undefined,
+          textAnchorVectors,
+          undefined,
+          undefined,
+          textCalibrationContext,
+          'description'
+        );
+        if (res.bestIndex >= 0) {
+          rawDescSemScore = res.score;
+          rawDescSemIdx = res.bestIndex;
+        }
+      }
+
+      if (tagsEmbedding && tagsEmbedding.length > 0) {
+        const res = bestEmbeddingSimilarity(
+          tagsEmbedding,
+          bundle.textVectors,
+          'text_text',
+          undefined,
+          textAnchorVectors,
+          undefined,
+          undefined,
+          textCalibrationContext,
+          'tags'
+        );
+        if (res.bestIndex >= 0) {
+          rawTagsSemScore = res.score;
+          rawTagsSemIdx = res.bestIndex;
+        }
+      }
+    }
+
     // 2A. Stage 0C: Tiered deterministic match on sanitized Description lines & uploader Video Tags
-    //     (weighted by tag density & Title/Channel corroboration to prevent SEO tag-stuffing false positives)
+    //     (weighted by tag/line density & Title/Channel corroboration to prevent incidental/SEO false positives)
     if (descriptionEnabled) {
       if (descriptionLines && descriptionLines.length > 0) {
         let bestDescDet: RuleMatch | null = null;
+        let matchingDescLineCount = 0;
         for (const line of descriptionLines) {
           const lineHit = matchRuleDeterministic(probeRule, line, 'description_tags');
-          if (lineHit && (!bestDescDet || lineHit.score > bestDescDet.score)) {
-            bestDescDet = lineHit;
+          if (lineHit) {
+            if (lineHit.score >= 0.72) matchingDescLineCount++;
+            if (!bestDescDet || lineHit.score > bestDescDet.score) {
+              bestDescDet = lineHit;
+            }
           }
         }
         if (bestDescDet) {
-          const scaled = scaleDescriptionMatchScore(bestDescDet.score, titleChannelCorroboration);
+          const isIsolatedUncorroboratedMention =
+            descriptionLines.length >= 2 &&
+            matchingDescLineCount <= 1 &&
+            titleChannelCorroboration !== null &&
+            titleChannelCorroboration < 0.3 &&
+            (!descriptionEmbedding ||
+              descriptionEmbedding.length === 0 ||
+              rawDescSemScore < 0.55);
+          const scaled = isIsolatedUncorroboratedMention
+            ? Math.min(0.62, bestDescDet.score * 0.63)
+            : scaleDescriptionMatchScore(bestDescDet.score, titleChannelCorroboration);
           if (scaled >= threshold && (!bestRuleMatch || scaled > bestRuleMatch.score)) {
             bestRuleMatch = {
               ...bestDescDet,
@@ -907,48 +991,31 @@ export function evaluateRulesHybrid(params: ScoreVideoParams): VideoEvaluationRe
       let bestDescIdx = -1;
       let bestDescSource: 'description_semantic' | 'tags_semantic' = 'description_semantic';
 
-      if (descriptionEmbedding && descriptionEmbedding.length > 0) {
-        const res = bestEmbeddingSimilarity(
-          descriptionEmbedding,
-          bundle.textVectors,
-          'text_text',
-          undefined,
-          textAnchorVectors,
-          undefined,
-          undefined,
-          textCalibrationContext,
-          'description'
-        );
-        if (res.bestIndex >= 0 && res.score > bestDescScore) {
-          bestDescScore = res.score;
-          bestDescIdx = res.bestIndex;
+      if (rawDescSemIdx >= 0) {
+        const descSemScore =
+          titleChannelCorroboration !== null && titleChannelCorroboration < 0.3
+            ? Math.min(0.62, rawDescSemScore * 0.74)
+            : titleChannelCorroboration !== null && titleChannelCorroboration < 0.4
+              ? Math.min(0.78, rawDescSemScore * 0.9)
+              : Math.min(0.85, rawDescSemScore);
+        if (descSemScore > bestDescScore) {
+          bestDescScore = descSemScore;
+          bestDescIdx = rawDescSemIdx;
           bestDescSource = 'description_semantic';
         }
       }
 
-      if (tagsEmbedding && tagsEmbedding.length > 0) {
-        const res = bestEmbeddingSimilarity(
-          tagsEmbedding,
-          bundle.textVectors,
-          'text_text',
-          undefined,
-          textAnchorVectors,
-          undefined,
-          undefined,
-          textCalibrationContext,
-          'tags'
-        );
-        let tagSemScore = res.score;
-        if (
-          nonStructuredTags.length >= 10 &&
-          titleChannelCorroboration !== null &&
-          titleChannelCorroboration < 0.35
-        ) {
-          tagSemScore *= 0.82;
+      if (rawTagsSemIdx >= 0) {
+        let tagSemScore = Math.min(0.84, rawTagsSemScore);
+        if (titleChannelCorroboration !== null && titleChannelCorroboration < 0.35) {
+          tagSemScore =
+            nonStructuredTags.length >= 10
+              ? Math.min(0.6, rawTagsSemScore * 0.72)
+              : Math.min(0.76, rawTagsSemScore * 0.86);
         }
-        if (res.bestIndex >= 0 && tagSemScore > bestDescScore) {
+        if (tagSemScore > bestDescScore) {
           bestDescScore = tagSemScore;
-          bestDescIdx = res.bestIndex;
+          bestDescIdx = rawTagsSemIdx;
           bestDescSource = 'tags_semantic';
         }
       }

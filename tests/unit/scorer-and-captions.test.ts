@@ -3,6 +3,7 @@ import {
   extractJsonObjectAfterMarker,
   extractVideoIdFromInput,
   fetchVideoMetadataForCard,
+  fetchYouTubeVideoBundle,
   parseYouTubeWatchHtml,
 } from '../../src/background/fetcher';
 import {
@@ -1110,5 +1111,166 @@ describe('Descriptions & Tags Sanitization and Scoring', () => {
     });
     expect(corroboratedRes.topHighlighter).not.toBeNull();
     expect(corroboratedRes.topHighlighter!.score).toBeGreaterThanOrEqual(0.75);
+  });
+
+  it('prevents ViniiTube-style channel handle & BGM credit false positives on Music while matching Anime cleanly', () => {
+    const animeRule = createNewRule({
+      name: 'Anime',
+      type: 'highlighter',
+      keywords: ['anime'],
+      threshold: 0.65,
+      glowColor: '#38bdf8',
+    });
+    const musicRule = createNewRule({
+      name: 'Music',
+      type: 'highlighter',
+      keywords: ['music'],
+      threshold: 0.65,
+      glowColor: '#22c55e',
+    });
+
+    // 1. Subword channel-handle overlap ("ViniiTube" vs "music", raw cosine ~0.42..0.48) stays below 50%
+    expect(calibrateCosineToConfidence(0.42, 'text_text', 'channel')).toBeLessThan(0.3);
+    expect(calibrateCosineToConfidence(0.48, 'text_text', 'channel')).toBeLessThan(0.5);
+    // High-hubness proper noun channel (raw=0.53, hubBaseline=0.38, topCompetingTopic=0.54) also stays < 50%
+    expect(
+      calibrateTextWithContext(
+        0.53,
+        {
+          uiMax: 0.3,
+          hubBaseline: 0.38,
+          topCompetingTopic: 0.54,
+          geoSiblingMax: null,
+          geoSiblingSecond: null,
+        },
+        'channel'
+      )
+    ).toBeLessThan(0.4);
+
+    // 2. Description sanitizer strips BGM, intro/outro song credits, bare "Music: <url>", and Content ID footers
+    const rawAnimeDesc = [
+      "Ranking 2026's most insane anime power flexes, domain expansions, and aura reveals!",
+      'We break down every major fight scene across winter and spring.',
+      'Background music: Epidemic / Anime OST Mix',
+      'Outro music: Track 04',
+      'Music used in this video: https://youtu.be/example',
+      'Music: https://songwhip.com/example',
+      'Music in this video',
+      'Licensed to YouTube by Sony Music Entertainment',
+    ].join('\n');
+    const cleanDesc = sanitizeVideoDescription(rawAnimeDesc);
+    expect(cleanDesc.lines).toHaveLength(2);
+    expect(cleanDesc.lines.join(' ').toLowerCase()).not.toContain('music');
+
+    // 3. Even if one prose sentence in a multi-line anime description casually mentions "music",
+    //    uncorroborated Title + Channel keeps it below Balanced (65%)
+    const musicVec = l2Normalize(new Float32Array([1, 0, 0]));
+    const animeVec = l2Normalize(new Float32Array([0, 1, 0]));
+    const titleVec = l2Normalize(new Float32Array([0.08, 0.85, 0.52])); // Anime title, unrelated to music
+    const viniChannelVec = l2Normalize(new Float32Array([0.42, 0.55, 0.72])); // Former 72% channel subword false-positive!
+    const animeDescVec = l2Normalize(new Float32Array([0.12, 0.82, 0.56]));
+
+    const res = evaluateRulesHybrid({
+      videoId: 'taxdHFlIF20',
+      surface: 'feed',
+      ruleSetHash: 'h-vini',
+      combinedText: 'I Ranked the Most Insane Anime Power Flexes of 2026 — ViniiTube',
+      titleText: 'I Ranked the Most Insane Anime Power Flexes of 2026',
+      channelText: 'ViniiTube',
+      descriptionLines: [
+        ...cleanDesc.lines,
+        'Great voice acting, animation, and music throughout episode 5.',
+      ],
+      tags: ['anime', 'anime 2026', 'top 10 anime'],
+      rules: [animeRule, musicRule],
+      textEmbedding: titleVec,
+      channelEmbedding: viniChannelVec,
+      descriptionEmbedding: animeDescVec,
+      ruleEmbeddingsMap: new Map([
+        [animeRule.id, { textVectors: [animeVec], visualVectors: [] }],
+        [musicRule.id, { textVectors: [musicVec], visualVectors: [] }],
+      ]),
+      inferenceMs: 2,
+      fromCache: false,
+    });
+
+    expect(res.allMatches.map((m) => m.ruleName)).toEqual(['Anime']);
+    expect(res.topHighlighter?.ruleName).toBe('Anime');
+    expect(res.topHighlighter?.matchSource).toBe('title');
+  });
+
+  it('fetchYouTubeVideoBundle (Live Rule Sandbox) retrieves description, tags, and category via WEB Innertube even when /watch redirects or fails', async () => {
+    const mockFetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      if (url.includes('i.ytimg.com')) {
+        return new Response(new Uint8Array([137, 80, 78, 71]), {
+          status: 200,
+          headers: { 'content-type': 'image/jpeg' },
+        });
+      }
+      if (url.includes('/youtubei/v1/player')) {
+        return new Response(
+          JSON.stringify({
+            videoDetails: {
+              videoId: 'sbxVid12345',
+              title: "Don't Sleep on These 10 Anime Gems!",
+              author: 'ViniiTube',
+              shortDescription: 'Top underrated anime series of 2026.\n#anime #manga',
+              keywords: ['anime', 'underrated anime', 'manga'],
+              isLiveContent: false,
+            },
+            microformat: {
+              playerMicroformatRenderer: {
+                category: 'Film & Animation',
+              },
+            },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      }
+      if (url.includes('/watch?v=')) {
+        throw new TypeError('Failed to fetch (CORS redirect to consent.youtube.com)');
+      }
+      return new Response('', { status: 404 });
+    });
+
+    try {
+      const bundle = await fetchYouTubeVideoBundle(
+        'https://www.youtube.com/watch?v=sbxVid12345',
+        { includeCaptions: false }
+      );
+      expect('error' in bundle).toBe(false);
+      if (!('error' in bundle)) {
+        expect(bundle.title).toBe("Don't Sleep on These 10 Anime Gems!");
+        expect(bundle.channelName).toBe('ViniiTube');
+        expect(bundle.description).toContain('Top underrated anime series of 2026.');
+        expect(bundle.tags).toContain('anime');
+        expect(bundle.tags).toContain('Film & Animation');
+        expect(bundle.category).toBe('Film & Animation');
+      }
+    } finally {
+      mockFetch.mockRestore();
+    }
+
+    // Also verify watch HTML parser preserves apostrophes and rejects generic YouTube site descriptions on shell pages
+    const shellHtml = `
+      <html><head>
+        <meta name="title" content="YouTube">
+        <meta name="description" content="Goditi i video e la musica che ami, carica contenuti originali e condividi tutto su YouTube.">
+      </head><body><script>var ytInitialPlayerResponse = null; var ytInitialData = {"contents":{}};</script></body></html>
+    `;
+    const parsedShell = parseYouTubeWatchHtml(shellHtml);
+    expect(parsedShell.title).toBe('');
+    expect(parsedShell.description).toBe('');
+
+    const apostropheHtml = `
+      <html><head>
+        <meta name="title" content="Don't Miss L'Anime 2026">
+        <meta name="description" content="Here's why l'anime scene in 2026 is wild!">
+      </head><body></body></html>
+    `;
+    const parsedApos = parseYouTubeWatchHtml(apostropheHtml);
+    expect(parsedApos.title).toBe("Don't Miss L'Anime 2026");
+    expect(parsedApos.description).toBe("Here's why l'anime scene in 2026 is wild!");
   });
 });

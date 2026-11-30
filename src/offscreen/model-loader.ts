@@ -49,6 +49,7 @@ const TEXT_TOPIC_ANCHOR_PROMPTS = [
   'food, cooking, recipe, restaurant',
   'breaking news, journalism, headlines',
   'television sitcom, comedy show, drama series',
+  'anime, manga, cartoon, animation',
   'music song, concert, album',
   'video game, gaming, gameplay',
   'sports match, football, basketball, cricket',

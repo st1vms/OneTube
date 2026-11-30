@@ -102,11 +102,11 @@ export const DASHBOARD_TAB_GUIDES: Record<DashboardTabKey, TabGuideSpec> = {
         items: [
           {
             label: 'Title & Channel',
-            text: 'Primary signal across regular videos, Mix playlists, music videos, live streams, and Shorts.',
+            text: 'Primary signal across regular videos, Mix playlists, music videos, live streams, and Shorts. Channel AI matching requires strong topical identity so creator handles (like "*Tube" nicknames) do not misfire.',
           },
           {
             label: 'Descriptions & Tags',
-            text: 'Scans YouTube categories (e.g. Music, Gaming), Live/Mix status, cleaned description lines, and hashtags/tags. Uncorroborated hits buried in crowded SEO tag lists are weighted lower than title/channel matches.',
+            text: 'Scans YouTube categories (e.g. Music, Gaming), Live/Mix status, cleaned description lines (ignoring BGM/outro credits & boilerplate), and hashtags/tags. Isolated mentions and crowded SEO tag lists are weighted lower when Title & Channel are unrelated.',
           },
           {
             label: 'Thumbnails & Video Frames',
