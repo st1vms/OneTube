@@ -528,13 +528,94 @@ function normalizeThreshold(raw: number): number {
   return Math.max(0, Math.min(0.99, scaled));
 }
 
+export function scaleCategoryMatchScore(rawScore: number): number {
+  return Math.min(0.92, rawScore * 0.94);
+}
+
+export function scaleDescriptionMatchScore(
+  rawScore: number,
+  corroboration: number | null
+): number {
+  if (corroboration !== null && corroboration >= 0.4) {
+    return Math.min(0.86, rawScore * 0.88);
+  }
+  if (corroboration !== null && corroboration < 0.3) {
+    return Math.min(0.75, rawScore * 0.77);
+  }
+  return Math.min(0.8, rawScore * 0.82);
+}
+
+/**
+ * Scales deterministic video tag / hashtag match confidence based on tag-list density,
+ * how many distinct tags matched the rule, and Title/Channel semantic corroboration.
+ * Prevents single hidden SEO/related-artist tags buried in 10–30 tag blocks from claiming
+ * 98% certainty or bypassing Balanced/Strict thresholds when Title/Channel are unrelated.
+ */
+export function scaleTagMatchScore(
+  rawScore: number,
+  tagCount: number,
+  matchingTagCount: number,
+  corroboration: number | null
+): number {
+  // Focused tag list (e.g., 1–4 hashtags on a Short or minimal-tag video): strong signal
+  if (tagCount <= 4) {
+    return Math.min(0.85, rawScore * 0.86);
+  }
+
+  // Multiple distinct tags matching the same rule indicate genuine topical focus, not a stray SEO keyword
+  if (matchingTagCount >= 2) {
+    if (corroboration !== null && corroboration >= 0.45) {
+      return Math.min(0.86, rawScore * 0.88);
+    }
+    return Math.min(0.8, rawScore * 0.82);
+  }
+
+  // Medium tag list (5–9 tags), single matching tag
+  if (tagCount <= 9) {
+    if (corroboration !== null && corroboration >= 0.45) {
+      return Math.min(0.84, rawScore * 0.85);
+    }
+    if (corroboration !== null && corroboration < 0.3) {
+      return Math.min(0.69, rawScore * 0.71);
+    }
+    return Math.min(0.76, rawScore * 0.78);
+  }
+
+  // Crowded SEO tag list (10+ tags), single matching tag (e.g. related-artist tag stuffing like #justice on Daft Punk)
+  if (corroboration !== null && corroboration >= 0.5) {
+    return Math.min(0.82, rawScore * 0.84);
+  }
+  if (corroboration !== null && corroboration >= 0.35) {
+    return Math.min(0.7, rawScore * 0.72);
+  }
+  if (corroboration !== null) {
+    const crowdPenalty = Math.min(0.06, Math.max(0, tagCount - 10) * 0.004);
+    const factor = Math.max(0.56, 0.63 - crowdPenalty);
+    return Math.min(0.62, rawScore * factor);
+  }
+  // Keyword-only mode (no AI embeddings available to measure corroboration)
+  return Math.min(0.7, rawScore * 0.71);
+}
+
 export interface ScoreVideoParams {
   videoId: string;
   surface: SurfaceType;
   ruleSetHash: string;
   combinedText: string;
+  /** Optional separated Title (+ snippet) text so exact matches distinguish Title vs Channel name */
+  titleText?: string;
+  /** Optional separated Channel name text so exact matches distinguish Channel name vs Title */
+  channelText?: string;
   descriptionLines?: string[];
   tags?: string[];
+  /** Authoritative YouTube microformat category (e.g. "Music", "Gaming", "Sports") */
+  category?: string;
+  /** Structured YouTube Live broadcast status */
+  isLive?: boolean;
+  /** Structured YouTube Mix playlist status */
+  isMix?: boolean;
+  /** Optional precomputed Title/Channel semantic corroboration (used by standalone Sandbox description probes) */
+  corroborationScore?: number;
   rules: Rule[];
   textEmbedding?: Float32Array;
   channelEmbedding?: Float32Array;
@@ -556,8 +637,14 @@ export function evaluateRulesHybrid(params: ScoreVideoParams): VideoEvaluationRe
     surface,
     ruleSetHash,
     combinedText,
+    titleText,
+    channelText,
     descriptionLines,
     tags,
+    category,
+    isLive,
+    isMix,
+    corroborationScore,
     rules,
     textEmbedding,
     channelEmbedding,
@@ -573,6 +660,26 @@ export function evaluateRulesHybrid(params: ScoreVideoParams): VideoEvaluationRe
     fromCache,
   } = params;
 
+  // Build authoritative YouTube structured labels (Category, Live, Mix) separately from uploader SEO tags
+  const structuredLabels: string[] = [];
+  const structuredKeys = new Set<string>();
+  const pushStructured = (label?: string | null) => {
+    const clean = label?.trim();
+    if (!clean) return;
+    const key = clean.toLocaleLowerCase();
+    if (!structuredKeys.has(key)) {
+      structuredKeys.add(key);
+      structuredLabels.push(clean);
+    }
+  };
+  pushStructured(category);
+  if (isLive) pushStructured('Live');
+  if (isMix) pushStructured('Mix');
+
+  const nonStructuredTags = (tags ?? []).filter(
+    (t) => Boolean(t?.trim()) && !structuredKeys.has(t.trim().toLocaleLowerCase())
+  );
+
   const allMatches: RuleMatch[] = [];
 
   for (const rule of rules) {
@@ -580,48 +687,65 @@ export function evaluateRulesHybrid(params: ScoreVideoParams): VideoEvaluationRe
 
     const threshold = normalizeThreshold(rule.threshold);
     const effectiveRule = threshold === rule.threshold ? rule : { ...rule, threshold };
+    const probeRule: Rule = { ...effectiveRule, threshold: 0 };
     const descriptionEnabled = effectiveRule.modalities.description !== false;
     let bestRuleMatch: RuleMatch | null = null;
+    let primaryDetScore = 0;
 
-    // 1. Stage 0: Deterministic multilingual exact/fuzzy/compound keyword match on Title + Channel
-    if (effectiveRule.modalities.text && combinedText) {
-      const detMatch = matchRuleDeterministic(effectiveRule, combinedText, 'exact_text');
-      if (detMatch) {
-        bestRuleMatch = detMatch;
-      }
-    }
-
-    // 1B. Stage 0: Per-tag and per-line deterministic match on sanitized Description & Tags
-    //     (checked individually so unrelated words across distant lines never falsely combine!)
-    if (descriptionEnabled && (!bestRuleMatch || bestRuleMatch.score < 0.97)) {
-      if (tags && tags.length > 0) {
-        for (const tag of tags) {
-          const tagHit = matchRuleDeterministic(effectiveRule, tag, 'description_tags');
-          if (tagHit && (!bestRuleMatch || tagHit.score > bestRuleMatch.score)) {
-            bestRuleMatch = {
-              ...tagHit,
-              matchedExcerpt: tag.startsWith('#') ? tag : `#${tag}`,
-            };
-            if (bestRuleMatch.score >= 0.97) break;
+    // 1. Stage 0A: Deterministic multilingual exact/fuzzy/compound keyword match on Title & Channel
+    if (effectiveRule.modalities.text) {
+      if (titleText !== undefined || channelText !== undefined) {
+        if (titleText) {
+          const titleHit = matchRuleDeterministic(probeRule, titleText, 'exact_text');
+          if (titleHit) {
+            primaryDetScore = Math.max(primaryDetScore, titleHit.score);
+            if (titleHit.score >= threshold) {
+              bestRuleMatch = { ...titleHit, matchSource: 'title' };
+            }
+          }
+        }
+        if (channelText) {
+          const chanHit = matchRuleDeterministic(probeRule, channelText, 'exact_text');
+          if (chanHit) {
+            primaryDetScore = Math.max(primaryDetScore, chanHit.score);
+            if (chanHit.score >= threshold && (!bestRuleMatch || chanHit.score > bestRuleMatch.score)) {
+              bestRuleMatch = { ...chanHit, matchSource: 'channel' };
+            }
+          }
+        }
+      } else if (combinedText) {
+        const detMatch = matchRuleDeterministic(probeRule, combinedText, 'exact_text');
+        if (detMatch) {
+          primaryDetScore = Math.max(primaryDetScore, detMatch.score);
+          if (detMatch.score >= threshold) {
+            bestRuleMatch = { ...detMatch, matchSource: 'title' };
           }
         }
       }
-      if ((!bestRuleMatch || bestRuleMatch.score < 0.97) && descriptionLines && descriptionLines.length > 0) {
-        for (const line of descriptionLines) {
-          const lineHit = matchRuleDeterministic(effectiveRule, line, 'description_tags');
-          if (lineHit && (!bestRuleMatch || lineHit.score > bestRuleMatch.score)) {
-            bestRuleMatch = lineHit;
-            if (bestRuleMatch.score >= 0.97) break;
-          }
-        }
-      }
     }
 
-    // Exact phrase match (>= 0.97) already outranks semantic (max 0.95), visual (max 0.94),
-    // and cross-modal fusion (max 0.97), so skip redundant embedding dot-products.
+    // Exact Title/Channel match (>= 0.97) already outranks Category (max 0.92), Tags/Desc (max 0.86),
+    // Semantic (max 0.95), Visual (max 0.94), and Cross-modal fusion (max 0.97).
     if (bestRuleMatch && bestRuleMatch.score >= 0.97) {
       allMatches.push(bestRuleMatch);
       continue;
+    }
+
+    // 1B. Stage 0B: Authoritative YouTube Category / Live / Mix status (high signal, tiered below Title/Channel)
+    if (descriptionEnabled && structuredLabels.length > 0) {
+      for (const label of structuredLabels) {
+        const rawHit = matchRuleDeterministic(probeRule, label, 'description_tags');
+        if (!rawHit) continue;
+        const scaled = scaleCategoryMatchScore(rawHit.score);
+        if (scaled >= threshold && (!bestRuleMatch || scaled > bestRuleMatch.score)) {
+          bestRuleMatch = {
+            ...rawHit,
+            score: scaled,
+            matchSource: 'category',
+            matchedExcerpt: label,
+          };
+        }
+      }
     }
 
     const bundle = ruleEmbeddingsMap.get(effectiveRule.id);
@@ -631,12 +755,20 @@ export function evaluateRulesHybrid(params: ScoreVideoParams): VideoEvaluationRe
     let visualScore = 0;
     let visualExcerpt: string | undefined;
 
-    // 2. Stage 1A: Multilingual semantic text embedding match on title AND channel name
-    //    (MiniLM + UI noise + CSLS hubness + geographic sibling calibration)
-    if (effectiveRule.modalities.text && bundle && bundle.textVectors.length > 0) {
-      let bestTextScore = 0;
-      let bestTextIdx = -1;
+    // 2. Stage 1A: Multilingual semantic text embedding match on Title AND Channel name
+    //    (computed before uploader tag/description weighting so we know whether Title/Channel corroborate tags!)
+    let titleSemScore = 0;
+    let titleSemIdx = -1;
+    let channelSemScore = 0;
+    let channelSemIdx = -1;
+    const hasPrimaryEmbeddings = Boolean(
+      bundle &&
+        bundle.textVectors.length > 0 &&
+        ((textEmbedding && textEmbedding.length > 0) ||
+          (channelEmbedding && channelEmbedding.length > 0))
+    );
 
+    if (hasPrimaryEmbeddings && bundle) {
       if (textEmbedding && textEmbedding.length > 0) {
         const res = bestEmbeddingSimilarity(
           textEmbedding,
@@ -649,9 +781,9 @@ export function evaluateRulesHybrid(params: ScoreVideoParams): VideoEvaluationRe
           textCalibrationContext,
           'title'
         );
-        if (res.bestIndex >= 0 && res.score > bestTextScore) {
-          bestTextScore = res.score;
-          bestTextIdx = res.bestIndex;
+        if (res.bestIndex >= 0) {
+          titleSemScore = res.score;
+          titleSemIdx = res.bestIndex;
         }
       }
 
@@ -667,27 +799,104 @@ export function evaluateRulesHybrid(params: ScoreVideoParams): VideoEvaluationRe
           textCalibrationContext,
           'channel'
         );
-        if (res.bestIndex >= 0 && res.score > bestTextScore) {
-          bestTextScore = res.score;
-          bestTextIdx = res.bestIndex;
+        if (res.bestIndex >= 0) {
+          channelSemScore = res.score;
+          channelSemIdx = res.bestIndex;
         }
       }
 
-      if (bestTextIdx >= 0) {
-        semanticTextScore = bestTextScore;
-        semanticTextExcerpt =
-          effectiveRule.keywords[bestTextIdx % effectiveRule.keywords.length] ??
-          effectiveRule.keywords[0];
-        if (bestTextScore >= threshold && (!bestRuleMatch || bestTextScore > bestRuleMatch.score)) {
-          bestRuleMatch = {
-            ruleId: effectiveRule.id,
-            ruleName: effectiveRule.name,
-            ruleType: effectiveRule.type,
-            score: bestTextScore,
-            modality: 'semantic_text',
-            matchedExcerpt: semanticTextExcerpt,
-            glowColor: effectiveRule.type === 'highlighter' ? effectiveRule.glowColor : undefined,
-          };
+      if (effectiveRule.modalities.text) {
+        const useChannel = channelSemIdx >= 0 && channelSemScore > titleSemScore;
+        const bestTextScore = useChannel ? channelSemScore : titleSemScore;
+        const bestTextIdx = useChannel ? channelSemIdx : titleSemIdx;
+        if (bestTextIdx >= 0) {
+          semanticTextScore = bestTextScore;
+          semanticTextExcerpt =
+            effectiveRule.keywords[bestTextIdx % effectiveRule.keywords.length] ??
+            effectiveRule.keywords[0];
+          if (bestTextScore >= threshold && (!bestRuleMatch || bestTextScore > bestRuleMatch.score)) {
+            bestRuleMatch = {
+              ruleId: effectiveRule.id,
+              ruleName: effectiveRule.name,
+              ruleType: effectiveRule.type,
+              score: bestTextScore,
+              modality: 'semantic_text',
+              matchSource: useChannel ? 'channel_semantic' : 'title_semantic',
+              matchedExcerpt: semanticTextExcerpt,
+              glowColor: effectiveRule.type === 'highlighter' ? effectiveRule.glowColor : undefined,
+            };
+          }
+        }
+      }
+    }
+
+    const titleChannelCorroboration: number | null = hasPrimaryEmbeddings
+      ? Math.max(titleSemScore, channelSemScore, primaryDetScore)
+      : corroborationScore !== undefined
+        ? Math.max(corroborationScore, primaryDetScore)
+        : primaryDetScore > 0
+          ? primaryDetScore
+          : null;
+
+    // 2A. Stage 0C: Tiered deterministic match on sanitized Description lines & uploader Video Tags
+    //     (weighted by tag density & Title/Channel corroboration to prevent SEO tag-stuffing false positives)
+    if (descriptionEnabled) {
+      if (descriptionLines && descriptionLines.length > 0) {
+        let bestDescDet: RuleMatch | null = null;
+        for (const line of descriptionLines) {
+          const lineHit = matchRuleDeterministic(probeRule, line, 'description_tags');
+          if (lineHit && (!bestDescDet || lineHit.score > bestDescDet.score)) {
+            bestDescDet = lineHit;
+          }
+        }
+        if (bestDescDet) {
+          const scaled = scaleDescriptionMatchScore(bestDescDet.score, titleChannelCorroboration);
+          if (scaled >= threshold && (!bestRuleMatch || scaled > bestRuleMatch.score)) {
+            bestRuleMatch = {
+              ...bestDescDet,
+              score: scaled,
+              matchSource: 'description',
+            };
+          }
+        }
+      }
+
+      if (nonStructuredTags.length > 0) {
+        let bestTagHit: { tag: string; hit: RuleMatch } | null = null;
+        let matchingTagCount = 0;
+        for (const tag of nonStructuredTags) {
+          const tagHit = matchRuleDeterministic(probeRule, tag, 'description_tags');
+          if (tagHit && tagHit.score >= 0.72) {
+            matchingTagCount++;
+            if (!bestTagHit || tagHit.score > bestTagHit.hit.score) {
+              bestTagHit = { tag, hit: tagHit };
+            }
+          }
+        }
+        if (bestTagHit) {
+          const scaled = scaleTagMatchScore(
+            bestTagHit.hit.score,
+            nonStructuredTags.length,
+            matchingTagCount,
+            titleChannelCorroboration
+          );
+          const matchDetail =
+            matchingTagCount >= 2
+              ? `${matchingTagCount} matching tags`
+              : nonStructuredTags.length >= 10
+                ? `1 of ${nonStructuredTags.length} tags`
+                : undefined;
+          if (scaled >= threshold && (!bestRuleMatch || scaled > bestRuleMatch.score)) {
+            bestRuleMatch = {
+              ...bestTagHit.hit,
+              score: scaled,
+              matchSource: 'tag',
+              matchedExcerpt: bestTagHit.tag.startsWith('#')
+                ? bestTagHit.tag
+                : `#${bestTagHit.tag}`,
+              matchDetail,
+            };
+          }
         }
       }
     }
@@ -696,6 +905,7 @@ export function evaluateRulesHybrid(params: ScoreVideoParams): VideoEvaluationRe
     if (descriptionEnabled && bundle && bundle.textVectors.length > 0) {
       let bestDescScore = 0;
       let bestDescIdx = -1;
+      let bestDescSource: 'description_semantic' | 'tags_semantic' = 'description_semantic';
 
       if (descriptionEmbedding && descriptionEmbedding.length > 0) {
         const res = bestEmbeddingSimilarity(
@@ -712,6 +922,7 @@ export function evaluateRulesHybrid(params: ScoreVideoParams): VideoEvaluationRe
         if (res.bestIndex >= 0 && res.score > bestDescScore) {
           bestDescScore = res.score;
           bestDescIdx = res.bestIndex;
+          bestDescSource = 'description_semantic';
         }
       }
 
@@ -727,9 +938,18 @@ export function evaluateRulesHybrid(params: ScoreVideoParams): VideoEvaluationRe
           textCalibrationContext,
           'tags'
         );
-        if (res.bestIndex >= 0 && res.score > bestDescScore) {
-          bestDescScore = res.score;
+        let tagSemScore = res.score;
+        if (
+          nonStructuredTags.length >= 10 &&
+          titleChannelCorroboration !== null &&
+          titleChannelCorroboration < 0.35
+        ) {
+          tagSemScore *= 0.82;
+        }
+        if (res.bestIndex >= 0 && tagSemScore > bestDescScore) {
+          bestDescScore = tagSemScore;
           bestDescIdx = res.bestIndex;
+          bestDescSource = 'tags_semantic';
         }
       }
 
@@ -747,6 +967,7 @@ export function evaluateRulesHybrid(params: ScoreVideoParams): VideoEvaluationRe
             ruleType: effectiveRule.type,
             score: bestDescScore,
             modality: 'description_tags',
+            matchSource: bestDescSource,
             matchedExcerpt: descExcerpt,
             glowColor: effectiveRule.type === 'highlighter' ? effectiveRule.glowColor : undefined,
           };
@@ -783,6 +1004,7 @@ export function evaluateRulesHybrid(params: ScoreVideoParams): VideoEvaluationRe
             ruleType: effectiveRule.type,
             score,
             modality: 'visual_thumbnail',
+            matchSource: 'thumbnail',
             matchedExcerpt: visualExcerpt,
             glowColor: effectiveRule.type === 'highlighter' ? effectiveRule.glowColor : undefined,
           };
@@ -796,7 +1018,11 @@ export function evaluateRulesHybrid(params: ScoreVideoParams): VideoEvaluationRe
       const secondary = Math.min(semanticTextScore, visualScore);
       const boosted = Math.min(0.97, bestRuleMatch.score + 0.06 * secondary);
       if (boosted > bestRuleMatch.score) {
-        bestRuleMatch = { ...bestRuleMatch, score: boosted };
+        bestRuleMatch = {
+          ...bestRuleMatch,
+          score: boosted,
+          matchSource: 'cross_modal',
+        };
       }
     }
 
@@ -849,7 +1075,7 @@ export function evaluateSingleModality(
     if (modality === 'caption' && rawText) {
       const det = matchRuleDeterministic(effectiveRule, rawText, 'caption');
       if (det && (!best || det.score > best.score)) {
-        best = det;
+        best = { ...det, matchSource: 'caption' };
         if (det.score >= 0.97) continue;
       }
     }
@@ -878,6 +1104,12 @@ export function evaluateSingleModality(
           ruleType: effectiveRule.type,
           score,
           modality,
+          matchSource:
+            modality === 'caption'
+              ? 'caption'
+              : modality === 'video_frame'
+                ? 'video_frame'
+                : undefined,
           matchedExcerpt:
             effectiveRule.keywords[bestIndex % effectiveRule.keywords.length] ??
             effectiveRule.keywords[0],

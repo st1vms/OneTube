@@ -1,3 +1,4 @@
+import { formatMatchReason } from '../../shared/match-reason';
 import type {
   DiagnosticLevel,
   RuleMatch,
@@ -5,7 +6,13 @@ import type {
   VideoCardInput,
   VideoEvaluationResult,
 } from '../../shared/types';
-import { HighlightShelfController } from '../renderers/highlight-shelf';
+import {
+  getMatchedHighlighters,
+  getReadablePillTextColor,
+  hideTagTooltip,
+  HighlightShelfController,
+  showTagTooltip,
+} from '../renderers/highlight-shelf';
 import {
   mountMaskOnCard,
   removeMaskFromCard,
@@ -14,6 +21,7 @@ import {
 import {
   extractCardInput,
   isInsideHiddenYouTubePage,
+  isSearchResultsPage,
   type ShelfMountPoint,
 } from '../selectors';
 
@@ -27,35 +35,59 @@ interface TrackedCard {
 }
 
 const OWN_OVERLAY_SELECTOR =
-  '.ytai-shelf, [data-ytai-role="mask-overlay"], [data-ytai-role="inline-pill"], [data-ytai-role="highlight-toast"]';
+  '.ytai-shelf, [data-ytai-role="mask-overlay"], [data-ytai-role="inline-pill"], [data-ytai-role="highlight-toast"], [data-ytai-role="tag-tooltip"]';
 
-function applyInlineHighlight(el: HTMLElement, highlighter: RuleMatch): void {
-  const color = highlighter.glowColor || '#38bdf8';
-  const label = `${Math.round(highlighter.score * 100)}% · ${highlighter.ruleName}`;
-  const sig = `${color}|${label}`;
+function applyInlineHighlight(el: HTMLElement, highlighters: RuleMatch[]): void {
+  if (highlighters.length === 0) return;
+  const primary = highlighters[0];
+  const primaryColor = primary.glowColor || '#38bdf8';
+  const sig = highlighters
+    .map(
+      (h) =>
+        `${h.ruleId}|${h.glowColor || '#38bdf8'}|${Math.round(h.score * 100)}|${h.ruleName}|${h.matchSource ?? ''}|${h.matchedExcerpt ?? ''}|${h.matchDetail ?? ''}`
+    )
+    .join(';');
 
   if (el.getAttribute('data-ytai-inline-highlight') !== 'true') {
     el.setAttribute('data-ytai-inline-highlight', 'true');
   }
-  if (el.style.getPropertyValue('--ytai-glow-color') !== color) {
-    el.style.setProperty('--ytai-glow-color', color);
+  if (el.style.getPropertyValue('--ytai-glow-color') !== primaryColor) {
+    el.style.setProperty('--ytai-glow-color', primaryColor);
   }
 
-  const existingPill = el.querySelector<HTMLSpanElement>(':scope > [data-ytai-role="inline-pill"]');
-  if (existingPill && existingPill.dataset.ytaiPillSig === sig) {
+  const existingWrap = el.querySelector<HTMLDivElement>(':scope > [data-ytai-role="inline-pill"]');
+  if (existingWrap && existingWrap.dataset.ytaiPillSig === sig) {
     return;
   }
-  if (existingPill) {
-    existingPill.textContent = label;
-    existingPill.dataset.ytaiPillSig = sig;
-    return;
+
+  const wrap = existingWrap ?? document.createElement('div');
+  wrap.className = 'ytai-inline-pills';
+  wrap.setAttribute('data-ytai-role', 'inline-pill');
+  wrap.dataset.ytaiPillSig = sig;
+  wrap.replaceChildren();
+
+  for (const h of highlighters) {
+    const pillColor = h.glowColor || '#38bdf8';
+    const reason = formatMatchReason(h);
+    const pill = document.createElement('span');
+    pill.className = 'ytai-inline-pill';
+    pill.setAttribute('data-ytai-rule-id', h.ruleId);
+    if (h.matchSource) {
+      pill.setAttribute('data-ytai-match-source', h.matchSource);
+    }
+    pill.setAttribute('data-ytai-match-reason', reason.summary);
+    pill.setAttribute('aria-label', reason.summary);
+    pill.style.backgroundColor = pillColor;
+    pill.style.color = getReadablePillTextColor(pillColor);
+    pill.textContent = `${Math.round(h.score * 100)}% · ${h.ruleName}`;
+    pill.addEventListener('mouseenter', () => showTagTooltip(pill, h));
+    pill.addEventListener('mouseleave', () => hideTagTooltip(pill));
+    wrap.appendChild(pill);
   }
-  const pill = document.createElement('span');
-  pill.className = 'ytai-inline-pill';
-  pill.setAttribute('data-ytai-role', 'inline-pill');
-  pill.dataset.ytaiPillSig = sig;
-  pill.textContent = label;
-  el.appendChild(pill);
+
+  if (!existingWrap) {
+    el.appendChild(wrap);
+  }
 }
 
 function removeInlineHighlight(el: HTMLElement): void {
@@ -239,9 +271,24 @@ export class CardSurfaceScanner {
   }
 
   private resolveMaskVariant(el: HTMLElement): MaskOverlayVariant {
-    if (this.surface === 'sidebar') return 'compact';
     const tag = el.tagName.toUpperCase();
-    if (tag === 'YTD-VIDEO-RENDERER' || tag === 'YTD-COMPACT-VIDEO-RENDERER') {
+    if (
+      this.surface === 'sidebar' ||
+      tag === 'YTD-COMPACT-VIDEO-RENDERER' ||
+      tag === 'YTD-COMPACT-RADIO-RENDERER' ||
+      tag === 'YTD-COMPACT-PLAYLIST-RENDERER' ||
+      tag === 'YTD-WATCH-CARD-COMPACT-VIDEO-RENDERER'
+    ) {
+      return 'compact';
+    }
+    if (
+      tag === 'YTD-VIDEO-RENDERER' ||
+      tag === 'YTD-RADIO-RENDERER' ||
+      tag === 'YTD-PLAYLIST-RENDERER' ||
+      (isSearchResultsPage() &&
+        tag === 'YT-LOCKUP-VIEW-MODEL' &&
+        !el.closest('grid-shelf-view-model, ytd-reel-shelf-renderer'))
+    ) {
       return 'search-row';
     }
     if (tag === 'YTM-SHORTS-LOCKUP-VIEW-MODEL' || tag === 'YTD-REEL-ITEM-RENDERER') {
@@ -290,6 +337,7 @@ export class CardSurfaceScanner {
     //    with zero-layout-shift inline glow (or filter mask on conflict) to prevent empty
     //    Shorts shelves and runaway infinite-scroll pagination!
     if (result.topHighlighter) {
+      const matchedHighlighters = getMatchedHighlighters(result);
       this.shelf.upsertHighlighted(rec.input, result, rec.element, connectedEls);
 
       if (shouldDedup) {
@@ -314,8 +362,8 @@ export class CardSurfaceScanner {
               for (const targetEl of rec.elements) {
                 if (!targetEl.isConnected) continue;
                 removeMaskFromCard(targetEl);
-                if (result.topHighlighter) {
-                  applyInlineHighlight(targetEl, result.topHighlighter);
+                if (matchedHighlighters.length > 0) {
+                  applyInlineHighlight(targetEl, matchedHighlighters);
                 }
               }
             },
@@ -324,7 +372,7 @@ export class CardSurfaceScanner {
       } else {
         for (const el of connectedEls) {
           removeMaskFromCard(el);
-          applyInlineHighlight(el, result.topHighlighter);
+          applyInlineHighlight(el, matchedHighlighters);
         }
       }
       return;
@@ -462,7 +510,8 @@ export class CardSurfaceScanner {
         const textHydratedOrChanged =
           existing.input.title !== input.title ||
           existing.input.channelName !== input.channelName ||
-          existing.input.snippet !== input.snippet;
+          existing.input.snippet !== input.snippet ||
+          (existing.input.tags?.join('|') ?? '') !== (input.tags?.join('|') ?? '');
 
         existing.element = el;
         existing.input = input;

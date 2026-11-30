@@ -608,14 +608,20 @@ async function processJob(job: QueuedJob): Promise<void> {
       return;
     }
 
+    const titleText = [video.title, video.snippet ?? ''].filter(Boolean).join(' — ');
     const inferenceMs = Math.max(0, Math.round(performance.now() - start));
     const result = evaluateRulesHybrid({
       videoId: video.videoId,
       surface: video.surface,
       ruleSetHash: currentRuleSetHash,
       combinedText,
+      titleText,
+      channelText: video.channelName,
       descriptionLines: sanitizedDesc.lines,
       tags: cleanTags,
+      category: video.category,
+      isLive: video.isLive,
+      isMix: video.isMix,
       rules: currentRules,
       textEmbedding: textVec,
       channelEmbedding: channelVec,
@@ -732,14 +738,20 @@ async function processJob(job: QueuedJob): Promise<void> {
       return;
     }
 
+    const titleText = [video.title, video.snippet ?? ''].filter(Boolean).join(' — ');
     const inferenceMs = Math.max(0, Math.round(performance.now() - start));
     const result = evaluateRulesHybrid({
       videoId: video.videoId,
       surface: video.surface,
       ruleSetHash: currentRuleSetHash,
       combinedText,
+      titleText,
+      channelText: video.channelName,
       descriptionLines: sanitizedDesc.lines,
       tags: cleanTags,
+      category: video.category,
+      isLive: video.isLive,
+      isMix: video.isMix,
       rules: currentRules,
       textEmbedding: textVec,
       channelEmbedding: channelVec,
@@ -994,7 +1006,11 @@ async function handleRuleTest(
   const sanitizedDesc = sanitizeVideoDescription(msg.sampleDescription);
   const cleanTags = sanitizeVideoTags(msg.sampleTags, msg.sampleDescription);
   const tagsSemanticText = buildTagsSemanticText(cleanTags);
-  const hasDescriptionOrTags = sanitizedDesc.lines.length > 0 || cleanTags.length > 0;
+  const hasDescriptionOrTags =
+    sanitizedDesc.lines.length > 0 ||
+    cleanTags.length > 0 ||
+    Boolean(msg.sampleCategory) ||
+    Boolean(msg.sampleIsLive);
   const descriptionEnabled = msg.rule.modalities.description !== false;
   const combinedText = [titleInput, channelInput].filter(Boolean).join(' — ');
   const captionsApplyToRule =
@@ -1126,7 +1142,11 @@ async function handleRuleTest(
     : null;
   const channelBest = channelEval?.allMatches[0] ?? null;
 
-  // 2B. Individual Description & Tags score (sanitized lines + tags, threshold=0)
+  // 2B. Individual Description & Tags score (sanitized lines + tags + category, with Title/Channel corroboration)
+  const sandboxCorroboration =
+    titleVec || channelVec
+      ? Math.max(titleBest?.score ?? 0, channelBest?.score ?? 0)
+      : undefined;
   const descEval =
     descriptionEnabled && hasDescriptionOrTags
       ? evaluateRulesHybrid({
@@ -1136,6 +1156,9 @@ async function handleRuleTest(
           combinedText: '',
           descriptionLines: sanitizedDesc.lines,
           tags: cleanTags,
+          category: msg.sampleCategory,
+          isLive: msg.sampleIsLive,
+          corroborationScore: sandboxCorroboration,
           rules: [
             {
               ...tempRule,
@@ -1160,8 +1183,14 @@ async function handleRuleTest(
     descriptionDetail = 'Descriptions & Tags unchecked';
   } else if (!hasDescriptionOrTags) {
     descriptionDetail = 'No description or tags available';
+  } else if (descBest?.matchSource === 'category' && descBest.matchedExcerpt) {
+    descriptionDetail = `Category: ${descBest.matchedExcerpt}`;
   } else if (descBest?.matchedExcerpt) {
-    const tagSuffix = cleanTags.length > 0 ? ` · ${cleanTags.length} tag${cleanTags.length === 1 ? '' : 's'}` : '';
+    const tagSuffix = descBest.matchDetail
+      ? ` · ${descBest.matchDetail}`
+      : cleanTags.length > 0
+        ? ` · ${cleanTags.length} tag${cleanTags.length === 1 ? '' : 's'}`
+        : '';
     descriptionDetail = `${descBest.matchedExcerpt}${tagSuffix}`;
   } else {
     descriptionDetail =
@@ -1307,8 +1336,12 @@ async function handleRuleTest(
     surface: 'feed',
     ruleSetHash: 'preview',
     combinedText,
+    titleText: titleInput,
+    channelText: channelInput,
     descriptionLines: sanitizedDesc.lines,
     tags: cleanTags,
+    category: msg.sampleCategory,
+    isLive: msg.sampleIsLive,
     rules: [tempRule],
     textEmbedding: titleVec,
     channelEmbedding: channelVec,

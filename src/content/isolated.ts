@@ -44,7 +44,15 @@ const pendingCaptionPayloadByVideo = new Map<
 const pendingCaptionCuesByVideo = new Map<string, CaptionCue[]>();
 const pendingVideoMetaByVideo = new Map<
   string,
-  { title?: string; channelName?: string; description?: string; tags?: string[]; isAd?: boolean }
+  {
+    title?: string;
+    channelName?: string;
+    description?: string;
+    tags?: string[];
+    category?: string;
+    isLive?: boolean;
+    isAd?: boolean;
+  }
 >();
 
 function requestMainWorldCaptions(videoId: string): void {
@@ -109,7 +117,6 @@ const feedScanner = new CardSurfaceScanner({
   scanRootResolver: findFeedScanRoot,
   mountResolver: findFeedShelfMountPoint,
   deduplicateOriginal: () => !isSearchResultsPage(),
-  maxShelfItems: () => (isSearchResultsPage() ? 12 : Number.POSITIVE_INFINITY),
   onRequestEvaluate: sendVideoBatch,
   onDiagnostic: (level, event, message, data) => contentDiag.log('dom', level, event, message, data),
 });
@@ -333,6 +340,8 @@ window.addEventListener('message', (event: MessageEvent) => {
       channelName: data.channelName || prev?.channelName,
       description: data.description || prev?.description,
       tags: data.tags && data.tags.length > 0 ? data.tags : prev?.tags,
+      category: data.category || prev?.category,
+      isLive: Boolean(data.isLive || prev?.isLive) || undefined,
       isAd: Boolean(data.isAd || prev?.isAd),
     };
     if (pendingVideoMetaByVideo.size >= 250 && !pendingVideoMetaByVideo.has(data.videoId)) {

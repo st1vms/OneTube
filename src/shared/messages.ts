@@ -128,6 +128,8 @@ export type SwToOffscreenMessage =
       sampleChannel?: string;
       sampleDescription?: string;
       sampleTags?: string[];
+      sampleCategory?: string;
+      sampleIsLive?: boolean;
       sampleImageBase64?: string;
       rawCaptionPayload?: string;
       captionFormat?: 'json3' | 'xml';
@@ -291,6 +293,8 @@ export type MainWorldBridgePayload =
       channelName: string;
       description?: string;
       tags?: string[];
+      category?: string;
+      isLive?: boolean;
       isAd?: boolean;
     };
 

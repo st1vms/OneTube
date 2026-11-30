@@ -1,0 +1,306 @@
+/**
+ * Single source of truth for the Dashboard right-hand "Guide & Tips" side panel.
+ *
+ * MAINTENANCE RULE (see AGENTS.md at the repository root):
+ * Whenever features, controls, presets, scoring behaviors, surfaces, model packs,
+ * or shortcuts change during future work or refactorings, update this file so
+ * the instructions and tips stay accurate.
+ */
+
+export type DashboardTabKey = 'rules' | 'models' | 'logs';
+
+export interface GuideItem {
+  label?: string;
+  text: string;
+}
+
+export interface GuideSection {
+  id: string;
+  title: string;
+  badge?: string;
+  badgeTone?: 'neutral' | 'highlight' | 'hide' | 'success' | 'warn';
+  summary?: string;
+  items: GuideItem[];
+  /** Optional hint shown only when Advanced mode is off vs on */
+  advancedOnly?: boolean;
+  /** Whether the section starts expanded in the side panel */
+  defaultOpen?: boolean;
+}
+
+export interface TabGuideSpec {
+  tab: DashboardTabKey;
+  shortLabel: string;
+  heading: string;
+  intro: string;
+  sections: GuideSection[];
+}
+
+export const DASHBOARD_TAB_GUIDES: Record<DashboardTabKey, TabGuideSpec> = {
+  rules: {
+    tab: 'rules',
+    shortLabel: 'My Topics',
+    heading: 'Managing Topics & Rules',
+    intro:
+      'Create Hide or Highlight topics in any language. Updates apply live to open YouTube tabs with no reload needed.',
+    sections: [
+      {
+        id: 'hide-vs-highlight',
+        title: 'Hide vs. Highlight',
+        badge: 'Core',
+        badgeTone: 'highlight',
+        defaultOpen: true,
+        items: [
+          {
+            label: 'Hide (Filter)',
+            text: 'Masks matching cards on Home, Subscriptions, Search, and Up Next with a placeholder overlay (click "Reveal anyway" anytime), pre-masks preloaded Shorts before you scroll to them, and can pause & blur Watch playback.',
+          },
+          {
+            label: 'Highlight & Pin',
+            text: 'Collects matching videos into a scrollable "Highlighted for you" grid at the top of Home, Subscriptions, and Search (plus "Highlighted Up Next" in the sidebar).',
+          },
+          {
+            label: 'Multiple highlight rules',
+            text: 'Videos matching the most highlight rules rank first and display a color-coded tag for every matched rule. Hover a tag in the highlight panel to see why it matched.',
+          },
+          {
+            label: 'Hide + Highlight conflicts',
+            text: 'Safety wins: a video matching both stays masked without glow until you choose "Reveal anyway".',
+          },
+        ],
+      },
+      {
+        id: 'sensitivity-and-keywords',
+        title: 'Keywords & Match Sensitivity',
+        badge: 'Tuning',
+        badgeTone: 'neutral',
+        defaultOpen: true,
+        items: [
+          {
+            label: 'Keywords & channels',
+            text: 'Separate multiple words, phrases, or channel names with commas (e.g. "spiders, tarantula, ragni"). Exact words, plurals, compound hashtags, and minor typos match even without Smart AI.',
+          },
+          {
+            label: 'Strict (80%)',
+            text: 'Best for specific creators, artists, or narrow topics. Focuses on direct title/channel matches and authoritative categories while ignoring noisy SEO tags.',
+          },
+          {
+            label: 'Balanced (65%, Recommended)',
+            text: 'Great everyday default. Catches direct matches, multilingual synonyms, and closely related thumbnails while keeping tangential SEO tag-stuffing out.',
+          },
+          {
+            label: 'Broad (52%)',
+            text: 'Best for discovery highlighters when you also want loosely related videos and related-artist SEO tag hits.',
+          },
+        ],
+      },
+      {
+        id: 'what-gets-scanned',
+        title: 'What YoutubeOne Scans',
+        badge: 'Sources',
+        badgeTone: 'neutral',
+        defaultOpen: true,
+        items: [
+          {
+            label: 'Title & Channel',
+            text: 'Primary signal across regular videos, Mix playlists, music videos, live streams, and Shorts.',
+          },
+          {
+            label: 'Descriptions & Tags',
+            text: 'Scans YouTube categories (e.g. Music, Gaming), Live/Mix status, cleaned description lines, and hashtags/tags. Uncorroborated hits buried in crowded SEO tag lists are weighted lower than title/channel matches.',
+          },
+          {
+            label: 'Thumbnails & Video Frames',
+            text: 'Requires a Visual Smart AI pack. Detects visual concepts in thumbnails and sampled Watch frames (best with English/Latin keywords).',
+          },
+          {
+            label: 'Watch Captions',
+            text: 'For Hide rules on /watch, scans subtitles and live captions to pause & blur before unwanted segments play.',
+          },
+        ],
+      },
+      {
+        id: 'builtin-rules',
+        title: 'Built-in Rules & Special Cards',
+        badge: 'Quick Win',
+        badgeTone: 'success',
+        defaultOpen: false,
+        items: [
+          {
+            label: 'Hide Ads in Shorts',
+            text: 'Toggle this built-in rule (here or in the popup) to automatically block sponsored YouTube Shorts with zero AI overhead.',
+          },
+          {
+            label: 'Mix, Music & Live cards',
+            text: 'YouTube Mixes, music uploads without "music" in the title, and live streams are enriched automatically with YouTube category & live metadata.',
+          },
+        ],
+      },
+      {
+        id: 'advanced-rules-tools',
+        title: 'Advanced Mode & Live Rule Sandbox',
+        badge: 'Advanced',
+        badgeTone: 'highlight',
+        defaultOpen: true,
+        advancedOnly: true,
+        items: [
+          {
+            label: 'Live Rule Sandbox',
+            text: 'Paste any YouTube /watch or /shorts URL to inspect exact per-source scores (Title, Channel, Description & Tags, Thumbnail, Captions) before saving.',
+          },
+          {
+            label: 'Per-rule modalities & surfaces',
+            text: 'Uncheck "Descriptions & Tags" on a rule if you strictly want Title/Channel matching, or restrict a rule to specific YouTube surfaces.',
+          },
+          {
+            label: 'Exact threshold & backups',
+            text: 'Dial confidence from 35% to 98% (96%+ enforces exact title/channel matching) and use Export/Import JSON to back up or share your rules.',
+          },
+        ],
+      },
+    ],
+  },
+  models: {
+    tab: 'models',
+    shortLabel: 'Smart AI',
+    heading: 'Choosing & Tuning Smart AI',
+    intro:
+      'All AI models download once into local browser storage and run 100% on your computer—never in the cloud.',
+    sections: [
+      {
+        id: 'when-you-need-ai',
+        title: 'Word Matching vs. Smart AI',
+        badge: 'Basics',
+        badgeTone: 'highlight',
+        defaultOpen: true,
+        items: [
+          {
+            label: 'Basic Mode (AI Off)',
+            text: 'Instant exact, plural, hashtag, and typo-tolerant keyword matching on titles, channels, descriptions, tags, and captions with zero model downloads.',
+          },
+          {
+            label: 'Smart AI (On)',
+            text: 'Adds multilingual semantic understanding (100+ languages) so topics match related concepts and synonyms, plus CLIP visual scanning for thumbnails and video frames.',
+          },
+        ],
+      },
+      {
+        id: 'picking-a-pack',
+        title: 'Which Model Pack Should I Pick?',
+        badge: 'Packs',
+        badgeTone: 'neutral',
+        defaultOpen: true,
+        items: [
+          {
+            label: 'Recommended (Smart & Visual)',
+            text: 'Best balance of speed, memory, multilingual text accuracy, and thumbnail/frame vision for most desktops and laptops.',
+          },
+          {
+            label: 'Fast & Lightweight (Text Only)',
+            text: 'Smallest download and lowest RAM usage for older laptops or when you only want text/caption matching.',
+          },
+          {
+            label: 'High Precision (Visual + Text)',
+            text: 'Higher-precision weights best suited for machines with WebGPU and a dedicated GPU.',
+          },
+        ],
+      },
+      {
+        id: 'performance-and-cache',
+        title: 'Performance, Cache & Storage',
+        badge: 'Tips',
+        badgeTone: 'success',
+        defaultOpen: true,
+        items: [
+          {
+            label: 'Works offline after download',
+            text: 'Weights stay cached locally in browser Cache Storage. You can switch packs or delete cached models here at any time.',
+          },
+          {
+            label: 'Embedding cache',
+            text: 'Scored video and topic vectors are cached in IndexedDB so repeat visits resolve in milliseconds. Clear cached embeddings if you want to force fresh scoring.',
+          },
+          {
+            label: 'Hardware & FPS (Advanced)',
+            text: 'Auto prefers WebGPU when available and falls back to WASM. Lower Watch Frame Sampling FPS (e.g. 0.5 FPS) to save battery, or raise it (up to 2.0 FPS) for faster visual Watch pauses.',
+          },
+        ],
+      },
+    ],
+  },
+  logs: {
+    tab: 'logs',
+    shortLabel: 'Activity',
+    heading: 'Auditing Activity & Debugging',
+    intro:
+      'Review every Hidden, Highlighted, or Paused video locally to fine-tune your rules and troubleshoot unexpected matches.',
+    sections: [
+      {
+        id: 'reading-activity',
+        title: 'Using Activity History',
+        badge: 'Audit',
+        badgeTone: 'highlight',
+        defaultOpen: true,
+        items: [
+          {
+            label: 'Filter & search',
+            text: 'Filter by Hidden, Highlighted, or Paused, or search by video title, channel name, video ID, or rule name.',
+          },
+          {
+            label: 'Check the match source',
+            text: 'Each row shows whether a match came from Title/channel, Related topic, Description/tags, Thumbnail image, Video captions, Video scene, or Shorts ad.',
+          },
+        ],
+      },
+      {
+        id: 'tuning-from-logs',
+        title: 'Fixing False Positives or Misses',
+        badge: 'Tips',
+        badgeTone: 'warn',
+        defaultOpen: true,
+        items: [
+          {
+            label: 'Too many unexpected matches?',
+            text: 'Raise that topic to Strict (80%)—or turn on Advanced mode to disable Descriptions & Tags or Thumbnails for that rule, and test the video URL in the Live Rule Sandbox.',
+          },
+          {
+            label: 'Missing videos you expected?',
+            text: 'Try Broad (52%), add 1–2 synonym keywords, verify the target YouTube surface is checked, and confirm Smart AI is ready.',
+          },
+        ],
+      },
+      {
+        id: 'diagnostics-export',
+        title: 'Diagnostic Logs & Privacy-Safe Export',
+        badge: 'Advanced',
+        badgeTone: 'neutral',
+        defaultOpen: true,
+        advancedOnly: true,
+        items: [
+          {
+            label: 'Redacted by default',
+            text: 'Standard diagnostic exports strip video titles, channel names, URLs, and rule keywords so you can safely attach them to bug reports.',
+          },
+          {
+            label: 'Full export',
+            text: 'Enable unredacted export only for your own local debugging when you need to inspect exact titles or rule inputs.',
+          },
+        ],
+      },
+    ],
+  },
+};
+
+export const GLOBAL_QUICK_TIPS: GuideItem[] = [
+  {
+    label: 'Popup quick controls',
+    text: 'Click the YoutubeOne toolbar icon while on YouTube to pause filtering, toggle Hide Ads in Shorts, add a topic, or adjust sensitivity on the fly.',
+  },
+  {
+    label: 'Advanced mode',
+    text: 'Toggle "Advanced mode" at the bottom-left sidebar to unlock the Live Rule Sandbox, exact % thresholds, per-source checkboxes, JSON export, hardware settings, and diagnostic logs.',
+  },
+  {
+    label: '100% private & local',
+    text: 'Your rules, watch history, embeddings, and AI inference stay strictly on this device.',
+  },
+];

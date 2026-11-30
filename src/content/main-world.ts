@@ -1,3 +1,4 @@
+import { normalizeYouTubeCategoryTag } from '../shared/description-utils';
 import {
   MAIN_WORLD_CHANNEL,
   type MainWorldBridgePayload,
@@ -22,6 +23,8 @@ interface RawPlayerResponse {
     author?: string;
     shortDescription?: string;
     keywords?: string[];
+    isLive?: boolean;
+    isLiveContent?: boolean;
   };
   microformat?: {
     playerMicroformatRenderer?: {
@@ -53,6 +56,8 @@ function getCurrentWatchVideoId(): string | null {
     const url = new URL(window.location.href);
     const v = url.searchParams.get('v');
     if (v && /^[a-zA-Z0-9_-]{11}$/.test(v)) return v;
+    const liveMatch = /^\/live\/([a-zA-Z0-9_-]{11})/.exec(url.pathname);
+    if (liveMatch) return liveMatch[1];
   } catch {
     // Ignore
   }
@@ -320,6 +325,8 @@ async function resolveCaptionsForVideo(videoId: string): Promise<void> {
 function extractDescriptionAndTagsFromPlayerResponse(pr?: RawPlayerResponse): {
   description: string;
   tags: string[];
+  category?: string;
+  isLive?: boolean;
 } {
   if (!pr) return { description: '', tags: [] };
   const microDesc =
@@ -338,7 +345,20 @@ function extractDescriptionAndTagsFromPlayerResponse(pr?: RawPlayerResponse): {
       if (t && tags.length < 40) tags.push(t);
     }
   }
-  return { description, tags };
+  const categoryTag = normalizeYouTubeCategoryTag(pr.microformat?.playerMicroformatRenderer?.category);
+  if (categoryTag && !tags.some((t) => t.toLocaleLowerCase() === categoryTag.toLocaleLowerCase())) {
+    tags.push(categoryTag);
+  }
+  const isLive = Boolean(pr.videoDetails?.isLive || pr.videoDetails?.isLiveContent);
+  if (isLive && !tags.some((t) => t.toLocaleLowerCase() === 'live')) {
+    tags.push('Live');
+  }
+  return {
+    description,
+    tags,
+    category: categoryTag ?? undefined,
+    isLive: isLive || undefined,
+  };
 }
 
 function emitShortsVideoMeta(
@@ -347,12 +367,14 @@ function emitShortsVideoMeta(
   channelName: string,
   isAd = false,
   description?: string,
-  tags?: string[]
+  tags?: string[],
+  category?: string,
+  isLive?: boolean
 ): void {
   const cleanDesc = (description ?? '').trim();
   const cleanTags = Array.isArray(tags) ? tags.filter(Boolean) : [];
   if (!videoId || (!title && !channelName && !isAd && !cleanDesc && cleanTags.length === 0)) return;
-  const sig = `${title}|${channelName}|${isAd ? '1' : '0'}|${cleanDesc.slice(0, 120)}|${cleanTags.join(',')}`;
+  const sig = `${title}|${channelName}|${isAd ? '1' : '0'}|${cleanDesc.slice(0, 120)}|${cleanTags.join(',')}|${category ?? ''}|${isLive ? '1' : '0'}`;
   if (postedMetaSignatures.get(videoId) === sig) return;
   if (postedMetaSignatures.size > 400) {
     const oldest = postedMetaSignatures.keys().next().value;
@@ -367,6 +389,8 @@ function emitShortsVideoMeta(
     channelName,
     description: cleanDesc || undefined,
     tags: cleanTags.length > 0 ? cleanTags : undefined,
+    category,
+    isLive,
     isAd,
   });
 }
@@ -477,8 +501,8 @@ function inspectReelItemWatchResponse(resp: unknown): void {
     '';
   const title = (pr?.videoDetails?.title || overlayTitle).trim();
   const channelName = (pr?.videoDetails?.author || overlayChan).trim();
-  const { description, tags } = extractDescriptionAndTagsFromPlayerResponse(pr);
-  emitShortsVideoMeta(videoId, title, channelName, isAd, description, tags);
+  const { description, tags, category, isLive } = extractDescriptionAndTagsFromPlayerResponse(pr);
+  emitShortsVideoMeta(videoId, title, channelName, isAd, description, tags, category, isLive);
   scheduleShortsReelSync();
 }
 
@@ -486,7 +510,7 @@ function inspectPlayerResponse(resp: unknown): void {
   if (!resp || typeof resp !== 'object') return;
   const pr = resp as RawPlayerResponse;
   const videoId = pr.videoDetails?.videoId;
-  const { description, tags } = extractDescriptionAndTagsFromPlayerResponse(pr);
+  const { description, tags, category, isLive } = extractDescriptionAndTagsFromPlayerResponse(pr);
   if (
     videoId &&
     (pr.videoDetails?.title || pr.videoDetails?.author || description || tags.length > 0)
@@ -497,7 +521,9 @@ function inspectPlayerResponse(resp: unknown): void {
       (pr.videoDetails?.author ?? '').trim(),
       false,
       description,
-      tags
+      tags,
+      category,
+      isLive
     );
   }
   const rawTracks = pr.captions?.playerCaptionsTracklistRenderer?.captionTracks;

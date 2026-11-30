@@ -58,9 +58,11 @@ import {
   ensureYouTubeInnertubeHeaderRule,
   fetchCaptionsPayload,
   fetchThumbnailAsBase64,
+  fetchVideoMetadataForCard,
   fetchWatchCaptionsFallback,
   fetchYouTubeVideoBundle,
   setFetcherDiagnosticLogger,
+  type CardVideoMetadata,
 } from './fetcher';
 import { ensureOffscreenDocument } from './offscreen-manager';
 
@@ -80,6 +82,7 @@ const activeWatchContexts = new Map<number, WatchContext>();
 const videoMetaIndex = new Map<string, { title: string; channelName: string }>();
 const loggedSessionEvents = new Set<string>();
 const tabPageStats = new Map<number, TabPageStats>();
+const tabNavGeneration = new Map<number, number>();
 
 interface CachedWatchCaptions {
   tracks?: CaptionTrackInfo[];
@@ -380,6 +383,49 @@ function needsVisualForSurface(surface: VideoCardInput['surface']): boolean {
   return cachedRules.some((r) => r.enabled && r.surfaces[surface] && r.modalities.visual);
 }
 
+function needsDescriptionForSurface(surface: VideoCardInput['surface']): boolean {
+  return cachedRules.some(
+    (r) => r.enabled && r.surfaces[surface] && r.modalities.description !== false
+  );
+}
+
+function mergeCardMetadata(video: VideoCardInput, meta: CardVideoMetadata): VideoCardInput {
+  const mergedTags: string[] = [];
+  const seenTags = new Set<string>();
+  for (const tag of [...(video.tags ?? []), ...meta.tags]) {
+    const clean = tag.trim();
+    if (!clean) continue;
+    const key = clean.toLocaleLowerCase();
+    if (!seenTags.has(key)) {
+      seenTags.add(key);
+      mergedTags.push(clean);
+    }
+  }
+
+  const descParts: string[] = [];
+  // For Mix / Playlist cards (or shortened card titles), include the seed track's title & artist
+  // inside description so rules matching the song/artist/genre catch the Mix card cleanly!
+  const normCardTitle = video.title.trim().toLocaleLowerCase();
+  const normMetaTitle = meta.title.trim().toLocaleLowerCase();
+  if (meta.title && normMetaTitle !== normCardTitle && !normCardTitle.includes(normMetaTitle)) {
+    descParts.push(meta.channelName ? `${meta.title} — ${meta.channelName}` : meta.title);
+  }
+  if (meta.description) {
+    descParts.push(meta.description);
+  } else if (video.description) {
+    descParts.push(video.description);
+  }
+
+  return {
+    ...video,
+    channelName: video.channelName || meta.channelName,
+    description: descParts.join('\n') || video.description,
+    tags: mergedTags.length > 0 ? mergedTags : video.tags,
+    category: meta.category ?? video.category,
+    isLive: Boolean(video.isLive || meta.isLive) || undefined,
+  };
+}
+
 async function dispatchCachedWatchCaptions(tabId: number, videoId: string): Promise<void> {
   if (!cachedSettings.masterEnabled) return;
   const hasWatchCaptionRule = cachedRules.some(
@@ -451,6 +497,7 @@ async function handleContentMessage(tabId: number, msg: ContentToSwMessage): Pro
 
   switch (msg.type) {
     case 'PAGE_NAVIGATED': {
+      tabNavGeneration.set(tabId, (tabNavGeneration.get(tabId) ?? 0) + 1);
       resetTabStats(tabId);
       sendToOffscreen({ type: 'CANCEL_TAB_JOBS', tabId });
       if (msg.surface !== 'watch') {
@@ -523,30 +570,80 @@ async function handleContentMessage(tabId: number, msg: ContentToSwMessage): Pro
         });
       }
 
-      // Pass 2 (Background visual refinement): fetch thumbnails concurrently and queue lower-priority visual jobs
-      const visualVideos = msg.videos.filter((v) => needsVisualForSurface(v.surface));
-      if (visualVideos.length > 0) {
-        const CONCURRENCY = 6;
-        for (let i = 0; i < visualVideos.length; i += CONCURRENCY) {
-          if (currentRuleSetHash !== jobHash) return;
-          const chunk = visualVideos.slice(i, i + CONCURRENCY);
-          const thumbs = await Promise.all(
-            chunk.map((v) => fetchThumbnailAsBase64(v.thumbnailUrl, v.videoId))
+      // Pass 2 (Background visual + YouTube description/tags/category enrichment):
+      // Fetch thumbnails & lightweight cached player metadata concurrently so Mix, music,
+      // and live cards match consistently with Live Rule Sandbox without delaying Pass 1!
+      const navGen = tabNavGeneration.get(tabId) ?? 0;
+      const pass2Items = msg.videos
+        .map((video) => {
+          const fetchVid =
+            video.seedVideoId || (/^[a-zA-Z0-9_-]{11}$/.test(video.videoId) ? video.videoId : null);
+          const needVisual = needsVisualForSurface(video.surface);
+          // Feed & Sidebar DOM cards never expose YouTube's authoritative microformat category (e.g. "Music")
+          // or hidden video tags — even when a /results snippet has a #hashtag or Mix/Live badge!
+          // Always enrich feed/sidebar cards (cached 30 min in RAM); only skip watch/shorts that already hydrated full metadata.
+          const hasAuthoritativeMeta =
+            (video.surface === 'watch' || video.surface === 'shorts') &&
+            Boolean(
+              video.tags &&
+                video.tags.length > 0 &&
+                video.description &&
+                video.description.length >= 120
+            );
+          const needDesc = Boolean(
+            fetchVid && needsDescriptionForSurface(video.surface) && !hasAuthoritativeMeta
           );
-          if (currentRuleSetHash !== jobHash) return;
+          return { video, fetchVid, needVisual, needDesc };
+        })
+        .filter((item) => item.needVisual || item.needDesc);
 
-          for (let j = 0; j < chunk.length; j++) {
-            const thumb = thumbs[j];
-            if (!thumb) continue;
-            sendToOffscreen({
-              type: 'EVALUATE_VIDEO_VISUAL_JOB',
-              tabId,
-              ruleSetHash: jobHash,
-              video: chunk[j],
-              thumbnailBase64: thumb,
-            });
+      if (pass2Items.length > 0) {
+        // Stream Pass 2 results through a bounded worker pool so each card highlights immediately
+        // when its metadata & thumbnail resolve (no head-of-line blocking if one card uses watch fallback).
+        const CONCURRENCY = 4;
+        let nextIndex = 0;
+        const isStale = () =>
+          currentRuleSetHash !== jobHash ||
+          (tabNavGeneration.get(tabId) ?? 0) !== navGen ||
+          !contentPorts.has(tabId);
+
+        const worker = async () => {
+          while (nextIndex < pass2Items.length) {
+            if (isStale()) return;
+            const item = pass2Items[nextIndex++];
+            const [thumb, meta] = await Promise.all([
+              item.needVisual
+                ? fetchThumbnailAsBase64(item.video.thumbnailUrl, item.fetchVid ?? undefined)
+                : Promise.resolve(undefined),
+              item.needDesc && item.fetchVid
+                ? fetchVideoMetadataForCard(item.fetchVid)
+                : Promise.resolve(null),
+            ]);
+            if (isStale()) return;
+            if (meta && (meta.description || meta.tags.length > 0 || meta.title || meta.category)) {
+              const enriched = mergeCardMetadata(item.video, meta);
+              sendToOffscreen({
+                type: 'EVALUATE_VIDEO_JOB',
+                tabId,
+                ruleSetHash: jobHash,
+                video: { ...enriched, priority: item.video.priority + 5 },
+                thumbnailBase64: thumb,
+              });
+            } else if (thumb) {
+              sendToOffscreen({
+                type: 'EVALUATE_VIDEO_VISUAL_JOB',
+                tabId,
+                ruleSetHash: jobHash,
+                video: item.video,
+                thumbnailBase64: thumb,
+              });
+            }
           }
-        }
+        };
+
+        await Promise.all(
+          Array.from({ length: Math.min(CONCURRENCY, pass2Items.length) }, () => worker())
+        );
       }
       break;
     }
@@ -992,6 +1089,7 @@ chrome.runtime.onConnect.addListener((port) => {
       if (contentPorts.get(tabId) === port) {
         contentPorts.delete(tabId);
         tabPageStats.delete(tabId);
+        tabNavGeneration.delete(tabId);
         clearTabSessionLogKeys(tabId);
         activeWatchContexts.delete(tabId);
         sendToOffscreen({ type: 'CANCEL_TAB_JOBS', tabId });
@@ -1388,6 +1486,8 @@ chrome.runtime.onMessage.addListener(
           let sampleChannel: string | undefined;
           let sampleDescription: string | undefined;
           let sampleTags: string[] | undefined;
+          let sampleCategory: string | undefined;
+          let sampleIsLive: boolean | undefined;
           let sampleImageBase64 = msg.sampleImageBase64;
           let rawCaptionPayload: string | undefined;
           let captionFormat: 'json3' | 'xml' | undefined;
@@ -1434,6 +1534,8 @@ chrome.runtime.onMessage.addListener(
             sampleChannel = fetched.channelName;
             sampleDescription = fetched.description;
             sampleTags = fetched.tags;
+            sampleCategory = fetched.category;
+            sampleIsLive = fetched.isLive;
             sampleText = [fetched.title, fetched.channelName].filter(Boolean).join(' — ');
             sampleImageBase64 = fetched.thumbnailBase64 ?? sampleImageBase64;
             rawCaptionPayload = fetched.rawCaptionPayload;
@@ -1483,6 +1585,8 @@ chrome.runtime.onMessage.addListener(
             sampleChannel,
             sampleDescription,
             sampleTags,
+            sampleCategory,
+            sampleIsLive,
             sampleImageBase64,
             rawCaptionPayload,
             captionFormat,

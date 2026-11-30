@@ -240,19 +240,19 @@ export function RulesView({
     }
   };
 
-  const addStarterRule = async (preset: 'spoilers' | 'tech') => {
+  const addStarterRule = async (preset: 'spoilers' | 'music') => {
     const rule =
       preset === 'spoilers'
         ? createNewRule({
             name: 'Spoilers & Leaks',
             type: 'filter',
-            keywords: ['spoiler', 'ending explained', 'leaked finale', 'finale spiegato'],
+            keywords: ['spoiler', 'ending explained', 'leaked finale'],
             threshold: 0.65,
           })
         : createNewRule({
-            name: 'Deep Dive Learning',
+            name: 'Music',
             type: 'highlighter',
-            keywords: ['tutorial', 'how it works', 'documentary', 'deep dive'],
+            keywords: ['music'],
             threshold: 0.65,
             glowColor: '#38bdf8',
           });
@@ -281,8 +281,12 @@ export function RulesView({
           >
             + Example: Hide Spoilers
           </button>
-          <button type="button" className="btn btn-sm" onClick={() => void addStarterRule('tech')}>
-            + Example: Highlight Deep Dives
+          <button
+            type="button"
+            className="btn btn-sm"
+            onClick={() => void addStarterRule('music')}
+          >
+            + Example: Highlight Music
           </button>
           {advancedMode && (
             <>
@@ -362,7 +366,7 @@ export function RulesView({
               rows={2}
               placeholder={
                 draft.type === 'filter'
-                  ? 'e.g. spiders, tarantula, ragni'
+                  ? 'e.g. spiders, tarantula, spoilers'
                   : 'e.g. woodworking, coffee roasting, jazz piano'
               }
               value={draft.keywordsText}

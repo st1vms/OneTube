@@ -251,6 +251,57 @@ textarea {
   border-color: var(--border-hover);
 }
 
+.segmented--sm {
+  padding: 2px;
+  border-radius: 8px;
+  gap: 3px;
+}
+
+.segmented--sm .segmented-btn {
+  padding: 4px 6px;
+  border-radius: 6px;
+  font-size: 11px;
+}
+
+.threshold-picker {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.threshold-picker-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.threshold-slider-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.threshold-slider {
+  flex: 1;
+  min-width: 0;
+  height: 4px;
+  accent-color: var(--accent);
+  cursor: pointer;
+  margin: 0;
+}
+
+.threshold-value {
+  min-width: 34px;
+  text-align: right;
+  font-size: 11px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: var(--text);
+}
+
 /* Toggle Switch */
 .switch {
   position: relative;
@@ -430,7 +481,7 @@ textarea {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  max-height: 210px;
+  max-height: 250px;
   overflow-y: auto;
 }
 
@@ -443,6 +494,24 @@ textarea {
   border-radius: 12px;
   background: var(--surface);
   border: 1px solid var(--border);
+}
+
+.rule-row--stack {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+}
+
+.rule-row-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.rule-row-threshold {
+  padding-top: 6px;
+  border-top: 1px solid var(--border);
 }
 
 .rule-row-info {
@@ -479,7 +548,11 @@ textarea {
 .dash-shell {
   min-height: 100vh;
   display: grid;
-  grid-template-columns: 256px 1fr;
+  grid-template-columns: 256px minmax(0, 1fr) clamp(310px, 24vw, 390px);
+}
+
+.dash-shell--guide-collapsed {
+  grid-template-columns: 256px minmax(0, 1fr);
 }
 
 .dash-sidebar {
@@ -526,9 +599,174 @@ textarea {
   padding: 30px 36px;
   max-width: 1040px;
   width: 100%;
+  margin: 0 auto;
   display: flex;
   flex-direction: column;
   gap: 20px;
+}
+
+/* Dashboard Right-Hand Instructions & Tips Side Panel */
+.dash-guide {
+  background: var(--surface);
+  border-left: 1px solid var(--border);
+  padding: 22px 18px 26px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  position: sticky;
+  top: 0;
+  height: 100vh;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-hover) transparent;
+}
+
+.dash-guide-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.dash-guide-eyebrow {
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--accent);
+}
+
+.dash-guide-title {
+  margin: 2px 0 0;
+  font-size: 16px;
+  font-weight: 700;
+  line-height: 1.3;
+  letter-spacing: -0.01em;
+}
+
+.dash-guide-intro {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--text-muted);
+}
+
+.dash-guide-sections {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.dash-guide-card {
+  background: var(--surface-soft);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  overflow: hidden;
+  transition: border-color 0.15s ease;
+}
+
+.dash-guide-card[open] {
+  border-color: var(--border-hover);
+}
+
+.dash-guide-card-summary {
+  list-style: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 11px 12px;
+  cursor: pointer;
+  user-select: none;
+  font-weight: 600;
+  font-size: 13px;
+  color: var(--text);
+}
+
+.dash-guide-card-summary::-webkit-details-marker {
+  display: none;
+}
+
+.dash-guide-card-summary::before {
+  content: "▸";
+  font-size: 11px;
+  color: var(--text-muted);
+  transition: transform 0.15s ease;
+  flex-shrink: 0;
+}
+
+.dash-guide-card[open] > .dash-guide-card-summary::before {
+  transform: rotate(90deg);
+  color: var(--accent);
+}
+
+.dash-guide-card-title {
+  flex: 1;
+  min-width: 0;
+}
+
+.dash-guide-card-body {
+  padding: 0 12px 12px;
+  border-top: 1px solid var(--border);
+}
+
+.dash-guide-card-desc {
+  margin: 10px 0 0;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.dash-guide-list {
+  margin: 10px 0 0;
+  padding-left: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 12.5px;
+  line-height: 1.48;
+  color: var(--text-muted);
+}
+
+.dash-guide-list strong {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.dash-guide-list--compact {
+  margin-top: 8px;
+  gap: 6px;
+  font-size: 12px;
+}
+
+.dash-guide-callout {
+  border: 1px dashed rgba(56, 189, 248, 0.34);
+  background: rgba(56, 189, 248, 0.06);
+  border-radius: 12px;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.dash-guide-footer {
+  margin-top: auto;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
+
+.dash-guide-footer-title {
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--text-muted);
+}
+
+.dash-guide-reopen {
+  position: fixed;
+  top: 16px;
+  right: 20px;
+  z-index: 20;
 }
 
 .section-header {
@@ -723,8 +961,27 @@ textarea {
   gap: 12px;
 }
 
-@media (max-width: 780px) {
+@media (max-width: 1200px) {
   .dash-shell {
+    grid-template-columns: 240px minmax(0, 1fr);
+  }
+  .dash-guide {
+    grid-column: 2;
+    position: static;
+    height: auto;
+    border-left: none;
+    border-top: 1px solid var(--border);
+  }
+  .dash-guide-reopen {
+    position: static;
+    grid-column: 2;
+    padding: 0 36px 24px;
+  }
+}
+
+@media (max-width: 780px) {
+  .dash-shell,
+  .dash-shell--guide-collapsed {
     grid-template-columns: 1fr;
   }
   .dash-sidebar {
@@ -733,5 +990,13 @@ textarea {
   }
   .dash-main {
     padding: 18px;
+  }
+  .dash-guide {
+    grid-column: 1;
+    padding: 18px;
+  }
+  .dash-guide-reopen {
+    grid-column: 1;
+    padding: 0 18px 18px;
   }
 }

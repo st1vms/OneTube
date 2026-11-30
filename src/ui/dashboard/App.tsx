@@ -2,15 +2,35 @@ import React, { useCallback, useEffect, useState } from 'react';
 import type { UiSnapshotResponse } from '../../shared/messages';
 import { saveSettings } from '../../shared/storage';
 import { fetchUiSnapshot } from '../shared/api';
+import { GuidePanel } from './GuidePanel';
+import type { DashboardTabKey } from './guide-content';
 import { LogsView } from './LogsView';
 import { ModelsView } from './ModelsView';
 import { RulesView } from './RulesView';
 
-type TabKey = 'rules' | 'models' | 'logs';
+const GUIDE_COLLAPSED_STORAGE_KEY = 'ytai_dash_guide_collapsed';
+
+function readInitialGuideCollapsed(): boolean {
+  try {
+    return window.localStorage.getItem(GUIDE_COLLAPSED_STORAGE_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
 
 export function DashboardApp(): React.JSX.Element {
-  const [tab, setTab] = useState<TabKey>('rules');
+  const [tab, setTab] = useState<DashboardTabKey>('rules');
   const [snapshot, setSnapshot] = useState<UiSnapshotResponse | null>(null);
+  const [guideCollapsed, setGuideCollapsed] = useState<boolean>(readInitialGuideCollapsed);
+
+  const handleToggleGuideCollapsed = useCallback((collapsed: boolean) => {
+    setGuideCollapsed(collapsed);
+    try {
+      window.localStorage.setItem(GUIDE_COLLAPSED_STORAGE_KEY, collapsed ? '1' : '0');
+    } catch {
+      // Ignore storage errors in restricted contexts
+    }
+  }, []);
 
   const refresh = useCallback(async () => {
     try {
@@ -57,7 +77,7 @@ export function DashboardApp(): React.JSX.Element {
   const hideShortsAds = snapshot?.settings.hideShortsAds ?? false;
 
   return (
-    <div className="dash-shell">
+    <div className={`dash-shell ${guideCollapsed ? 'dash-shell--guide-collapsed' : ''}`}>
       <aside className="dash-sidebar">
         <div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
@@ -216,6 +236,14 @@ export function DashboardApp(): React.JSX.Element {
           />
         )}
       </main>
+
+      <GuidePanel
+        activeTab={tab}
+        advancedMode={advancedMode}
+        collapsed={guideCollapsed}
+        onToggleCollapsed={handleToggleGuideCollapsed}
+        onEnableAdvancedMode={() => toggleAdvancedMode(true)}
+      />
     </div>
   );
 }

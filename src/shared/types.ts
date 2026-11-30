@@ -9,6 +9,22 @@ export type MatchModality =
   | 'video_frame'
   | 'shorts_ad';
 
+export type MatchSource =
+  | 'title'
+  | 'channel'
+  | 'category'
+  | 'description'
+  | 'tag'
+  | 'title_semantic'
+  | 'channel_semantic'
+  | 'description_semantic'
+  | 'tags_semantic'
+  | 'thumbnail'
+  | 'cross_modal'
+  | 'caption'
+  | 'video_frame'
+  | 'shorts_ad';
+
 export const SHORTS_AD_RULE_ID = 'builtin:hide-shorts-ads';
 export const SHORTS_AD_RULE_NAME = 'Hide Ads in Shorts';
 export type HardwareBackend = 'auto' | 'webgpu' | 'wasm';
@@ -37,12 +53,20 @@ export interface Rule {
 
 export interface VideoCardInput {
   videoId: string;
+  /** Optional underlying 11-char YouTube video ID when `videoId` is a Mix/Playlist collection key (e.g. `mix:RD...`) */
+  seedVideoId?: string;
   surface: SurfaceType;
   title: string;
   channelName: string;
   snippet?: string;
   description?: string;
   tags?: string[];
+  /** Authoritative YouTube microformat category (e.g. "Music", "Gaming", "Sports") */
+  category?: string;
+  /** True when the video is a live stream or live premiere */
+  isLive?: boolean;
+  /** True when the card is a YouTube Mix/Radio playlist */
+  isMix?: boolean;
   thumbnailUrl: string;
   videoUrl: string;
   durationText?: string;
@@ -56,7 +80,11 @@ export interface RuleMatch {
   ruleType: RuleType;
   score: number; // 0.0 - 1.0
   modality: MatchModality;
+  /** Specific signal that produced this match (e.g. title, channel, category, tag, description, thumbnail) */
+  matchSource?: MatchSource;
   matchedExcerpt?: string;
+  /** Optional extra context for tooltips/diagnostics (e.g. "1 of 20 tags", "2 matching tags") */
+  matchDetail?: string;
   glowColor?: string;
 }
 

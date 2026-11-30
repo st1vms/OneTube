@@ -60,6 +60,23 @@ const EMAIL_REGEX = /\b[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}\b/g;
 const TIMESTAMP_REGEX = /(?:^|\s)\d{1,2}:\d{2}(?::\d{2})?(?=\s|$|[-–—])/g;
 const HASHTAG_REGEX = /#([\p{L}\p{N}_]{2,40})/gu;
 
+const GENERIC_YOUTUBE_CATEGORIES = new Set([
+  'people & blogs',
+  'entertainment',
+]);
+
+/**
+ * Returns YouTube's authoritative microformat category (e.g. "Music", "Gaming", "Sports")
+ * as a clean metadata tag while skipping overly generic catch-all categories.
+ */
+export function normalizeYouTubeCategoryTag(category?: string | null): string | null {
+  if (!category || typeof category !== 'string') return null;
+  const trimmed = category.replace(/\s+/g, ' ').trim();
+  if (!trimmed || trimmed.length > 48) return null;
+  if (GENERIC_YOUTUBE_CATEGORIES.has(trimmed.toLocaleLowerCase())) return null;
+  return trimmed;
+}
+
 const MAX_CLEAN_TAGS = 30;
 const MAX_TAG_LENGTH = 60;
 const MAX_DESCRIPTION_LINES = 16;
@@ -195,7 +212,7 @@ export function sanitizeVideoDescription(rawDescription?: string | null): Saniti
     if (BOILERPLATE_LINE_PATTERNS.some((re) => re.test(trimmedRaw))) continue;
 
     // Strip URLs, emails, timestamps, and generic spam hashtags
-    const cleaned = trimmedRaw
+    let cleaned = trimmedRaw
       .replace(URL_REGEX, ' ')
       .replace(EMAIL_REGEX, ' ')
       .replace(TIMESTAMP_REGEX, ' ')
@@ -206,6 +223,13 @@ export function sanitizeVideoDescription(rawDescription?: string | null): Saniti
     if (!cleaned || cleaned.length < 3) continue;
     // Skip lines that became bare social labels once URLs were stripped (e.g. "Instagram:" or "Follow me:")
     if (BOILERPLATE_LINE_PATTERNS.some((re) => re.test(cleaned))) continue;
+    // Pure hashtag-only lines (e.g. "#daftpunk #justice #electro ...") are already extracted into `tags`
+    // by `sanitizeVideoTags()` — skip them from prose `lines` so hashtag dumps cannot bypass SEO tag weighting.
+    const withoutHashtags = cleaned.replace(HASHTAG_REGEX, '').replace(/\s+/g, ' ').trim();
+    if (!withoutHashtags || !/[\p{L}\p{N}]/u.test(withoutHashtags)) continue;
+    // Also strip trailing SEO hashtag clusters (3+ consecutive hashtags at end of a prose line)
+    cleaned = cleaned.replace(/(?:\s+#[\p{L}\p{N}_]{2,40}){3,}\s*$/u, '').trim();
+    if (!cleaned || cleaned.length < 3) continue;
     // Skip lines that are ONLY punctuation/emojis/separators
     if (!/[\p{L}\p{N}]/u.test(cleaned)) continue;
 

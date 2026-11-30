@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import type { UiSnapshotResponse } from '../../shared/messages';
 import {
   addRuleAtomic,
@@ -6,16 +6,153 @@ import {
   deleteRuleAtomic,
   saveSettings,
   toggleRuleAtomic,
+  updateRuleThresholdAtomic,
 } from '../../shared/storage';
 import { DEFAULT_GLOW_PRESETS, type Rule, type RuleType } from '../../shared/types';
 import { fetchUiSnapshot, openDashboardTab } from '../shared/api';
+
+const SENSITIVITY_PRESETS = [
+  { key: 'strict', label: 'Strict', hint: 'Only very close matches', value: 0.8 },
+  { key: 'balanced', label: 'Balanced', hint: 'Recommended', value: 0.65 },
+  { key: 'broad', label: 'Broad', hint: 'Catches related ideas', value: 0.52 },
+] as const;
+
+const SLIDER_MIN = 0.35;
+const SLIDER_MAX = 0.98;
+const SLIDER_STEP = 0.01;
+
+function getSensitivityPresetKey(threshold: number): (typeof SENSITIVITY_PRESETS)[number]['key'] {
+  if (threshold >= 0.74) return 'strict';
+  if (threshold <= 0.58) return 'broad';
+  return 'balanced';
+}
+
+interface ThresholdPickerProps {
+  threshold: number;
+  advancedMode: boolean;
+  compact?: boolean;
+  ariaLabelPrefix: string;
+  onChange: (value: number) => void;
+  onCommit?: (value: number) => void;
+}
+
+function ThresholdPicker({
+  threshold,
+  advancedMode,
+  compact = false,
+  ariaLabelPrefix,
+  onChange,
+  onCommit,
+}: ThresholdPickerProps): React.JSX.Element {
+  const activePresetKey = getSensitivityPresetKey(threshold);
+  const clampedSliderVal = Math.max(SLIDER_MIN, Math.min(SLIDER_MAX, threshold));
+  const pct = Math.round(threshold * 100);
+
+  if (!advancedMode) {
+    return (
+      <div className="threshold-picker">
+        {!compact && (
+          <div className="threshold-picker-header">
+            <span>Sensitivity</span>
+            <span>{SENSITIVITY_PRESETS.find((p) => p.key === activePresetKey)?.hint}</span>
+          </div>
+        )}
+        <div
+          className={`segmented ${compact ? 'segmented--sm' : ''}`}
+          role="group"
+          aria-label={`${ariaLabelPrefix} sensitivity`}
+        >
+          {SENSITIVITY_PRESETS.map((preset) => {
+            const active = activePresetKey === preset.key;
+            return (
+              <button
+                key={preset.key}
+                type="button"
+                className={`segmented-btn ${active ? 'segmented-btn--active' : ''}`}
+                aria-pressed={active}
+                title={`${preset.label} (${Math.round(preset.value * 100)}%) — ${preset.hint}`}
+                onClick={() => {
+                  onChange(preset.value);
+                  onCommit?.(preset.value);
+                }}
+              >
+                {preset.label}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="threshold-picker">
+      <div className="threshold-slider-row">
+        <span className="muted" style={{ fontSize: 11, flexShrink: 0 }}>
+          {compact ? 'Threshold' : 'Match threshold'}
+        </span>
+        <input
+          type="range"
+          className="threshold-slider"
+          min={SLIDER_MIN}
+          max={SLIDER_MAX}
+          step={SLIDER_STEP}
+          value={clampedSliderVal}
+          aria-label={`${ariaLabelPrefix} threshold`}
+          onChange={(e) => {
+            const next = parseFloat(e.target.value);
+            if (Number.isFinite(next)) {
+              onChange(next);
+            }
+          }}
+          onPointerUp={(e) => {
+            const next = parseFloat((e.target as HTMLInputElement).value);
+            if (Number.isFinite(next)) {
+              onCommit?.(next);
+            }
+          }}
+          onMouseUp={(e) => {
+            const next = parseFloat((e.target as HTMLInputElement).value);
+            if (Number.isFinite(next)) {
+              onCommit?.(next);
+            }
+          }}
+          onTouchEnd={(e) => {
+            const next = parseFloat((e.target as HTMLInputElement).value);
+            if (Number.isFinite(next)) {
+              onCommit?.(next);
+            }
+          }}
+          onKeyUp={(e) => {
+            const next = parseFloat((e.target as HTMLInputElement).value);
+            if (Number.isFinite(next)) {
+              onCommit?.(next);
+            }
+          }}
+          onBlur={(e) => {
+            const next = parseFloat(e.target.value);
+            if (Number.isFinite(next)) {
+              onCommit?.(next);
+            }
+          }}
+        />
+        <span className="threshold-value">{pct}%</span>
+      </div>
+    </div>
+  );
+}
 
 export function PopupApp(): React.JSX.Element {
   const [snapshot, setSnapshot] = useState<UiSnapshotResponse | null>(null);
   const [quickType, setQuickType] = useState<RuleType>('filter');
   const [quickName, setQuickName] = useState('');
   const [quickKeywords, setQuickKeywords] = useState('');
+  const [quickThreshold, setQuickThreshold] = useState(0.65);
   const [quickColor, setQuickColor] = useState(DEFAULT_GLOW_PRESETS[0]);
+  const [draftThresholds, setDraftThresholds] = useState<Record<string, number>>({});
+  const draftThresholdsRef = useRef<Record<string, number>>({});
+  const commitTimersRef = useRef<Map<string, number>>(new Map());
+  const lastCommittedRef = useRef<Map<string, number>>(new Map());
 
   const refresh = useCallback(async () => {
     try {
@@ -31,7 +168,13 @@ export function PopupApp(): React.JSX.Element {
     const timer = window.setInterval(() => {
       void refresh();
     }, 800);
-    return () => window.clearInterval(timer);
+    return () => {
+      window.clearInterval(timer);
+      for (const t of commitTimersRef.current.values()) {
+        window.clearTimeout(t);
+      }
+      commitTimersRef.current.clear();
+    };
   }, [refresh]);
 
   const toggleMaster = async (enabled: boolean) => {
@@ -54,7 +197,66 @@ export function PopupApp(): React.JSX.Element {
     await refresh();
   };
 
+  const commitRuleThreshold = useCallback(
+    async (ruleId: string, threshold: number) => {
+      const pending = commitTimersRef.current.get(ruleId);
+      if (pending !== undefined) {
+        window.clearTimeout(pending);
+        commitTimersRef.current.delete(ruleId);
+      }
+      if (!(ruleId in draftThresholdsRef.current)) {
+        return;
+      }
+      const rounded = Math.round(threshold * 100) / 100;
+      if (lastCommittedRef.current.get(ruleId) === rounded) {
+        if (draftThresholdsRef.current[ruleId] === rounded) {
+          const next = { ...draftThresholdsRef.current };
+          delete next[ruleId];
+          draftThresholdsRef.current = next;
+          setDraftThresholds(next);
+        }
+        return;
+      }
+      lastCommittedRef.current.set(ruleId, rounded);
+      await updateRuleThresholdAtomic(ruleId, rounded);
+      await refresh();
+      if (draftThresholdsRef.current[ruleId] === rounded) {
+        const next = { ...draftThresholdsRef.current };
+        delete next[ruleId];
+        draftThresholdsRef.current = next;
+        setDraftThresholds(next);
+      }
+    },
+    [refresh]
+  );
+
+  const handleRuleThresholdInput = useCallback(
+    (ruleId: string, threshold: number) => {
+      const rounded = Math.round(threshold * 100) / 100;
+      lastCommittedRef.current.delete(ruleId);
+      const next = { ...draftThresholdsRef.current, [ruleId]: rounded };
+      draftThresholdsRef.current = next;
+      setDraftThresholds(next);
+      const existing = commitTimersRef.current.get(ruleId);
+      if (existing !== undefined) {
+        window.clearTimeout(existing);
+      }
+      const t = window.setTimeout(() => {
+        commitTimersRef.current.delete(ruleId);
+        void commitRuleThreshold(ruleId, rounded);
+      }, 180);
+      commitTimersRef.current.set(ruleId, t);
+    },
+    [commitRuleThreshold]
+  );
+
   const deleteRule = async (ruleId: string) => {
+    const pending = commitTimersRef.current.get(ruleId);
+    if (pending !== undefined) {
+      window.clearTimeout(pending);
+      commitTimersRef.current.delete(ruleId);
+    }
+    lastCommittedRef.current.delete(ruleId);
     await deleteRuleAtomic(ruleId);
     await refresh();
   };
@@ -89,11 +291,13 @@ export function PopupApp(): React.JSX.Element {
       name: label,
       type: quickType,
       keywords,
+      threshold: quickThreshold,
       glowColor: quickColor,
     });
     await addRuleAtomic(rule);
     setQuickName('');
     setQuickKeywords('');
+    setQuickThreshold(0.65);
     await refresh();
   };
 
@@ -295,6 +499,13 @@ export function PopupApp(): React.JSX.Element {
           required
         />
 
+        <ThresholdPicker
+          threshold={quickThreshold}
+          advancedMode={advancedMode}
+          ariaLabelPrefix="New topic"
+          onChange={setQuickThreshold}
+        />
+
         {quickType === 'highlighter' && (
           <div className="swatch-row">
             <span className="muted" style={{ fontSize: 11 }}>
@@ -365,55 +576,68 @@ export function PopupApp(): React.JSX.Element {
           </div>
         ) : (
           <div className="rule-list">
-            {snapshot.rules.map((rule) => (
-              <div key={rule.id} className="rule-row">
-                <div className="rule-row-info">
-                  <div className="rule-row-title">
-                    {rule.type === 'highlighter' && (
-                      <span className="color-dot" style={{ background: rule.glowColor }} />
-                    )}
-                    <span
-                      className={`badge ${
-                        rule.type === 'filter' ? 'badge-hide' : 'badge-highlight'
-                      }`}
+            {snapshot.rules.map((rule) => {
+              const effectiveThreshold = draftThresholds[rule.id] ?? rule.threshold;
+              return (
+                <div key={rule.id} className="rule-row rule-row--stack">
+                  <div className="rule-row-top">
+                    <div className="rule-row-info">
+                      <div className="rule-row-title">
+                        {rule.type === 'highlighter' && (
+                          <span className="color-dot" style={{ background: rule.glowColor }} />
+                        )}
+                        <span
+                          className={`badge ${
+                            rule.type === 'filter' ? 'badge-hide' : 'badge-highlight'
+                          }`}
+                        >
+                          {rule.type === 'filter' ? 'Hide' : 'Highlight'}
+                        </span>
+                        <span
+                          style={{
+                            overflow: 'hidden',
+                            textOverflow: 'ellipsis',
+                            whiteSpace: 'nowrap',
+                          }}
+                        >
+                          {rule.name}
+                        </span>
+                      </div>
+                      <div className="rule-row-keywords">{rule.keywords.join(', ')}</div>
+                    </div>
+
+                    <label className="switch">
+                      <input
+                        type="checkbox"
+                        checked={rule.enabled}
+                        onChange={(e) => void toggleRule(rule.id, e.target.checked)}
+                      />
+                      <span className="switch-track" />
+                    </label>
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-icon"
+                      onClick={() => void deleteRule(rule.id)}
+                      title="Remove"
+                      aria-label={`Remove ${rule.name}`}
                     >
-                      {rule.type === 'filter' ? 'Hide' : 'Highlight'}
-                    </span>
-                    <span
-                      style={{
-                        overflow: 'hidden',
-                        textOverflow: 'ellipsis',
-                        whiteSpace: 'nowrap',
-                      }}
-                    >
-                      {rule.name}
-                    </span>
+                      ×
+                    </button>
                   </div>
-                  <div className="rule-row-keywords">
-                    {rule.keywords.join(', ')}
-                    {advancedMode ? ` · ${Math.round(rule.threshold * 100)}%` : ''}
+
+                  <div className="rule-row-threshold">
+                    <ThresholdPicker
+                      compact
+                      threshold={effectiveThreshold}
+                      advancedMode={advancedMode}
+                      ariaLabelPrefix={rule.name}
+                      onChange={(val) => handleRuleThresholdInput(rule.id, val)}
+                      onCommit={(val) => void commitRuleThreshold(rule.id, val)}
+                    />
                   </div>
                 </div>
-
-                <label className="switch">
-                  <input
-                    type="checkbox"
-                    checked={rule.enabled}
-                    onChange={(e) => void toggleRule(rule.id, e.target.checked)}
-                  />
-                  <span className="switch-track" />
-                </label>
-                <button
-                  type="button"
-                  className="btn btn-ghost btn-icon"
-                  onClick={() => void deleteRule(rule.id)}
-                  title="Remove"
-                  aria-label={`Remove ${rule.name}`}
-                >
-                  ×
-                </button>
-              </div>
-            ))}
+              );
+            })}
           </div>
         )}
       </div>

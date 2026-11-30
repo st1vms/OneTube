@@ -36,6 +36,8 @@ export class WatchPageMonitor {
   private channelName = '';
   private description = '';
   private tags: string[] = [];
+  private category: string | undefined;
+  private isLive = false;
   private settings: ExtensionSettings | null = null;
   private ruleSetHash = '';
   private captionMatches: WatchCaptionMatch[] = [];
@@ -163,6 +165,8 @@ export class WatchPageMonitor {
     }
     this.overlay.hide();
     this.videoId = null;
+    this.category = undefined;
+    this.isLive = false;
     this.captionMatches = [];
     this.captionsReceivedForVideo = false;
     this.dismissedRuleIds.clear();
@@ -210,7 +214,14 @@ export class WatchPageMonitor {
 
   public ingestVideoMeta(
     videoId: string,
-    meta: { title?: string; channelName?: string; description?: string; tags?: string[] }
+    meta: {
+      title?: string;
+      channelName?: string;
+      description?: string;
+      tags?: string[];
+      category?: string;
+      isLive?: boolean;
+    }
   ): void {
     if (!this.active || !this.videoId || videoId !== this.videoId) return;
     let changed = false;
@@ -232,6 +243,14 @@ export class WatchPageMonitor {
         this.tags = [...meta.tags];
         changed = true;
       }
+    }
+    if (meta.category && meta.category !== this.category) {
+      this.category = meta.category;
+      changed = true;
+    }
+    if (meta.isLive && !this.isLive) {
+      this.isLive = true;
+      changed = true;
     }
     if (changed) {
       this.callbacks.onWatchContext({
@@ -398,6 +417,8 @@ export class WatchPageMonitor {
       channelName: this.channelName,
       description: this.description || undefined,
       tags: this.tags.length > 0 ? this.tags : undefined,
+      category: this.category,
+      isLive: this.isLive || undefined,
       thumbnailUrl: buildFallbackThumbnailUrl(this.videoId),
       videoUrl: window.location.href,
       priority: 0,

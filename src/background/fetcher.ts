@@ -1,3 +1,4 @@
+import { normalizeYouTubeCategoryTag } from '../shared/description-utils';
 import type {
   CaptionCue,
   CaptionTrackInfo,
@@ -27,6 +28,23 @@ const videoBundleCache = new Map<
   string,
   { bundle: FetchedYouTubeVideoBundle; hasCaptionsFetched: boolean; fetchedAt: number }
 >();
+
+export interface CardVideoMetadata {
+  title: string;
+  channelName: string;
+  description: string;
+  tags: string[];
+  category: string | null;
+  isLive: boolean;
+}
+
+const MAX_CARD_META_CACHE = 600;
+const CARD_META_CACHE_TTL_MS = 30 * 60 * 1000;
+const cardMetaCache = new Map<string, { meta: CardVideoMetadata | null; fetchedAt: number }>();
+const cardMetaInFlight = new Map<string, Promise<CardVideoMetadata | null>>();
+const PLAYER_BOT_BLOCK_COOLDOWN_MS = 3 * 60 * 1000;
+let consecutivePlayerBotBlocks = 0;
+let playerBotBlockedUntil = 0;
 const YT_INNERTUBE_DNR_RULE_ID = 1001;
 const YT_TIMEDTEXT_DNR_RULE_ID = 1002;
 let headerRuleInitPromise: Promise<void> | null = null;
@@ -279,6 +297,8 @@ export interface ParsedWatchHtml {
   channelName: string;
   description: string;
   tags: string[];
+  category: string | null;
+  isLive: boolean;
   captionTracks: CaptionTrackInfo[];
   transcriptParams: string | null;
   innertubeApiKey: string | null;
@@ -304,6 +324,16 @@ function extractMetaContent(html: string, metaName: string): string {
   return raw ? decodeHtmlAttrEntities(raw).trim() : '';
 }
 
+function extractMetaItemprop(html: string, propName: string): string {
+  const re = new RegExp(
+    `<meta\\s+[^>]*itemprop=["']${propName}["'][^>]*content=["']([^"']*)["']|<meta\\s+[^>]*content=["']([^"']*)["'][^>]*itemprop=["']${propName}["']`,
+    'i'
+  );
+  const m = re.exec(html);
+  const raw = m?.[1] ?? m?.[2] ?? '';
+  return raw ? decodeHtmlAttrEntities(raw).trim() : '';
+}
+
 export function parseYouTubeWatchHtml(html: string): ParsedWatchHtml {
   const playerResp = (extractJsonObjectAfterMarker(html, 'var ytInitialPlayerResponse =') ??
     extractJsonObjectAfterMarker(html, 'ytInitialPlayerResponse =')) as {
@@ -312,10 +342,13 @@ export function parseYouTubeWatchHtml(html: string): ParsedWatchHtml {
       author?: string;
       shortDescription?: string;
       keywords?: string[];
+      isLive?: boolean;
+      isLiveContent?: boolean;
     };
     microformat?: {
       playerMicroformatRenderer?: {
         description?: { simpleText?: string; runs?: Array<{ text?: string }> };
+        category?: string;
       };
     };
     captions?: {
@@ -330,7 +363,7 @@ export function parseYouTubeWatchHtml(html: string): ParsedWatchHtml {
     };
   } | null;
 
-  const title = playerResp?.videoDetails?.title?.trim() ?? '';
+  const title = (playerResp?.videoDetails?.title || extractMetaContent(html, 'title')).trim();
   const channelName = playerResp?.videoDetails?.author?.trim() ?? '';
   const microDesc =
     playerResp?.microformat?.playerMicroformatRenderer?.description?.simpleText ??
@@ -357,6 +390,16 @@ export function parseYouTubeWatchHtml(html: string): ParsedWatchHtml {
       const t = k.trim();
       if (t && tags.length < 40) tags.push(t);
     }
+  }
+  const categoryTag = normalizeYouTubeCategoryTag(
+    playerResp?.microformat?.playerMicroformatRenderer?.category || extractMetaItemprop(html, 'genre')
+  );
+  if (categoryTag && !tags.some((t) => t.toLocaleLowerCase() === categoryTag.toLocaleLowerCase())) {
+    tags.push(categoryTag);
+  }
+  const isLive = Boolean(playerResp?.videoDetails?.isLive || playerResp?.videoDetails?.isLiveContent);
+  if (isLive && !tags.some((t) => t.toLocaleLowerCase() === 'live')) {
+    tags.push('Live');
   }
 
   const rawTracks = playerResp?.captions?.playerCaptionsTracklistRenderer?.captionTracks ?? [];
@@ -390,11 +433,214 @@ export function parseYouTubeWatchHtml(html: string): ParsedWatchHtml {
     channelName,
     description,
     tags,
+    category: categoryTag,
+    isLive,
     captionTracks,
     transcriptParams,
     innertubeApiKey,
     innertubeContext,
   };
+}
+
+/**
+ * Lightweight, cached, in-flight-deduplicated metadata lookup for Feed / Search / Sidebar / Mix / Live cards.
+ * 1. Tries Innertube `WEB` player with `credentials: 'include'` (~9 KB JSON, includes `microformat.category`).
+ * 2. If YouTube bot-gates `/youtubei/v1/player` (e.g. `LOGIN_REQUIRED` on VEVO/major-label music videos or
+ *    logged-out sessions), falls back to `/watch?v=<id>` parsed via `parseYouTubeWatchHtml()` (matching
+ *    Live Rule Sandbox 100%, including `category` / `<meta itemprop="genre">`).
+ * 3. Falls back to Innertube `ANDROID` player only if both WEB and watch HTML fail.
+ */
+export async function fetchVideoMetadataForCard(
+  videoId: string
+): Promise<CardVideoMetadata | null> {
+  if (!videoId || !/^[a-zA-Z0-9_-]{11}$/.test(videoId)) return null;
+
+  const cached = cardMetaCache.get(videoId);
+  if (cached && Date.now() - cached.fetchedAt < CARD_META_CACHE_TTL_MS) {
+    return cached.meta;
+  }
+
+  const inFlight = cardMetaInFlight.get(videoId);
+  if (inFlight) return inFlight;
+
+  const fetchWithClient = async (
+    clientName: 'WEB' | 'ANDROID',
+    clientVersion: string,
+    credentials: RequestCredentials
+  ): Promise<{ meta: CardVideoMetadata | null; botBlocked: boolean; hasRawCategory: boolean }> => {
+    try {
+      const res = await fetch('https://www.youtube.com/youtubei/v1/player?prettyPrint=false', {
+        method: 'POST',
+        credentials,
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          videoId,
+          context: {
+            client: {
+              clientName,
+              clientVersion,
+              hl: 'en',
+              gl: 'US',
+            },
+          },
+        }),
+      });
+      if (!res.ok) return { meta: null, botBlocked: false, hasRawCategory: false };
+
+      const data = (await res.json()) as {
+        playabilityStatus?: { status?: string; reason?: string };
+        videoDetails?: {
+          title?: string;
+          author?: string;
+          shortDescription?: string;
+          keywords?: string[];
+          isLive?: boolean;
+          isLiveContent?: boolean;
+        };
+        microformat?: {
+          playerMicroformatRenderer?: {
+            description?: { simpleText?: string; runs?: Array<{ text?: string }> };
+            category?: string;
+            liveBroadcastDetails?: { isLiveNow?: boolean };
+          };
+        };
+      };
+
+      const microDesc =
+        data.microformat?.playerMicroformatRenderer?.description?.simpleText ??
+        data.microformat?.playerMicroformatRenderer?.description?.runs
+          ?.map((r) => r.text ?? '')
+          .join('') ??
+        '';
+      const rawDesc = (data.videoDetails?.shortDescription || microDesc || '').trim();
+      const description = rawDesc.length > 2500 ? rawDesc.slice(0, 2500) : rawDesc;
+
+      const tags: string[] = [];
+      if (Array.isArray(data.videoDetails?.keywords)) {
+        for (const k of data.videoDetails.keywords) {
+          if (typeof k === 'string') {
+            const t = k.trim();
+            if (t && tags.length < 40) tags.push(t);
+          }
+        }
+      }
+
+      const rawCategory = data.microformat?.playerMicroformatRenderer?.category;
+      const hasRawCategory = Boolean(rawCategory && rawCategory.trim());
+      const category = normalizeYouTubeCategoryTag(rawCategory);
+      if (category && !tags.some((t) => t.toLocaleLowerCase() === category.toLocaleLowerCase())) {
+        tags.push(category);
+      }
+
+      const isLive = Boolean(
+        data.videoDetails?.isLive ||
+          data.videoDetails?.isLiveContent ||
+          data.microformat?.playerMicroformatRenderer?.liveBroadcastDetails?.isLiveNow
+      );
+      if (isLive && !tags.some((t) => t.toLocaleLowerCase() === 'live')) {
+        tags.push('Live');
+      }
+
+      const title = data.videoDetails?.title?.trim() ?? '';
+      const channelName = data.videoDetails?.author?.trim() ?? '';
+
+      if (!description && tags.length === 0 && !title && !channelName) {
+        const botBlocked = data.playabilityStatus?.status === 'LOGIN_REQUIRED';
+        return { meta: null, botBlocked, hasRawCategory: false };
+      }
+
+      return {
+        meta: {
+          title,
+          channelName,
+          description,
+          tags,
+          category,
+          isLive,
+        },
+        botBlocked: false,
+        hasRawCategory,
+      };
+    } catch {
+      return { meta: null, botBlocked: false, hasRawCategory: false };
+    }
+  };
+
+  const fetchFromWatchHtml = async (): Promise<CardVideoMetadata | null> => {
+    try {
+      const res = await fetch(`https://www.youtube.com/watch?v=${encodeURIComponent(videoId)}`, {
+        credentials: 'include',
+      });
+      if (!res.ok) return null;
+      const html = await res.text();
+      const parsed = parseYouTubeWatchHtml(html);
+      if (!parsed.description && parsed.tags.length === 0 && !parsed.title && !parsed.category) {
+        return null;
+      }
+      return {
+        title: parsed.title,
+        channelName: parsed.channelName,
+        description: parsed.description,
+        tags: parsed.tags,
+        category: parsed.category,
+        isLive: parsed.isLive,
+      };
+    } catch {
+      return null;
+    }
+  };
+
+  const promise = (async (): Promise<CardVideoMetadata | null> => {
+    await ensureYouTubeInnertubeHeaderRule();
+    try {
+      let meta: CardVideoMetadata | null = null;
+      let hasRawCategory = false;
+
+      if (Date.now() >= playerBotBlockedUntil) {
+        const webRes = await fetchWithClient('WEB', '2.20250101.00.00', 'include');
+        if (webRes.meta) {
+          consecutivePlayerBotBlocks = 0;
+          meta = webRes.meta;
+          hasRawCategory = webRes.hasRawCategory;
+        } else if (webRes.botBlocked) {
+          consecutivePlayerBotBlocks++;
+          if (consecutivePlayerBotBlocks >= 3) {
+            playerBotBlockedUntil = Date.now() + PLAYER_BOT_BLOCK_COOLDOWN_MS;
+          }
+        }
+      }
+
+      // If Innertube WEB was bot-gated (e.g. LOGIN_REQUIRED on VEVO/music videos) or omitted microformat.category,
+      // fall back to watch HTML (identical to Live Rule Sandbox) so category/tags/description always match!
+      if (!meta || !hasRawCategory) {
+        const watchMeta = await fetchFromWatchHtml();
+        if (watchMeta) {
+          meta = watchMeta;
+        }
+      }
+
+      if (!meta) {
+        const androidRes = await fetchWithClient('ANDROID', '20.10.38', 'omit');
+        meta = androidRes.meta;
+      }
+
+      if (!meta) return null;
+
+      if (cardMetaCache.size >= MAX_CARD_META_CACHE) {
+        const oldest = cardMetaCache.keys().next().value;
+        if (oldest) cardMetaCache.delete(oldest);
+      }
+      cardMetaCache.set(videoId, { meta, fetchedAt: Date.now() });
+      return meta;
+    } catch {
+      return null;
+    } finally {
+      cardMetaInFlight.delete(videoId);
+    }
+  })();
+
+  cardMetaInFlight.set(videoId, promise);
+  return promise;
 }
 
 /**
@@ -560,6 +806,14 @@ async function fetchAndroidPlayerCaptions(
         author?: string;
         shortDescription?: string;
         keywords?: string[];
+        isLive?: boolean;
+        isLiveContent?: boolean;
+      };
+      microformat?: {
+        playerMicroformatRenderer?: {
+          description?: { simpleText?: string; runs?: Array<{ text?: string }> };
+          category?: string;
+        };
       };
       captions?: {
         playerCaptionsTracklistRenderer?: {
@@ -608,13 +862,34 @@ async function fetchAndroidPlayerCaptions(
         languageCode: captions?.languageCode ?? tracks[0]?.languageCode ?? null,
       }
     );
-    const androidDescRaw = data.videoDetails?.shortDescription?.trim() ?? '';
+    const androidMicroDesc =
+      data.microformat?.playerMicroformatRenderer?.description?.simpleText ??
+      data.microformat?.playerMicroformatRenderer?.description?.runs
+        ?.map((r) => r.text ?? '')
+        .join('') ??
+      '';
+    const androidDescRaw = (data.videoDetails?.shortDescription || androidMicroDesc || '').trim();
     const androidTags = Array.isArray(data.videoDetails?.keywords)
       ? data.videoDetails.keywords
           .filter((k): k is string => typeof k === 'string' && Boolean(k.trim()))
           .map((k) => k.trim())
           .slice(0, 40)
       : [];
+    const androidCategory = normalizeYouTubeCategoryTag(
+      data.microformat?.playerMicroformatRenderer?.category
+    );
+    if (
+      androidCategory &&
+      !androidTags.some((t) => t.toLocaleLowerCase() === androidCategory.toLocaleLowerCase())
+    ) {
+      androidTags.push(androidCategory);
+    }
+    if (
+      (data.videoDetails?.isLive || data.videoDetails?.isLiveContent) &&
+      !androidTags.some((t) => t.toLocaleLowerCase() === 'live')
+    ) {
+      androidTags.push('Live');
+    }
     return {
       title: data.videoDetails?.title?.trim() ?? '',
       channelName: data.videoDetails?.author?.trim() ?? '',
@@ -735,6 +1010,8 @@ export interface FetchedYouTubeVideoBundle {
   channelName: string;
   description?: string;
   tags?: string[];
+  category?: string;
+  isLive?: boolean;
   thumbnailUrl: string;
   thumbnailBase64?: string;
   rawCaptionPayload?: string;
@@ -780,6 +1057,8 @@ export async function fetchYouTubeVideoBundle(
   let channelName = '';
   let description = '';
   let tags: string[] = [];
+  let category: string | null = null;
+  let isLive = false;
   let rawCaptionPayload: string | undefined;
   let captionFormat: 'json3' | 'xml' | undefined;
   let captionCues: CaptionCue[] | undefined;
@@ -797,6 +1076,8 @@ export async function fetchYouTubeVideoBundle(
       channelName = parsedWatch.channelName;
       description = parsedWatch.description;
       tags = parsedWatch.tags;
+      category = parsedWatch.category;
+      isLive = parsedWatch.isLive;
 
       if (includeCaptions && parsedWatch.captionTracks.length > 0) {
         const fetched = await fetchCaptionsPayload(parsedWatch.captionTracks, 'include');
@@ -898,6 +1179,8 @@ export async function fetchYouTubeVideoBundle(
     channelName,
     description: description || undefined,
     tags: tags.length > 0 ? tags : undefined,
+    category: category ?? undefined,
+    isLive: isLive || undefined,
     thumbnailUrl,
     thumbnailBase64,
     rawCaptionPayload,

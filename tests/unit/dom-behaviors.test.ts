@@ -4,9 +4,11 @@ import { CardSurfaceScanner } from '../../src/content/scanners/feed-scanner';
 import { PreloadedShortsScanner } from '../../src/content/scanners/shorts-scanner';
 import { WatchPageMonitor } from '../../src/content/scanners/watch-monitor';
 import {
+  classifyYouTubeRoute,
   extractCardInput,
   extractPreloadedShortVideoId,
   extractReelOwnVideoId,
+  extractVideoIdFromUrl,
   findFeedScanRoot,
   findFeedShelfMountPoint,
   isSearchResultsPage,
@@ -156,6 +158,406 @@ describe('Dedicated Highlighted Shelf (Feed & Sidebar)', () => {
     expect(cardAfter.classList.contains('ytai-shelf-card--masked')).toBe(false);
     expect(cardAfter.classList.contains('ytai-shelf-card--glow')).toBe(true);
     expect(cardAfter.querySelector('.ytai-mask-overlay')).toBeNull();
+  });
+
+  it('orders multi-rule highlights by matched rule count first and renders a tag for every matched rule', () => {
+    document.body.innerHTML = `
+      <div id="feed-mount"></div>
+      <div id="orig-1"></div>
+      <div id="orig-2a"></div>
+      <div id="orig-2b"></div>
+      <div id="orig-3"></div>
+    `;
+    const mount = document.getElementById('feed-mount')!;
+
+    const shelf = new HighlightShelfController({
+      orientation: 'horizontal',
+      mountResolver: () => mount,
+    });
+
+    const hlMusic = (score: number) => ({
+      ruleId: 'hl-music',
+      ruleName: 'Music',
+      ruleType: 'highlighter' as const,
+      score,
+      modality: 'exact_text' as const,
+      glowColor: '#facc15', // bright yellow -> dark readable text
+    });
+    const hlLive = (score: number) => ({
+      ruleId: 'hl-live',
+      ruleName: 'Live',
+      ruleType: 'highlighter' as const,
+      score,
+      modality: 'exact_text' as const,
+      glowColor: '#1d4ed8', // dark blue -> light readable text
+    });
+    const hlJazz = (score: number) => ({
+      ruleId: 'hl-jazz',
+      ruleName: 'Jazz',
+      ruleType: 'highlighter' as const,
+      score,
+      modality: 'semantic_text' as const,
+      glowColor: '#22c55e',
+    });
+    const hlAcoustic = (score: number) => ({
+      ruleId: 'hl-acoustic',
+      ruleName: 'Acoustic',
+      ruleType: 'highlighter' as const,
+      score,
+      modality: 'exact_text' as const,
+      glowColor: '#a855f7',
+    });
+
+    // 1 rule with highest single score (0.99)
+    shelf.upsertHighlighted(
+      makeCard('vid1Rule000', 'Single High Score Match'),
+      {
+        videoId: 'vid1Rule000',
+        surface: 'feed',
+        ruleSetHash: 'h-multi',
+        topFilter: null,
+        topHighlighter: hlMusic(0.99),
+        allMatches: [hlMusic(0.99)],
+        inferenceMs: 2,
+        fromCache: false,
+      },
+      document.getElementById('orig-1')!
+    );
+
+    // 2 rules with lower combined score (0.75 + 0.70 = 1.45)
+    shelf.upsertHighlighted(
+      makeCard('vid2RuleLow', 'Two Rules Lower Sum'),
+      {
+        videoId: 'vid2RuleLow',
+        surface: 'feed',
+        ruleSetHash: 'h-multi',
+        topFilter: null,
+        topHighlighter: hlMusic(0.75),
+        allMatches: [hlMusic(0.75), hlLive(0.7)],
+        inferenceMs: 2,
+        fromCache: false,
+      },
+      document.getElementById('orig-2a')!
+    );
+
+    // 2 rules with higher combined score (0.85 + 0.80 = 1.65)
+    shelf.upsertHighlighted(
+      makeCard('vid2RuleHi0', 'Two Rules Higher Sum'),
+      {
+        videoId: 'vid2RuleHi0',
+        surface: 'feed',
+        ruleSetHash: 'h-multi',
+        topFilter: null,
+        topHighlighter: hlLive(0.85),
+        allMatches: [hlLive(0.85), hlJazz(0.8)],
+        inferenceMs: 2,
+        fromCache: false,
+      },
+      document.getElementById('orig-2b')!
+    );
+
+    // 3 rules with modest individual scores (0.72, 0.70, 0.68) -> must still rank #1!
+    shelf.upsertHighlighted(
+      makeCard('vid3Rules00', 'Three Rules Modest Scores'),
+      {
+        videoId: 'vid3Rules00',
+        surface: 'feed',
+        ruleSetHash: 'h-multi',
+        topFilter: null,
+        topHighlighter: hlMusic(0.72),
+        allMatches: [hlMusic(0.72), hlLive(0.7), hlJazz(0.68)],
+        inferenceMs: 2,
+        fromCache: false,
+      },
+      document.getElementById('orig-3')!
+    );
+
+    const renderedCards = [...mount.querySelectorAll<HTMLElement>('.ytai-shelf-card')];
+    expect(renderedCards.map((c) => c.getAttribute('data-ytai-video-id'))).toEqual([
+      'vid3Rules00',
+      'vid2RuleHi0',
+      'vid2RuleLow',
+      'vid1Rule000',
+    ]);
+
+    // Card #1 (3 matched rules): shows "3 rules matched" badge + all 3 color-coded tags
+    const card3 = renderedCards[0];
+    expect(card3.querySelector('.ytai-shelf-match-count')?.textContent).toBe('3 rules matched');
+    const card3Pills = [...card3.querySelectorAll<HTMLElement>('.ytai-shelf-rule-pill')];
+    expect(card3Pills.map((p) => p.getAttribute('data-ytai-rule-id'))).toEqual([
+      'hl-music',
+      'hl-live',
+      'hl-jazz',
+    ]);
+    expect(card3Pills.map((p) => p.textContent)).toEqual([
+      '72% · Music',
+      '70% · Live',
+      '68% · Jazz',
+    ]);
+    // Bright yellow gets dark text; dark blue gets light text
+    expect(card3Pills[0].style.color).toBe('rgb(15, 23, 42)');
+    expect(card3Pills[1].style.color).toBe('rgb(248, 250, 252)');
+
+    // Card #4 (1 matched rule): no multi-rule count badge, 1 tag
+    const card1 = renderedCards[3];
+    expect(card1.querySelector('.ytai-shelf-match-count')).toBeNull();
+    const card1Pills = [...card1.querySelectorAll<HTMLElement>('.ytai-shelf-rule-pill')];
+    expect(card1Pills.map((p) => p.textContent)).toEqual(['99% · Music']);
+
+    // Pass 2 enrichment adds 3 more highlight rules to vid1Rule000 (now 4 rules) -> promotes to #1!
+    shelf.upsertHighlighted(
+      makeCard('vid1Rule000', 'Single High Score Match'),
+      {
+        videoId: 'vid1Rule000',
+        surface: 'feed',
+        ruleSetHash: 'h-multi',
+        topFilter: null,
+        topHighlighter: hlMusic(0.99),
+        allMatches: [hlMusic(0.99), hlLive(0.82), hlJazz(0.76), hlAcoustic(0.71)],
+        inferenceMs: 4,
+        fromCache: false,
+      },
+      document.getElementById('orig-1')!
+    );
+
+    const updatedCards = [...mount.querySelectorAll<HTMLElement>('.ytai-shelf-card')];
+    expect(updatedCards.map((c) => c.getAttribute('data-ytai-video-id'))).toEqual([
+      'vid1Rule000',
+      'vid3Rules00',
+      'vid2RuleHi0',
+      'vid2RuleLow',
+    ]);
+    expect(updatedCards[0].querySelector('.ytai-shelf-match-count')?.textContent).toBe(
+      '4 rules matched'
+    );
+    expect(
+      [...updatedCards[0].querySelectorAll('.ytai-shelf-rule-pill')].map((p) =>
+        p.getAttribute('data-ytai-rule-id')
+      )
+    ).toEqual(['hl-music', 'hl-live', 'hl-jazz', 'hl-acoustic']);
+  });
+
+  it('renders a tag for every matched highlight rule on inline /results cards and orders the panel by match count', () => {
+    window.history.pushState({}, '', '/results?search_query=live+jazz');
+    document.body.innerHTML = `
+      <ytd-search>
+        <ytd-two-column-search-results-renderer>
+          <div id="primary">
+            <ytd-section-list-renderer id="primary-search-list">
+              <div id="contents">
+                <ytd-video-renderer id="sr-multi-1">
+                  <a id="video-title" href="/watch?v=srOneRule01" title="Jazz Studio Track">Jazz Studio Track</a>
+                  <ytd-channel-name><a href="/@jazz">Jazz Club</a></ytd-channel-name>
+                </ytd-video-renderer>
+                <ytd-video-renderer id="sr-multi-2">
+                  <a id="video-title" href="/watch?v=srTwoRule02" title="Live Jazz Concert Music">Live Jazz Concert Music</a>
+                  <ytd-channel-name><a href="/@livejazz">Live Jazz</a></ytd-channel-name>
+                </ytd-video-renderer>
+              </div>
+            </ytd-section-list-renderer>
+          </div>
+        </ytd-two-column-search-results-renderer>
+      </ytd-search>
+    `;
+
+    const scanner = new CardSurfaceScanner({
+      surface: 'feed',
+      cardSelector: YT_SELECTORS.feedCards,
+      scanRootResolver: findFeedScanRoot,
+      mountResolver: findFeedShelfMountPoint,
+      deduplicateOriginal: () => !isSearchResultsPage(),
+      onRequestEvaluate: () => {},
+    });
+
+    try {
+      scanner.start('hash-sr-multi', true);
+
+      const mMusic = {
+        ruleId: 'r-music',
+        ruleName: 'Music',
+        ruleType: 'highlighter' as const,
+        score: 0.96,
+        modality: 'exact_text' as const,
+        glowColor: '#38bdf8',
+      };
+      const mLive = {
+        ruleId: 'r-live',
+        ruleName: 'Live',
+        ruleType: 'highlighter' as const,
+        score: 0.84,
+        modality: 'exact_text' as const,
+        glowColor: '#f59e0b',
+      };
+
+      scanner.applyEvaluationResult({
+        videoId: 'srOneRule01',
+        surface: 'feed',
+        ruleSetHash: 'hash-sr-multi',
+        topFilter: null,
+        topHighlighter: mMusic,
+        allMatches: [mMusic],
+        inferenceMs: 2,
+        fromCache: false,
+      });
+
+      scanner.applyEvaluationResult({
+        videoId: 'srTwoRule02',
+        surface: 'feed',
+        ruleSetHash: 'hash-sr-multi',
+        topFilter: null,
+        topHighlighter: { ...mMusic, score: 0.88 },
+        allMatches: [{ ...mMusic, score: 0.88 }, mLive],
+        inferenceMs: 2,
+        fromCache: false,
+      });
+
+      // Highlighted panel ranks the 2-rule video ahead of the higher-score 1-rule video
+      const shelfCards = [
+        ...document.querySelectorAll<HTMLElement>('#ytai-feed-highlight-shelf .ytai-shelf-card'),
+      ];
+      expect(shelfCards.map((c) => c.getAttribute('data-ytai-video-id'))).toEqual([
+        'srTwoRule02',
+        'srOneRule01',
+      ]);
+
+      // Inline search card for srTwoRule02 displays both rule tags inside [data-ytai-role="inline-pill"]
+      const inlineWrap = document.querySelector('#sr-multi-2 [data-ytai-role="inline-pill"]')!;
+      expect(inlineWrap).not.toBeNull();
+      const inlinePills = [...inlineWrap.querySelectorAll<HTMLElement>('.ytai-inline-pill')];
+      expect(inlinePills.map((p) => p.getAttribute('data-ytai-rule-id'))).toEqual([
+        'r-music',
+        'r-live',
+      ]);
+      expect(inlinePills.map((p) => p.textContent)).toEqual(['88% · Music', '84% · Live']);
+    } finally {
+      scanner.stop();
+      window.history.pushState({}, '', '/');
+    }
+  });
+
+  it('shows a floating match-reason tooltip when hovering a highlight tag and hides it on leave or scroll', () => {
+    document.body.innerHTML = '<div id="feed-mount"></div><div id="orig-tip"></div>';
+    const mount = document.getElementById('feed-mount')!;
+    const orig = document.getElementById('orig-tip')!;
+
+    const shelf = new HighlightShelfController({
+      orientation: 'horizontal',
+      mountResolver: () => mount,
+    });
+
+    const matches = [
+      {
+        ruleId: 'r-chan',
+        ruleName: 'Justice',
+        ruleType: 'highlighter' as const,
+        score: 0.98,
+        modality: 'exact_text' as const,
+        matchSource: 'channel' as const,
+        matchedExcerpt: 'justice',
+        glowColor: '#38bdf8',
+      },
+      {
+        ruleId: 'r-cat',
+        ruleName: 'Music',
+        ruleType: 'highlighter' as const,
+        score: 0.92,
+        modality: 'description_tags' as const,
+        matchSource: 'category' as const,
+        matchedExcerpt: 'Music',
+        glowColor: '#22c55e',
+      },
+      {
+        ruleId: 'r-tag',
+        ruleName: 'French Electro',
+        ruleType: 'highlighter' as const,
+        score: 0.59,
+        modality: 'description_tags' as const,
+        matchSource: 'tag' as const,
+        matchedExcerpt: '#electro',
+        matchDetail: '1 of 18 tags',
+        glowColor: '#f59e0b',
+      },
+      {
+        ruleId: 'r-vis',
+        ruleName: 'Neon',
+        ruleType: 'highlighter' as const,
+        score: 0.81,
+        modality: 'visual_thumbnail' as const,
+        matchSource: 'thumbnail' as const,
+        matchedExcerpt: 'neon',
+        glowColor: '#a855f7',
+      },
+    ];
+
+    shelf.upsertHighlighted(
+      makeCard('tipVid00001', 'D.A.N.C.E. (Official Video)'),
+      {
+        videoId: 'tipVid00001',
+        surface: 'feed',
+        ruleSetHash: 'h-tip',
+        topFilter: null,
+        topHighlighter: matches[0],
+        allMatches: matches,
+        inferenceMs: 3,
+        fromCache: false,
+      },
+      orig
+    );
+
+    const pills = [...mount.querySelectorAll<HTMLElement>('.ytai-shelf-rule-pill')];
+    expect(pills).toHaveLength(4);
+    expect(document.getElementById('ytai-tag-tooltip')).toBeNull();
+
+    // 1. Hover Channel match tag -> tooltip explains Channel name + keyword
+    pills[0].dispatchEvent(new MouseEvent('mouseenter'));
+    let tooltip = document.getElementById('ytai-tag-tooltip')!;
+    expect(tooltip).not.toBeNull();
+    expect(tooltip.querySelector('.ytai-tag-tooltip-heading')?.textContent).toBe(
+      'Matched in Channel name'
+    );
+    expect(tooltip.querySelector('.ytai-tag-tooltip-detail')?.textContent).toBe(
+      'Keyword: "justice"'
+    );
+
+    // 2. Hover Category match tag -> updates tooltip to YouTube Category
+    pills[1].dispatchEvent(new MouseEvent('mouseenter'));
+    tooltip = document.getElementById('ytai-tag-tooltip')!;
+    expect(tooltip.querySelector('.ytai-tag-tooltip-heading')?.textContent).toBe(
+      'Matched YouTube Category'
+    );
+    expect(tooltip.querySelector('.ytai-tag-tooltip-detail')?.textContent).toBe('Category: Music');
+
+    // 3. Hover Visual Thumbnail match (81%, sorted ahead of 59% tag) -> shows Visual AI reason
+    pills[2].dispatchEvent(new MouseEvent('mouseenter'));
+    tooltip = document.getElementById('ytai-tag-tooltip')!;
+    expect(tooltip.querySelector('.ytai-tag-tooltip-heading')?.textContent).toBe(
+      'Matched in Thumbnail (Visual AI)'
+    );
+    expect(tooltip.querySelector('.ytai-tag-tooltip-detail')?.textContent).toBe(
+      'Visual match: "neon"'
+    );
+
+    // 4. Hover Video Tag match (59%) -> shows tag + crowded count detail
+    pills[3].dispatchEvent(new MouseEvent('mouseenter'));
+    tooltip = document.getElementById('ytai-tag-tooltip')!;
+    expect(tooltip.querySelector('.ytai-tag-tooltip-heading')?.textContent).toBe(
+      'Matched in Video Tags'
+    );
+    expect(tooltip.querySelector('.ytai-tag-tooltip-detail')?.textContent).toBe(
+      'Tag: #electro (1 of 18 tags)'
+    );
+
+    // 5. Mouseleave dismisses tooltip
+    pills[3].dispatchEvent(new MouseEvent('mouseleave'));
+    expect(document.getElementById('ytai-tag-tooltip')).toBeNull();
+
+    // 6. Scrolling the highlight grid while hovering dismisses tooltip immediately
+    pills[0].dispatchEvent(new MouseEvent('mouseenter'));
+    expect(document.getElementById('ytai-tag-tooltip')).not.toBeNull();
+    mount.querySelector('.ytai-shelf-grid')!.dispatchEvent(new Event('scroll'));
+    expect(document.getElementById('ytai-tag-tooltip')).toBeNull();
+
+    shelf.clear();
   });
 });
 
@@ -1710,29 +2112,86 @@ describe('Feed Card Masking, Multi-Filter Support & Hover Isolation', () => {
     scanner.stop();
   });
 
-  it('ignores YouTube promoted ads ("Guarda"), sponsored cards, and auto-Mix playlists ("Il mio mix")', () => {
+  it('ignores YouTube promoted ads ("Guarda") while scanning Mix, playlist, music, and live video cards', () => {
     document.body.innerHTML = `
       <ytd-rich-item-renderer id="ad-card">
         <ytd-ad-slot-renderer>
           <a href="/watch?v=adVid123456"><h3>Guarda</h3></a>
         </ytd-ad-slot-renderer>
       </ytd-rich-item-renderer>
-      <ytd-rich-item-renderer id="mix-card">
-        <yt-collections-stack></yt-collections-stack>
-        <a id="video-title-link" href="/watch?v=mixVid12345&list=RDMMmixVid12345&start_radio=1">Il mio mix</a>
-      </ytd-rich-item-renderer>
       <ytd-rich-item-renderer id="cta-card">
         <a id="video-title-link" href="/watch?v=ctaVid12345">Guarda</a>
       </ytd-rich-item-renderer>
+      <ytd-rich-item-renderer id="mix-card">
+        <yt-collections-stack></yt-collections-stack>
+        <a id="video-title-link" href="/watch?v=mixVid12345&list=RDMMmixVid12345&start_radio=1">Il mio mix</a>
+        <yt-content-metadata-view-model>
+          <div class="ytContentMetadataViewModelMetadataRow"><span>Queen, Coldplay, Muse</span></div>
+        </yt-content-metadata-view-model>
+      </ytd-rich-item-renderer>
+      <ytd-radio-renderer id="radio-card">
+        <a id="video-title" href="/watch?v=dvgZkm1xWPE&list=RDdvgZkm1xWPE&start_radio=1">Mix - Coldplay</a>
+        <div id="byline-container"><yt-formatted-string>Coldplay, Keane, Travis</yt-formatted-string></div>
+      </ytd-radio-renderer>
+      <ytd-video-renderer id="standalone-music-card">
+        <a id="video-title" href="/watch?v=dvgZkm1xWPE&list=RDdvgZkm1xWPE">Coldplay - Viva La Vida (Official Video)</a>
+        <ytd-channel-name><a href="/@coldplay">Coldplay</a></ytd-channel-name>
+        <span class="download-badge">HD</span>
+      </ytd-video-renderer>
+      <ytd-video-renderer id="live-music-card">
+        <a id="video-title" href="/live/jfKfPfyJRdk">lofi hip hop radio 📚 beats to relax/study to</a>
+        <ytd-channel-name><a href="/@LofiGirl">Lofi Girl</a></ytd-channel-name>
+        <ytd-thumbnail-overlay-time-status-renderer overlay-style="LIVE"><span id="text">LIVE</span></ytd-thumbnail-overlay-time-status-renderer>
+      </ytd-video-renderer>
+      <ytd-playlist-renderer id="playlist-card">
+        <a id="video-title" href="/playlist?list=PLmusicHits2026">Top Pop Hits 2026</a>
+        <img id="img" src="https://i.ytimg.com/vi/plSeed12345/mqdefault.jpg" />
+      </ytd-playlist-renderer>
       <ytd-rich-item-renderer id="real-food-card">
         <a id="video-title-link" href="/watch?v=foodVid1234">Homemade Neapolitan Pizza</a>
         <img id="img" src="https://i.ytimg.com/vi/foodVid1234/hqdefault.jpg" />
       </ytd-rich-item-renderer>
     `;
 
+    // Promoted ads & bare CTA buttons remain ignored
     expect(extractCardInput(document.getElementById('ad-card')!, 'feed', 2)).toBeNull();
-    expect(extractCardInput(document.getElementById('mix-card')!, 'feed', 2)).toBeNull();
     expect(extractCardInput(document.getElementById('cta-card')!, 'feed', 2)).toBeNull();
+
+    // Mix stack card is extracted with dedicated mix:<listId> key & seedVideoId (no collision with standalone video!)
+    const mix = extractCardInput(document.getElementById('mix-card')!, 'feed', 2);
+    expect(mix).not.toBeNull();
+    expect(mix?.videoId).toBe('mix:RDMMmixVid12345');
+    expect(mix?.seedVideoId).toBe('mixVid12345');
+    expect(mix?.title).toBe('Il mio mix');
+    expect(mix?.channelName).toBe('Queen, Coldplay, Muse');
+    expect(mix?.tags).toContain('Mix');
+    expect(mix?.videoUrl).toContain('list=RDMMmixVid12345');
+
+    // Radio Mix card and standalone music video sharing the SAME seed track get distinct keys!
+    const radio = extractCardInput(document.getElementById('radio-card')!, 'feed', 2);
+    const standalone = extractCardInput(document.getElementById('standalone-music-card')!, 'feed', 2);
+    expect(radio?.videoId).toBe('mix:RDdvgZkm1xWPE');
+    expect(radio?.seedVideoId).toBe('dvgZkm1xWPE');
+    expect(standalone?.videoId).toBe('dvgZkm1xWPE');
+    expect(standalone?.seedVideoId).toBeUndefined();
+    expect(standalone?.title).toBe('Coldplay - Viva La Vida (Official Video)');
+
+    // Live stream (/live/<id> + LIVE badge) is extracted with Live tag and /live/ route classification
+    const live = extractCardInput(document.getElementById('live-music-card')!, 'feed', 2);
+    expect(live).not.toBeNull();
+    expect(live?.videoId).toBe('jfKfPfyJRdk');
+    expect(live?.videoUrl).toBe('https://www.youtube.com/live/jfKfPfyJRdk');
+    expect(live?.durationText).toBe('LIVE');
+    expect(live?.tags).toContain('Live');
+    expect(extractVideoIdFromUrl('/live/jfKfPfyJRdk?si=abc')).toBe('jfKfPfyJRdk');
+    expect(classifyYouTubeRoute('/live/jfKfPfyJRdk')).toBe('watch');
+
+    // Pure /playlist?list=... card gets pl:<listId> + seedVideoId from thumbnail URL
+    const playlist = extractCardInput(document.getElementById('playlist-card')!, 'feed', 2);
+    expect(playlist).not.toBeNull();
+    expect(playlist?.videoId).toBe('pl:PLmusicHits2026');
+    expect(playlist?.seedVideoId).toBe('plSeed12345');
+    expect(playlist?.videoUrl).toBe('https://www.youtube.com/playlist?list=PLmusicHits2026');
 
     const real = extractCardInput(document.getElementById('real-food-card')!, 'feed', 2);
     expect(real).not.toBeNull();
@@ -1792,7 +2251,6 @@ describe('Feed Card Masking, Multi-Filter Support & Hover Isolation', () => {
       scanRootResolver: findFeedScanRoot,
       mountResolver: findFeedShelfMountPoint,
       deduplicateOriginal: () => !isSearchResultsPage(),
-      maxShelfItems: () => (isSearchResultsPage() ? 12 : Number.POSITIVE_INFINITY),
       onRequestEvaluate: (batch) => requested.push(...batch),
     });
 
@@ -2082,7 +2540,6 @@ describe('Feed Card Masking, Multi-Filter Support & Hover Isolation', () => {
       scanRootResolver: findFeedScanRoot,
       mountResolver: findFeedShelfMountPoint,
       deduplicateOriginal: () => !isSearchResultsPage(),
-      maxShelfItems: () => (isSearchResultsPage() ? 12 : Number.POSITIVE_INFINITY),
       onRequestEvaluate: (batch) => requested.push(...batch),
     });
 

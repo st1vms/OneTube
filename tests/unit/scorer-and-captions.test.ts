@@ -1,11 +1,13 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   extractJsonObjectAfterMarker,
   extractVideoIdFromInput,
+  fetchVideoMetadataForCard,
   parseYouTubeWatchHtml,
 } from '../../src/background/fetcher';
 import {
   buildTagsSemanticText,
+  normalizeYouTubeCategoryTag,
   sanitizeVideoDescription,
   sanitizeVideoTags,
 } from '../../src/shared/description-utils';
@@ -24,6 +26,8 @@ import {
   evaluateRulesHybrid,
   evaluateSingleModality,
   l2Normalize,
+  scaleCategoryMatchScore,
+  scaleTagMatchScore,
 } from '../../src/offscreen/scorer';
 import { isClipCompatibleKeyword } from '../../src/offscreen/model-loader';
 import { createNewRule } from '../../src/shared/storage';
@@ -646,8 +650,11 @@ describe('Descriptions & Tags Sanitization and Scoring', () => {
       fromCache: false,
     });
     expect(tagHit.topFilter?.modality).toBe('description_tags');
+    expect(tagHit.topFilter?.matchSource).toBe('tag');
     expect(tagHit.topFilter?.matchedExcerpt).toBe('#gta6');
-    expect(tagHit.topFilter?.score).toBeGreaterThanOrEqual(0.95);
+    // Focused 2-tag Short clears Balanced (65%) & Strict (80%) while ranking below Title/Channel (98%)
+    expect(tagHit.topFilter?.score).toBeGreaterThanOrEqual(0.8);
+    expect(tagHit.topFilter?.score).toBeLessThan(0.9);
 
     // 2. Scattered tokens across SEPARATE lines ("world" on line 1, "war" on line 2, "2" on line 3) must NOT false-positive!
     const scatteredMiss = evaluateRulesHybrid({
@@ -707,5 +714,401 @@ describe('Descriptions & Tags Sanitization and Scoring', () => {
     });
     expect(semRes.topFilter?.modality).toBe('description_tags');
     expect(semRes.topFilter?.score).toBeGreaterThanOrEqual(0.8);
+  });
+
+  it('extracts topical YouTube categories (like Music) and Live tags while skipping generic categories so Mix, music, and live cards match reliably', () => {
+    expect(normalizeYouTubeCategoryTag('Music')).toBe('Music');
+    expect(normalizeYouTubeCategoryTag('Gaming')).toBe('Gaming');
+    expect(normalizeYouTubeCategoryTag('People & Blogs')).toBeNull();
+    expect(normalizeYouTubeCategoryTag('Entertainment')).toBeNull();
+
+    const musicWatchHtml = `
+      <script>
+        var ytInitialPlayerResponse = {
+          "videoDetails": {
+            "videoId": "jfKfPfyJRdk",
+            "title": "lofi hip hop radio - beats to relax/study to",
+            "author": "Lofi Girl",
+            "shortDescription": "Listen on Spotify! Chill beats 24/7.",
+            "keywords": ["lofi", "beats", "study"],
+            "isLiveContent": true
+          },
+          "microformat": {
+            "playerMicroformatRenderer": {
+              "category": "Music"
+            }
+          }
+        };
+      </script>
+    `;
+    const parsed = parseYouTubeWatchHtml(musicWatchHtml);
+    expect(parsed.category).toBe('Music');
+    expect(parsed.isLive).toBe(true);
+    expect(parsed.tags).toContain('Music');
+    expect(parsed.tags).toContain('Live');
+
+    const musicFilter = createNewRule({
+      name: 'Music',
+      type: 'filter',
+      keywords: ['music'],
+      threshold: 0.65,
+    });
+    const musicHighlighter = createNewRule({
+      name: 'Highlight Music',
+      type: 'highlighter',
+      keywords: ['music'],
+      threshold: 0.65,
+      glowColor: '#38bdf8',
+    });
+
+    // Live music video without "music" in title matches both filter & highlighter via authoritative category!
+    const liveRes = evaluateRulesHybrid({
+      videoId: 'jfKfPfyJRdk',
+      surface: 'feed',
+      ruleSetHash: 'h-music',
+      combinedText: 'lofi hip hop radio - beats to relax/study to — Lofi Girl',
+      titleText: 'lofi hip hop radio - beats to relax/study to',
+      channelText: 'Lofi Girl',
+      descriptionLines: sanitizeVideoDescription(parsed.description).lines,
+      tags: sanitizeVideoTags(parsed.tags, parsed.description),
+      category: parsed.category ?? undefined,
+      isLive: parsed.isLive,
+      rules: [musicFilter, musicHighlighter],
+      ruleEmbeddingsMap: new Map(),
+      inferenceMs: 1,
+      fromCache: false,
+    });
+    expect(liveRes.topFilter?.modality).toBe('description_tags');
+    expect(liveRes.topFilter?.matchSource).toBe('category');
+    expect(liveRes.topFilter?.matchedExcerpt).toBe('Music');
+    expect(liveRes.topFilter?.score).toBeGreaterThanOrEqual(0.9);
+    expect(liveRes.topFilter?.score).toBeLessThan(0.95);
+    expect(liveRes.topHighlighter?.modality).toBe('description_tags');
+    expect(liveRes.topHighlighter?.matchSource).toBe('category');
+
+    // Mix card ("Il mio mix") enriched with seed track's Music category matches "music" (NOT "food"!)
+    const foodFilter = createNewRule({
+      name: 'Food',
+      type: 'filter',
+      keywords: ['food'],
+      threshold: 0.65,
+    });
+    const mixRes = evaluateRulesHybrid({
+      videoId: 'mix:RDMMmixVid12345',
+      surface: 'feed',
+      ruleSetHash: 'h-music',
+      combinedText: 'Il mio mix — Queen, Coldplay, Muse',
+      descriptionLines: ['Queen – Bohemian Rhapsody — Queen Official'],
+      tags: ['Mix', 'Queen', 'Rock', 'Music'],
+      rules: [musicFilter, foodFilter],
+      ruleEmbeddingsMap: new Map(),
+      inferenceMs: 1,
+      fromCache: false,
+    });
+    expect(mixRes.topFilter?.ruleName).toBe('Music');
+    expect(mixRes.allMatches.some((m) => m.ruleName === 'Food')).toBe(false);
+  });
+
+  it('fetchVideoMetadataForCard queries WEB Innertube client first to obtain microformat.category ("Music") for videos like Madvillain - All Caps', async () => {
+    const mockFetch = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          videoDetails: {
+            videoId: 'gSJeHDlhYls',
+            title: 'Madvillain - All Caps',
+            author: 'Stones Throw',
+            shortDescription: 'MF DOOM and Madlib are Madvillain #madvillain #mfdoom',
+            keywords: ['Stones Throw', 'Stones Throw Records'],
+            isLiveContent: false,
+          },
+          microformat: {
+            playerMicroformatRenderer: {
+              category: 'Music',
+            },
+          },
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      )
+    );
+
+    try {
+      const meta = await fetchVideoMetadataForCard('gSJeHDlhYls');
+      expect(mockFetch).toHaveBeenCalledTimes(1);
+      const bodyStr = String(mockFetch.mock.calls[0]?.[1]?.body ?? '');
+      expect(bodyStr).toContain('"clientName":"WEB"');
+      expect(meta?.category).toBe('Music');
+      expect(meta?.tags).toContain('Music');
+
+      const musicHighlighter = createNewRule({
+        name: 'Music',
+        type: 'highlighter',
+        keywords: ['music'],
+        threshold: 0.65,
+        glowColor: '#38bdf8',
+      });
+      const res = evaluateRulesHybrid({
+        videoId: 'gSJeHDlhYls',
+        surface: 'feed',
+        ruleSetHash: 'h-allcaps',
+        combinedText: 'Madvillain - All Caps — Stones Throw',
+        titleText: 'Madvillain - All Caps',
+        channelText: 'Stones Throw',
+        descriptionLines: sanitizeVideoDescription(meta?.description).lines,
+        tags: sanitizeVideoTags(meta?.tags, meta?.description),
+        category: meta?.category ?? undefined,
+        isLive: meta?.isLive,
+        rules: [musicHighlighter],
+        ruleEmbeddingsMap: new Map(),
+        inferenceMs: 1,
+        fromCache: false,
+      });
+      expect(res.topHighlighter?.modality).toBe('description_tags');
+      expect(res.topHighlighter?.matchSource).toBe('category');
+      expect(res.topHighlighter?.matchedExcerpt).toBe('Music');
+      expect(res.topHighlighter?.score).toBeGreaterThanOrEqual(0.9);
+      expect(res.topHighlighter?.score).toBeLessThan(0.95);
+    } finally {
+      mockFetch.mockRestore();
+    }
+  });
+
+  it('falls back to watch HTML metadata (matching Sandbox) when Innertube /player returns LOGIN_REQUIRED on VEVO/music videos like fcnDmrtj6Sk', async () => {
+    const watchHtml = `
+      <html><head>
+        <meta name="title" content="Shakira, Burna Boy - Dai Dai (Official Video)">
+        <meta itemprop="genre" content="Music">
+      </head><body>
+        <script>
+          var ytInitialPlayerResponse = {
+            "playabilityStatus": {"status": "OK"},
+            "videoDetails": {
+              "videoId": "fcnDmrtj6Sk",
+              "title": "Shakira, Burna Boy - Dai Dai (Official Video)",
+              "author": "shakiraVEVO",
+              "shortDescription": "Music: https://songwhip.com/shakira/dai-dai\\n#Shakira #BurnaBoy #DaiDai",
+              "keywords": ["Shakira", "Burna Boy", "Afro Pop", "Latin"]
+            },
+            "microformat": {
+              "playerMicroformatRenderer": {
+                "category": "Music"
+              }
+            }
+          };
+        </script>
+      </body></html>
+    `;
+
+    const mockFetch = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            playabilityStatus: {
+              status: 'LOGIN_REQUIRED',
+              reason: "Sign in to confirm you're not a bot",
+            },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        )
+      )
+      .mockResolvedValueOnce(
+        new Response(watchHtml, { status: 200, headers: { 'content-type': 'text/html' } })
+      );
+
+    try {
+      const meta = await fetchVideoMetadataForCard('fcnDmrtj6Sk');
+      expect(mockFetch).toHaveBeenCalledTimes(2);
+      expect(String(mockFetch.mock.calls[0]?.[0])).toContain('/youtubei/v1/player');
+      expect(String(mockFetch.mock.calls[1]?.[0])).toContain('/watch?v=fcnDmrtj6Sk');
+      expect(meta?.category).toBe('Music');
+      expect(meta?.title).toBe('Shakira, Burna Boy - Dai Dai (Official Video)');
+      expect(meta?.tags).toContain('Music');
+
+      const musicHighlighter = createNewRule({
+        name: 'Music',
+        type: 'highlighter',
+        keywords: ['music'],
+        threshold: 0.65,
+        glowColor: '#38bdf8',
+      });
+      const res = evaluateRulesHybrid({
+        videoId: 'fcnDmrtj6Sk',
+        surface: 'feed',
+        ruleSetHash: 'h-daidai',
+        combinedText: 'Shakira, Burna Boy - Dai Dai (Official Video) — shakiraVEVO',
+        titleText: 'Shakira, Burna Boy - Dai Dai (Official Video)',
+        channelText: 'shakiraVEVO',
+        descriptionLines: sanitizeVideoDescription(meta?.description).lines,
+        tags: sanitizeVideoTags(meta?.tags, meta?.description),
+        category: meta?.category ?? undefined,
+        isLive: meta?.isLive,
+        rules: [musicHighlighter],
+        ruleEmbeddingsMap: new Map(),
+        inferenceMs: 1,
+        fromCache: false,
+      });
+      expect(res.topHighlighter?.matchSource).toBe('category');
+      expect(res.topHighlighter?.matchedExcerpt).toBe('Music');
+      expect(res.topHighlighter?.score).toBeGreaterThanOrEqual(0.9);
+    } finally {
+      mockFetch.mockRestore();
+    }
+  });
+
+  it('discounts crowded SEO tag-stuffing (like #justice on Daft Punk) when Title/Channel corroboration is low, while keeping Title/Channel, Category, and focused tags high', () => {
+    expect(scaleCategoryMatchScore(0.98)).toBeCloseTo(0.92, 2);
+    expect(scaleTagMatchScore(0.98, 2, 1, 0.15)).toBeGreaterThanOrEqual(0.82);
+    expect(scaleTagMatchScore(0.98, 18, 1, 0.2)).toBeLessThan(0.62);
+    expect(scaleTagMatchScore(0.98, 18, 2, 0.2)).toBeGreaterThanOrEqual(0.8);
+    expect(scaleTagMatchScore(0.98, 18, 1, 0.55)).toBeGreaterThanOrEqual(0.8);
+
+    const justiceBalanced = createNewRule({
+      name: 'Justice',
+      type: 'highlighter',
+      keywords: ['justice'],
+      threshold: 0.65,
+      glowColor: '#38bdf8',
+    });
+    const justiceBroad = createNewRule({
+      name: 'Justice Broad',
+      type: 'highlighter',
+      keywords: ['justice'],
+      threshold: 0.52,
+      glowColor: '#f59e0b',
+    });
+
+    const justiceVec = l2Normalize(new Float32Array([1, 0, 0]));
+    // Low Title/Channel cosine (~0.15 -> calibrated ~18%) simulating Daft Punk vs "justice"
+    const unrelatedTitleVec = l2Normalize(new Float32Array([0.15, 0.988, 0]));
+    const unrelatedChannelVec = l2Normalize(new Float32Array([0.18, 0, 0.983]));
+    // Corroborated Title cosine (~0.45 -> calibrated ~76%)
+    const corroboratedTitleVec = l2Normalize(new Float32Array([0.45, 0.893, 0]));
+
+    const crowdedDaftPunkTags = [
+      'daft punk',
+      'harder better faster stronger',
+      'discovery',
+      'interstella 5555',
+      'french house',
+      'electronic',
+      'dance',
+      'electro',
+      'justice',
+      'cassius',
+      'modjo',
+      'stardust',
+      'thomas bangalter',
+      'guy-manuel',
+      '2001',
+      'classic electronic',
+    ];
+    // Pure hashtag spam line in description must NOT bypass crowded SEO tag discounting
+    const spamDesc = sanitizeVideoDescription(
+      'Official remastered music video.\n#daftpunk #justice #frenchhouse #electro #electronic #house #dance #music'
+    );
+    expect(spamDesc.lines).toEqual(['Official remastered music video.']);
+
+    const ruleMap = new Map([
+      [justiceBalanced.id, { textVectors: [justiceVec], visualVectors: [] }],
+      [justiceBroad.id, { textVectors: [justiceVec], visualVectors: [] }],
+    ]);
+
+    // 1. Daft Punk with single #justice inside 15+ SEO tags and low Title/Channel similarity:
+    //    must NOT trigger Balanced (65%), only Broad (52%) with honest ~59% score & tag detail!
+    const daftRes = evaluateRulesHybrid({
+      videoId: 'gAjR4_CbPpQ',
+      surface: 'feed',
+      ruleSetHash: 'h-justice',
+      combinedText: 'Daft Punk - Harder, Better, Faster, Stronger (Official Video) — Daft Punk',
+      titleText: 'Daft Punk - Harder, Better, Faster, Stronger (Official Video)',
+      channelText: 'Daft Punk',
+      descriptionLines: spamDesc.lines,
+      tags: sanitizeVideoTags(crowdedDaftPunkTags),
+      category: 'Music',
+      rules: [justiceBalanced, justiceBroad],
+      textEmbedding: unrelatedTitleVec,
+      channelEmbedding: unrelatedChannelVec,
+      ruleEmbeddingsMap: ruleMap,
+      inferenceMs: 2,
+      fromCache: false,
+    });
+    expect(daftRes.allMatches.some((m) => m.ruleId === justiceBalanced.id)).toBe(false);
+    const broadMatch = daftRes.allMatches.find((m) => m.ruleId === justiceBroad.id);
+    expect(broadMatch).toBeDefined();
+    expect(broadMatch?.matchSource).toBe('tag');
+    expect(broadMatch?.matchedExcerpt).toBe('#justice');
+    expect(broadMatch?.matchDetail).toContain('1 of');
+    expect(broadMatch!.score).toBeLessThan(0.65);
+
+    // 2. Actual Justice video with "Justice" in Channel name -> 98% with matchSource: 'channel'
+    const channelRes = evaluateRulesHybrid({
+      videoId: 'realJust001',
+      surface: 'feed',
+      ruleSetHash: 'h-justice',
+      combinedText: 'D.A.N.C.E. (Official Video) — Justice',
+      titleText: 'D.A.N.C.E. (Official Video)',
+      channelText: 'Justice',
+      rules: [justiceBalanced],
+      ruleEmbeddingsMap: ruleMap,
+      inferenceMs: 1,
+      fromCache: false,
+    });
+    expect(channelRes.topHighlighter?.matchSource).toBe('channel');
+    expect(channelRes.topHighlighter?.score).toBe(0.98);
+
+    // 3. Actual Justice video with "Justice" in Title -> 98% with matchSource: 'title'
+    const titleRes = evaluateRulesHybrid({
+      videoId: 'realJust002',
+      surface: 'feed',
+      ruleSetHash: 'h-justice',
+      combinedText: 'Justice - Genesis (Audio) — Ed Banger Records',
+      titleText: 'Justice - Genesis (Audio)',
+      channelText: 'Ed Banger Records',
+      rules: [justiceBalanced],
+      ruleEmbeddingsMap: ruleMap,
+      inferenceMs: 1,
+      fromCache: false,
+    });
+    expect(titleRes.topHighlighter?.matchSource).toBe('title');
+    expect(titleRes.topHighlighter?.score).toBe(0.98);
+
+    // 4. Crowded tag list with MULTIPLE matching tags (e.g. concert upload with justice + justice live) still clears Balanced!
+    const multiTagRes = evaluateRulesHybrid({
+      videoId: 'realJust003',
+      surface: 'feed',
+      ruleSetHash: 'h-justice',
+      combinedText: 'Live at Accor Arena 2024 — ARTE Concert',
+      titleText: 'Live at Accor Arena 2024',
+      channelText: 'ARTE Concert',
+      tags: [...crowdedDaftPunkTags, 'justice live'],
+      rules: [justiceBalanced],
+      textEmbedding: unrelatedTitleVec,
+      channelEmbedding: unrelatedChannelVec,
+      ruleEmbeddingsMap: ruleMap,
+      inferenceMs: 2,
+      fromCache: false,
+    });
+    expect(multiTagRes.topHighlighter?.matchSource).toBe('tag');
+    expect(multiTagRes.topHighlighter?.matchDetail).toBe('2 matching tags');
+    expect(multiTagRes.topHighlighter!.score).toBeGreaterThanOrEqual(0.8);
+
+    // 5. Crowded tag list WITH strong Title/Channel corroboration clears Balanced too
+    const corroboratedRes = evaluateRulesHybrid({
+      videoId: 'realJust004',
+      surface: 'feed',
+      ruleSetHash: 'h-justice',
+      combinedText: 'Cross Full Album Mix — Ed Banger',
+      titleText: 'Cross Full Album Mix',
+      channelText: 'Ed Banger',
+      tags: crowdedDaftPunkTags,
+      rules: [justiceBalanced],
+      textEmbedding: corroboratedTitleVec,
+      channelEmbedding: unrelatedChannelVec,
+      ruleEmbeddingsMap: ruleMap,
+      inferenceMs: 2,
+      fromCache: false,
+    });
+    expect(corroboratedRes.topHighlighter).not.toBeNull();
+    expect(corroboratedRes.topHighlighter!.score).toBeGreaterThanOrEqual(0.75);
   });
 });

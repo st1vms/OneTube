@@ -1,10 +1,108 @@
-import type { VideoCardInput, VideoEvaluationResult } from '../../shared/types';
+import { formatMatchReason } from '../../shared/match-reason';
+import type { RuleMatch, VideoCardInput, VideoEvaluationResult } from '../../shared/types';
 import {
   isInsideHiddenYouTubePage,
   YT_SELECTORS,
   type ShelfMountPoint,
 } from '../selectors';
 import { createMaskOverlayElement } from './mask-overlay';
+
+let activeTooltipEl: HTMLDivElement | null = null;
+let activeTooltipAnchor: HTMLElement | null = null;
+let tooltipGlobalListenersAttached = false;
+
+const dismissTooltipOnScrollOrBlur = (): void => {
+  hideTagTooltip();
+};
+
+function positionTagTooltip(tooltip: HTMLDivElement, anchor: HTMLElement): void {
+  const rect = anchor.getBoundingClientRect();
+  const vw = window.innerWidth || document.documentElement.clientWidth || 1024;
+  const tipRect = tooltip.getBoundingClientRect();
+  const tipWidth = tipRect.width || 220;
+  const tipHeight = tipRect.height || 56;
+
+  let left = rect.left + rect.width / 2 - tipWidth / 2;
+  left = Math.max(10, Math.min(left, Math.max(10, vw - tipWidth - 10)));
+
+  const aboveTop = rect.top - tipHeight - 8;
+  const placeBelow = aboveTop < HEADER_SAFE_OFFSET_PX + 8;
+  const top = placeBelow ? rect.bottom + 8 : aboveTop;
+
+  tooltip.classList.toggle('ytai-tag-tooltip--below', placeBelow);
+  tooltip.style.left = `${Math.round(left)}px`;
+  tooltip.style.top = `${Math.round(Math.max(8, top))}px`;
+}
+
+export function showTagTooltip(anchor: HTMLElement, match: RuleMatch): void {
+  if (!anchor.isConnected) return;
+  const reason = formatMatchReason(match);
+
+  if (!activeTooltipEl || !activeTooltipEl.isConnected) {
+    const stale = document.getElementById('ytai-tag-tooltip');
+    if (stale) stale.remove();
+    const el = document.createElement('div');
+    el.id = 'ytai-tag-tooltip';
+    el.className = 'ytai-tag-tooltip';
+    el.setAttribute('role', 'tooltip');
+    el.setAttribute('data-ytai-role', 'tag-tooltip');
+    document.body.appendChild(el);
+    activeTooltipEl = el;
+  }
+
+  activeTooltipAnchor = anchor;
+  const pillColor = match.glowColor || '#38bdf8';
+  const pct = Math.round(match.score * 100);
+
+  const header = document.createElement('div');
+  header.className = 'ytai-tag-tooltip-header';
+
+  const dot = document.createElement('span');
+  dot.className = 'ytai-tag-tooltip-dot';
+  dot.style.backgroundColor = pillColor;
+
+  const ruleLabel = document.createElement('span');
+  ruleLabel.className = 'ytai-tag-tooltip-rule';
+  ruleLabel.textContent = `${match.ruleName} · ${pct}%`;
+
+  header.append(dot, ruleLabel);
+
+  const heading = document.createElement('div');
+  heading.className = 'ytai-tag-tooltip-heading';
+  heading.textContent = reason.heading;
+
+  const children: HTMLElement[] = [header, heading];
+  if (reason.detail) {
+    const detail = document.createElement('div');
+    detail.className = 'ytai-tag-tooltip-detail';
+    detail.textContent = reason.detail;
+    children.push(detail);
+  }
+
+  activeTooltipEl.replaceChildren(...children);
+  activeTooltipEl.setAttribute('data-ytai-rule-id', match.ruleId);
+  positionTagTooltip(activeTooltipEl, anchor);
+
+  if (!tooltipGlobalListenersAttached && typeof window !== 'undefined') {
+    window.addEventListener('scroll', dismissTooltipOnScrollOrBlur, { passive: true });
+    window.addEventListener('blur', dismissTooltipOnScrollOrBlur);
+    tooltipGlobalListenersAttached = true;
+  }
+}
+
+export function hideTagTooltip(anchor?: HTMLElement): void {
+  if (anchor && activeTooltipAnchor && activeTooltipAnchor !== anchor) return;
+  activeTooltipAnchor = null;
+  if (activeTooltipEl) {
+    activeTooltipEl.remove();
+    activeTooltipEl = null;
+  }
+  if (tooltipGlobalListenersAttached && typeof window !== 'undefined') {
+    window.removeEventListener('scroll', dismissTooltipOnScrollOrBlur);
+    window.removeEventListener('blur', dismissTooltipOnScrollOrBlur);
+    tooltipGlobalListenersAttached = false;
+  }
+}
 
 export interface ShelfItemRecord {
   card: VideoCardInput;
@@ -56,16 +154,50 @@ function setDedupedState(el: HTMLElement, deduped: boolean): void {
   syncParentShelfEmptyState(el);
 }
 
+/**
+ * Returns all distinct matched highlighter rules for a video, deduplicated by `ruleId`
+ * (keeping the highest-scoring match per rule) and sorted descending by confidence score.
+ */
+export function getMatchedHighlighters(result: VideoEvaluationResult): RuleMatch[] {
+  const byRuleId = new Map<string, RuleMatch>();
+  for (const m of result.allMatches) {
+    if (m.ruleType !== 'highlighter') continue;
+    const prev = byRuleId.get(m.ruleId);
+    if (!prev || m.score > prev.score) {
+      byRuleId.set(m.ruleId, m);
+    }
+  }
+  if (byRuleId.size === 0 && result.topHighlighter) {
+    byRuleId.set(result.topHighlighter.ruleId, result.topHighlighter);
+  }
+  return [...byRuleId.values()].sort((a, b) => b.score - a.score);
+}
+
+export function getReadablePillTextColor(hexColor: string): string {
+  const m = /^#?([0-9a-f]{6})$/i.exec(hexColor.trim());
+  if (!m) return '#0f172a';
+  const num = parseInt(m[1], 16);
+  const r = (num >> 16) & 255;
+  const g = (num >> 8) & 255;
+  const b = num & 255;
+  const luminance = 0.299 * r + 0.587 * g + 0.114 * b;
+  return luminance >= 145 ? '#0f172a' : '#f8fafc';
+}
+
 function computeShelfItemSignature(card: VideoCardInput, result: VideoEvaluationResult): string {
   // Deliberately exclude card.thumbnailUrl so YouTube lazy-loading/hover thumbnail swaps
   // never tear down and flash already-rendered shelf cards.
+  const hlSig = getMatchedHighlighters(result)
+    .map(
+      (m) =>
+        `${m.ruleId}:${m.ruleName}:${Math.round(m.score * 100)}:${m.glowColor ?? ''}:${m.matchSource ?? ''}:${m.matchedExcerpt ?? ''}:${m.matchDetail ?? ''}`
+    )
+    .join(',');
   return [
     card.videoId,
     card.title,
     result.ruleSetHash,
-    result.topHighlighter?.ruleId ?? '',
-    result.topHighlighter ? Math.round(result.topHighlighter.score * 100) : '',
-    result.topHighlighter?.glowColor ?? '',
+    hlSig,
     result.topFilter?.ruleId ?? '',
     result.topFilter ? Math.round(result.topFilter.score * 100) : '',
   ].join('|');
@@ -248,6 +380,7 @@ export class HighlightShelfController {
     this.items.clear();
     // Preserve `revealedIds` across SPA route changes so revealed conflict cards stay revealed on return
     this.renderedCards.clear();
+    hideTagTooltip();
     this.teardownToast();
     if (this.shelfEl) {
       this.shelfEl.remove();
@@ -260,9 +393,18 @@ export class HighlightShelfController {
 
   public getSortedEntries(): ShelfItemRecord[] {
     return [...this.items.values()].sort((a, b) => {
-      const scoreA = a.result.topHighlighter?.score ?? 0;
-      const scoreB = b.result.topHighlighter?.score ?? 0;
-      if (scoreB !== scoreA) return scoreB - scoreA;
+      const hlA = getMatchedHighlighters(a.result);
+      const hlB = getMatchedHighlighters(b.result);
+      // 1. Videos matching the most distinct highlight rules always rank first
+      if (hlB.length !== hlA.length) return hlB.length - hlA.length;
+      // 2. Among ties with the same rule count, rank by highest combined confidence
+      //    (identical to topHighlighter.score when 1 rule matched)
+      const totalA = hlA.reduce((sum, m) => sum + m.score, 0);
+      const totalB = hlB.reduce((sum, m) => sum + m.score, 0);
+      if (Math.abs(totalB - totalA) > 1e-9) return totalB - totalA;
+      const topA = hlA[0]?.score ?? a.result.topHighlighter?.score ?? 0;
+      const topB = hlB[0]?.score ?? b.result.topHighlighter?.score ?? 0;
+      if (topB !== topA) return topB - topA;
       return a.orderIndex - b.orderIndex;
     });
   }
@@ -338,6 +480,7 @@ export class HighlightShelfController {
       const listEl = document.createElement('div');
       listEl.className =
         this.orientation === 'vertical' ? 'ytai-shelf-list' : 'ytai-shelf-grid';
+      listEl.addEventListener('scroll', dismissTooltipOnScrollOrBlur, { passive: true });
 
       el.append(header, listEl);
       this.shelfEl = el;
@@ -598,6 +741,7 @@ export class HighlightShelfController {
   public render(): void {
     const allEntries = this.getSortedEntries();
     if (allEntries.length === 0) {
+      hideTagTooltip();
       this.teardownToast();
       if (this.shelfEl) {
         this.shelfEl.remove();
@@ -613,12 +757,7 @@ export class HighlightShelfController {
     const container = this.ensureMounted();
     if (!container || !this.listEl || !this.countBadgeEl || !this.toggleBtnEl) return;
 
-    const listClass =
-      this.orientation === 'vertical'
-        ? 'ytai-shelf-list'
-        : this.deduplicateOriginal()
-          ? 'ytai-shelf-grid'
-          : 'ytai-shelf-grid ytai-shelf-grid--strip';
+    const listClass = this.orientation === 'vertical' ? 'ytai-shelf-list' : 'ytai-shelf-grid';
     if (this.listEl.className !== listClass) {
       this.listEl.className = listClass;
     }
@@ -677,11 +816,15 @@ export class HighlightShelfController {
         this.listEl.insertBefore(cardEl, currentAtIndex ?? null);
       }
     }
+    if (activeTooltipAnchor && !activeTooltipAnchor.isConnected) {
+      hideTagTooltip();
+    }
   }
 
   private renderCard(entry: ShelfItemRecord): HTMLDivElement {
     const { card, result } = entry;
-    const highlighter = result.topHighlighter!;
+    const matchedHighlighters = getMatchedHighlighters(result);
+    const highlighter = matchedHighlighters[0] ?? result.topHighlighter!;
     const filter = result.topFilter;
     const isMaskedConflict = Boolean(filter) && !this.revealedIds.has(card.videoId);
 
@@ -711,11 +854,11 @@ export class HighlightShelfController {
     img.loading = 'lazy';
     thumbWrap.appendChild(img);
 
-    if (!isMaskedConflict) {
-      const pill = document.createElement('span');
-      pill.className = 'ytai-shelf-rule-pill';
-      pill.textContent = `${Math.round(highlighter.score * 100)}% · ${highlighter.ruleName}`;
-      thumbWrap.appendChild(pill);
+    if (!isMaskedConflict && matchedHighlighters.length > 1) {
+      const countPill = document.createElement('span');
+      countPill.className = 'ytai-shelf-match-count';
+      countPill.textContent = `${matchedHighlighters.length} rules matched`;
+      thumbWrap.appendChild(countPill);
     }
 
     if (card.durationText) {
@@ -743,6 +886,31 @@ export class HighlightShelfController {
       metaEl.className = 'ytai-shelf-meta';
       metaEl.textContent = card.metaText;
       body.appendChild(metaEl);
+    }
+
+    if (!isMaskedConflict && matchedHighlighters.length > 0) {
+      const tagsRow = document.createElement('div');
+      tagsRow.className = 'ytai-shelf-tags';
+      for (const hl of matchedHighlighters) {
+        const pillColor = hl.glowColor || '#38bdf8';
+        const reason = formatMatchReason(hl);
+        const pill = document.createElement('span');
+        pill.className = 'ytai-shelf-rule-pill';
+        pill.setAttribute('data-ytai-rule-id', hl.ruleId);
+        if (hl.matchSource) {
+          pill.setAttribute('data-ytai-match-source', hl.matchSource);
+        }
+        pill.setAttribute('data-ytai-match-reason', reason.summary);
+        pill.setAttribute('aria-label', reason.summary);
+        pill.style.backgroundColor = pillColor;
+        pill.style.color = getReadablePillTextColor(pillColor);
+        const label = `${Math.round(hl.score * 100)}% · ${hl.ruleName}`;
+        pill.textContent = label;
+        pill.addEventListener('mouseenter', () => showTagTooltip(pill, hl));
+        pill.addEventListener('mouseleave', () => hideTagTooltip(pill));
+        tagsRow.appendChild(pill);
+      }
+      body.appendChild(tagsRow);
     }
 
     link.append(thumbWrap, body);

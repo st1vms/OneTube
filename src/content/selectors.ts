@@ -16,8 +16,11 @@ export const YT_SELECTORS = {
   feedCards: [
     'ytd-rich-item-renderer',
     'ytd-video-renderer',
+    'ytd-radio-renderer',
+    'ytd-playlist-renderer',
     'ytd-grid-video-renderer',
     'ytd-playlist-video-renderer',
+    'ytd-watch-card-compact-video-renderer',
     'yt-lockup-view-model',
     'ytm-shorts-lockup-view-model',
     'ytd-reel-item-renderer',
@@ -27,8 +30,12 @@ export const YT_SELECTORS = {
   sidebarItemsRoot: '#related #items, ytd-watch-next-secondary-results-renderer #items',
   sidebarCards: [
     '#related ytd-compact-video-renderer',
+    '#related ytd-compact-radio-renderer',
+    '#related ytd-compact-playlist-renderer',
     '#related yt-lockup-view-model',
     'ytd-watch-next-secondary-results-renderer ytd-compact-video-renderer',
+    'ytd-watch-next-secondary-results-renderer ytd-compact-radio-renderer',
+    'ytd-watch-next-secondary-results-renderer ytd-compact-playlist-renderer',
     'ytd-watch-next-secondary-results-renderer yt-lockup-view-model',
   ].join(', '),
 
@@ -50,7 +57,7 @@ export function classifyYouTubeRoute(pathname: string): PageRoute {
   ) {
     return 'feed';
   }
-  if (pathname === '/watch') {
+  if (pathname === '/watch' || pathname.startsWith('/live/')) {
     return 'watch';
   }
   if (pathname.startsWith('/shorts')) {
@@ -65,14 +72,27 @@ export function extractVideoIdFromUrl(href: string | null | undefined): string |
     const url = new URL(href, 'https://www.youtube.com');
     const v = url.searchParams.get('v');
     if (v && /^[a-zA-Z0-9_-]{11}$/.test(v)) return v;
-    const shortsMatch = /^\/shorts\/([a-zA-Z0-9_-]{11})/.exec(url.pathname);
-    if (shortsMatch) return shortsMatch[1];
+    const pathMatch = /^\/(?:shorts|live|embed)\/([a-zA-Z0-9_-]{11})/.exec(url.pathname);
+    if (pathMatch) return pathMatch[1];
     if (url.hostname === 'youtu.be') {
       const id = url.pathname.slice(1, 12);
       if (/^[a-zA-Z0-9_-]{11}$/.test(id)) return id;
     }
   } catch {
-    const fallback = /(?:v=|\/shorts\/)([a-zA-Z0-9_-]{11})/.exec(href);
+    const fallback = /(?:v=|\/(?:shorts|live|embed)\/)([a-zA-Z0-9_-]{11})/.exec(href);
+    if (fallback) return fallback[1];
+  }
+  return null;
+}
+
+function extractPlaylistIdFromUrl(href: string | null | undefined): string | null {
+  if (!href) return null;
+  try {
+    const url = new URL(href, 'https://www.youtube.com');
+    const list = url.searchParams.get('list');
+    if (list && /^[a-zA-Z0-9_-]{4,80}$/.test(list)) return list;
+  } catch {
+    const fallback = /[?&]list=([a-zA-Z0-9_-]{4,80})/.exec(href);
     if (fallback) return fallback[1];
   }
   return null;
@@ -94,21 +114,41 @@ const AD_ELEMENT_SELECTOR = [
   'ytd-promoted-sparkles-web-renderer',
   'ytd-display-ad-renderer',
   'ad-badge-view-model',
+  'yt-ad-badge-view-model',
+  'ytw-ad-badge-view-model',
   'feed-ad-metadata-view-model',
-  '[class*="ad-badge"]',
-  '[class*="AdBadge"]',
+  '[class^="ad-badge"]',
+  '[class*=" ad-badge"]',
+  '[class*="yt-ad-badge"]',
+  '[class*="ytAdBadge"]',
+  '[class*="AdBadgeViewModel"]',
   '[aria-label="Sponsored"]',
   '[aria-label="Sponsorizzato"]',
 ].join(', ');
 
-const MIX_OR_PLAYLIST_STACK_SELECTOR = [
+const MIX_OR_COLLECTION_CARD_SELECTOR = [
   'yt-collections-stack',
   'yt-collection-thumbnail-view-model',
   'ytd-radio-renderer',
+  'ytd-playlist-renderer',
+  'ytd-compact-radio-renderer',
+  'ytd-compact-playlist-renderer',
 ].join(', ');
 
-const GENERIC_CTA_OR_MIX_TITLE_REGEX =
-  /^(?:guarda|watch|play|riproduci|apri|open|sponsored|sponsorizzato|ad|annuncio|il mio mix|my mix|mix)$/i;
+const LIVE_BADGE_SELECTOR = [
+  'ytd-thumbnail-overlay-time-status-renderer[overlay-style="LIVE"]',
+  '.badge-style-type-live-now',
+  '.badge-style-type-live-now-alternate',
+  '.yt-badge-shape--live',
+  '.yt-badge-shape--thumbnail-live',
+  '[class*="BadgeShapeLive"]',
+  '[class*="badge-shape--live"]',
+].join(', ');
+
+const LIVE_BADGE_TEXT_REGEX = /^(?:live|dal vivo|en vivo|en direct|ao vivo|ライブ|라이브|直播)$/i;
+
+const GENERIC_AD_CTA_TITLE_REGEX =
+  /^(?:guarda|watch|play|riproduci|apri|open|sponsored|sponsorizzato|ad|annuncio)$/i;
 
 export function extractCardInput(
   cardEl: HTMLElement,
@@ -118,33 +158,99 @@ export function extractCardInput(
   // Ignore cards we ourselves rendered inside our Highlighted Shelf
   if (cardEl.closest('.ytai-shelf')) return null;
 
-  // Never scan, filter, or highlight YouTube promoted ads or auto-generated Mix playlist stacks
+  // Never scan, filter, or highlight YouTube promoted ads (Mixes, playlists, music, and live videos ARE scanned!)
   if (cardEl.matches(AD_ELEMENT_SELECTOR) || cardEl.querySelector(AD_ELEMENT_SELECTOR)) {
-    return null;
-  }
-  if (
-    cardEl.matches(MIX_OR_PLAYLIST_STACK_SELECTOR) ||
-    cardEl.querySelector(MIX_OR_PLAYLIST_STACK_SELECTOR)
-  ) {
     return null;
   }
 
   const anchor = cardEl.querySelector<HTMLAnchorElement>(
-    'a#video-title-link, a#video-title, h3 a, a.yt-lockup-metadata-view-model__title, a.yt-lockup-metadata-view-model-wiz__title, a[class*="MetadataTitle"], a#thumbnail, a[href*="/watch?v="], a[href*="/shorts/"]'
+    [
+      'a#video-title-link',
+      'a#video-title',
+      'h3 a',
+      'a.yt-lockup-metadata-view-model__title',
+      'a.yt-lockup-metadata-view-model-wiz__title',
+      'a[class*="MetadataTitle"]',
+      'a[class*="LockupMetadataViewModelTitle"]',
+      'a#thumbnail',
+      'a[href*="/watch?v="]',
+      'a[href*="/shorts/"]',
+      'a[href*="/live/"]',
+      'a[href*="/playlist?list="]',
+    ].join(', ')
   );
   const href = anchor?.getAttribute('href') ?? '';
-  if (/[?&]list=RD|[?&]start_radio=1/i.test(href)) {
-    return null;
+
+  const imgEl = cardEl.querySelector<HTMLImageElement>('img#img, yt-image img, img.yt-core-image');
+  const rawImgSrc = imgEl?.currentSrc || imgEl?.src || '';
+
+  // Resolve the underlying 11-char videoId (supporting watch, shorts, live, Mix seed links, and thumbnail URLs)
+  let rawVideoId = extractVideoIdFromUrl(href);
+  if (!rawVideoId) {
+    const videoAnchor = cardEl.querySelector<HTMLAnchorElement>(
+      'a[href*="/watch?v="], a[href*="/shorts/"], a[href*="/live/"]'
+    );
+    rawVideoId = extractVideoIdFromUrl(videoAnchor?.getAttribute('href'));
+  }
+  if (!rawVideoId && rawImgSrc) {
+    rawVideoId = extractYouTubeThumbVideoId(rawImgSrc);
   }
 
-  const videoId = extractVideoIdFromUrl(href);
+  const listId =
+    extractPlaylistIdFromUrl(href) ??
+    extractPlaylistIdFromUrl(
+      cardEl.querySelector<HTMLAnchorElement>('a[href*="list="]')?.getAttribute('href')
+    );
+  const isCollectionCard =
+    cardEl.matches(MIX_OR_COLLECTION_CARD_SELECTOR) ||
+    Boolean(cardEl.querySelector(MIX_OR_COLLECTION_CARD_SELECTOR)) ||
+    href.includes('/playlist?list=');
+  const isMixCard = Boolean(
+    (listId && /^RD/i.test(listId)) ||
+      /[?&]start_radio=1/i.test(href) ||
+      cardEl.matches('ytd-radio-renderer, ytd-compact-radio-renderer') ||
+      cardEl.querySelector('ytd-radio-renderer, ytd-compact-radio-renderer')
+  );
+
+  // Use a dedicated collection key (`mix:<listId>` / `pl:<listId>`) for Mix & Playlist cards
+  // so they never collide with a standalone video sharing the same seed track, while preserving
+  // `seedVideoId` for thumbnail fallback and Pass 2 YouTube metadata/category enrichment!
+  const videoId =
+    isCollectionCard && listId
+      ? `${isMixCard ? 'mix' : 'pl'}:${listId}`
+      : rawVideoId ?? (listId ? `pl:${listId}` : null);
   if (!videoId) return null;
+  const seedVideoId = rawVideoId && videoId !== rawVideoId ? rawVideoId : undefined;
 
   const titleEl = cardEl.querySelector(
-    '#video-title, #video-title-link, h3 a, h3, .yt-lockup-metadata-view-model__title, .yt-lockup-metadata-view-model-wiz__title, [class*="MetadataTitle"], [class*="metadata-view-model"] a[href*="/watch?v="], span#video-title'
+    [
+      '#video-title',
+      '#video-title-link',
+      'h3 a',
+      'h3 span.yt-core-attributed-string',
+      'h3',
+      '.yt-lockup-metadata-view-model__title',
+      '.yt-lockup-metadata-view-model-wiz__title',
+      '[class*="MetadataTitle"]',
+      '[class*="LockupMetadataViewModelTitle"]',
+      '[class*="metadata-view-model"] a[href*="/watch?v="]',
+      '[class*="metadata-view-model"] a[href*="/live/"]',
+      '[class*="metadata-view-model"] a[href*="/playlist?list="]',
+      'span#video-title',
+      '#title.ytd-watch-card-compact-video-renderer',
+    ].join(', ')
   );
   const titledAnchor = cardEl.querySelector<HTMLAnchorElement>(
-    'a[href*="/watch?v="][title], a[href*="/watch?v="][aria-label], a[href*="/shorts/"][title], a[href*="/shorts/"][aria-label]'
+    [
+      'a[href*="/watch?v="][title]',
+      'a[href*="/watch?v="][aria-label]',
+      'a[href*="/shorts/"][title]',
+      'a[href*="/shorts/"][aria-label]',
+      'a[href*="/live/"][title]',
+      'a[href*="/live/"][aria-label]',
+      'a[href*="/playlist?list="][title]',
+      'a[href*="/playlist?list="][aria-label]',
+    ].join(', ')
   );
   const rawTitle =
     titleEl?.getAttribute('title')?.trim() ||
@@ -155,8 +261,8 @@ export function extractCardInput(
     anchor?.getAttribute('aria-label')?.trim() ||
     '';
 
-  // Reject generic ad CTA buttons ("Guarda", "Watch") or auto-Mix labels ("Il mio mix")
-  if (rawTitle && GENERIC_CTA_OR_MIX_TITLE_REGEX.test(rawTitle)) {
+  // Reject generic ad CTA buttons ("Guarda", "Watch") — NEVER reject Mix or Live titles!
+  if (rawTitle && GENERIC_AD_CTA_TITLE_REGEX.test(rawTitle)) {
     return null;
   }
   const title = rawTitle;
@@ -166,6 +272,9 @@ export function extractCardInput(
       'ytd-channel-name a',
       'ytd-channel-name #text',
       '#channel-name #text',
+      '#byline-container a',
+      '#byline-container yt-formatted-string',
+      '#subtitle.ytd-watch-card-compact-video-renderer',
       // Modern YouTube yt-lockup-view-model camelCase metadata rows (exclude views/date Wrap & Badges rows)
       'yt-content-metadata-view-model .ytContentMetadataViewModelMetadataRow:not(.ytContentMetadataViewModelMetadataRowWrap):not(.ytContentMetadataViewModelMetadataRowWrapBadges) a',
       'yt-content-metadata-view-model .ytContentMetadataViewModelMetadataRow:not(.ytContentMetadataViewModelMetadataRowWrap):not(.ytContentMetadataViewModelMetadataRowWrapBadges) span.ytAttributedStringHost',
@@ -176,6 +285,7 @@ export function extractCardInput(
       '.yt-content-metadata-view-model-wiz__metadata-row:first-of-type a',
       '.yt-content-metadata-view-model-wiz__metadata-row:first-of-type span',
       '[class*="content-metadata-view-model"] a',
+      '[class*="content-metadata-view-model"] span.yt-core-attributed-string',
     ].join(', ')
   );
   const channelName = getCleanText(channelEl);
@@ -184,18 +294,28 @@ export function extractCardInput(
   if (!title && !channelName) return null;
 
   const snippetEl = cardEl.querySelector(
-    '.metadata-snippet-text, #description-text, ytd-video-renderer yt-formatted-string.metadata-snippet-text'
+    [
+      '.metadata-snippet-text',
+      '.metadata-snippet-text-navigation',
+      '.metadata-snippet-container',
+      '.metadata-snippet-container-one-line',
+      '#description-text',
+      'ytd-video-renderer yt-formatted-string.metadata-snippet-text',
+    ].join(', ')
   );
   const snippet = getCleanText(snippetEl) || undefined;
 
-  const imgEl = cardEl.querySelector<HTMLImageElement>('img#img, yt-image img, img.yt-core-image');
-  const rawImgSrc = imgEl?.currentSrc || imgEl?.src || '';
   // Plain hqdefault.jpg without ?sqp= has 25% black letterbox bars -> prefer native 16:9 mqdefault.jpg
   const isUnpaddedThumb =
     rawImgSrc.startsWith('http') &&
     !rawImgSrc.includes('pixel') &&
     !/\/hqdefault\.jpg$/i.test(rawImgSrc);
-  const thumbnailUrl = isUnpaddedThumb ? rawImgSrc : buildFallbackThumbnailUrl(videoId);
+  const thumbVideoId = rawVideoId ?? (seedVideoId || undefined);
+  const thumbnailUrl = isUnpaddedThumb
+    ? rawImgSrc
+    : thumbVideoId
+      ? buildFallbackThumbnailUrl(thumbVideoId)
+      : '';
 
   const durationEl = cardEl.querySelector(
     'ytd-thumbnail-overlay-time-status-renderer #text, badge-shape .badge-shape-wiz__text, .yt-badge-shape__text, .ytBadgeShapeText'
@@ -213,23 +333,49 @@ export function extractCardInput(
   const metaText = getCleanText(metaEl) || undefined;
 
   const isShort = href.includes('/shorts/');
-  const videoUrl = isShort
-    ? `https://www.youtube.com/shorts/${videoId}`
-    : `https://www.youtube.com/watch?v=${videoId}`;
+  const isLiveUrl = href.includes('/live/');
+  const isLiveCard =
+    isLiveUrl ||
+    Boolean(cardEl.querySelector(LIVE_BADGE_SELECTOR)) ||
+    Boolean(durationText && LIVE_BADGE_TEXT_REGEX.test(durationText));
+
+  let videoUrl: string;
+  if (isShort && rawVideoId) {
+    videoUrl = `https://www.youtube.com/shorts/${rawVideoId}`;
+  } else if (isLiveUrl && rawVideoId) {
+    videoUrl = `https://www.youtube.com/live/${rawVideoId}`;
+  } else if (href.includes('/playlist?list=') && listId) {
+    videoUrl = `https://www.youtube.com/playlist?list=${encodeURIComponent(listId)}`;
+  } else if (rawVideoId && listId) {
+    videoUrl = `https://www.youtube.com/watch?v=${rawVideoId}&list=${encodeURIComponent(listId)}`;
+  } else if (rawVideoId) {
+    videoUrl = `https://www.youtube.com/watch?v=${rawVideoId}`;
+  } else {
+    videoUrl = `https://www.youtube.com/playlist?list=${encodeURIComponent(listId!)}`;
+  }
 
   const cardTags = extractHashtagsFromText([title, snippet].filter(Boolean).join(' '));
+  if (isLiveCard && !cardTags.some((t) => t.toLowerCase() === 'live')) {
+    cardTags.push('Live');
+  }
+  if (isMixCard && !cardTags.some((t) => t.toLowerCase() === 'mix')) {
+    cardTags.push('Mix');
+  }
 
   return {
     videoId,
+    seedVideoId,
     surface,
     title: title || videoId,
     channelName,
     snippet,
     description: snippet,
     tags: cardTags.length > 0 ? cardTags : undefined,
+    isLive: isLiveCard || undefined,
+    isMix: isMixCard || undefined,
     thumbnailUrl,
     videoUrl,
-    durationText,
+    durationText: durationText || (isLiveCard ? 'LIVE' : undefined),
     metaText,
     priority,
   };
@@ -399,6 +545,8 @@ export interface ShortMetaFallback {
   channelName?: string;
   description?: string;
   tags?: string[];
+  category?: string;
+  isLive?: boolean;
   isAd?: boolean;
 }
 
@@ -590,7 +738,7 @@ export function extractPreloadedShortInput(
   // Wait until real title, channel, description, or tags hydrate (DOM or MAIN-world videoDetails) —
   // NEVER fabricate synthetic "Short <videoId>" strings, which collide with alphanumeric rules like "gta 6"!
   if (!title && !channelName && !description && combinedTags.length === 0) return null;
-  if (title && GENERIC_CTA_OR_MIX_TITLE_REGEX.test(title)) return null;
+  if (title && GENERIC_AD_CTA_TITLE_REGEX.test(title)) return null;
 
   const rawImgSrc = imgEl?.currentSrc || imgEl?.src || '';
   const isUnpaddedThumb =
@@ -606,6 +754,8 @@ export function extractPreloadedShortInput(
     channelName,
     description,
     tags: combinedTags.length > 0 ? combinedTags : undefined,
+    category: metaFallback?.category,
+    isLive: metaFallback?.isLive,
     thumbnailUrl,
     videoUrl: `https://www.youtube.com/shorts/${videoId}`,
     priority: 1,

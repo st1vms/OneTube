@@ -36,7 +36,7 @@ const TEXT_NOISE_ANCHOR_PROMPTS = [
   'Watch video',
   'Guarda',
   'Il mio mix',
-  'My mix playlist',
+  'My Mix',
   'New YouTube video',
   'Subscribe to channel',
 ];

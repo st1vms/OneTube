@@ -102,6 +102,21 @@ export async function toggleRuleAtomic(ruleId: string, enabled: boolean): Promis
   return next;
 }
 
+export async function updateRuleThresholdAtomic(
+  ruleId: string,
+  threshold: number
+): Promise<Rule[]> {
+  const normalized = Number.isFinite(threshold)
+    ? Math.max(0.05, Math.min(0.99, threshold > 1 ? threshold / 100 : threshold))
+    : 0.65;
+  const latest = await getRules();
+  const next = latest.map((r) =>
+    r.id === ruleId ? { ...r, threshold: normalized, updatedAt: Date.now() } : r
+  );
+  await saveRules(next);
+  return next;
+}
+
 export async function deleteRuleAtomic(ruleId: string): Promise<Rule[]> {
   const latest = await getRules();
   const next = latest.filter((r) => r.id !== ruleId);
