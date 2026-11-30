@@ -177,6 +177,7 @@ function getTextCalibrationContext(): TextCalibrationContext | undefined {
     uiAnchorVectors: engine.textAnchorVectors,
     topicAnchorVectors: engine.textTopicAnchorVectors,
     referenceVectors: engine.textReferenceVectors,
+    centroidVector: engine.textCentroidVector,
     geoAnchorVectors: engine.textGeoAnchorVectors,
     codeAnchorVectors: engine.textCodeAnchorVectors,
   };

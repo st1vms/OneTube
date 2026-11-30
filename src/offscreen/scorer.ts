@@ -95,6 +95,8 @@ export interface TextCalibrationContext {
   topicAnchorVectors?: Float32Array[];
   /** Diverse topic + geographic reference anchors used for CSLS-style hubness debiasing */
   referenceVectors?: Float32Array[];
+  /** L2-normalized mean direction of `referenceVectors` for shared anisotropic-cone debiasing */
+  centroidVector?: Float32Array;
   /** Mutually-exclusive country/region anchors used to disambiguate geographic rules */
   geoAnchorVectors?: Float32Array[];
   /** Representative alphanumeric model/version code anchors to guard degenerate acronym+digit hubs */
@@ -104,6 +106,7 @@ export interface TextCalibrationContext {
 export interface TextAnchorMetrics {
   uiMax: number | null;
   hubBaseline: number | null;
+  debiasedCosine?: number | null;
   topCompetingTopic?: number | null;
   topicSiblingMax?: number | null;
   topicSiblingSecond?: number | null;
@@ -144,6 +147,19 @@ export function calibrateTextWithContext(
 ): number {
   let conf = calibrateTextWithAnchors(rawCosine, metrics.uiMax, fieldKind);
 
+  if (
+    fieldKind !== 'channel' &&
+    metrics.geoSiblingMax === null &&
+    metrics.debiasedCosine !== undefined &&
+    metrics.debiasedCosine !== null
+  ) {
+    // Projecting out MiniLM's shared anisotropic cone (`centroidVector`) + gentle keyword-side CSLS
+    // excess removes spurious alignment on isolated/stylized song titles ("Iridescent", "Flower In A Hurricane..."),
+    // shifted +0.04 onto the standard text_text confidence curve (midpoint ~0.265).
+    const debiasedConf = calibrateCosineToConfidence(metrics.debiasedCosine + 0.04, 'text_text', fieldKind);
+    conf = Math.min(conf, debiasedConf);
+  }
+
   const hubFloor = fieldKind === 'channel' ? 0.2 : 0.25;
   if (metrics.hubBaseline !== null && metrics.hubBaseline > hubFloor) {
     const hubMid =
@@ -167,6 +183,7 @@ export function calibrateTextWithContext(
     conf = Math.min(conf, topicConf);
   } else if (
     fieldKind !== 'channel' &&
+    metrics.geoSiblingMax === null &&
     metrics.topicSiblingMax !== undefined &&
     metrics.topicSiblingMax !== null &&
     metrics.topicSiblingMax >= 0.32
@@ -282,9 +299,35 @@ function computeMaxCosine(itemVec: Float32Array, anchors?: Float32Array[]): numb
   return count > 0 ? best : null;
 }
 
+function computeCentroidDebiasedCosine(
+  a: Float32Array,
+  b: Float32Array,
+  mu: Float32Array,
+  alpha = 0.85
+): number {
+  const len = a.length;
+  if (len === 0 || b.length !== len || mu.length !== len) return 0;
+  const da = cosineSimilarity(a, mu);
+  const db = cosineSimilarity(b, mu);
+  let dot = 0;
+  let normSqA = 0;
+  let normSqB = 0;
+  for (let i = 0; i < len; i++) {
+    const ai = a[i] - alpha * da * mu[i];
+    const bi = b[i] - alpha * db * mu[i];
+    dot += ai * bi;
+    normSqA += ai * ai;
+    normSqB += bi * bi;
+  }
+  const denom = Math.sqrt(normSqA) * Math.sqrt(normSqB);
+  return denom > 0 ? dot / denom : 0;
+}
+
 function computeTextAnchorMetricsForKeyword(
+  itemVec: Float32Array,
   kwVec: Float32Array,
   uiMax: number | null,
+  centroidVec: Float32Array | null,
   topicItemSims: Float32Array | null,
   refItemSims: Float32Array | null,
   geoItemSims: Float32Array | null,
@@ -292,55 +335,10 @@ function computeTextAnchorMetricsForKeyword(
   ctx?: TextCalibrationContext
 ): TextAnchorMetrics {
   let hubBaseline: number | null = null;
+  let debiasedCosine: number | null = null;
   let topCompetingTopic: number | null = null;
   let topicSiblingMax: number | null = null;
   let topicSiblingSecond: number | null = null;
-
-  const topicVecs = ctx?.topicAnchorVectors;
-  if (topicVecs && topicVecs.length > 0 && topicItemSims) {
-    let t1 = -Infinity;
-    let t2 = -Infinity;
-    for (let t = 0; t < topicVecs.length; t++) {
-      const tv = topicVecs[t];
-      if (tv.length !== kwVec.length) continue;
-      // Exclude home/adjacent topic anchors overlapping the keyword itself (e.g. drama <-> soap opera/movie, politics <-> news)
-      if (cosineSimilarity(kwVec, tv) >= 0.41) continue;
-      const sim = topicItemSims[t];
-      if (sim >= t1) {
-        t2 = t1;
-        t1 = sim;
-      } else if (sim > t2) {
-        t2 = sim;
-      }
-    }
-    if (t1 > -Infinity) {
-      topicSiblingMax = t1;
-      topicSiblingSecond = t2 > -Infinity ? t2 : t1;
-    }
-  }
-
-  const refVecs = ctx?.referenceVectors;
-  if (refVecs && refVecs.length > 0 && refItemSims) {
-    const bgSims: number[] = [];
-    for (let i = 0; i < refVecs.length; i++) {
-      const rv = refVecs[i];
-      if (rv.length !== kwVec.length) continue;
-      // Exclude anchors closely overlapping the target keyword itself
-      if (cosineSimilarity(kwVec, rv) >= 0.48) continue;
-      bgSims.push(refItemSims[i]);
-    }
-    if (bgSims.length > 0) {
-      bgSims.sort((a, b) => b - a);
-      topCompetingTopic = bgSims[0];
-      // Skip top 2 anchors so dual-topic videos (e.g. "Lahore Street Food") are not penalized
-      // by their legitimate orthogonal topic, then average the next 5 anchors as hub baseline.
-      const start = bgSims.length > 2 ? 2 : 0;
-      const end = Math.min(start + 5, bgSims.length);
-      let sum = 0;
-      for (let i = start; i < end; i++) sum += bgSims[i];
-      hubBaseline = sum / (end - start);
-    }
-  }
 
   let geoSiblingMax: number | null = null;
   let geoSiblingSecond: number | null = null;
@@ -381,6 +379,73 @@ function computeTextAnchorMetricsForKeyword(
     }
   }
 
+  // Geographic rules already compete mutually exclusively via `geoSiblingMax` (`Italy` vs `France`),
+  // so travel/food/news videos in that country must never be penalized by `topicSiblingMax` or the
+  // country-weighted global centroid.
+  const isGeoKeyword = geoSiblingMax !== null;
+
+  const topicVecs = ctx?.topicAnchorVectors;
+  if (!isGeoKeyword && topicVecs && topicVecs.length > 0 && topicItemSims) {
+    let t1 = -Infinity;
+    let t2 = -Infinity;
+    for (let t = 0; t < topicVecs.length; t++) {
+      const tv = topicVecs[t];
+      if (tv.length !== kwVec.length) continue;
+      // Exclude home/adjacent topic anchors overlapping the keyword itself (e.g. drama <-> soap opera/movie, politics <-> news)
+      if (cosineSimilarity(kwVec, tv) >= 0.41) continue;
+      const sim = topicItemSims[t];
+      if (sim >= t1) {
+        t2 = t1;
+        t1 = sim;
+      } else if (sim > t2) {
+        t2 = sim;
+      }
+    }
+    if (t1 > -Infinity) {
+      topicSiblingMax = t1;
+      topicSiblingSecond = t2 > -Infinity ? t2 : t1;
+    }
+  }
+
+  const refVecs = ctx?.referenceVectors;
+  const kwRefNonOverlappingSims: number[] = [];
+  if (refVecs && refVecs.length > 0 && refItemSims) {
+    const bgSims: number[] = [];
+    for (let i = 0; i < refVecs.length; i++) {
+      const rv = refVecs[i];
+      if (rv.length !== kwVec.length) continue;
+      const kwRefSim = cosineSimilarity(kwVec, rv);
+      // Exclude anchors closely overlapping the target keyword itself
+      if (kwRefSim >= 0.48) continue;
+      bgSims.push(refItemSims[i]);
+      kwRefNonOverlappingSims.push(kwRefSim);
+    }
+    if (bgSims.length > 0) {
+      bgSims.sort((a, b) => b - a);
+      topCompetingTopic = bgSims[0];
+      // Skip top 2 anchors so dual-topic videos (e.g. "Lahore Street Food") are not penalized
+      // by their legitimate orthogonal topic, then average the next 5 anchors as hub baseline.
+      const start = bgSims.length > 2 ? 2 : 0;
+      const end = Math.min(start + 5, bgSims.length);
+      let sum = 0;
+      for (let i = start; i < end; i++) sum += bgSims[i];
+      hubBaseline = sum / (end - start);
+    }
+  }
+
+  if (!isGeoKeyword && centroidVec && centroidVec.length === kwVec.length) {
+    let rawDebiased = computeCentroidDebiasedCosine(itemVec, kwVec, centroidVec, 0.85);
+    if (kwRefNonOverlappingSims.length > 0) {
+      kwRefNonOverlappingSims.sort((a, b) => b - a);
+      const topK = Math.min(7, kwRefNonOverlappingSims.length);
+      let kwHubSum = 0;
+      for (let i = 0; i < topK; i++) kwHubSum += kwRefNonOverlappingSims[i];
+      const kwHub = kwHubSum / topK;
+      rawDebiased -= 0.3 * Math.max(0, kwHub - 0.34);
+    }
+    debiasedCosine = rawDebiased;
+  }
+
   let kwCodeHub: number | null = null;
   let codeSiblingMax: number | null = null;
   const codeVecs = ctx?.codeAnchorVectors;
@@ -413,6 +478,7 @@ function computeTextAnchorMetricsForKeyword(
   return {
     uiMax,
     hubBaseline,
+    debiasedCosine,
     topCompetingTopic,
     topicSiblingMax,
     topicSiblingSecond,
@@ -570,6 +636,28 @@ export function bestEmbeddingSimilarity(
     }
   }
 
+  // Resolve centroid vector (either precomputed at model load or derived on real high-dim ref anchors)
+  let resolvedCentroid: Float32Array | null = null;
+  if (kind === 'text_text' && textCalibrationCtx) {
+    if (
+      textCalibrationCtx.centroidVector &&
+      textCalibrationCtx.centroidVector.length === itemVec.length
+    ) {
+      resolvedCentroid = textCalibrationCtx.centroidVector;
+    } else if (
+      textCalibrationCtx.referenceVectors &&
+      textCalibrationCtx.referenceVectors.length >= 16 &&
+      itemVec.length >= 64
+    ) {
+      const sum = new Float32Array(itemVec.length);
+      for (const rv of textCalibrationCtx.referenceVectors) {
+        if (rv.length !== itemVec.length) continue;
+        for (let d = 0; d < itemVec.length; d++) sum[d] += rv[d];
+      }
+      resolvedCentroid = l2Normalize(sum);
+    }
+  }
+
   const competingVisualBaseline =
     kind === 'image_text'
       ? computeVisualCompetingBaseline(itemVec, ruleTextVectors, visualDomainCtx)
@@ -591,14 +679,17 @@ export function bestEmbeddingSimilarity(
           ? calibrateVisualWithCompetingDomains(raw, competingVisualBaseline)
           : calibrateVisualWithAnchors(raw, legacyAnchorMean);
     } else if (
+      textCalibrationCtx?.centroidVector ||
       textCalibrationCtx?.topicAnchorVectors ||
       textCalibrationCtx?.referenceVectors ||
       textCalibrationCtx?.geoAnchorVectors ||
       textCalibrationCtx?.codeAnchorVectors
     ) {
       const metrics = computeTextAnchorMetricsForKeyword(
+        itemVec,
         kwVec,
         textUiMax,
+        resolvedCentroid,
         topicItemSims,
         refItemSims,
         geoItemSims,

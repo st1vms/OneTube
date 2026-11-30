@@ -106,7 +106,7 @@ export const DASHBOARD_TAB_GUIDES: Record<DashboardTabKey, TabGuideSpec> = {
           },
           {
             label: 'Descriptions & Tags',
-            text: 'Scans YouTube categories (e.g. Music, Gaming), Live/Mix status, cleaned description lines (ignoring BGM/outro credits & boilerplate), and hashtags/tags. Isolated mentions and crowded SEO tag lists are weighted lower when Title & Channel are unrelated.',
+            text: 'Scans YouTube categories (e.g. Music, Gaming), Live/Mix status, cleaned description lines (ignoring BGM/outro/auto-generated release boilerplate), and hashtags/tags. Isolated mentions and crowded SEO tag lists are weighted lower when Title & Channel are unrelated.',
           },
           {
             label: 'Thumbnails & Video Frames',

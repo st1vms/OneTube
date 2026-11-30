@@ -54,6 +54,9 @@ const BOILERPLATE_LINE_PATTERNS: readonly RegExp[] = [
   /^(?:instagram|tiktok|twitter|x|facebook|snapchat|discord|twitch|patreon|paypal|venmo|cashapp|spotify|soundcloud|bandcamp|apple\s+music|linktree|merch|shop|store|website|music|song|songs|track|tracks|bgm|ost|audio|soundtrack)\s*[:|\-–—]?\s*$/i,
   /^(?:intro|outro|introduction|conclusion|credits?)\s*[:|\-–—]?\s*$/i,
   /^(?:please\s+)?(?:don'?t\s+forget\s+to\s+)?(?:like|subscribe|hit\s+the\s+bell|turn\s+on\s+notifications|comment\s+below|thanks?\s+for\s+watching)\b/i,
+  /^(?:provided\s+to\s+youtube\s+by|auto-generated\s+by\s+youtube)\b/i,
+  /^℗(?=\s|$)/,
+  /^released\s+on:\s*\d{4}-\d{2}-\d{2}\b/i,
 ];
 
 const URL_REGEX = /(?:https?:\/\/|www\.)\S+/gi;

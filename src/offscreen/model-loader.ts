@@ -195,6 +195,7 @@ export interface LoadedEngine {
   textAnchorVectors?: Float32Array[];
   textTopicAnchorVectors?: Float32Array[];
   textReferenceVectors?: Float32Array[];
+  textCentroidVector?: Float32Array;
   textGeoAnchorVectors?: Float32Array[];
   textCodeAnchorVectors?: Float32Array[];
   visualDomainTextVectors?: Float32Array[];
@@ -777,6 +778,16 @@ export async function loadInferenceEngine(options: {
     const textAnchorVectors = initTextVecs.slice(0, uiEnd);
     const textTopicAnchorVectors = initTextVecs.slice(uiEnd, topicEnd);
     const textReferenceVectors = initTextVecs.slice(uiEnd, geoEnd);
+    let textCentroidVector: Float32Array | undefined;
+    if (textReferenceVectors.length > 0 && textReferenceVectors[0].length > 0) {
+      const dim = textReferenceVectors[0].length;
+      const sum = new Float32Array(dim);
+      for (const rv of textReferenceVectors) {
+        if (rv.length !== dim) continue;
+        for (let d = 0; d < dim; d++) sum[d] += rv[d];
+      }
+      textCentroidVector = l2Normalize(sum);
+    }
     const textGeoAnchorVectors = initTextVecs.slice(topicEnd, geoEnd);
     const textCodeAnchorVectors = initTextVecs.slice(geoEnd, codeEnd);
     const visualDomainTextVectors = initTextVecs.slice(codeEnd, visDomEnd);
@@ -801,6 +812,7 @@ export async function loadInferenceEngine(options: {
       textAnchorVectors,
       textTopicAnchorVectors,
       textReferenceVectors,
+      textCentroidVector,
       textGeoAnchorVectors,
       textCodeAnchorVectors,
       visualDomainTextVectors,
