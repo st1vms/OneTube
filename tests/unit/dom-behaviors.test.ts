@@ -3292,4 +3292,201 @@ describe('Feed Card Masking, Multi-Filter Support & Hover Isolation', () => {
       window.history.replaceState({}, '', '/');
     }
   });
+
+  it('prevents quadratic re-queue storms while scrolling /results and re-evaluates lazy-hydrated playlist seedVideoId', () => {
+    vi.useFakeTimers();
+    window.history.replaceState({}, '', '/results?search_query=music+videos');
+    const batches: VideoCardInput[][] = [];
+
+    document.body.innerHTML = `
+      <ytd-search role="main">
+        <div id="primary">
+          <ytd-section-list-renderer>
+            <div id="contents">
+              <ytd-video-renderer id="scroll-card-1">
+                <a id="video-title" href="/watch?v=musicVid001" title="P!nk - Just Give Me A Reason">P!nk - Just Give Me A Reason</a>
+                <ytd-channel-name><a href="/@pink">P!NK</a></ytd-channel-name>
+              </ytd-video-renderer>
+              <ytd-playlist-renderer id="lazy-pl-1">
+                <a id="video-title" href="/playlist?list=PLmusicMix99" title="Top Pop Hits 2026">Top Pop Hits 2026</a>
+                <ytd-channel-name><a href="/@pop">Pop Hits</a></ytd-channel-name>
+                <img id="img" src="" />
+              </ytd-playlist-renderer>
+            </div>
+          </ytd-section-list-renderer>
+        </div>
+      </ytd-search>
+    `;
+
+    const scanner = new CardSurfaceScanner({
+      surface: 'feed',
+      cardSelector: YT_SELECTORS.feedCards,
+      scanRootResolver: findFeedScanRoot,
+      mountResolver: findFeedShelfMountPoint,
+      deduplicateOriginal: () => !isSearchResultsPage(),
+      onRequestEvaluate: (videos) => {
+        batches.push(videos.map((v) => ({ ...v })));
+      },
+    });
+
+    try {
+      scanner.start('hash-scroll', true);
+      expect(batches.map((b) => b.map((v) => v.videoId))).toEqual([
+        ['musicVid001', 'pl:PLmusicMix99'],
+      ]);
+      expect(batches[0][1].seedVideoId).toBeUndefined();
+
+      // Simulate rapid scroll ticks & DOM insertions while worker is still evaluating batch 1:
+      // already in-flight cards MUST NOT be re-sent on every 180ms tick!
+      const contents = document.getElementById('contents')!;
+      const card2 = document.createElement('ytd-video-renderer');
+      card2.innerHTML = `
+        <a id="video-title" href="/watch?v=musicVid002" title="Adele - Easy On Me">Adele - Easy On Me</a>
+        <ytd-channel-name><a href="/@adele">Adele</a></ytd-channel-name>
+      `;
+      contents.appendChild(card2);
+      scanner.scanNow();
+      expect(batches.map((b) => b.map((v) => v.videoId))).toEqual([
+        ['musicVid001', 'pl:PLmusicMix99'],
+        ['musicVid002'],
+      ]);
+
+      // Another scroll scan 200ms later with no changes dispatches ZERO duplicate jobs
+      vi.advanceTimersByTime(200);
+      scanner.scanNow();
+      expect(batches.length).toBe(2);
+
+      // Once YouTube lazy-loads the playlist card's thumbnail URL, seedVideoId hydrates and re-queues!
+      const plImg = document.querySelector<HTMLImageElement>('#lazy-pl-1 img#img')!;
+      plImg.setAttribute('src', 'https://i.ytimg.com/vi/OpQFFLBMEPI/mqdefault.jpg');
+      scanner.scanNow();
+      expect(batches.length).toBe(3);
+      expect(batches[2].map((v) => v.videoId)).toEqual(['pl:PLmusicMix99']);
+      expect(batches[2][0].seedVideoId).toBe('OpQFFLBMEPI');
+    } finally {
+      scanner.stop();
+      vi.useRealTimers();
+      window.history.replaceState({}, '', '/');
+    }
+  });
+
+  it('propagates Watch category into metadata evaluation and ignores stale head meta[name="keywords"] across SPA navigations', () => {
+    window.history.replaceState({}, '', '/watch?v=r-6570POcTg');
+    document.head.innerHTML = `<meta name="keywords" content="stale_previous_video_tag_1, stale_tag_2">`;
+    document.body.innerHTML = `
+      <div id="movie_player"><video class="html5-main-video"></video></div>
+      <ytd-watch-metadata>
+        <h1><yt-formatted-string>Just Give Me A Reason (Lyrics) - P!nk</yt-formatted-string></h1>
+        <ytd-channel-name><a href="/@melomosaic">Melo Mosaic</a></ytd-channel-name>
+        <div id="description-inline-expander"><yt-attributed-string>Right from the start, you were a thief, you stole my heart and I your willing victim. Just give me a reason just a little bit is enough.</yt-attributed-string></div>
+      </ytd-watch-metadata>
+    `;
+
+    const evaluated: VideoCardInput[] = [];
+    const monitor = new WatchPageMonitor({
+      onWatchContext: () => {},
+      onEvaluateMetadata: (v) => evaluated.push({ ...v, tags: v.tags ? [...v.tags] : undefined }),
+      onCaptionTracks: () => {},
+      onCaptionPayload: () => {},
+      onCaptionCues: () => {},
+      onRecheckCaptions: () => {},
+      onLiveCaptionText: () => {},
+      onSampleFrame: () => {},
+      onRecordWatchPause: () => {},
+    });
+
+    try {
+      monitor.start({ ...DEFAULT_SETTINGS, masterEnabled: true }, 'hash-watch-music');
+      expect(evaluated.length).toBe(1);
+      // Stale <meta name="keywords"> from an earlier SPA route must NOT pollute Watch metadata
+      expect(evaluated[0].tags).toBeUndefined();
+      expect(evaluated[0].category).toBeUndefined();
+
+      // MAIN-world Content-ID / player metadata delivers authoritative Music category + tags
+      monitor.ingestVideoMeta('r-6570POcTg', {
+        category: 'Music',
+        tags: ['just give me a reason lyrics'],
+      });
+      expect(evaluated.length).toBe(2);
+      expect(evaluated[1].category).toBe('Music');
+      expect(evaluated[1].tags).toEqual(['just give me a reason lyrics', 'Music']);
+    } finally {
+      monitor.stop();
+      document.head.innerHTML = '';
+      window.history.replaceState({}, '', '/');
+    }
+  });
+
+  it('upgrades visible Watch Pause Overlay score when a higher-confidence match arrives without double-counting watchPauses', () => {
+    window.history.replaceState({}, '', '/watch?v=nJN1L3gyyC4');
+    document.body.innerHTML = `
+      <div id="movie_player"><video class="html5-main-video"></video></div>
+      <ytd-watch-metadata>
+        <h1><yt-formatted-string>Itachi Making Boiled Eggs While Using The Sharingan!</yt-formatted-string></h1>
+        <ytd-channel-name><a href="/@hataco">Hataco</a></ytd-channel-name>
+      </ytd-watch-metadata>
+    `;
+
+    let pauseCount = 0;
+    const monitor = new WatchPageMonitor({
+      onWatchContext: () => {},
+      onEvaluateMetadata: () => {},
+      onCaptionTracks: () => {},
+      onCaptionPayload: () => {},
+      onCaptionCues: () => {},
+      onRecheckCaptions: () => {},
+      onLiveCaptionText: () => {},
+      onSampleFrame: () => {},
+      onRecordWatchPause: () => {
+        pauseCount++;
+      },
+    });
+
+    try {
+      monitor.start({ ...DEFAULT_SETTINGS, masterEnabled: true }, 'hash-watch-upgrade');
+
+      // 1. Metadata/keyframe match arrives first at 68%
+      monitor.onMetadataEvaluationResult({
+        videoId: 'nJN1L3gyyC4',
+        surface: 'watch',
+        ruleSetHash: 'hash-watch-upgrade',
+        topFilter: {
+          ruleId: 'r-anime',
+          ruleName: 'anime',
+          ruleType: 'filter',
+          score: 0.68,
+          modality: 'visual_thumbnail',
+          matchSource: 'thumbnail',
+          matchDetail: 'Video keyframe',
+        },
+        topHighlighter: null,
+        allMatches: [],
+        inferenceMs: 5,
+        fromCache: false,
+      });
+
+      expect(pauseCount).toBe(1);
+      expect(document.querySelector('[data-ytai-role="watch-overlay"]')?.textContent).toContain(
+        '68%'
+      );
+
+      // 2. Live video frame arrives moments later at 84% -> overlay upgrades to 84% without incrementing pauseCount
+      monitor.onFrameMatchResult('nJN1L3gyyC4', {
+        ruleId: 'r-anime',
+        ruleName: 'anime',
+        ruleType: 'filter',
+        score: 0.84,
+        modality: 'video_frame',
+        matchSource: 'video_frame',
+      });
+
+      expect(pauseCount).toBe(1);
+      expect(document.querySelector('[data-ytai-role="watch-overlay"]')?.textContent).toContain(
+        '84%'
+      );
+    } finally {
+      monitor.stop();
+      window.history.replaceState({}, '', '/');
+    }
+  });
 });

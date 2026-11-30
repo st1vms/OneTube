@@ -9,6 +9,7 @@ import {
   toggleRuleAtomic,
   updateRuleAtomic,
 } from '../../shared/storage';
+import { meetsThreshold } from '../../shared/text-matcher';
 import {
   DEFAULT_GLOW_PRESETS,
   type Rule,
@@ -798,7 +799,7 @@ export function RulesView({
                         ] as const
                       ).map((row) => {
                         const pct = row.score !== null ? Math.round(row.score * 100) : null;
-                        const hit = row.score !== null && row.score >= draft.threshold;
+                        const hit = row.score !== null && meetsThreshold(row.score, draft.threshold);
                         return (
                           <div
                             key={row.label}

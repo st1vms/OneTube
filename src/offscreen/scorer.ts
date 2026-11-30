@@ -1,4 +1,8 @@
-import { matchRuleDeterministic } from '../shared/text-matcher';
+import {
+  matchRuleDeterministic,
+  meetsThreshold,
+  normalizeThreshold,
+} from '../shared/text-matcher';
 import type {
   MatchModality,
   Rule,
@@ -87,6 +91,8 @@ export function calibrateCosineToConfidence(
 export interface TextCalibrationContext {
   /** Generic non-topical YouTube UI strings ("Watch video", "Guarda", "Il mio mix", ...) */
   uiAnchorVectors?: Float32Array[];
+  /** Content topic/genre anchors (without geographic countries) for competing-domain checks */
+  topicAnchorVectors?: Float32Array[];
   /** Diverse topic + geographic reference anchors used for CSLS-style hubness debiasing */
   referenceVectors?: Float32Array[];
   /** Mutually-exclusive country/region anchors used to disambiguate geographic rules */
@@ -99,6 +105,8 @@ export interface TextAnchorMetrics {
   uiMax: number | null;
   hubBaseline: number | null;
   topCompetingTopic?: number | null;
+  topicSiblingMax?: number | null;
+  topicSiblingSecond?: number | null;
   geoSiblingMax: number | null;
   geoSiblingSecond: number | null;
   kwCodeHub?: number | null;
@@ -156,6 +164,28 @@ export function calibrateTextWithContext(
   ) {
     const topicMargin = rawCosine - metrics.topCompetingTopic;
     const topicConf = Math.min(0.92, 1 / (1 + Math.exp(-(topicMargin - 0.03) * 14)));
+    conf = Math.min(conf, topicConf);
+  } else if (
+    fieldKind !== 'channel' &&
+    metrics.topicSiblingMax !== undefined &&
+    metrics.topicSiblingMax !== null &&
+    metrics.topicSiblingMax >= 0.32
+  ) {
+    // Competing content-topic guard (excluding geographic anchors so geo+topic titles like
+    // "Lahore Street Food" are never penalized, and preserving true dual-topic co-mentions
+    // like "Minecraft Piano Soundtrack" via the second-highest competing topic).
+    const isDualTopic =
+      rawCosine >= 0.48 &&
+      metrics.topicSiblingSecond !== undefined &&
+      metrics.topicSiblingSecond !== null &&
+      rawCosine - metrics.topicSiblingSecond >= 0.09 &&
+      rawCosine - metrics.topicSiblingMax >= -0.05;
+    const refTopic = isDualTopic ? metrics.topicSiblingSecond! : metrics.topicSiblingMax;
+    const topicMid = fieldKind === 'description' || fieldKind === 'tags' ? 0.05 : 0.025;
+    const topicConf = Math.min(
+      0.95,
+      1 / (1 + Math.exp(-(rawCosine - refTopic - topicMid) * 15))
+    );
     conf = Math.min(conf, topicConf);
   }
 
@@ -255,6 +285,7 @@ function computeMaxCosine(itemVec: Float32Array, anchors?: Float32Array[]): numb
 function computeTextAnchorMetricsForKeyword(
   kwVec: Float32Array,
   uiMax: number | null,
+  topicItemSims: Float32Array | null,
   refItemSims: Float32Array | null,
   geoItemSims: Float32Array | null,
   codeItemSims: Float32Array | null,
@@ -262,6 +293,32 @@ function computeTextAnchorMetricsForKeyword(
 ): TextAnchorMetrics {
   let hubBaseline: number | null = null;
   let topCompetingTopic: number | null = null;
+  let topicSiblingMax: number | null = null;
+  let topicSiblingSecond: number | null = null;
+
+  const topicVecs = ctx?.topicAnchorVectors;
+  if (topicVecs && topicVecs.length > 0 && topicItemSims) {
+    let t1 = -Infinity;
+    let t2 = -Infinity;
+    for (let t = 0; t < topicVecs.length; t++) {
+      const tv = topicVecs[t];
+      if (tv.length !== kwVec.length) continue;
+      // Exclude home/adjacent topic anchors overlapping the keyword itself (e.g. drama <-> soap opera/movie, politics <-> news)
+      if (cosineSimilarity(kwVec, tv) >= 0.41) continue;
+      const sim = topicItemSims[t];
+      if (sim >= t1) {
+        t2 = t1;
+        t1 = sim;
+      } else if (sim > t2) {
+        t2 = sim;
+      }
+    }
+    if (t1 > -Infinity) {
+      topicSiblingMax = t1;
+      topicSiblingSecond = t2 > -Infinity ? t2 : t1;
+    }
+  }
+
   const refVecs = ctx?.referenceVectors;
   if (refVecs && refVecs.length > 0 && refItemSims) {
     const bgSims: number[] = [];
@@ -357,6 +414,8 @@ function computeTextAnchorMetricsForKeyword(
     uiMax,
     hubBaseline,
     topCompetingTopic,
+    topicSiblingMax,
+    topicSiblingSecond,
     geoSiblingMax,
     geoSiblingSecond,
     kwCodeHub,
@@ -472,10 +531,19 @@ export function bestEmbeddingSimilarity(
   const textUiMax = kind === 'text_text' ? computeMaxCosine(itemVec, uiAnchors) : null;
 
   // Precompute item-to-anchor cosines once across all keywords in this rule
+  let topicItemSims: Float32Array | null = null;
   let refItemSims: Float32Array | null = null;
   let geoItemSims: Float32Array | null = null;
   let codeItemSims: Float32Array | null = null;
   if (kind === 'text_text' && textCalibrationCtx) {
+    const topicVecs = textCalibrationCtx.topicAnchorVectors;
+    if (topicVecs && topicVecs.length > 0) {
+      topicItemSims = new Float32Array(topicVecs.length);
+      for (let i = 0; i < topicVecs.length; i++) {
+        topicItemSims[i] =
+          topicVecs[i].length === itemVec.length ? cosineSimilarity(itemVec, topicVecs[i]) : 0;
+      }
+    }
     const refVecs = textCalibrationCtx.referenceVectors;
     if (refVecs && refVecs.length > 0) {
       refItemSims = new Float32Array(refVecs.length);
@@ -523,6 +591,7 @@ export function bestEmbeddingSimilarity(
           ? calibrateVisualWithCompetingDomains(raw, competingVisualBaseline)
           : calibrateVisualWithAnchors(raw, legacyAnchorMean);
     } else if (
+      textCalibrationCtx?.topicAnchorVectors ||
       textCalibrationCtx?.referenceVectors ||
       textCalibrationCtx?.geoAnchorVectors ||
       textCalibrationCtx?.codeAnchorVectors
@@ -530,6 +599,7 @@ export function bestEmbeddingSimilarity(
       const metrics = computeTextAnchorMetricsForKeyword(
         kwVec,
         textUiMax,
+        topicItemSims,
         refItemSims,
         geoItemSims,
         codeItemSims,
@@ -546,12 +616,6 @@ export function bestEmbeddingSimilarity(
     }
   }
   return { score: bestScore, bestIndex };
-}
-
-function normalizeThreshold(raw: number): number {
-  if (!Number.isFinite(raw)) return 0.65;
-  const scaled = raw > 1 ? raw / 100 : raw;
-  return Math.max(0, Math.min(0.99, scaled));
 }
 
 export function scaleCategoryMatchScore(rawScore: number): number {
@@ -648,6 +712,8 @@ export interface ScoreVideoParams {
   descriptionEmbedding?: Float32Array;
   tagsEmbedding?: Float32Array;
   imageEmbedding?: Float32Array;
+  /** Optional multi-keyframe visual embeddings (cover thumbnail + mid-video keyframes) */
+  imageEmbeddings?: Float32Array[];
   textAnchorVectors?: Float32Array[];
   textCalibrationContext?: TextCalibrationContext;
   visualAnchorVectors?: Float32Array[];
@@ -677,6 +743,7 @@ export function evaluateRulesHybrid(params: ScoreVideoParams): VideoEvaluationRe
     descriptionEmbedding,
     tagsEmbedding,
     imageEmbedding,
+    imageEmbeddings,
     textAnchorVectors,
     textCalibrationContext,
     visualAnchorVectors,
@@ -725,7 +792,7 @@ export function evaluateRulesHybrid(params: ScoreVideoParams): VideoEvaluationRe
           const titleHit = matchRuleDeterministic(probeRule, titleText, 'exact_text');
           if (titleHit) {
             primaryDetScore = Math.max(primaryDetScore, titleHit.score);
-            if (titleHit.score >= threshold) {
+            if (meetsThreshold(titleHit.score, threshold)) {
               bestRuleMatch = { ...titleHit, matchSource: 'title' };
             }
           }
@@ -734,7 +801,10 @@ export function evaluateRulesHybrid(params: ScoreVideoParams): VideoEvaluationRe
           const chanHit = matchRuleDeterministic(probeRule, channelText, 'exact_text');
           if (chanHit) {
             primaryDetScore = Math.max(primaryDetScore, chanHit.score);
-            if (chanHit.score >= threshold && (!bestRuleMatch || chanHit.score > bestRuleMatch.score)) {
+            if (
+              meetsThreshold(chanHit.score, threshold) &&
+              (!bestRuleMatch || chanHit.score > bestRuleMatch.score)
+            ) {
               bestRuleMatch = { ...chanHit, matchSource: 'channel' };
             }
           }
@@ -743,7 +813,7 @@ export function evaluateRulesHybrid(params: ScoreVideoParams): VideoEvaluationRe
         const detMatch = matchRuleDeterministic(probeRule, combinedText, 'exact_text');
         if (detMatch) {
           primaryDetScore = Math.max(primaryDetScore, detMatch.score);
-          if (detMatch.score >= threshold) {
+          if (meetsThreshold(detMatch.score, threshold)) {
             bestRuleMatch = { ...detMatch, matchSource: 'title' };
           }
         }
@@ -763,7 +833,10 @@ export function evaluateRulesHybrid(params: ScoreVideoParams): VideoEvaluationRe
         const rawHit = matchRuleDeterministic(probeRule, label, 'description_tags');
         if (!rawHit) continue;
         const scaled = scaleCategoryMatchScore(rawHit.score);
-        if (scaled >= threshold && (!bestRuleMatch || scaled > bestRuleMatch.score)) {
+        if (
+          meetsThreshold(scaled, threshold) &&
+          (!bestRuleMatch || scaled > bestRuleMatch.score)
+        ) {
           bestRuleMatch = {
             ...rawHit,
             score: scaled,
@@ -840,7 +913,10 @@ export function evaluateRulesHybrid(params: ScoreVideoParams): VideoEvaluationRe
           semanticTextExcerpt =
             effectiveRule.keywords[bestTextIdx % effectiveRule.keywords.length] ??
             effectiveRule.keywords[0];
-          if (bestTextScore >= threshold && (!bestRuleMatch || bestTextScore > bestRuleMatch.score)) {
+          if (
+            meetsThreshold(bestTextScore, threshold) &&
+            (!bestRuleMatch || bestTextScore > bestRuleMatch.score)
+          ) {
             bestRuleMatch = {
               ruleId: effectiveRule.id,
               ruleName: effectiveRule.name,
@@ -935,7 +1011,10 @@ export function evaluateRulesHybrid(params: ScoreVideoParams): VideoEvaluationRe
           const scaled = isIsolatedUncorroboratedMention
             ? Math.min(0.62, bestDescDet.score * 0.63)
             : scaleDescriptionMatchScore(bestDescDet.score, titleChannelCorroboration);
-          if (scaled >= threshold && (!bestRuleMatch || scaled > bestRuleMatch.score)) {
+          if (
+            meetsThreshold(scaled, threshold) &&
+            (!bestRuleMatch || scaled > bestRuleMatch.score)
+          ) {
             bestRuleMatch = {
               ...bestDescDet,
               score: scaled,
@@ -970,7 +1049,10 @@ export function evaluateRulesHybrid(params: ScoreVideoParams): VideoEvaluationRe
               : nonStructuredTags.length >= 10
                 ? `1 of ${nonStructuredTags.length} tags`
                 : undefined;
-          if (scaled >= threshold && (!bestRuleMatch || scaled > bestRuleMatch.score)) {
+          if (
+            meetsThreshold(scaled, threshold) &&
+            (!bestRuleMatch || scaled > bestRuleMatch.score)
+          ) {
             bestRuleMatch = {
               ...bestTagHit.hit,
               score: scaled,
@@ -993,10 +1075,10 @@ export function evaluateRulesHybrid(params: ScoreVideoParams): VideoEvaluationRe
 
       if (rawDescSemIdx >= 0) {
         const descSemScore =
-          titleChannelCorroboration !== null && titleChannelCorroboration < 0.3
+          titleChannelCorroboration !== null && titleChannelCorroboration < 0.32
             ? Math.min(0.62, rawDescSemScore * 0.74)
-            : titleChannelCorroboration !== null && titleChannelCorroboration < 0.4
-              ? Math.min(0.78, rawDescSemScore * 0.9)
+            : titleChannelCorroboration !== null && titleChannelCorroboration < 0.48
+              ? Math.min(0.76, rawDescSemScore * 0.86)
               : Math.min(0.85, rawDescSemScore);
         if (descSemScore > bestDescScore) {
           bestDescScore = descSemScore;
@@ -1012,6 +1094,8 @@ export function evaluateRulesHybrid(params: ScoreVideoParams): VideoEvaluationRe
             nonStructuredTags.length >= 10
               ? Math.min(0.6, rawTagsSemScore * 0.72)
               : Math.min(0.76, rawTagsSemScore * 0.86);
+        } else if (titleChannelCorroboration !== null && titleChannelCorroboration < 0.48) {
+          tagSemScore = Math.min(0.76, rawTagsSemScore * 0.86);
         }
         if (tagSemScore > bestDescScore) {
           bestDescScore = tagSemScore;
@@ -1027,7 +1111,10 @@ export function evaluateRulesHybrid(params: ScoreVideoParams): VideoEvaluationRe
         const descExcerpt =
           effectiveRule.keywords[bestDescIdx % effectiveRule.keywords.length] ??
           effectiveRule.keywords[0];
-        if (bestDescScore >= threshold && (!bestRuleMatch || bestDescScore > bestRuleMatch.score)) {
+        if (
+          meetsThreshold(bestDescScore, threshold) &&
+          (!bestRuleMatch || bestDescScore > bestRuleMatch.score)
+        ) {
           bestRuleMatch = {
             ruleId: effectiveRule.id,
             ruleName: effectiveRule.name,
@@ -1042,37 +1129,58 @@ export function evaluateRulesHybrid(params: ScoreVideoParams): VideoEvaluationRe
       }
     }
 
-    // 3. Stage 1B: Visual thumbnail embedding match (CLIP ViT-B/16 + symmetric competing-domain & geo guard)
+    // 3. Stage 1B: Visual thumbnail & keyframe embedding match (CLIP ViT-B/16 + symmetric competing-domain & geo guard)
+    const candidateImageVecs =
+      imageEmbeddings && imageEmbeddings.length > 0
+        ? imageEmbeddings
+        : imageEmbedding && imageEmbedding.length > 0
+          ? [imageEmbedding]
+          : [];
     if (
       effectiveRule.modalities.visual &&
-      imageEmbedding &&
-      imageEmbedding.length > 0 &&
+      candidateImageVecs.length > 0 &&
       bundle &&
       bundle.visualVectors.length > 0
     ) {
-      const { score, bestIndex } = bestEmbeddingSimilarity(
-        imageEmbedding,
-        bundle.visualVectors,
-        'image_text',
-        visualAnchorVectors,
-        undefined,
-        visualDomainContext,
-        bundle.textVectors
-      );
-      if (bestIndex >= 0) {
-        visualScore = score;
+      let bestVisScore = 0;
+      let bestVisIdx = -1;
+      let bestFrameIdx = 0;
+      for (let f = 0; f < candidateImageVecs.length; f++) {
+        const frameVec = candidateImageVecs[f];
+        if (!frameVec || frameVec.length === 0) continue;
+        const { score, bestIndex } = bestEmbeddingSimilarity(
+          frameVec,
+          bundle.visualVectors,
+          'image_text',
+          visualAnchorVectors,
+          undefined,
+          visualDomainContext,
+          bundle.textVectors
+        );
+        if (bestIndex >= 0 && score > bestVisScore) {
+          bestVisScore = score;
+          bestVisIdx = bestIndex;
+          bestFrameIdx = f;
+        }
+      }
+      if (bestVisIdx >= 0) {
+        visualScore = bestVisScore;
         visualExcerpt =
-          effectiveRule.keywords[bestIndex % effectiveRule.keywords.length] ??
+          effectiveRule.keywords[bestVisIdx % effectiveRule.keywords.length] ??
           effectiveRule.keywords[0];
-        if (score >= threshold && (!bestRuleMatch || score > bestRuleMatch.score)) {
+        if (
+          meetsThreshold(bestVisScore, threshold) &&
+          (!bestRuleMatch || bestVisScore > bestRuleMatch.score)
+        ) {
           bestRuleMatch = {
             ruleId: effectiveRule.id,
             ruleName: effectiveRule.name,
             ruleType: effectiveRule.type,
-            score,
+            score: bestVisScore,
             modality: 'visual_thumbnail',
             matchSource: 'thumbnail',
             matchedExcerpt: visualExcerpt,
+            matchDetail: bestFrameIdx > 0 ? 'Video keyframe' : undefined,
             glowColor: effectiveRule.type === 'highlighter' ? effectiveRule.glowColor : undefined,
           };
         }
@@ -1164,7 +1272,7 @@ export function evaluateSingleModality(
         textCalibrationContext,
         fieldKind
       );
-      if (bestIndex >= 0 && score >= threshold && (!best || score > best.score)) {
+      if (bestIndex >= 0 && meetsThreshold(score, threshold) && (!best || score > best.score)) {
         best = {
           ruleId: effectiveRule.id,
           ruleName: effectiveRule.name,

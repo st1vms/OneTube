@@ -1,9 +1,14 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
   extractJsonObjectAfterMarker,
+  extractVerifiedMusicCategoryFromInitialData,
   extractVideoIdFromInput,
+  fetchCardMusicAttribution,
+  fetchThumbnailAsBase64,
   fetchVideoMetadataForCard,
+  fetchVideoThumbnailsAsBase64,
   fetchYouTubeVideoBundle,
+  getCachedCardMetadata,
   parseYouTubeWatchHtml,
 } from '../../src/background/fetcher';
 import {
@@ -11,6 +16,7 @@ import {
   normalizeYouTubeCategoryTag,
   sanitizeVideoDescription,
   sanitizeVideoTags,
+  stripCaptionStageCues,
 } from '../../src/shared/description-utils';
 import {
   buildCaptionWindows,
@@ -1415,5 +1421,601 @@ describe('Descriptions & Tags Sanitization and Scoring', () => {
       fromCache: false,
     });
     expect(blackRes.topHighlighter).toBeNull();
+
+    // Borderline thumbnail displaying 65% (~0.647 raw score) must satisfy Balanced (0.65 / 65%)
+    const borderline65Frame = makeImg([0.25, 0.222, 0.222, 0.222, 0.222, 0.19]);
+    const balancedAnimeRule = { ...animeRule, threshold: 0.65 };
+    const probe65 = evaluateRulesHybrid({
+      videoId: 'dc9Border65',
+      surface: 'feed',
+      ruleSetHash: 'h-anime-border',
+      combinedText: 'What If Naruto Was Reborn',
+      rules: [{ ...balancedAnimeRule, threshold: 0 }],
+      imageEmbedding: borderline65Frame,
+      visualDomainContext,
+      ruleEmbeddingsMap,
+      inferenceMs: 2,
+      fromCache: false,
+    });
+    expect(Math.round((probe65.topHighlighter?.score ?? 0) * 100)).toBe(65);
+    expect(probe65.topHighlighter?.score).toBeLessThan(0.65);
+
+    const balanced65Res = evaluateRulesHybrid({
+      videoId: 'dc9Border65',
+      surface: 'feed',
+      ruleSetHash: 'h-anime-border',
+      combinedText: 'What If Naruto Was Reborn',
+      rules: [balancedAnimeRule],
+      imageEmbedding: borderline65Frame,
+      visualDomainContext,
+      ruleEmbeddingsMap,
+      inferenceMs: 2,
+      fromCache: false,
+    });
+    expect(balanced65Res.topHighlighter?.ruleName).toBe('Anime');
+    expect(balanced65Res.topHighlighter?.modality).toBe('visual_thumbnail');
+
+    // Score rounding down to 64% (~0.639) still stays below Balanced (65%)
+    const below64Frame = makeImg([0.25, 0.223, 0.223, 0.223, 0.223, 0.19]);
+    const below64Res = evaluateRulesHybrid({
+      videoId: 'dc9Below64',
+      surface: 'feed',
+      ruleSetHash: 'h-anime-border',
+      combinedText: 'What If Naruto Was Reborn',
+      rules: [balancedAnimeRule],
+      imageEmbedding: below64Frame,
+      visualDomainContext,
+      ruleEmbeddingsMap,
+      inferenceMs: 2,
+      fromCache: false,
+    });
+    expect(below64Res.topHighlighter).toBeNull();
+  });
+
+  it('deduplicates repeated SEO tag permutations in buildTagsSemanticText and verifies Content-ID Music attribution without false-positiving vlogs', async () => {
+    // 1. Repetitive song-title SEO tag permutations (e.g. r-6570POcTg) must not drown out unique descriptors like "lyrics"
+    const repeatedLyricTags = [
+      'just give me a reason',
+      'just give me a reason lyrics',
+      'lyrics just give me a reason',
+      'p!nk just give me a reason',
+      'just give me a reason p!nk',
+      'lyrics pink just give me a reason',
+      'pink lyrics just give me a reason',
+      'p!nk - just give me a reason (lyrics) ft. nate ruess',
+    ];
+    const compactTagsText = buildTagsSemanticText(repeatedLyricTags);
+    expect(compactTagsText).toBe('just give me a reason, lyrics, p!nk, pink, ft nate ruess');
+
+    // 2. Language-independent Content-ID Music shelf in ytInitialData promotes "People & Blogs" lyric/song uploads to Music
+    const watchHtmlMusic = `
+      <html><head>
+        <meta name="title" content="Just Give Me A Reason, All Of Me, Easy On Me (Lyrics) - P!nk, Nate Ruess">
+        <meta itemprop="genre" content="People &amp; Blogs">
+      </head><body>
+        <script>
+          var ytInitialPlayerResponse = {
+            "videoDetails": {
+              "videoId": "r-6570POcTg",
+              "title": "Just Give Me A Reason, All Of Me, Easy On Me (Lyrics) - P!nk, Nate Ruess",
+              "author": "Melo Mosaic",
+              "shortDescription": "Right from the start, you were a thief...",
+              "keywords": ["just give me a reason", "just give me a reason lyrics"]
+            },
+            "microformat": { "playerMicroformatRenderer": { "category": "People & Blogs" } }
+          };
+          var ytInitialData = {
+            "engagementPanels": [{
+              "engagementPanelSectionListRenderer": {
+                "content": {
+                  "structuredDescriptionContentRenderer": {
+                    "items": [{
+                      "horizontalCardListRenderer": {
+                        "cards": [
+                          { "videoAttributeViewModel": { "title": "Just Give Me a Reason", "subtitle": "P!NK" } },
+                          { "videoAttributeViewModel": { "title": "All of Me (Radio Edit)", "subtitle": "John Legend" } }
+                        ],
+                        "footerButton": {
+                          "buttonViewModel": {
+                            "iconName": "MUSIC",
+                            "onTap": { "innertubeCommand": { "browseEndpoint": { "browseId": "UC-9-kyTW8ZkZNDHQJ6FgpwQ" } } }
+                          }
+                        }
+                      }
+                    }]
+                  }
+                }
+              }
+            }]
+          };
+        </script>
+      </body></html>
+    `;
+    const parsedMusic = parseYouTubeWatchHtml(watchHtmlMusic);
+    expect(parsedMusic.category).toBe('Music');
+    expect(parsedMusic.tags).toContain('Music');
+
+    const musicRule = createNewRule({
+      name: 'music',
+      type: 'filter',
+      keywords: ['music'],
+      threshold: 0.65,
+    });
+    const evalMusic = evaluateRulesHybrid({
+      videoId: 'r-6570POcTg',
+      surface: 'feed',
+      ruleSetHash: 'h-music-attr',
+      combinedText: `${parsedMusic.title} — ${parsedMusic.channelName}`,
+      titleText: parsedMusic.title,
+      channelText: parsedMusic.channelName,
+      descriptionLines: sanitizeVideoDescription(parsedMusic.description).lines,
+      tags: sanitizeVideoTags(parsedMusic.tags, parsedMusic.description),
+      category: parsedMusic.category ?? undefined,
+      rules: [musicRule],
+      ruleEmbeddingsMap: new Map(),
+      inferenceMs: 1,
+      fromCache: false,
+    });
+    expect(evalMusic.topFilter?.matchSource).toBe('category');
+    expect(evalMusic.topFilter?.matchedExcerpt).toBe('Music');
+    expect(evalMusic.topFilter?.score).toBeGreaterThanOrEqual(0.9);
+
+    // 3. Incidental background BGM Content-ID credit on a travel vlog must NOT be classified as Music
+    const vlogInitialData = {
+      engagementPanels: [
+        {
+          engagementPanelSectionListRenderer: {
+            content: {
+              structuredDescriptionContentRenderer: {
+                items: [
+                  {
+                    horizontalCardListRenderer: {
+                      cards: [
+                        {
+                          videoAttributeViewModel: {
+                            title: 'Midnight Stroll',
+                            subtitle: 'Chillhop Station',
+                          },
+                        },
+                      ],
+                      footerButton: {
+                        buttonViewModel: {
+                          iconName: 'MUSIC',
+                          onTap: {
+                            innertubeCommand: {
+                              browseEndpoint: { browseId: 'UC-9-kyTW8ZkZNDHQJ6FgpwQ' },
+                            },
+                          },
+                        },
+                      },
+                    },
+                  },
+                ],
+              },
+            },
+          },
+        },
+      ],
+    };
+    expect(
+      extractVerifiedMusicCategoryFromInitialData(
+        vlogInitialData,
+        '24 Hours in Kyoto | Japan Travel Vlog',
+        'Alice Travels'
+      )
+    ).toBeNull();
+
+    // 4. Sandbox URL bundle enriches category via /next even when includeCaptions is false (e.g. Highlighter rule)
+    const mockFetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes('/youtubei/v1/player')) {
+        return new Response(
+          JSON.stringify({
+            videoDetails: {
+              videoId: 'r65Sandbox1',
+              title: 'Just Give Me A Reason (Lyrics) - P!nk',
+              author: 'Melo Mosaic',
+              shortDescription: 'Right from the start',
+              keywords: ['just give me a reason lyrics'],
+            },
+            microformat: { playerMicroformatRenderer: { category: 'People & Blogs' } },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      }
+      if (url.includes('i.ytimg.com')) {
+        return new Response(new Uint8Array([255, 216, 255]), {
+          status: 200,
+          headers: { 'content-type': 'image/jpeg' },
+        });
+      }
+      if (url.includes('/youtubei/v1/next')) {
+        return new Response(
+          JSON.stringify({
+            engagementPanels: [
+              {
+                engagementPanelSectionListRenderer: {
+                  content: {
+                    structuredDescriptionContentRenderer: {
+                      items: [
+                        {
+                          horizontalCardListRenderer: {
+                            cards: [
+                              {
+                                videoAttributeViewModel: {
+                                  title: 'Just Give Me a Reason',
+                                  subtitle: 'P!NK',
+                                },
+                              },
+                            ],
+                            footerButton: {
+                              buttonViewModel: {
+                                iconName: 'MUSIC',
+                                onTap: {
+                                  innertubeCommand: {
+                                    browseEndpoint: { browseId: 'UC-9-kyTW8ZkZNDHQJ6FgpwQ' },
+                                  },
+                                },
+                              },
+                            },
+                          },
+                        },
+                      ],
+                    },
+                  },
+                },
+              },
+            ],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      }
+      return new Response('', { status: 404 });
+    });
+
+    try {
+      const bundle = await fetchYouTubeVideoBundle('https://www.youtube.com/watch?v=r65Sandbox1', {
+        includeCaptions: false,
+      });
+      expect('error' in bundle).toBe(false);
+      if (!('error' in bundle)) {
+        expect(bundle.category).toBe('Music');
+        expect(bundle.tags).toContain('Music');
+      }
+    } finally {
+      mockFetch.mockRestore();
+    }
+  });
+
+  it('enriches live /results & /watch cards via musicVideoType and cached fetchCardMusicAttribution', async () => {
+    let nextCalls = 0;
+    const mockFetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input);
+      const bodyStr = String(init?.body ?? '');
+      if (url.includes('/youtubei/v1/player') && bodyStr.includes('omvMusic001')) {
+        return new Response(
+          JSON.stringify({
+            videoDetails: {
+              videoId: 'omvMusic001',
+              title: 'Daft Punk - One More Time',
+              author: 'Daft Punk',
+              shortDescription: 'Official audio',
+              musicVideoType: 'MUSIC_VIDEO_TYPE_ATV',
+            },
+            microformat: { playerMicroformatRenderer: { category: 'Entertainment' } },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      }
+      if (url.includes('/youtubei/v1/player') && bodyStr.includes('ugcMusic002')) {
+        return new Response(
+          JSON.stringify({
+            videoDetails: {
+              videoId: 'ugcMusic002',
+              title: 'Easy On Me - Adele',
+              author: 'Acoustic Sessions',
+              shortDescription: 'Acoustic session',
+              keywords: ['easy on me', 'adele'],
+            },
+            microformat: { playerMicroformatRenderer: { category: 'People & Blogs' } },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      }
+      if (url.includes('/youtubei/v1/next') && bodyStr.includes('ugcMusic002')) {
+        nextCalls++;
+        return new Response(
+          JSON.stringify({
+            engagementPanels: [
+              {
+                engagementPanelSectionListRenderer: {
+                  content: {
+                    structuredDescriptionContentRenderer: {
+                      items: [
+                        {
+                          horizontalCardListRenderer: {
+                            cards: [
+                              {
+                                videoAttributeViewModel: {
+                                  title: 'Easy On Me',
+                                  subtitle: 'Adele',
+                                },
+                              },
+                            ],
+                            footerButton: {
+                              buttonViewModel: {
+                                iconName: 'MUSIC',
+                                onTap: {
+                                  innertubeCommand: {
+                                    browseEndpoint: { browseId: 'UC-9-kyTW8ZkZNDHQJ6FgpwQ' },
+                                  },
+                                },
+                              },
+                            },
+                          },
+                        },
+                      ],
+                    },
+                  },
+                },
+              },
+            ],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      }
+      return new Response('', { status: 404 });
+    });
+
+    try {
+      // 1. Official musicVideoType promotes "Entertainment" upload directly to "Music" on first /player call
+      const omvMeta = await fetchVideoMetadataForCard('omvMusic001');
+      expect(omvMeta?.category).toBe('Music');
+      expect(omvMeta?.tags).toContain('Music');
+
+      // 2. Generic "People & Blogs" music upload upgrades to "Music" via fetchCardMusicAttribution and caches it
+      const ugcMeta = await fetchVideoMetadataForCard('ugcMusic002');
+      expect(ugcMeta?.category).toBeNull();
+      const promoted = await fetchCardMusicAttribution('ugcMusic002', ugcMeta);
+      expect(promoted).toBe('Music');
+      expect(nextCalls).toBe(1);
+      expect(getCachedCardMetadata('ugcMusic002')?.category).toBe('Music');
+      expect(getCachedCardMetadata('ugcMusic002')?.tags).toContain('Music');
+
+      // Repeated call uses RAM cache with zero extra /next requests
+      const promotedAgain = await fetchCardMusicAttribution('ugcMusic002');
+      expect(promotedAgain).toBe('Music');
+      expect(nextCalls).toBe(1);
+    } finally {
+      mockFetch.mockRestore();
+    }
+  });
+
+  it('prefers canonical mqdefault.jpg over /results hq720.jpg and an_webp hover previews so CLIP scores match Sandbox 100%, while keeping oar2.jpg for Shorts', async () => {
+    const requestedUrls: string[] = [];
+    const mockFetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      requestedUrls.push(url);
+      return new Response(new Uint8Array([255, 216, 255]), {
+        status: 200,
+        headers: { 'content-type': 'image/jpeg' },
+      });
+    });
+
+    try {
+      // 1. Search /results hq720.jpg?sqp=... fetches canonical mqdefault.jpg (identical to Sandbox)
+      await fetchThumbnailAsBase64(
+        'https://i.ytimg.com/vi/TnT9eQqZpeg/hq720.jpg?sqp=-oaymwEcCNAFEJQDSFXyq4qpAw4IARUAAIhCGAFwAcABBg==',
+        'TnT9eQqZpeg'
+      );
+      expect(requestedUrls[0]).toBe('https://i.ytimg.com/vi/TnT9eQqZpeg/mqdefault.jpg');
+
+      // 2. Animated hover preview /an_webp/ also resolves videoId and fetches canonical mqdefault.jpg
+      requestedUrls.length = 0;
+      await fetchThumbnailAsBase64(
+        'https://i.ytimg.com/an_webp/animWebp001/mqdefault_6s.webp?du=3000'
+      );
+      expect(requestedUrls[0]).toBe('https://i.ytimg.com/vi/animWebp001/mqdefault.jpg');
+
+      // 3. Vertical 9:16 Short poster oar2.jpg stays preferred over pillarboxed mqdefault.jpg
+      requestedUrls.length = 0;
+      await fetchThumbnailAsBase64(
+        'https://i.ytimg.com/vi/shortOar001/oar2.jpg',
+        'shortOar001'
+      );
+      expect(requestedUrls[0]).toBe('https://i.ytimg.com/vi/shortOar001/oar2.jpg');
+    } finally {
+      mockFetch.mockRestore();
+    }
+  });
+
+  it('strips non-speech caption stage cues (e.g. [संगीत], [Music], [Applause], ♪) and suppresses live-action TV serial false positives on "anime"', () => {
+    // 1. Multilingual ASR stage/sound cues are stripped cleanly while preserving spoken dialogue & sung lyrics
+    expect(stripCaptionStageCues('[संगीत]')).toBe('');
+    expect(stripCaptionStageCues('[Music] [Applause]')).toBe('');
+    expect(stripCaptionStageCues('［音楽］ ♪ ♫')).toBe('');
+    expect(stripCaptionStageCues('♪ Never gonna give you up ♪')).toBe('Never gonna give you up');
+    expect(stripCaptionStageCues('>> [संगीत] मुकम्मल ड्रामा देखिए')).toBe('मुकम्मल ड्रामा देखिए');
+
+    const json3WithCues = JSON.stringify({
+      events: [
+        { tStartMs: 58000, dDurationMs: 2500, segs: [{ utf8: '[संगीत]' }] },
+        { tStartMs: 61000, dDurationMs: 3000, segs: [{ utf8: '♪ ♪' }] },
+        { tStartMs: 65000, dDurationMs: 3000, segs: [{ utf8: '[Music] कुछ रिश्ते खून से लिखे जाते हैं' }] },
+      ],
+    });
+    const parsed = parseCaptions(json3WithCues, 'json3');
+    expect(parsed).toHaveLength(1);
+    expect(parsed[0].text).toBe('कुछ रिश्ते खून से लिखे जाते हैं');
+
+    // Pre-parsed Innertube transcript cues also strip pure stage-cue entries during windowing
+    const windows = buildCaptionWindows([
+      { startSec: 10, endSec: 13, text: '[संगीत]' },
+      { startSec: 14, endSec: 17, text: 'Dialogue line' },
+    ]);
+    expect(windows).toHaveLength(1);
+    expect(windows[0].text).toBe('Dialogue line');
+
+    // 2. Competing content-topic sibling calibration suppresses live-action Pakistani/South Asian TV drama
+    //    descriptions & tags against "anime" below Broad (52%) and Balanced (65%), while preserving
+    //    genuine anime matches and dual-topic / geo+topic videos.
+    expect(
+      calibrateTextWithContext(
+        0.408,
+        {
+          uiMax: 0.25,
+          hubBaseline: 0.282,
+          topicSiblingMax: 0.365,
+          topicSiblingSecond: 0.313,
+          geoSiblingMax: null,
+          geoSiblingSecond: null,
+        },
+        'description'
+      )
+    ).toBeLessThan(0.5);
+
+    // Genuine dual-topic title ("Minecraft Peaceful Piano Soundtrack" vs "music") stays unpenalized via topicSiblingSecond
+    expect(
+      calibrateTextWithContext(
+        0.58,
+        {
+          uiMax: 0.2,
+          hubBaseline: 0.22,
+          topicSiblingMax: 0.54,
+          topicSiblingSecond: 0.26,
+          geoSiblingMax: null,
+          geoSiblingSecond: null,
+        },
+        'title'
+      )
+    ).toBeGreaterThanOrEqual(0.85);
+
+    // End-to-end evaluateRulesHybrid check on live-action drama metadata (MmMt7OTrPr8 pattern)
+    const animeVec = l2Normalize(new Float32Array([1, 0, 0, 0]));
+    const tvDramaTopicVec = l2Normalize(new Float32Array([0.38, 0.925, 0, 0])); // cosine(anime, tvDrama) = 0.38 < 0.41
+    const sportsTopicVec = l2Normalize(new Float32Array([0.1, 0, 0.995, 0]));
+    const dramaTitleVec = l2Normalize(new Float32Array([0.33, 0.35, 0.1, 0.87]));
+    const dramaDescVec = l2Normalize(new Float32Array([0.4, 0.42, 0.12, 0.806]));
+    const dramaTagsVec = l2Normalize(new Float32Array([0.41, 0.45, 0.1, 0.787]));
+
+    const animeBroadRule = createNewRule({
+      name: 'anime',
+      type: 'filter',
+      keywords: ['anime'],
+      threshold: 0.52,
+    });
+
+    const dramaEval = evaluateRulesHybrid({
+      videoId: 'MmMt7OTrPr8',
+      surface: 'watch',
+      ruleSetHash: 'h-drama',
+      combinedText: 'Mujhe Nikkah Qubool Hai | Dar E Nijaat | Sheheryar Munawar | ARY Digital — ARY Digital HD',
+      titleText: 'Mujhe Nikkah Qubool Hai | Dar E Nijaat | Sheheryar Munawar | ARY Digital',
+      channelText: 'ARY Digital HD',
+      descriptionLines: [
+        'Watch the latest Pakistani drama now on ARY Digital.',
+        'Dar-e-Nijaat Episode 33 | Sheheryar Munawar | Dur-e-fishan Saleem.',
+      ],
+      tags: ['Dar e Nijaat Episode 33', 'Pakistani Drama', 'Urdu Drama', 'ARY Digital'],
+      category: 'Entertainment',
+      rules: [animeBroadRule],
+      textEmbedding: dramaTitleVec,
+      descriptionEmbedding: dramaDescVec,
+      tagsEmbedding: dramaTagsVec,
+      textCalibrationContext: {
+        topicAnchorVectors: [tvDramaTopicVec, sportsTopicVec],
+      },
+      ruleEmbeddingsMap: new Map([
+        [animeBroadRule.id, { textVectors: [animeVec], visualVectors: [] }],
+      ]),
+      inferenceMs: 2,
+      fromCache: false,
+    });
+
+    expect(dramaEval.topFilter).toBeNull();
+    expect(dramaEval.allMatches).toHaveLength(0);
+  });
+
+  it('fetches deduplicated cover + mid-video keyframes (mqdefault + mq1..mq3) and scores multi-frame imageEmbeddings consistently across feed and watch', async () => {
+    const requestedUrls: string[] = [];
+    const mockFetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      requestedUrls.push(url);
+      // Simulate mq2.jpg being byte-identical to mqdefault.jpg while mq1.jpg and mq3.jpg are distinct keyframes
+      const payload =
+        url.endsWith('/mq1.jpg')
+          ? new Uint8Array([255, 216, 255, 1])
+          : url.endsWith('/mq3.jpg')
+            ? new Uint8Array([255, 216, 255, 3])
+            : new Uint8Array([255, 216, 255, 0]);
+      return new Response(payload, {
+        status: 200,
+        headers: { 'content-type': 'image/jpeg' },
+      });
+    });
+
+    try {
+      const frames = await fetchVideoThumbnailsAsBase64(
+        'https://i.ytimg.com/vi/nJN1L3gyyC4/hq720.jpg',
+        'nJN1L3gyyC4'
+      );
+      expect(requestedUrls).toEqual(
+        expect.arrayContaining([
+          'https://i.ytimg.com/vi/nJN1L3gyyC4/mqdefault.jpg',
+          'https://i.ytimg.com/vi/nJN1L3gyyC4/mq1.jpg',
+          'https://i.ytimg.com/vi/nJN1L3gyyC4/mq2.jpg',
+          'https://i.ytimg.com/vi/nJN1L3gyyC4/mq3.jpg',
+        ])
+      );
+      // Duplicate mq2.jpg (identical bytes to mqdefault.jpg) is collapsed cleanly to 3 unique frames
+      expect(frames).toHaveLength(3);
+    } finally {
+      mockFetch.mockRestore();
+    }
+
+    // Ambiguous cover frame (40%) + clear anime mid-video keyframe (68%) matches identically on feed and watch
+    const animeVisVec = l2Normalize(new Float32Array([1, 0, 0]));
+    const coverFrameVec = l2Normalize(new Float32Array([0.21, 0.978, 0])); // ~40%
+    const midVideoKeyframeVec = l2Normalize(new Float32Array([0.26, 0.965, 0])); // ~71%
+    const animeRule = createNewRule({
+      name: 'anime',
+      type: 'filter',
+      keywords: ['anime'],
+      threshold: 0.65,
+    });
+
+    const feedRes = evaluateRulesHybrid({
+      videoId: 'nJN1L3gyyC4',
+      surface: 'feed',
+      ruleSetHash: 'h-njn',
+      combinedText: 'Itachi Making Boiled Eggs While Using The Sharingan! — Hataco',
+      titleText: 'Itachi Making Boiled Eggs While Using The Sharingan!',
+      channelText: 'Hataco',
+      rules: [animeRule],
+      imageEmbedding: coverFrameVec,
+      imageEmbeddings: [coverFrameVec, midVideoKeyframeVec],
+      ruleEmbeddingsMap: new Map([[animeRule.id, { textVectors: [], visualVectors: [animeVisVec] }]]),
+      inferenceMs: 3,
+      fromCache: false,
+    });
+    const watchRes = evaluateRulesHybrid({
+      videoId: 'nJN1L3gyyC4',
+      surface: 'watch',
+      ruleSetHash: 'h-njn',
+      combinedText: 'Itachi Making Boiled Eggs While Using The Sharingan! — Hataco',
+      titleText: 'Itachi Making Boiled Eggs While Using The Sharingan!',
+      channelText: 'Hataco',
+      rules: [animeRule],
+      imageEmbedding: coverFrameVec,
+      imageEmbeddings: [coverFrameVec, midVideoKeyframeVec],
+      ruleEmbeddingsMap: new Map([[animeRule.id, { textVectors: [], visualVectors: [animeVisVec] }]]),
+      inferenceMs: 3,
+      fromCache: false,
+    });
+
+    expect(feedRes.topFilter).not.toBeNull();
+    expect(feedRes.topFilter?.matchDetail).toBe('Video keyframe');
+    expect(feedRes.topFilter?.score).toBeGreaterThanOrEqual(0.65);
+    expect(watchRes.topFilter?.score).toBe(feedRes.topFilter?.score);
   });
 });

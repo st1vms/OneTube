@@ -110,11 +110,11 @@ export const DASHBOARD_TAB_GUIDES: Record<DashboardTabKey, TabGuideSpec> = {
           },
           {
             label: 'Thumbnails & Video Frames',
-            text: 'Requires a Visual Smart AI pack. Detects visual concepts in thumbnails and sampled Watch frames (best with English/Latin keywords).',
+            text: 'Requires a Visual Smart AI pack. Scans both the cover thumbnail and mid-video keyframes on cards (plus live sampled frames on /watch) so ambiguous cover shots still match consistently (best with English/Latin keywords).',
           },
           {
             label: 'Watch Captions',
-            text: 'For Hide rules on /watch, scans subtitles and live captions to pause & blur before unwanted segments play.',
+            text: 'For Hide rules on /watch, scans spoken subtitles and live captions (ignoring non-speech cues like [Music] or [Applause]) to pause & blur before unwanted segments play.',
           },
         ],
       },

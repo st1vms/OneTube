@@ -102,6 +102,7 @@ export type SwToOffscreenMessage =
       ruleSetHash: string;
       video: VideoCardInput;
       thumbnailBase64?: string;
+      thumbnailFramesBase64?: string[];
     }
   | {
       type: 'EVALUATE_VIDEO_VISUAL_JOB';
@@ -109,6 +110,7 @@ export type SwToOffscreenMessage =
       ruleSetHash: string;
       video: VideoCardInput;
       thumbnailBase64: string;
+      thumbnailFramesBase64?: string[];
     }
   | {
       type: 'EVALUATE_CAPTIONS_JOB';
@@ -144,6 +146,7 @@ export type SwToOffscreenMessage =
       sampleCategory?: string;
       sampleIsLive?: boolean;
       sampleImageBase64?: string;
+      sampleImagesBase64?: string[];
       rawCaptionPayload?: string;
       captionFormat?: 'json3' | 'xml';
       captionCues?: CaptionCue[];

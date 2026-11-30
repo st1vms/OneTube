@@ -305,10 +305,11 @@ export function extractCardInput(
   );
   const snippet = getCleanText(snippetEl) || undefined;
 
-  // Plain hqdefault.jpg without ?sqp= has 25% black letterbox bars -> prefer native 16:9 mqdefault.jpg
+  // Plain hqdefault.jpg without ?sqp= has 25% black letterbox bars and /an_webp/ is a transient hover preview
   const isUnpaddedThumb =
     rawImgSrc.startsWith('http') &&
     !rawImgSrc.includes('pixel') &&
+    !rawImgSrc.includes('/an_webp/') &&
     !/\/hqdefault\.jpg$/i.test(rawImgSrc);
   const thumbVideoId = rawVideoId ?? (seedVideoId || undefined);
   const thumbnailUrl = isUnpaddedThumb
@@ -552,7 +553,7 @@ export interface ShortMetaFallback {
 
 function extractYouTubeThumbVideoId(urlOrStyle: string | null | undefined): string | null {
   if (!urlOrStyle) return null;
-  const m = /\/vi(?:_webp)?\/([a-zA-Z0-9_-]{11})\//.exec(urlOrStyle);
+  const m = /\/(?:vi(?:_webp)?|an_webp)\/([a-zA-Z0-9_-]{11})\//.exec(urlOrStyle);
   return m ? m[1] : null;
 }
 
@@ -744,6 +745,7 @@ export function extractPreloadedShortInput(
   const isUnpaddedThumb =
     rawImgSrc.startsWith('http') &&
     !rawImgSrc.includes('pixel') &&
+    !rawImgSrc.includes('/an_webp/') &&
     !/\/hqdefault\.jpg$/i.test(rawImgSrc);
   const thumbnailUrl = isUnpaddedThumb ? rawImgSrc : buildFallbackThumbnailUrl(videoId);
 

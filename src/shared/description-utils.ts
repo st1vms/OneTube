@@ -78,6 +78,114 @@ export function normalizeYouTubeCategoryTag(category?: string | null): string | 
   return trimmed;
 }
 
+const YOUTUBE_MUSIC_CHANNEL_ID = 'UC-9-kyTW8ZkZNDHQJ6FgpwQ';
+const MUSIC_ATTRIBUTION_FORMAT_REGEX =
+  /\b(?:lyrics?|lyric|testo|letras?|paroles|karaoke|instrumental|acoustic|cover|remix|mashup|medley|playlist|soundtrack|ost|sped\s+up|slowed|reverb|nightcore|unplugged|album)\b|歌詞/iu;
+
+function normalizeMusicMatchText(text: string): string {
+  return text
+    .replace(/\([^)]*\)|\[[^\]]*\]/g, ' ')
+    .normalize('NFKD')
+    .replace(/\p{Diacritic}/gu, '')
+    .toLocaleLowerCase()
+    .replace(/[^\p{L}\p{N}\s]+/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function containsNormalizedTerm(haystack: string, needle: string, minLen: number): boolean {
+  if (!haystack || !needle || needle.length < minLen) return false;
+  return ` ${haystack} `.includes(` ${needle} `);
+}
+
+/**
+ * Extracts YouTube's language-independent Content-ID Music shelf (`iconName: "MUSIC"` or
+ * `browseId: "UC-9-kyTW8ZkZNDHQJ6FgpwQ"`) from `ytInitialData` / `/youtubei/v1/next` and returns
+ * `'Music'` ONLY when verified against the video title/channel or compilation markers, preventing
+ * non-music vlogs with incidental background music credits from being mislabeled as Music.
+ */
+export function extractVerifiedMusicCategoryFromInitialData(
+  initialData: unknown,
+  title: string,
+  channelName: string,
+  tags: string[] = []
+): string | null {
+  if (!initialData || typeof initialData !== 'object') return null;
+
+  const tracks: Array<{ title: string; artist: string }> = [];
+  const pushTrack = (trackTitle: unknown, artist: unknown) => {
+    const cleanTitle = typeof trackTitle === 'string' ? trackTitle.trim() : '';
+    const cleanArtist = typeof artist === 'string' ? artist.trim() : '';
+    if (cleanTitle || cleanArtist) {
+      tracks.push({ title: cleanTitle, artist: cleanArtist });
+    }
+  };
+
+  const hasMusicFooterRef = (node: unknown, depth = 0): boolean => {
+    if (!node || typeof node !== 'object' || depth > 8) return false;
+    if (Array.isArray(node)) return node.some((item) => hasMusicFooterRef(item, depth + 1));
+    const obj = node as Record<string, unknown>;
+    if (obj.iconName === 'MUSIC' || obj.browseId === YOUTUBE_MUSIC_CHANNEL_ID) return true;
+    for (const key of Object.keys(obj)) {
+      if (hasMusicFooterRef(obj[key], depth + 1)) return true;
+    }
+    return false;
+  };
+
+  const walk = (node: unknown, depth: number) => {
+    if (!node || typeof node !== 'object' || depth > 14) return;
+    if (Array.isArray(node)) {
+      for (const item of node) walk(item, depth + 1);
+      return;
+    }
+    const obj = node as Record<string, unknown>;
+    if (obj.horizontalCardListRenderer && typeof obj.horizontalCardListRenderer === 'object') {
+      const hcl = obj.horizontalCardListRenderer as {
+        cards?: Array<{ videoAttributeViewModel?: { title?: unknown; subtitle?: unknown } }>;
+        footerButton?: unknown;
+      };
+      if (Array.isArray(hcl.cards) && hcl.cards.length > 0 && hasMusicFooterRef(hcl.footerButton)) {
+        for (const card of hcl.cards) {
+          if (card?.videoAttributeViewModel) {
+            pushTrack(card.videoAttributeViewModel.title, card.videoAttributeViewModel.subtitle);
+          }
+        }
+      }
+    }
+    for (const key of Object.keys(obj)) {
+      const val = obj[key];
+      if (val && typeof val === 'object') walk(val, depth + 1);
+    }
+  };
+
+  walk(initialData, 0);
+  if (tracks.length === 0) return null;
+
+  const normTitle = normalizeMusicMatchText(title);
+  const normChannel = normalizeMusicMatchText(channelName);
+  const matchesVideoIdentity = tracks.some((t) => {
+    const nt = normalizeMusicMatchText(t.title);
+    const na = normalizeMusicMatchText(t.artist);
+    return (
+      containsNormalizedTerm(normTitle, nt, 4) ||
+      containsNormalizedTerm(normChannel, nt, 4) ||
+      containsNormalizedTerm(normTitle, na, 3) ||
+      containsNormalizedTerm(normChannel, na, 3)
+    );
+  });
+
+  if (matchesVideoIdentity) return 'Music';
+
+  if (
+    tracks.length >= 2 &&
+    MUSIC_ATTRIBUTION_FORMAT_REGEX.test([title, ...tags].join(' '))
+  ) {
+    return 'Music';
+  }
+
+  return null;
+}
+
 const MAX_CLEAN_TAGS = 30;
 const MAX_TAG_LENGTH = 60;
 const MAX_DESCRIPTION_LINES = 16;
@@ -268,19 +376,65 @@ export function sanitizeVideoDescription(rawDescription?: string | null): Saniti
 }
 
 /**
- * Formats sanitized tags into a compact comma-separated string for MiniLM semantic embedding.
+ * Formats sanitized tags into a compact comma-separated summary for MiniLM semantic embedding,
+ * deduplicating repeated words across multi-tag SEO permutations so distinctive topic terms
+ * (e.g. "lyrics", "acoustic", "gameplay") are preserved instead of getting crowded out.
  */
 export function buildTagsSemanticText(tags: string[]): string {
   if (!tags || tags.length === 0) return '';
+  const seenWords = new Set<string>();
   const picked: string[] = [];
   let len = 0;
-  for (const tag of tags) {
-    const addition = picked.length === 0 ? tag.length : tag.length + 2;
-    if (len + addition > MAX_TAGS_SEMANTIC_CHARS) break;
-    picked.push(tag);
+
+  for (const rawTag of tags) {
+    const clean = rawTag.replace(/\s+/g, ' ').trim();
+    if (!clean) continue;
+
+    const rawWords = clean.split(/[\s,]+/).filter(Boolean);
+    const unseenWords: string[] = [];
+    for (const word of rawWords) {
+      const stripped = word.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '');
+      const key = normalizeTagKey(stripped || word);
+      if (!key) continue;
+      if (!seenWords.has(key)) {
+        seenWords.add(key);
+        unseenWords.push(stripped || word);
+      }
+    }
+
+    if (unseenWords.length === 0) continue;
+    const candidate =
+      unseenWords.length >= rawWords.length * 0.6 ? clean : unseenWords.join(' ');
+    const addition = picked.length === 0 ? candidate.length : candidate.length + 2;
+    if (len + addition > MAX_TAGS_SEMANTIC_CHARS) {
+      if (MAX_TAGS_SEMANTIC_CHARS - len < 8) break;
+      continue;
+    }
+    picked.push(candidate);
     len += addition;
   }
+
   return picked.join(', ');
+}
+
+/**
+ * Strips non-speech closed-caption / ASR sound & stage cues across all languages
+ * (e.g. `[Music]`, `[संगीत]`, `[Applause]`, `[Música]`, `［音楽］`, `【음악】`, `♪`, `>>`)
+ * while preserving actual spoken words and sung lyrics. Returns `''` if only cues or
+ * punctuation remain.
+ */
+export function stripCaptionStageCues(text: string): string {
+  if (!text) return '';
+  const cleaned = text
+    .replace(/\[[^\]]{1,48}\]|［[^］]{1,48}］|【[^】]{1,48}】/g, ' ')
+    .replace(/[♪♫♬♩]+/g, ' ')
+    .replace(/(?:^|\s)>>+(?=\s|$)/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!cleaned || !/[\p{L}\p{N}]/u.test(cleaned)) {
+    return '';
+  }
+  return cleaned;
 }
 
 /**

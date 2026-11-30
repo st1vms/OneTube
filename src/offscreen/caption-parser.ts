@@ -1,4 +1,7 @@
+import { stripCaptionStageCues } from '../shared/description-utils';
 import type { CaptionCue, CaptionWindow } from '../shared/types';
+
+export { stripCaptionStageCues };
 
 function decodeXmlEntities(text: string): string {
   return text
@@ -27,12 +30,13 @@ export function parseJson3Captions(rawJson: string): CaptionCue[] {
 
     for (const ev of events) {
       if (typeof ev.tStartMs !== 'number' || !Array.isArray(ev.segs)) continue;
-      const text = ev.segs
+      const rawText = ev.segs
         .map((s) => s.utf8 ?? '')
         .join('')
         .replace(/\s+/g, ' ')
         .trim();
-      if (!text || text === '\n') continue;
+      const text = stripCaptionStageCues(rawText);
+      if (!text) continue;
 
       const startSec = ev.tStartMs / 1000;
       const durSec = typeof ev.dDurationMs === 'number' && ev.dDurationMs > 0
@@ -66,7 +70,7 @@ export function parseXmlCaptions(rawXml: string): CaptionCue[] {
 
     const startSec = parseFloat(startMatch[1]);
     const durSec = durMatch ? parseFloat(durMatch[1]) : 3.0;
-    const text = decodeXmlEntities(rawBody.replace(/<[^>]+>/g, ' '));
+    const text = stripCaptionStageCues(decodeXmlEntities(rawBody.replace(/<[^>]+>/g, ' ')));
     if (!text) continue;
 
     cues.push({
@@ -99,7 +103,7 @@ export function parseXmlCaptions(rawXml: string): CaptionCue[] {
       .replace(/<br\s*\/?>/gi, ' ')
       .replace(/<\/?s\b[^>]*>/gi, '')
       .replace(/<[^>]+>/g, ' ');
-    const text = decodeXmlEntities(stripped);
+    const text = stripCaptionStageCues(decodeXmlEntities(stripped));
     if (!text) continue;
 
     const startSec = startMs / 1000;
@@ -131,8 +135,15 @@ export function buildCaptionWindows(
   windowSec = 8,
   strideSec = 4
 ): CaptionWindow[] {
-  if (cues.length === 0) return [];
-  const sorted = [...cues].sort((a, b) => a.startSec - b.startSec);
+  const sanitizedCues: CaptionCue[] = [];
+  for (const cue of cues) {
+    const cleanText = stripCaptionStageCues(cue.text);
+    if (cleanText) {
+      sanitizedCues.push(cleanText === cue.text ? cue : { ...cue, text: cleanText });
+    }
+  }
+  if (sanitizedCues.length === 0) return [];
+  const sorted = [...sanitizedCues].sort((a, b) => a.startSec - b.startSec);
   const lastEnd = Math.max(...sorted.map((c) => c.endSec));
   const windows: CaptionWindow[] = [];
 

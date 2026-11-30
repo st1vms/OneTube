@@ -1,4 +1,9 @@
-import { normalizeYouTubeCategoryTag } from '../shared/description-utils';
+import {
+  extractVerifiedMusicCategoryFromInitialData,
+  normalizeYouTubeCategoryTag,
+} from '../shared/description-utils';
+
+export { extractVerifiedMusicCategoryFromInitialData };
 import type {
   CaptionCue,
   CaptionTrackInfo,
@@ -36,12 +41,14 @@ export interface CardVideoMetadata {
   tags: string[];
   category: string | null;
   isLive: boolean;
+  musicAttributionChecked?: boolean;
 }
 
 const MAX_CARD_META_CACHE = 600;
 const CARD_META_CACHE_TTL_MS = 30 * 60 * 1000;
 const cardMetaCache = new Map<string, { meta: CardVideoMetadata | null; fetchedAt: number }>();
 const cardMetaInFlight = new Map<string, Promise<CardVideoMetadata | null>>();
+const cardMusicAttrInFlight = new Map<string, Promise<string | null>>();
 const PLAYER_BOT_BLOCK_COOLDOWN_MS = 3 * 60 * 1000;
 let consecutivePlayerBotBlocks = 0;
 let playerBotBlockedUntil = 0;
@@ -448,7 +455,10 @@ function extractWatchNextDetails(initialData: unknown): {
   return { title, channelName, description };
 }
 
-export function parseYouTubeWatchHtml(html: string): ParsedWatchHtml {
+export function parseYouTubeWatchHtml(
+  html: string,
+  options?: { skipInitialDataWhenComplete?: boolean }
+): ParsedWatchHtml {
   const playerResp = (extractJsonObjectAfterMarker(html, 'var ytInitialPlayerResponse =') ??
     extractJsonObjectAfterMarker(html, 'var ytInitialPlayerResponse=') ??
     extractJsonObjectAfterMarker(html, 'ytInitialPlayerResponse =') ??
@@ -458,6 +468,7 @@ export function parseYouTubeWatchHtml(html: string): ParsedWatchHtml {
       author?: string;
       shortDescription?: string;
       keywords?: string[];
+      musicVideoType?: string;
       isLive?: boolean;
       isLiveContent?: boolean;
     };
@@ -479,11 +490,27 @@ export function parseYouTubeWatchHtml(html: string): ParsedWatchHtml {
     };
   } | null;
 
-  const initialData =
-    extractJsonObjectAfterMarker(html, 'var ytInitialData =') ??
-    extractJsonObjectAfterMarker(html, 'var ytInitialData=') ??
-    extractJsonObjectAfterMarker(html, 'ytInitialData =') ??
-    extractJsonObjectAfterMarker(html, 'ytInitialData=');
+  const musicVideoType = playerResp?.videoDetails?.musicVideoType;
+  const isOfficialMusicVideoType =
+    typeof musicVideoType === 'string' && musicVideoType.startsWith('MUSIC_VIDEO_TYPE_');
+  const prelimCategory = normalizeYouTubeCategoryTag(
+    playerResp?.microformat?.playerMicroformatRenderer?.category ||
+      extractMetaItemprop(html, 'genre') ||
+      (isOfficialMusicVideoType ? 'Music' : '')
+  );
+  const canSkipInitialData = Boolean(
+    options?.skipInitialDataWhenComplete &&
+      prelimCategory &&
+      playerResp?.videoDetails?.title &&
+      playerResp?.videoDetails?.shortDescription !== undefined
+  );
+
+  const initialData = canSkipInitialData
+    ? null
+    : (extractJsonObjectAfterMarker(html, 'var ytInitialData =') ??
+      extractJsonObjectAfterMarker(html, 'var ytInitialData=') ??
+      extractJsonObjectAfterMarker(html, 'ytInitialData =') ??
+      extractJsonObjectAfterMarker(html, 'ytInitialData='));
   const nextDetails = initialData
     ? extractWatchNextDetails(initialData)
     : { title: '', channelName: '', description: '' };
@@ -534,9 +561,10 @@ export function parseYouTubeWatchHtml(html: string): ParsedWatchHtml {
       if (t && tags.length < 40) tags.push(t);
     }
   }
-  const categoryTag = normalizeYouTubeCategoryTag(
-    playerResp?.microformat?.playerMicroformatRenderer?.category || extractMetaItemprop(html, 'genre')
-  );
+  let categoryTag = prelimCategory;
+  if (!categoryTag && initialData) {
+    categoryTag = extractVerifiedMusicCategoryFromInitialData(initialData, title, channelName, tags);
+  }
   if (categoryTag && !tags.some((t) => t.toLocaleLowerCase() === categoryTag.toLocaleLowerCase())) {
     tags.push(categoryTag);
   }
@@ -623,22 +651,26 @@ export async function fetchVideoMetadataForCard(
     credentials: RequestCredentials
   ): Promise<{ meta: CardVideoMetadata | null; botBlocked: boolean; hasRawCategory: boolean }> => {
     try {
-      const res = await fetchWithTimeout('https://www.youtube.com/youtubei/v1/player?prettyPrint=false', {
-        method: 'POST',
-        credentials,
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({
-          videoId,
-          context: {
-            client: {
-              clientName,
-              clientVersion,
-              hl: 'en',
-              gl: 'US',
+      const res = await fetchWithTimeout(
+        'https://www.youtube.com/youtubei/v1/player?prettyPrint=false',
+        {
+          method: 'POST',
+          credentials,
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            videoId,
+            context: {
+              client: {
+                clientName,
+                clientVersion,
+                hl: 'en',
+                gl: 'US',
+              },
             },
-          },
-        }),
-      });
+          }),
+        },
+        6000
+      );
       if (!res.ok) return { meta: null, botBlocked: false, hasRawCategory: false };
 
       const data = (await res.json()) as {
@@ -648,6 +680,7 @@ export async function fetchVideoMetadataForCard(
           author?: string;
           shortDescription?: string;
           keywords?: string[];
+          musicVideoType?: string;
           isLive?: boolean;
           isLiveContent?: boolean;
         };
@@ -680,8 +713,11 @@ export async function fetchVideoMetadataForCard(
       }
 
       const rawCategory = data.microformat?.playerMicroformatRenderer?.category;
-      const hasRawCategory = Boolean(rawCategory && rawCategory.trim());
-      const category = normalizeYouTubeCategoryTag(rawCategory);
+      const mvt = data.videoDetails?.musicVideoType;
+      const isMusicType = typeof mvt === 'string' && mvt.startsWith('MUSIC_VIDEO_TYPE_');
+      const hasRawCategory = Boolean((rawCategory && rawCategory.trim()) || isMusicType);
+      const category =
+        normalizeYouTubeCategoryTag(rawCategory) ?? (isMusicType ? 'Music' : null);
       if (category && !tags.some((t) => t.toLocaleLowerCase() === category.toLocaleLowerCase())) {
         tags.push(category);
       }
@@ -722,12 +758,14 @@ export async function fetchVideoMetadataForCard(
 
   const fetchFromWatchHtml = async (): Promise<CardVideoMetadata | null> => {
     try {
-      const res = await fetchWithTimeout(`https://www.youtube.com/watch?v=${encodeURIComponent(videoId)}`, {
-        credentials: 'include',
-      });
+      const res = await fetchWithTimeout(
+        `https://www.youtube.com/watch?v=${encodeURIComponent(videoId)}`,
+        { credentials: 'include' },
+        6500
+      );
       if (!res.ok) return null;
       const html = await res.text();
-      const parsed = parseYouTubeWatchHtml(html);
+      const parsed = parseYouTubeWatchHtml(html, { skipInitialDataWhenComplete: true });
       if (!parsed.description && parsed.tags.length === 0 && !parsed.title && !parsed.category) {
         return null;
       }
@@ -738,6 +776,7 @@ export async function fetchVideoMetadataForCard(
         tags: parsed.tags,
         category: parsed.category,
         isLive: parsed.isLive,
+        musicAttributionChecked: true,
       };
     } catch {
       return null;
@@ -777,6 +816,7 @@ export async function fetchVideoMetadataForCard(
                 tags: meta.tags.length >= watchMeta.tags.length ? meta.tags : watchMeta.tags,
                 category: meta.category ?? watchMeta.category,
                 isLive: meta.isLive || watchMeta.isLive,
+                musicAttributionChecked: Boolean(watchMeta.musicAttributionChecked),
               }
             : watchMeta;
         }
@@ -784,14 +824,15 @@ export async function fetchVideoMetadataForCard(
 
       if (!meta) {
         const nextMeta = await fetchWatchNextInnertube(videoId);
-        if (nextMeta && (nextMeta.title || nextMeta.description)) {
+        if (nextMeta && (nextMeta.title || nextMeta.description || nextMeta.category)) {
           meta = {
             title: nextMeta.title,
             channelName: nextMeta.channelName,
             description: nextMeta.description,
-            tags: [],
-            category: null,
+            tags: nextMeta.category ? [nextMeta.category] : [],
+            category: nextMeta.category,
             isLive: false,
+            musicAttributionChecked: true,
           };
         }
       }
@@ -821,45 +862,166 @@ export async function fetchVideoMetadataForCard(
 }
 
 /**
- * Fetches a YouTube thumbnail via extension host_permissions (CORS-safe)
- * and returns a base64 data URL. Automatically falls back to native 16:9 mqdefault.jpg.
+ * Checks YouTube's Innertube `/youtubei/v1/next` Content-ID Music shelf for videos whose
+ * upload category was generic (`People & Blogs` / `Entertainment`, `category === null`),
+ * bringing live `/results`, Feed, Sidebar, and `/watch` cards to 100% parity with Live Rule Sandbox.
+ * Cached and in-flight-deduplicated per `videoId` so `/next` is queried at most once.
  */
+export async function fetchCardMusicAttribution(
+  videoId: string,
+  baseMeta?: CardVideoMetadata | null
+): Promise<string | null> {
+  if (!videoId || !/^[a-zA-Z0-9_-]{11}$/.test(videoId)) return null;
+
+  const cachedEntry = cardMetaCache.get(videoId);
+  const currentMeta = cachedEntry?.meta ?? baseMeta ?? null;
+  if (currentMeta?.category) return currentMeta.category;
+  if (currentMeta?.musicAttributionChecked) return null;
+
+  const inflight = cardMusicAttrInFlight.get(videoId);
+  if (inflight) return inflight;
+
+  const run = (async (): Promise<string | null> => {
+    try {
+      const nextRes = await fetchWatchNextInnertube(
+        videoId,
+        currentMeta
+          ? {
+              title: currentMeta.title,
+              channelName: currentMeta.channelName,
+              tags: currentMeta.tags,
+            }
+          : undefined,
+        4500
+      );
+      const promotedCategory = nextRes?.category ?? null;
+      const existing = cardMetaCache.get(videoId)?.meta ?? currentMeta;
+      if (existing) {
+        const nextTags =
+          promotedCategory &&
+          !existing.tags.some((t) => t.toLocaleLowerCase() === promotedCategory.toLocaleLowerCase())
+            ? [...existing.tags, promotedCategory]
+            : existing.tags;
+        const updatedMeta: CardVideoMetadata = {
+          ...existing,
+          category: existing.category ?? promotedCategory,
+          tags: nextTags,
+          musicAttributionChecked: true,
+        };
+        cardMetaCache.set(videoId, { meta: updatedMeta, fetchedAt: Date.now() });
+      }
+      return promotedCategory;
+    } catch {
+      return null;
+    } finally {
+      cardMusicAttrInFlight.delete(videoId);
+    }
+  })();
+
+  cardMusicAttrInFlight.set(videoId, run);
+  return run;
+}
+
+/**
+ * Fetches a YouTube thumbnail via extension host_permissions (CORS-safe) and returns a
+ * base64 data URL. For standard 16:9 videos, prefers canonical `mqdefault.jpg` (320x180, ~10 KB)
+ * FIRST so `/results`, Home Feed, Sidebar, and Live Rule Sandbox evaluate the exact same image
+ * (eliminating `hq720.jpg` subtitle-aliasing score drops, animated `an_webp` hover frames, and
+ * 10x larger image downloads), while keeping vertical `oar2.jpg` first for Shorts.
+ */
+async function fetchSingleImageAsBase64(candidateUrl: string): Promise<string | undefined> {
+  const cached = thumbnailCache.get(candidateUrl);
+  if (cached) return cached;
+
+  try {
+    const res = await fetchWithTimeout(candidateUrl, { credentials: 'omit' }, 8000);
+    if (!res.ok) return undefined;
+    const contentType = res.headers.get('content-type') || 'image/jpeg';
+    const buf = await res.arrayBuffer();
+    if (buf.byteLength === 0 || buf.byteLength > 2 * 1024 * 1024) return undefined;
+    const dataUrl = `data:${contentType};base64,${arrayBufferToBase64(buf)}`;
+
+    if (thumbnailCache.size >= MAX_THUMBNAIL_CACHE) {
+      const oldestKey = thumbnailCache.keys().next().value;
+      if (oldestKey) thumbnailCache.delete(oldestKey);
+    }
+    thumbnailCache.set(candidateUrl, dataUrl);
+    return dataUrl;
+  } catch {
+    return undefined;
+  }
+}
+
 export async function fetchThumbnailAsBase64(
   url: string,
   fallbackVideoId?: string
 ): Promise<string | undefined> {
   const candidates: string[] = [];
-  if (url) candidates.push(url);
-  if (fallbackVideoId) {
-    const mq = `https://i.ytimg.com/vi/${fallbackVideoId}/mqdefault.jpg`;
-    const hq = `https://i.ytimg.com/vi/${fallbackVideoId}/hqdefault.jpg`;
+  const resolvedVid =
+    fallbackVideoId && /^[a-zA-Z0-9_-]{11}$/.test(fallbackVideoId)
+      ? fallbackVideoId
+      : (/\/(?:vi(?:_webp)?|an_webp)\/([a-zA-Z0-9_-]{11})\//.exec(url)?.[1] ?? null);
+  const isVerticalShortThumb = Boolean(url && !url.includes('/an_webp/') && /\/oar(?:2|default)?\./i.test(url));
+
+  if (isVerticalShortThumb) {
+    candidates.push(url);
+  }
+  if (resolvedVid) {
+    const mq = `https://i.ytimg.com/vi/${resolvedVid}/mqdefault.jpg`;
     if (!candidates.includes(mq)) candidates.push(mq);
+  }
+  if (url && !url.includes('/an_webp/') && !candidates.includes(url)) {
+    candidates.push(url);
+  }
+  if (resolvedVid) {
+    const hq = `https://i.ytimg.com/vi/${resolvedVid}/hqdefault.jpg`;
     if (!candidates.includes(hq)) candidates.push(hq);
   }
 
   for (const candidateUrl of candidates) {
-    const cached = thumbnailCache.get(candidateUrl);
-    if (cached) return cached;
-
-    try {
-      const res = await fetchWithTimeout(candidateUrl, { credentials: 'omit' }, 8000);
-      if (!res.ok) continue;
-      const contentType = res.headers.get('content-type') || 'image/jpeg';
-      const buf = await res.arrayBuffer();
-      if (buf.byteLength === 0 || buf.byteLength > 2 * 1024 * 1024) continue;
-      const dataUrl = `data:${contentType};base64,${arrayBufferToBase64(buf)}`;
-
-      if (thumbnailCache.size >= MAX_THUMBNAIL_CACHE) {
-        const oldestKey = thumbnailCache.keys().next().value;
-        if (oldestKey) thumbnailCache.delete(oldestKey);
-      }
-      thumbnailCache.set(candidateUrl, dataUrl);
-      return dataUrl;
-    } catch {
-      // Try next candidate
-    }
+    const dataUrl = await fetchSingleImageAsBase64(candidateUrl);
+    if (dataUrl) return dataUrl;
   }
   return undefined;
+}
+
+/**
+ * Fetches the canonical cover thumbnail PLUS YouTube's built-in 25%/50%/75% mid-video keyframes
+ * (`mq1.jpg`, `mq2.jpg`, `mq3.jpg` — ~4–12 KB each on `i.ytimg.com`) in parallel and deduplicates
+ * identical frames, so `/results`, Home Feed, Sidebar, `/watch`, and Live Rule Sandbox all score
+ * representative scenes across the video rather than relying on a single ambiguous cover frame.
+ */
+export async function fetchVideoThumbnailsAsBase64(
+  url: string,
+  fallbackVideoId?: string
+): Promise<string[]> {
+  const resolvedVid =
+    fallbackVideoId && /^[a-zA-Z0-9_-]{11}$/.test(fallbackVideoId)
+      ? fallbackVideoId
+      : (/\/(?:vi(?:_webp)?|an_webp)\/([a-zA-Z0-9_-]{11})\//.exec(url)?.[1] ?? null);
+  const isVerticalShortThumb = Boolean(url && !url.includes('/an_webp/') && /\/oar(?:2|default)?\./i.test(url));
+
+  if (!resolvedVid || isVerticalShortThumb) {
+    const primary = await fetchThumbnailAsBase64(url, fallbackVideoId);
+    return primary ? [primary] : [];
+  }
+
+  const [primary, mq1, mq2, mq3] = await Promise.all([
+    fetchThumbnailAsBase64(url, resolvedVid),
+    fetchSingleImageAsBase64(`https://i.ytimg.com/vi/${resolvedVid}/mq1.jpg`),
+    fetchSingleImageAsBase64(`https://i.ytimg.com/vi/${resolvedVid}/mq2.jpg`),
+    fetchSingleImageAsBase64(`https://i.ytimg.com/vi/${resolvedVid}/mq3.jpg`),
+  ]);
+
+  const unique: string[] = [];
+  const seen = new Set<string>();
+  for (const frame of [primary, mq1, mq2, mq3]) {
+    if (frame && !seen.has(frame)) {
+      seen.add(frame);
+      unique.push(frame);
+    }
+  }
+  return unique;
 }
 
 export interface FetchedCaptions {
@@ -1093,33 +1255,49 @@ const WEB_INNERTUBE_CONTEXT = {
   },
 };
 
-async function fetchWatchNextInnertube(videoId: string): Promise<{
+async function fetchWatchNextInnertube(
+  videoId: string,
+  fallbackMeta?: { title?: string; channelName?: string; tags?: string[] },
+  timeoutMs = 7000
+): Promise<{
   title: string;
   channelName: string;
   description: string;
+  category: string | null;
   transcriptParams: string | null;
 } | null> {
   await ensureYouTubeInnertubeHeaderRule();
   try {
-    const res = await fetchWithTimeout('https://www.youtube.com/youtubei/v1/next?prettyPrint=false', {
-      method: 'POST',
-      credentials: 'include',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        videoId,
-        context: WEB_INNERTUBE_CONTEXT,
-      }),
-    });
+    const res = await fetchWithTimeout(
+      'https://www.youtube.com/youtubei/v1/next?prettyPrint=false',
+      {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          videoId,
+          context: WEB_INNERTUBE_CONTEXT,
+        }),
+      },
+      timeoutMs
+    );
     if (!res.ok) return null;
     const json = await res.json();
     const details = extractWatchNextDetails(json);
     const transcriptParams = findTranscriptParamsDeep(json);
-    if (!details.title && !details.description && !transcriptParams) return null;
+    const category = extractVerifiedMusicCategoryFromInitialData(
+      json,
+      details.title || fallbackMeta?.title || '',
+      details.channelName || fallbackMeta?.channelName || '',
+      fallbackMeta?.tags ?? []
+    );
+    if (!details.title && !details.description && !transcriptParams && !category) return null;
     return {
       title: details.title,
       channelName: details.channelName,
       description:
         details.description.length > 3000 ? details.description.slice(0, 3000) : details.description,
+      category,
       transcriptParams,
     };
   } catch {
@@ -1238,6 +1416,7 @@ export interface FetchedYouTubeVideoBundle {
   isLive?: boolean;
   thumbnailUrl: string;
   thumbnailBase64?: string;
+  thumbnailFramesBase64?: string[];
   rawCaptionPayload?: string;
   captionFormat?: 'json3' | 'xml';
   captionCues?: CaptionCue[];
@@ -1274,8 +1453,12 @@ export async function fetchYouTubeVideoBundle(
     return cachedEntry.bundle;
   }
 
+  const isShortsInput = /\/shorts\//i.test(urlOrId);
   const thumbnailUrl = `https://i.ytimg.com/vi/${videoId}/mqdefault.jpg`;
-  const thumbPromise = fetchThumbnailAsBase64(thumbnailUrl, videoId);
+  const fetchThumbCandidate = isShortsInput
+    ? `https://i.ytimg.com/vi/${videoId}/oar2.jpg`
+    : thumbnailUrl;
+  const thumbFramesPromise = fetchVideoThumbnailsAsBase64(fetchThumbCandidate, videoId);
 
   let title = '';
   let channelName = '';
@@ -1288,6 +1471,13 @@ export async function fetchYouTubeVideoBundle(
   let captionCues: CaptionCue[] | undefined;
   let captionLanguage: string | undefined;
   let parsedWatch: ParsedWatchHtml | null = null;
+  const applyCategoryTag = (nextCategory?: string | null) => {
+    if (!nextCategory) return;
+    if (!category) category = nextCategory;
+    if (!tags.some((t) => t.toLocaleLowerCase() === nextCategory.toLocaleLowerCase())) {
+      tags.push(nextCategory);
+    }
+  };
 
   // 1. Primary metadata lookup shared 100% with Live Feed / Search / Sidebar (`WEB` /youtubei/v1/player + cache).
   //    Unlike `GET /watch?v=...`, JSON Innertube POST requests never HTTP-302 redirect to `consent.youtube.com`,
@@ -1315,7 +1505,7 @@ export async function fetchYouTubeVideoBundle(
         if (!channelName && parsedWatch.channelName) channelName = parsedWatch.channelName;
         if (!description && parsedWatch.description) description = parsedWatch.description;
         if (tags.length === 0 && parsedWatch.tags.length > 0) tags = parsedWatch.tags;
-        if (!category && parsedWatch.category) category = parsedWatch.category;
+        applyCategoryTag(parsedWatch.category);
         if (!isLive && parsedWatch.isLive) isLive = true;
 
         if (includeCaptions && parsedWatch.captionTracks.length > 0) {
@@ -1348,30 +1538,35 @@ export async function fetchYouTubeVideoBundle(
     }
   }
 
-  // 4. Innertube /get_transcript fallback (using watch HTML params or /youtubei/v1/next params)
-  if (includeCaptions && !rawCaptionPayload) {
-    let transcriptParams = parsedWatch?.transcriptParams ?? null;
-    if (!transcriptParams || (!title && !description)) {
-      const nextRes = await fetchWatchNextInnertube(videoId);
-      if (nextRes) {
-        if (!title && nextRes.title) title = nextRes.title;
-        if (!channelName && nextRes.channelName) channelName = nextRes.channelName;
-        if (!description && nextRes.description) description = nextRes.description;
-        if (!transcriptParams && nextRes.transcriptParams) {
-          transcriptParams = nextRes.transcriptParams;
-        }
+  // 4. Innertube /next enrichment:
+  //    - Checks Content-ID Music attribution when upload category was generic/missing (e.g. "People & Blogs")
+  //    - Fetches /get_transcript params if watch captions are enabled and still missing
+  let transcriptParams = parsedWatch?.transcriptParams ?? null;
+  const needNextForCaptions = Boolean(
+    includeCaptions && !rawCaptionPayload && (!transcriptParams || (!title && !description))
+  );
+  const needNextForCategory = Boolean(!category && !parsedWatch);
+  if (needNextForCaptions || needNextForCategory) {
+    const nextRes = await fetchWatchNextInnertube(videoId, { title, channelName, tags });
+    if (nextRes) {
+      if (!title && nextRes.title) title = nextRes.title;
+      if (!channelName && nextRes.channelName) channelName = nextRes.channelName;
+      if (!description && nextRes.description) description = nextRes.description;
+      applyCategoryTag(nextRes.category);
+      if (!transcriptParams && nextRes.transcriptParams) {
+        transcriptParams = nextRes.transcriptParams;
       }
     }
-    if (transcriptParams) {
-      const cues = await fetchTranscriptInnertubeFromSw(
-        parsedWatch?.innertubeApiKey ?? null,
-        parsedWatch?.innertubeContext ?? WEB_INNERTUBE_CONTEXT,
-        transcriptParams
-      );
-      if (cues && cues.length > 0) {
-        captionCues = cues;
-        captionLanguage = parsedWatch?.captionTracks[0]?.languageCode;
-      }
+  }
+  if (includeCaptions && !rawCaptionPayload && transcriptParams) {
+    const cues = await fetchTranscriptInnertubeFromSw(
+      parsedWatch?.innertubeApiKey ?? null,
+      parsedWatch?.innertubeContext ?? WEB_INNERTUBE_CONTEXT,
+      transcriptParams
+    );
+    if (cues && cues.length > 0) {
+      captionCues = cues;
+      captionLanguage = parsedWatch?.captionTracks[0]?.languageCode;
     }
   }
 
@@ -1394,7 +1589,8 @@ export async function fetchYouTubeVideoBundle(
     }
   }
 
-  const thumbnailBase64 = await thumbPromise;
+  const thumbnailFramesBase64 = await thumbFramesPromise;
+  const thumbnailBase64 = thumbnailFramesBase64[0];
 
   diagLog?.(
     'network',
@@ -1432,6 +1628,7 @@ export async function fetchYouTubeVideoBundle(
     isLive: isLive || undefined,
     thumbnailUrl,
     thumbnailBase64,
+    thumbnailFramesBase64: thumbnailFramesBase64.length > 0 ? thumbnailFramesBase64 : undefined,
     rawCaptionPayload,
     captionFormat,
     captionCues,

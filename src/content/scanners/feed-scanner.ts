@@ -31,8 +31,12 @@ interface TrackedCard {
   elements: Set<HTMLElement>;
   input: VideoCardInput;
   lastEvaluatedHash: string;
+  inFlightHash: string;
+  inFlightAt: number;
   lastResult?: VideoEvaluationResult;
 }
+
+const IN_FLIGHT_RETRY_TIMEOUT_MS = 15000;
 
 interface CachedCardResult {
   result: VideoEvaluationResult;
@@ -143,6 +147,9 @@ export class CardSurfaceScanner {
   private active = false;
   private ruleSetHash = '';
   private masterEnabled = true;
+  private readonly onScroll = () => {
+    this.scheduleScan(200);
+  };
 
   constructor(options: {
     surface: Extract<SurfaceType, 'feed' | 'sidebar'>;
@@ -182,16 +189,31 @@ export class CardSurfaceScanner {
     if (typeof IntersectionObserver !== 'undefined') {
       this.intersectionObserver = new IntersectionObserver(
         (entries) => {
+          let needsViewportScan = false;
           for (const entry of entries) {
             if (entry.isIntersecting) {
               this.visibleElements.add(entry.target);
+              if (entry.target instanceof HTMLElement) {
+                const vid = this.elementToVideoId.get(entry.target);
+                const rec = vid ? this.trackedByVideoId.get(vid) : undefined;
+                if (!vid || !rec || (!rec.lastResult && rec.input.priority > 2)) {
+                  needsViewportScan = true;
+                }
+              }
             } else {
               this.visibleElements.delete(entry.target);
             }
           }
+          if (needsViewportScan) {
+            this.scheduleScan(80);
+          }
         },
         { rootMargin: '250px' }
       );
+    }
+
+    if (typeof window !== 'undefined') {
+      window.addEventListener('scroll', this.onScroll, { capture: true, passive: true });
     }
 
     this.mutationObserver = new MutationObserver((mutations) => {
@@ -222,8 +244,9 @@ export class CardSurfaceScanner {
     this.mutationObserver.observe(document.body, {
       childList: true,
       subtree: true,
+      characterData: true,
       attributes: true,
-      attributeFilter: ['href', 'title', 'hidden', 'role'],
+      attributeFilter: ['href', 'title', 'src', 'hidden', 'role'],
     });
     // Also observe inline `style` visibility toggles directly on YouTube top-level page shells
     // (`subtree: false` keeps zero noise from video players while catching display:none swaps at 0ms!)
@@ -334,7 +357,7 @@ export class CardSurfaceScanner {
           trackedTotal: this.trackedByVideoId.size,
         }
       );
-      this.scanNow();
+      this.scanNow(true);
       if (this.hasPendingOrMissingCards()) {
         this.scheduleUnevaluatedRetry(false);
       }
@@ -348,6 +371,9 @@ export class CardSurfaceScanner {
       this.scanTimer = null;
     }
     this.clearAllRetryTimers();
+    if (typeof window !== 'undefined') {
+      window.removeEventListener('scroll', this.onScroll, { capture: true });
+    }
     this.mutationObserver?.disconnect();
     this.mutationObserver = null;
     this.intersectionObserver?.disconnect();
@@ -387,6 +413,8 @@ export class CardSurfaceScanner {
     // Reset cached evaluation results & prune detached cards so threshold/rule changes apply cleanly
     for (const [videoId, rec] of this.trackedByVideoId) {
       rec.lastEvaluatedHash = '';
+      rec.inFlightHash = '';
+      rec.inFlightAt = 0;
       rec.lastResult = undefined;
       for (const el of [...rec.elements]) {
         if (!el.isConnected) rec.elements.delete(el);
@@ -477,6 +505,7 @@ export class CardSurfaceScanner {
 
     rec.lastResult = effectiveResult;
     rec.lastEvaluatedHash = effectiveResult.ruleSetHash;
+    rec.inFlightAt = 0;
 
     // Cache evaluated result for this ruleSetHash so Back/Forward navigation restores masks &
     // Highlighted Shelf synchronously at 0ms without waiting on a full worker round-trip!
@@ -601,18 +630,18 @@ export class CardSurfaceScanner {
     return rect.bottom >= -250 && rect.top <= vh + 250;
   }
 
-  private scheduleScan(): void {
+  private scheduleScan(customDelayMs?: number): void {
     if (!this.active) return;
     if (this.scanTimer !== null) return;
     // React near-instantly (25ms) when a newly navigated page hasn't discovered any cards yet
-    const delayMs = this.trackedByVideoId.size === 0 ? 25 : 180;
+    const delayMs = customDelayMs ?? (this.trackedByVideoId.size === 0 ? 25 : 180);
     this.scanTimer = window.setTimeout(() => {
       this.scanTimer = null;
       this.scanNow();
     }, delayMs);
   }
 
-  public scanNow(): void {
+  public scanNow(isRetrySweep = false): void {
     if (!this.active || !this.masterEnabled) return;
 
     const scanRoot = this.scanRootResolver();
@@ -651,6 +680,9 @@ export class CardSurfaceScanner {
     const elements = scanRoot.querySelectorAll<HTMLElement>(this.cardSelector);
     const toEvaluate: VideoCardInput[] = [];
     const seenInThisScan = new Set<string>();
+    const activeDispatchHash = this.ruleSetHash || '__boot__';
+    const now = Date.now();
+    let newlyDiscoveredOrHydrated = false;
 
     for (const el of elements) {
       if (el.closest('.ytai-shelf')) continue;
@@ -661,7 +693,9 @@ export class CardSurfaceScanner {
       this.intersectionObserver?.observe(el);
       const priority = this.isElementNearViewport(el) ? 2 : 3;
       const input = extractCardInput(el, this.surface, priority);
-      if (!input) continue;
+      if (!input) {
+        continue;
+      }
 
       // Handle SPA DOM node recycling: if this element previously held a different videoId
       const prevIdOnElement = this.elementToVideoId.get(el);
@@ -683,7 +717,9 @@ export class CardSurfaceScanner {
       this.elementToVideoId.set(el, input.videoId);
 
       const existing = this.trackedByVideoId.get(input.videoId);
+      let targetRec: TrackedCard;
       if (existing) {
+        targetRec = existing;
         const isDuplicateCopy = existing.elements.has(el)
           ? el !== existing.element
           : existing.element.isConnected && !isInsideHiddenYouTubePage(existing.element);
@@ -699,30 +735,49 @@ export class CardSurfaceScanner {
           continue;
         }
 
-        const textHydratedOrChanged =
+        const hydratedOrChanged =
           existing.input.title !== input.title ||
           existing.input.channelName !== input.channelName ||
           existing.input.snippet !== input.snippet ||
+          existing.input.seedVideoId !== input.seedVideoId ||
+          (!existing.input.thumbnailUrl && Boolean(input.thumbnailUrl)) ||
           (existing.input.tags?.join('|') ?? '') !== (input.tags?.join('|') ?? '');
+
+        const promotedToViewport = !existing.lastResult && input.priority < existing.input.priority;
 
         existing.element = el;
         existing.input = input;
 
-        if (textHydratedOrChanged) {
+        if (hydratedOrChanged) {
           existing.lastEvaluatedHash = '';
+          existing.inFlightHash = '';
+          existing.inFlightAt = 0;
+          newlyDiscoveredOrHydrated = true;
         } else if (existing.lastEvaluatedHash === this.ruleSetHash && existing.lastResult) {
           // Re-apply in case Polymer re-rendered the DOM element
           this.applyEvaluationResult(existing.lastResult, true);
           continue;
+        } else if (
+          !isRetrySweep &&
+          !promotedToViewport &&
+          existing.inFlightHash === activeDispatchHash &&
+          now - existing.inFlightAt < IN_FLIGHT_RETRY_TIMEOUT_MS
+        ) {
+          // Already dispatched & awaiting worker result — never flood duplicate jobs on scroll mutations!
+          continue;
         }
       } else {
-        this.trackedByVideoId.set(input.videoId, {
+        newlyDiscoveredOrHydrated = true;
+        targetRec = {
           videoId: input.videoId,
           element: el,
           elements: new Set([el]),
           input,
           lastEvaluatedHash: '',
-        });
+          inFlightHash: '',
+          inFlightAt: 0,
+        };
+        this.trackedByVideoId.set(input.videoId, targetRec);
 
         // Instant 0ms Back/Forward restoration: if we already evaluated this exact card under
         // the current ruleSetHash, re-apply its masks & shelf entry synchronously right now!
@@ -744,6 +799,8 @@ export class CardSurfaceScanner {
 
       if (!seenInThisScan.has(input.videoId)) {
         seenInThisScan.add(input.videoId);
+        targetRec.inFlightHash = activeDispatchHash;
+        targetRec.inFlightAt = now;
         toEvaluate.push(input);
       }
     }
@@ -752,6 +809,10 @@ export class CardSurfaceScanner {
       this.scheduleRootDiscoveryRetry(false);
     } else {
       this.clearRootRetryTimer();
+    }
+
+    if (!isRetrySweep && newlyDiscoveredOrHydrated && this.hasPendingOrMissingCards()) {
+      this.scheduleUnevaluatedRetry(true);
     }
 
     if (toEvaluate.length > 0) {

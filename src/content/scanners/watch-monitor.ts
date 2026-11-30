@@ -1,3 +1,4 @@
+import { stripCaptionStageCues } from '../../shared/description-utils';
 import type {
   CaptionCue,
   CaptionTrackInfo,
@@ -11,7 +12,8 @@ import type {
 import { WatchOverlayController } from '../renderers/watch-overlay';
 import { buildFallbackThumbnailUrl, extractVideoIdFromUrl, YT_SELECTORS } from '../selectors';
 
-const FRAME_CAPTURE_SIZE = 224;
+const FRAME_CAPTURE_MIN_SIDE = 180;
+const FRAME_CAPTURE_MAX_SIDE = 384;
 const MIN_FRAME_SAMPLE_GAP_MS = 180;
 
 export interface WatchMonitorCallbacks {
@@ -263,14 +265,23 @@ export class WatchPageMonitor {
       changed = true;
     }
     if (meta.tags && meta.tags.length > 0) {
-      const nextSig = meta.tags.join('|');
-      if (nextSig !== this.tags.join('|')) {
-        this.tags = [...meta.tags];
+      const merged = [...this.tags];
+      for (const tag of meta.tags) {
+        const clean = tag.trim();
+        if (clean && !merged.some((t) => t.toLocaleLowerCase() === clean.toLocaleLowerCase())) {
+          merged.push(clean);
+        }
+      }
+      if (merged.length !== this.tags.length) {
+        this.tags = merged.slice(0, 40);
         changed = true;
       }
     }
     if (meta.category && meta.category !== this.category) {
       this.category = meta.category;
+      if (!this.tags.some((t) => t.toLocaleLowerCase() === meta.category!.toLocaleLowerCase())) {
+        this.tags = [...this.tags, meta.category];
+      }
       changed = true;
     }
     if (meta.isLive && !this.isLive) {
@@ -351,11 +362,12 @@ export class WatchPageMonitor {
     const segments = document.querySelectorAll('#movie_player .ytp-caption-segment');
     if (segments.length === 0) return;
 
-    const text = [...segments]
+    const rawText = [...segments]
       .map((el) => el.textContent ?? '')
       .join(' ')
       .replace(/\s+/g, ' ')
       .trim();
+    const text = stripCaptionStageCues(rawText);
 
     if (!text || text === this.lastLiveCaptionSent) return;
     this.lastLiveCaptionSent = text;
@@ -387,6 +399,9 @@ export class WatchPageMonitor {
       videoEl.addEventListener('canplay', this.onVideoFrameReady);
       videoEl.addEventListener('seeked', this.onVideoFrameReady);
     }
+    if (this.overlay.isVisible() && videoEl && !videoEl.paused) {
+      videoEl.pause();
+    }
 
     const domTitle = document
       .querySelector(YT_SELECTORS.watchTitle)
@@ -402,23 +417,12 @@ export class WatchPageMonitor {
       '#description-inline-expander yt-attributed-string, #description-inline-expander #expanded, ytd-watch-metadata #description-inline-expander'
     );
     const domDesc = domDescEl?.textContent?.replace(/\s+/g, ' ').trim() || '';
-    const metaKeywords =
-      document
-        .querySelector<HTMLMetaElement>('meta[name="keywords"]')
-        ?.getAttribute('content')
-        ?.split(',')
-        .map((k) => k.trim())
-        .filter(Boolean) ?? [];
 
     let changed = titleText !== this.title || channelText !== this.channelName;
     if (titleText) this.title = titleText;
     if (channelText) this.channelName = channelText;
     if (!this.description && domDesc) {
       this.description = domDesc.slice(0, 2500);
-      changed = true;
-    }
-    if (this.tags.length === 0 && metaKeywords.length > 0) {
-      this.tags = metaKeywords.slice(0, 40);
       changed = true;
     }
 
@@ -472,7 +476,25 @@ export class WatchPageMonitor {
   private triggerPauseIntervention(match: RuleMatch): void {
     if (!this.active || !this.videoId) return;
     if (this.dismissedRuleIds.has(match.ruleId)) return;
-    if (this.overlay.isVisible()) return;
+
+    const handleContinue = (dismissedRuleId: string) => {
+      // Per locked spec (3A): Dismiss this rule for the rest of the current video
+      this.dismissedRuleIds.add(dismissedRuleId);
+      const vid =
+        this.boundVideoEl ??
+        document.querySelector<HTMLVideoElement>(YT_SELECTORS.watchVideoElement);
+      if (vid) {
+        void vid.play().catch(() => {});
+      }
+    };
+
+    if (this.overlay.isVisible()) {
+      const currentMatch = this.overlay.getActiveMatch();
+      if (currentMatch && match.score > currentMatch.score + 0.005) {
+        this.overlay.show(match, handleContinue);
+      }
+      return;
+    }
 
     const videoEl =
       this.boundVideoEl ?? document.querySelector<HTMLVideoElement>(YT_SELECTORS.watchVideoElement);
@@ -487,16 +509,7 @@ export class WatchPageMonitor {
       match
     );
 
-    this.overlay.show(match, (dismissedRuleId) => {
-      // Per locked spec (3A): Dismiss this rule for the rest of the current video
-      this.dismissedRuleIds.add(dismissedRuleId);
-      const vid =
-        this.boundVideoEl ??
-        document.querySelector<HTMLVideoElement>(YT_SELECTORS.watchVideoElement);
-      if (vid) {
-        void vid.play().catch(() => {});
-      }
-    });
+    this.overlay.show(match, handleContinue);
   }
 
   private restartFrameSampler(): void {
@@ -537,18 +550,31 @@ export class WatchPageMonitor {
     }
 
     try {
+      const vw = video.videoWidth;
+      const vh = video.videoHeight;
+      const scale = Math.min(
+        FRAME_CAPTURE_MAX_SIDE / Math.max(vw, vh),
+        FRAME_CAPTURE_MIN_SIDE / Math.min(vw, vh)
+      );
+      const targetW = Math.max(64, Math.round(vw * scale));
+      const targetH = Math.max(64, Math.round(vh * scale));
+
       if (!this.captureCanvas) {
         this.captureCanvas = document.createElement('canvas');
-        this.captureCanvas.width = FRAME_CAPTURE_SIZE;
-        this.captureCanvas.height = FRAME_CAPTURE_SIZE;
+      }
+      if (this.captureCanvas.width !== targetW || this.captureCanvas.height !== targetH) {
+        this.captureCanvas.width = targetW;
+        this.captureCanvas.height = targetH;
       }
       const ctx = this.captureCanvas.getContext('2d', { willReadFrequently: true });
       if (!ctx) return;
 
-      ctx.drawImage(video, 0, 0, FRAME_CAPTURE_SIZE, FRAME_CAPTURE_SIZE);
+      ctx.drawImage(video, 0, 0, targetW, targetH);
 
-      // Detect DRM black frames by sampling 4 pixels
-      const sample = ctx.getImageData(40, 40, 2, 2).data;
+      // Detect DRM black frames by sampling 4 interior pixels
+      const sx = Math.max(1, Math.floor(targetW / 4));
+      const sy = Math.max(1, Math.floor(targetH / 4));
+      const sample = ctx.getImageData(sx, sy, 2, 2).data;
       const sum = sample[0] + sample[1] + sample[2] + sample[4] + sample[5] + sample[6];
       if (sum === 0) {
         this.consecutiveBlankFrames++;

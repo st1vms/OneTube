@@ -4,7 +4,7 @@ import {
   DiagnosticBuffer,
 } from '../shared/diagnostics';
 import {
-  appendActivityLog,
+  appendActivityLogs,
   appendDiagnosticLogs,
   clearActivityLogs,
   clearDiagnosticLogs,
@@ -58,8 +58,9 @@ import {
 import {
   ensureYouTubeInnertubeHeaderRule,
   fetchCaptionsPayload,
-  fetchThumbnailAsBase64,
+  fetchCardMusicAttribution,
   fetchVideoMetadataForCard,
+  fetchVideoThumbnailsAsBase64,
   fetchWatchCaptionsFallback,
   fetchYouTubeVideoBundle,
   getCachedCardMetadata,
@@ -84,11 +85,74 @@ interface TabPageStats {
 }
 
 const contentPorts = new Map<number, Set<chrome.runtime.Port>>();
+const tabDisconnectTimers = new Map<number, ReturnType<typeof setTimeout>>();
 const activeWatchContexts = new Map<number, WatchContext>();
 const videoMetaIndex = new Map<string, { title: string; channelName: string }>();
 const loggedSessionEvents = new Set<string>();
 const tabPageStats = new Map<number, TabPageStats>();
 const tabNavGeneration = new Map<number, number>();
+// Tracks per-card Pass 1 / Pass 2A resolution state so Pass 2 skips redundant metadata &
+// CLIP fetches when all active surface rules already matched and prioritizes unmasked cards first.
+const settledCardRulesByKey = new Map<string, Set<string>>();
+const maskedCardKeys = new Set<string>();
+const MAX_SETTLED_CARD_TRACK = 2500;
+
+function makeSwCardKey(tabId: number, navGen: number, ruleSetHash: string, videoId: string): string {
+  return `${tabId}:${navGen}:${ruleSetHash}:${videoId}`;
+}
+
+function recordSwCardResult(
+  tabId: number,
+  navGen: number,
+  result: import('../shared/types').VideoEvaluationResult
+): void {
+  const key = makeSwCardKey(tabId, navGen, result.ruleSetHash, result.videoId);
+  if (result.topFilter) {
+    if (maskedCardKeys.size >= MAX_SETTLED_CARD_TRACK && !maskedCardKeys.has(key)) {
+      maskedCardKeys.clear();
+    }
+    maskedCardKeys.add(key);
+  }
+  if (result.allMatches.length === 0) return;
+  let set = settledCardRulesByKey.get(key);
+  if (!set) {
+    if (settledCardRulesByKey.size >= MAX_SETTLED_CARD_TRACK) {
+      const oldest = settledCardRulesByKey.keys().next().value;
+      if (oldest) settledCardRulesByKey.delete(oldest);
+    }
+    set = new Set();
+    settledCardRulesByKey.set(key, set);
+  }
+  for (const m of result.allMatches) {
+    if (m.ruleType === 'filter' || m.score >= 0.9) {
+      set.add(m.ruleId);
+    }
+  }
+}
+
+function clearSwCardProgressForTab(tabId: number): void {
+  const prefix = `${tabId}:`;
+  for (const key of settledCardRulesByKey.keys()) {
+    if (key.startsWith(prefix)) settledCardRulesByKey.delete(key);
+  }
+  for (const key of maskedCardKeys) {
+    if (key.startsWith(prefix)) maskedCardKeys.delete(key);
+  }
+}
+
+function isSwCardFullySatisfied(
+  tabId: number,
+  navGen: number,
+  ruleSetHash: string,
+  videoId: string,
+  surface: VideoCardInput['surface']
+): boolean {
+  const key = makeSwCardKey(tabId, navGen, ruleSetHash, videoId);
+  const settled = settledCardRulesByKey.get(key);
+  if (!settled || settled.size === 0) return false;
+  const surfaceRules = cachedRules.filter((r) => r.enabled && r.surfaces[surface]);
+  return surfaceRules.length > 0 && surfaceRules.every((r) => settled.has(r.id));
+}
 
 interface CachedWatchCaptions {
   tracks?: CaptionTrackInfo[];
@@ -195,6 +259,99 @@ const pendingRuleTestPayloads = new Map<
 const pendingModelCacheClears = new Map<string, (result: UiClearModelCacheResponse) => void>();
 
 let stateLoadedPromise: Promise<void> | null = null;
+
+// Coalesce bursty IndexedDB activity log writes & chrome.storage.local total counter updates
+// when a broad rule blocks dozens of videos simultaneously, avoiding IDB lock contention with the worker.
+const pendingActivityLogQueue: Array<Omit<import('../shared/types').ActivityLogEntry, 'id'>> = [];
+let activityLogFlushTimer: ReturnType<typeof setTimeout> | null = null;
+let activityLogFlushPromise: Promise<void> = Promise.resolve();
+
+function queueActivityLog(entry: Omit<import('../shared/types').ActivityLogEntry, 'id'>): void {
+  pendingActivityLogQueue.push(entry);
+  if (pendingActivityLogQueue.length >= 25) {
+    void flushActivityLogQueue();
+    return;
+  }
+  if (activityLogFlushTimer === null) {
+    activityLogFlushTimer = setTimeout(() => {
+      activityLogFlushTimer = null;
+      void flushActivityLogQueue();
+    }, 120);
+  }
+}
+
+async function flushActivityLogQueue(): Promise<void> {
+  if (activityLogFlushTimer !== null) {
+    clearTimeout(activityLogFlushTimer);
+    activityLogFlushTimer = null;
+  }
+  if (pendingActivityLogQueue.length === 0) {
+    await activityLogFlushPromise;
+    return;
+  }
+  const batch = pendingActivityLogQueue.splice(0, pendingActivityLogQueue.length);
+  const run = activityLogFlushPromise.then(async () => {
+    try {
+      await appendActivityLogs(batch, cachedSettings.maxLogEntries);
+    } catch {
+      // Ignore IDB write failures so telemetry never blocks filtering
+    }
+  });
+  activityLogFlushPromise = run;
+  await run;
+}
+
+const pendingTotalsDelta = {
+  videosScanned: 0,
+  videosBlocked: 0,
+  videosHighlighted: 0,
+  watchPauses: 0,
+};
+let totalsFlushTimer: ReturnType<typeof setTimeout> | null = null;
+let totalsFlushPromise: Promise<void> = Promise.resolve();
+
+function queueTotalsIncrement(delta: Partial<typeof pendingTotalsDelta>): void {
+  pendingTotalsDelta.videosScanned += delta.videosScanned ?? 0;
+  pendingTotalsDelta.videosBlocked += delta.videosBlocked ?? 0;
+  pendingTotalsDelta.videosHighlighted += delta.videosHighlighted ?? 0;
+  pendingTotalsDelta.watchPauses += delta.watchPauses ?? 0;
+  if (totalsFlushTimer === null) {
+    totalsFlushTimer = setTimeout(() => {
+      totalsFlushTimer = null;
+      void flushPersistedTotals();
+    }, 150);
+  }
+}
+
+async function flushPersistedTotals(): Promise<void> {
+  if (totalsFlushTimer !== null) {
+    clearTimeout(totalsFlushTimer);
+    totalsFlushTimer = null;
+  }
+  const hasDelta =
+    pendingTotalsDelta.videosScanned > 0 ||
+    pendingTotalsDelta.videosBlocked > 0 ||
+    pendingTotalsDelta.videosHighlighted > 0 ||
+    pendingTotalsDelta.watchPauses > 0;
+  if (!hasDelta) {
+    await totalsFlushPromise;
+    return;
+  }
+  const snapshot = { ...pendingTotalsDelta };
+  pendingTotalsDelta.videosScanned = 0;
+  pendingTotalsDelta.videosBlocked = 0;
+  pendingTotalsDelta.videosHighlighted = 0;
+  pendingTotalsDelta.watchPauses = 0;
+  const run = totalsFlushPromise.then(async () => {
+    try {
+      await incrementPersistedTotals(snapshot);
+    } catch {
+      // Ignore storage failures
+    }
+  });
+  totalsFlushPromise = run;
+  await run;
+}
 
 async function persistDiagnosticEntries(entries: Array<Omit<DiagnosticLogEntry, 'id'>>): Promise<void> {
   if (entries.length === 0) return;
@@ -548,6 +705,11 @@ function flushOffscreenQueue(): void {
 }
 
 function registerContentPort(tabId: number, port: chrome.runtime.Port): void {
+  const pendingTimer = tabDisconnectTimers.get(tabId);
+  if (pendingTimer !== undefined) {
+    clearTimeout(pendingTimer);
+    tabDisconnectTimers.delete(tabId);
+  }
   let set = contentPorts.get(tabId);
   if (!set) {
     set = new Set();
@@ -570,6 +732,10 @@ function removeContentPort(tabId: number, port: chrome.runtime.Port): boolean {
 function hasLiveContentPort(tabId: number): boolean {
   const set = contentPorts.get(tabId);
   return Boolean(set && set.size > 0);
+}
+
+function hasActiveOrGraceTab(tabId: number): boolean {
+  return hasLiveContentPort(tabId) || tabDisconnectTimers.has(tabId);
 }
 
 function sendToTab(tabId: number, msg: SwToContentMessage): void {
@@ -752,6 +918,271 @@ async function dispatchCachedWatchCaptions(tabId: number, videoId: string): Prom
   });
 }
 
+interface QueuedPass2Item {
+  tabId: number;
+  navGen: number;
+  jobHash: string;
+  video: VideoCardInput;
+  fetchVid: string | null;
+  needVisual: boolean;
+  needDesc: boolean;
+  needMusicAttr: boolean;
+  enqueuedAt: number;
+}
+
+const PASS2_CONCURRENCY = 4;
+const MAX_PASS2_QUEUE_PER_TAB = 80;
+const pass2Queue: QueuedPass2Item[] = [];
+let activePass2Workers = 0;
+
+function clearPass2QueueForTab(tabId: number): void {
+  for (let i = pass2Queue.length - 1; i >= 0; i--) {
+    if (pass2Queue[i].tabId === tabId) {
+      pass2Queue.splice(i, 1);
+    }
+  }
+}
+
+function clearAllPass2Queue(): void {
+  pass2Queue.length = 0;
+}
+
+function isPass2ItemStale(item: QueuedPass2Item): boolean {
+  return (
+    !cachedSettings.masterEnabled ||
+    currentRuleSetHash !== item.jobHash ||
+    (tabNavGeneration.get(item.tabId) ?? 0) !== item.navGen ||
+    !hasActiveOrGraceTab(item.tabId)
+  );
+}
+
+function popNextPass2Item(): QueuedPass2Item | null {
+  let bestIdx = -1;
+  let bestMasked = true;
+  let bestPriority = Infinity;
+  let bestBatch = -Infinity;
+  let bestEnqueuedAt = Infinity;
+
+  for (let i = pass2Queue.length - 1; i >= 0; i--) {
+    const cand = pass2Queue[i];
+    if (
+      isPass2ItemStale(cand) ||
+      isSwCardFullySatisfied(
+        cand.tabId,
+        cand.navGen,
+        cand.jobHash,
+        cand.video.videoId,
+        cand.video.surface
+      )
+    ) {
+      pass2Queue.splice(i, 1);
+    }
+  }
+
+  for (let i = 0; i < pass2Queue.length; i++) {
+    const cand = pass2Queue[i];
+    const cardKey = makeSwCardKey(cand.tabId, cand.navGen, cand.jobHash, cand.video.videoId);
+    const isMasked = maskedCardKeys.has(cardKey);
+    const batchBucket = Math.floor(cand.enqueuedAt / 120);
+
+    const better =
+      bestIdx === -1 ||
+      (bestMasked && !isMasked) ||
+      (bestMasked === isMasked &&
+        (cand.video.priority < bestPriority ||
+          (cand.video.priority === bestPriority &&
+            (batchBucket > bestBatch ||
+              (batchBucket === bestBatch && cand.enqueuedAt < bestEnqueuedAt)))));
+
+    if (better) {
+      bestIdx = i;
+      bestMasked = isMasked;
+      bestPriority = cand.video.priority;
+      bestBatch = batchBucket;
+      bestEnqueuedAt = cand.enqueuedAt;
+    }
+  }
+
+  if (bestIdx === -1) return null;
+  return pass2Queue.splice(bestIdx, 1)[0] ?? null;
+}
+
+async function processSinglePass2Item(item: QueuedPass2Item): Promise<void> {
+  if (isPass2ItemStale(item)) return;
+  const { tabId, navGen, jobHash } = item;
+  if (isSwCardFullySatisfied(tabId, navGen, jobHash, item.video.videoId, item.video.surface)) {
+    return;
+  }
+
+  let latestVideo = item.video;
+  let resolvedMeta: CardVideoMetadata | null =
+    !item.needDesc && item.fetchVid ? (getCachedCardMetadata(item.fetchVid) ?? null) : null;
+
+  const thumbFramesPromise = item.needVisual
+    ? fetchVideoThumbnailsAsBase64(item.video.thumbnailUrl, item.fetchVid ?? undefined)
+    : Promise.resolve([] as string[]);
+
+  const metaPromise =
+    item.needDesc && item.fetchVid
+      ? fetchVideoMetadataForCard(item.fetchVid).then((meta) => {
+          resolvedMeta = meta;
+          if (isPass2ItemStale(item) || !meta) return;
+          if (!meta.description && meta.tags.length === 0 && !meta.title && !meta.category) {
+            return;
+          }
+          const enriched = mergeCardMetadata(item.video, meta);
+          latestVideo = enriched;
+          if (!isSwCardFullySatisfied(tabId, navGen, jobHash, enriched.videoId, enriched.surface)) {
+            const alreadyMasked = maskedCardKeys.has(
+              makeSwCardKey(tabId, navGen, jobHash, enriched.videoId)
+            );
+            // Fast Pass 2A: evaluate description/tags/category immediately without waiting for thumbnail
+            sendToOffscreen({
+              type: 'EVALUATE_VIDEO_JOB',
+              tabId,
+              ruleSetHash: jobHash,
+              video: {
+                ...enriched,
+                priority: item.video.priority + (alreadyMasked ? 8 : 4),
+              },
+            });
+          }
+        })
+      : Promise.resolve();
+
+  const thumbFrames = await thumbFramesPromise;
+  const thumb = thumbFrames[0];
+  if (isPass2ItemStale(item)) return;
+  if (
+    thumb &&
+    !isSwCardFullySatisfied(tabId, navGen, jobHash, item.video.videoId, item.video.surface)
+  ) {
+    const alreadyMasked = maskedCardKeys.has(
+      makeSwCardKey(tabId, navGen, jobHash, item.video.videoId)
+    );
+    sendToOffscreen({
+      type: 'EVALUATE_VIDEO_VISUAL_JOB',
+      tabId,
+      ruleSetHash: jobHash,
+      video: alreadyMasked
+        ? { ...latestVideo, priority: item.video.priority + 8 }
+        : latestVideo,
+      thumbnailBase64: thumb,
+      thumbnailFramesBase64: thumbFrames,
+    });
+  }
+
+  await metaPromise;
+  if (isPass2ItemStale(item)) return;
+
+  // Sandbox parity for generic-category ("People & Blogs" / "Entertainment") music uploads:
+  // if Pass 1 + Pass 2A still haven't matched and category was null, check Content-ID Music shelf once.
+  const shouldCheckMusicAttr = Boolean(
+    item.fetchVid &&
+      (item.needDesc || item.needMusicAttr) &&
+      (!resolvedMeta || (!resolvedMeta.category && !resolvedMeta.musicAttributionChecked)) &&
+      needsDescriptionForSurface(latestVideo.surface) &&
+      !isSwCardFullySatisfied(tabId, navGen, jobHash, latestVideo.videoId, latestVideo.surface)
+  );
+  if (shouldCheckMusicAttr && item.fetchVid) {
+    const musicCategory = await fetchCardMusicAttribution(item.fetchVid, resolvedMeta);
+    if (
+      musicCategory &&
+      !isPass2ItemStale(item) &&
+      !isSwCardFullySatisfied(tabId, navGen, jobHash, latestVideo.videoId, latestVideo.surface)
+    ) {
+      const updatedTags = latestVideo.tags ? [...latestVideo.tags] : [];
+      if (!updatedTags.some((t) => t.toLocaleLowerCase() === musicCategory.toLocaleLowerCase())) {
+        updatedTags.push(musicCategory);
+      }
+      latestVideo = {
+        ...latestVideo,
+        category: musicCategory,
+        tags: updatedTags,
+      };
+      const alreadyMasked = maskedCardKeys.has(
+        makeSwCardKey(tabId, navGen, jobHash, latestVideo.videoId)
+      );
+      sendToOffscreen({
+        type: 'EVALUATE_VIDEO_JOB',
+        tabId,
+        ruleSetHash: jobHash,
+        video: {
+          ...latestVideo,
+          priority: item.video.priority + (alreadyMasked ? 8 : 4),
+        },
+      });
+    }
+  }
+}
+
+function drainPass2Queue(): void {
+  while (activePass2Workers < PASS2_CONCURRENCY && pass2Queue.length > 0) {
+    const next = popNextPass2Item();
+    if (!next) break;
+    activePass2Workers++;
+    void processSinglePass2Item(next).finally(() => {
+      activePass2Workers--;
+      if (pass2Queue.length > 0) {
+        drainPass2Queue();
+      }
+    });
+  }
+}
+
+function enqueuePass2Items(items: QueuedPass2Item[]): void {
+  if (items.length === 0) return;
+  for (const incoming of items) {
+    let merged = false;
+    for (let i = 0; i < pass2Queue.length; i++) {
+      const existing = pass2Queue[i];
+      if (
+        existing.tabId === incoming.tabId &&
+        existing.jobHash === incoming.jobHash &&
+        existing.video.videoId === incoming.video.videoId
+      ) {
+        existing.video = {
+          ...existing.video,
+          ...incoming.video,
+          priority: Math.min(existing.video.priority, incoming.video.priority),
+        };
+        existing.needVisual = existing.needVisual || incoming.needVisual;
+        existing.needDesc = existing.needDesc || incoming.needDesc;
+        existing.needMusicAttr = existing.needMusicAttr || incoming.needMusicAttr;
+        existing.enqueuedAt = incoming.enqueuedAt;
+        merged = true;
+        break;
+      }
+    }
+    if (!merged) {
+      pass2Queue.push(incoming);
+    }
+  }
+
+  // Bound per-tab pending Pass-2 items, evicting oldest scrolled-past off-screen entries first
+  const tabId = items[0].tabId;
+  const tabIndices: number[] = [];
+  for (let i = 0; i < pass2Queue.length; i++) {
+    if (pass2Queue[i].tabId === tabId) tabIndices.push(i);
+  }
+  if (tabIndices.length > MAX_PASS2_QUEUE_PER_TAB) {
+    const excess = tabIndices.length - MAX_PASS2_QUEUE_PER_TAB;
+    const sortedToEvict = [...tabIndices]
+      .sort(
+        (idxA, idxB) =>
+          pass2Queue[idxB].video.priority - pass2Queue[idxA].video.priority ||
+          pass2Queue[idxA].enqueuedAt - pass2Queue[idxB].enqueuedAt
+      )
+      .slice(0, excess)
+      .sort((a, b) => b - a);
+    for (const removeIdx of sortedToEvict) {
+      pass2Queue.splice(removeIdx, 1);
+    }
+  }
+
+  drainPass2Queue();
+}
+
 async function handleContentMessage(tabId: number, msg: ContentToSwMessage): Promise<void> {
   await loadInitialState();
 
@@ -759,6 +1190,8 @@ async function handleContentMessage(tabId: number, msg: ContentToSwMessage): Pro
     case 'PAGE_NAVIGATED': {
       tabNavGeneration.set(tabId, (tabNavGeneration.get(tabId) ?? 0) + 1);
       resetTabStats(tabId);
+      clearSwCardProgressForTab(tabId);
+      clearPass2QueueForTab(tabId);
       sendToOffscreen({ type: 'CANCEL_TAB_JOBS', tabId });
       if (msg.surface !== 'watch') {
         activeWatchContexts.delete(tabId);
@@ -832,12 +1265,8 @@ async function handleContentMessage(tabId: number, msg: ContentToSwMessage): Pro
 
       // Pass 1 (Instant, zero network wait): merge any RAM-cached metadata synchronously so
       // navigating Back to /results evaluates in a single pass with zero mask flicker!
-      const pass2Items: Array<{
-        video: VideoCardInput;
-        fetchVid: string | null;
-        needVisual: boolean;
-        needDesc: boolean;
-      }> = [];
+      const pass2Items: QueuedPass2Item[] = [];
+      const batchNow = Date.now();
 
       for (const video of msg.videos) {
         videoMetaIndex.set(video.videoId, {
@@ -851,7 +1280,8 @@ async function handleContentMessage(tabId: number, msg: ContentToSwMessage): Pro
         const hasAuthoritativeMeta =
           (video.surface === 'watch' || video.surface === 'shorts') &&
           Boolean(
-            video.tags &&
+            video.category &&
+              video.tags &&
               video.tags.length > 0 &&
               video.description &&
               video.description.length >= 120
@@ -875,63 +1305,29 @@ async function handleContentMessage(tabId: number, msg: ContentToSwMessage): Pro
         });
 
         const needDesc = wantsDesc && cachedMeta === undefined;
-        if (needVisual || needDesc) {
-          pass2Items.push({ video: pass1Video, fetchVid, needVisual, needDesc });
+        const needMusicAttr = Boolean(
+          wantsDesc &&
+            cachedMeta &&
+            !cachedMeta.category &&
+            !cachedMeta.musicAttributionChecked
+        );
+        if (needVisual || needDesc || needMusicAttr) {
+          pass2Items.push({
+            tabId,
+            navGen,
+            jobHash,
+            video: pass1Video,
+            fetchVid,
+            needVisual,
+            needDesc,
+            needMusicAttr,
+            enqueuedAt: batchNow,
+          });
         }
       }
 
       if (pass2Items.length > 0) {
-        // Stream Pass 2 results through a bounded worker pool so each card highlights immediately
-        // when its metadata & thumbnail resolve (no head-of-line blocking if one card uses watch fallback).
-        const CONCURRENCY = 4;
-        let nextIndex = 0;
-        const isStale = () =>
-          currentRuleSetHash !== jobHash ||
-          (tabNavGeneration.get(tabId) ?? 0) !== navGen ||
-          !hasLiveContentPort(tabId);
-
-        const worker = async () => {
-          while (nextIndex < pass2Items.length) {
-            if (isStale()) return;
-            const item = pass2Items[nextIndex++];
-            const [thumb, meta] = await Promise.all([
-              item.needVisual
-                ? fetchThumbnailAsBase64(item.video.thumbnailUrl, item.fetchVid ?? undefined)
-                : Promise.resolve(undefined),
-              item.needDesc && item.fetchVid
-                ? fetchVideoMetadataForCard(item.fetchVid)
-                : Promise.resolve(null),
-            ]);
-            if (isStale()) return;
-            const enrichedVideo =
-              meta && (meta.description || meta.tags.length > 0 || meta.title || meta.category)
-                ? mergeCardMetadata(item.video, meta)
-                : null;
-            if (enrichedVideo) {
-              // Fast Pass 2A: evaluate full description/tags/category immediately without blocking on CLIP vision
-              sendToOffscreen({
-                type: 'EVALUATE_VIDEO_JOB',
-                tabId,
-                ruleSetHash: jobHash,
-                video: { ...enrichedVideo, priority: item.video.priority + 4 },
-              });
-            }
-            if (thumb) {
-              // Background Pass 2B: CLIP thumbnail vision runs after fast text/description passes finish
-              sendToOffscreen({
-                type: 'EVALUATE_VIDEO_VISUAL_JOB',
-                tabId,
-                ruleSetHash: jobHash,
-                video: enrichedVideo ?? item.video,
-                thumbnailBase64: thumb,
-              });
-            }
-          }
-        };
-
-        await Promise.all(
-          Array.from({ length: Math.min(CONCURRENCY, pass2Items.length) }, () => worker())
-        );
+        enqueuePass2Items(pass2Items);
       }
       break;
     }
@@ -1032,22 +1428,19 @@ async function handleContentMessage(tabId: number, msg: ContentToSwMessage): Pro
     case 'RECORD_WATCH_PAUSE': {
       getOrCreateTabStats(tabId).watchPauses++;
       sessionCounters.watchPauses++;
-      void incrementPersistedTotals({ watchPauses: 1 });
-      void appendActivityLog(
-        {
-          timestamp: Date.now(),
-          videoId: msg.videoId,
-          title: msg.title,
-          channelName: msg.channelName,
-          surface: 'watch',
-          action: 'watch_paused',
-          ruleId: msg.match.ruleId,
-          ruleName: msg.match.ruleName,
-          modality: msg.match.modality,
-          score: msg.match.score,
-        },
-        cachedSettings.maxLogEntries
-      );
+      queueTotalsIncrement({ watchPauses: 1 });
+      queueActivityLog({
+        timestamp: Date.now(),
+        videoId: msg.videoId,
+        title: msg.title,
+        channelName: msg.channelName,
+        surface: 'watch',
+        action: 'watch_paused',
+        ruleId: msg.match.ruleId,
+        ruleName: msg.match.ruleName,
+        modality: msg.match.modality,
+        score: msg.match.score,
+      });
       break;
     }
 
@@ -1061,22 +1454,19 @@ async function handleContentMessage(tabId: number, msg: ContentToSwMessage): Pro
       tabStat.blockedIds.add(msg.videoId);
       sessionCounters.videosScanned++;
       sessionCounters.videosBlocked++;
-      void incrementPersistedTotals({ videosScanned: 1, videosBlocked: 1 });
-      void appendActivityLog(
-        {
-          timestamp: Date.now(),
-          videoId: msg.videoId,
-          title: msg.title || 'Sponsored Short',
-          channelName: msg.channelName || 'Sponsored',
-          surface: 'shorts',
-          action: 'blocked',
-          ruleId: SHORTS_AD_RULE_ID,
-          ruleName: SHORTS_AD_RULE_NAME,
-          modality: 'shorts_ad',
-          score: 1,
-        },
-        cachedSettings.maxLogEntries
-      );
+      queueTotalsIncrement({ videosScanned: 1, videosBlocked: 1 });
+      queueActivityLog({
+        timestamp: Date.now(),
+        videoId: msg.videoId,
+        title: msg.title || 'Sponsored Short',
+        channelName: msg.channelName || 'Sponsored',
+        surface: 'shorts',
+        action: 'blocked',
+        ruleId: SHORTS_AD_RULE_ID,
+        ruleName: SHORTS_AD_RULE_NAME,
+        modality: 'shorts_ad',
+        score: 1,
+      });
       if (loggedSessionEvents.size > 4000) {
         loggedSessionEvents.clear();
       }
@@ -1273,6 +1663,8 @@ function handleOffscreenMessage(msg: OffscreenToSwMessage): void {
         break;
       }
 
+      recordSwCardResult(tabId, tabNavGeneration.get(tabId) ?? 0, result);
+
       const tabStat = getOrCreateTabStats(tabId);
       tabStat.scannedIds.add(result.videoId);
       if (result.topFilter) {
@@ -1314,21 +1706,18 @@ function handleOffscreenMessage(msg: OffscreenToSwMessage): void {
           loggedSessionEvents.add(blockKey);
           sessionCounters.videosBlocked++;
           blockedDelta = 1;
-          void appendActivityLog(
-            {
-              timestamp: Date.now(),
-              videoId: result.videoId,
-              title,
-              channelName,
-              surface: result.surface,
-              action: 'blocked',
-              ruleId: result.topFilter.ruleId,
-              ruleName: result.topFilter.ruleName,
-              modality: result.topFilter.modality,
-              score: result.topFilter.score,
-            },
-            cachedSettings.maxLogEntries
-          );
+          queueActivityLog({
+            timestamp: Date.now(),
+            videoId: result.videoId,
+            title,
+            channelName,
+            surface: result.surface,
+            action: 'blocked',
+            ruleId: result.topFilter.ruleId,
+            ruleName: result.topFilter.ruleName,
+            modality: result.topFilter.modality,
+            score: result.topFilter.score,
+          });
         }
       }
       if (result.topHighlighter) {
@@ -1337,26 +1726,23 @@ function handleOffscreenMessage(msg: OffscreenToSwMessage): void {
           loggedSessionEvents.add(hlKey);
           sessionCounters.videosHighlighted++;
           highlightedDelta = 1;
-          void appendActivityLog(
-            {
-              timestamp: Date.now(),
-              videoId: result.videoId,
-              title,
-              channelName,
-              surface: result.surface,
-              action: 'highlighted',
-              ruleId: result.topHighlighter.ruleId,
-              ruleName: result.topHighlighter.ruleName,
-              modality: result.topHighlighter.modality,
-              score: result.topHighlighter.score,
-            },
-            cachedSettings.maxLogEntries
-          );
+          queueActivityLog({
+            timestamp: Date.now(),
+            videoId: result.videoId,
+            title,
+            channelName,
+            surface: result.surface,
+            action: 'highlighted',
+            ruleId: result.topHighlighter.ruleId,
+            ruleName: result.topHighlighter.ruleName,
+            modality: result.topHighlighter.modality,
+            score: result.topHighlighter.score,
+          });
         }
       }
 
       if (scannedDelta > 0 || blockedDelta > 0 || highlightedDelta > 0) {
-        void incrementPersistedTotals({
+        queueTotalsIncrement({
           videosScanned: scannedDelta,
           videosBlocked: blockedDelta,
           videosHighlighted: highlightedDelta,
@@ -1497,12 +1883,21 @@ chrome.runtime.onConnect.addListener((port) => {
         wasLastPort,
         remainingPortsForTab: contentPorts.get(tabId)?.size ?? 0,
       });
-      if (wasLastPort) {
-        tabPageStats.delete(tabId);
-        tabNavGeneration.delete(tabId);
-        clearTabSessionLogKeys(tabId);
-        activeWatchContexts.delete(tabId);
-        sendToOffscreen({ type: 'CANCEL_TAB_JOBS', tabId });
+      if (wasLastPort && !tabDisconnectTimers.has(tabId)) {
+        // Grace period (1.5s) before cancelling in-flight Pass-2/worker jobs so transient MV3
+        // port reconnects (500ms) while scrolling never wipe active evaluations or tab stats.
+        const cleanupTimer = setTimeout(() => {
+          tabDisconnectTimers.delete(tabId);
+          if (hasLiveContentPort(tabId)) return;
+          tabPageStats.delete(tabId);
+          tabNavGeneration.delete(tabId);
+          clearSwCardProgressForTab(tabId);
+          clearPass2QueueForTab(tabId);
+          clearTabSessionLogKeys(tabId);
+          activeWatchContexts.delete(tabId);
+          sendToOffscreen({ type: 'CANCEL_TAB_JOBS', tabId });
+        }, 1500);
+        tabDisconnectTimers.set(tabId, cleanupTimer);
       }
     });
   }
@@ -1561,6 +1956,9 @@ chrome.storage.onChanged.addListener((changes, areaName) => {
       // Reset per-tab counters when rules or masterEnabled change so counts recount cleanly
       if (rulesChanged || masterToggled) {
         resetAllTabStats();
+        settledCardRulesByKey.clear();
+        maskedCardKeys.clear();
+        clearAllPass2Queue();
       }
       // Always sync Offscreen worker BEFORE telling tabs to re-evaluate!
       if (rulesChanged) {
@@ -1686,13 +2084,24 @@ chrome.runtime.onMessage.addListener(
         }
 
         case 'UI_GET_LOGS': {
+          await flushActivityLogQueue();
           const logs = await getActivityLogs(msg.limit ?? 200);
           sendResponse({ logs } satisfies UiLogsResponse);
           break;
         }
 
         case 'UI_CLEAR_LOGS': {
-          await Promise.all([clearActivityLogs(), resetPersistedTotals()]);
+          pendingActivityLogQueue.length = 0;
+          pendingTotalsDelta.videosScanned = 0;
+          pendingTotalsDelta.videosBlocked = 0;
+          pendingTotalsDelta.videosHighlighted = 0;
+          pendingTotalsDelta.watchPauses = 0;
+          await Promise.all([
+            flushActivityLogQueue(),
+            flushPersistedTotals(),
+            clearActivityLogs(),
+            resetPersistedTotals(),
+          ]);
           sessionCounters.videosScanned = 0;
           sessionCounters.videosBlocked = 0;
           sessionCounters.videosHighlighted = 0;
@@ -1727,6 +2136,7 @@ chrome.runtime.onMessage.addListener(
 
         case 'UI_EXPORT_DIAGNOSTICS': {
           swDiag.flush();
+          await Promise.all([flushActivityLogQueue(), flushPersistedTotals()]);
           const [rules, settings, cacheStats, recentActivity, events, transformersCache] =
             await Promise.all([
               getRules(),
@@ -1900,6 +2310,7 @@ chrome.runtime.onMessage.addListener(
           let sampleCategory: string | undefined;
           let sampleIsLive: boolean | undefined;
           let sampleImageBase64 = msg.sampleImageBase64;
+          let sampleImagesBase64: string[] | undefined;
           let rawCaptionPayload: string | undefined;
           let captionFormat: 'json3' | 'xml' | undefined;
           let captionCues: CaptionCue[] | undefined;
@@ -1939,6 +2350,7 @@ chrome.runtime.onMessage.addListener(
             sampleIsLive = fetched.isLive;
             sampleText = [fetched.title, fetched.channelName].filter(Boolean).join(' — ');
             sampleImageBase64 = fetched.thumbnailBase64 ?? sampleImageBase64;
+            sampleImagesBase64 = fetched.thumbnailFramesBase64;
             rawCaptionPayload = fetched.rawCaptionPayload;
             captionFormat = fetched.captionFormat;
             captionCues = fetched.captionCues;
@@ -1969,6 +2381,7 @@ chrome.runtime.onMessage.addListener(
             sampleCategory,
             sampleIsLive,
             sampleImageBase64,
+            sampleImagesBase64,
             rawCaptionPayload,
             captionFormat,
             captionCues,

@@ -1,4 +1,7 @@
-import { normalizeYouTubeCategoryTag } from '../shared/description-utils';
+import {
+  extractVerifiedMusicCategoryFromInitialData,
+  normalizeYouTubeCategoryTag,
+} from '../shared/description-utils';
 import {
   MAIN_WORLD_CHANNEL,
   type MainWorldBridgePayload,
@@ -23,6 +26,7 @@ interface RawPlayerResponse {
     author?: string;
     shortDescription?: string;
     keywords?: string[];
+    musicVideoType?: string;
     isLive?: boolean;
     isLiveContent?: boolean;
   };
@@ -181,6 +185,65 @@ function extractCuesFromTranscriptResponse(json: unknown): CaptionCue[] {
   return cues;
 }
 
+function extractWatchNextBasicMeta(initialData: unknown): {
+  title: string;
+  channelName: string;
+  description: string;
+} {
+  let title = '';
+  let channelName = '';
+  let description = '';
+
+  const readText = (node: unknown): string => {
+    if (!node || typeof node !== 'object') return '';
+    const obj = node as {
+      simpleText?: unknown;
+      content?: unknown;
+      runs?: Array<{ text?: unknown }>;
+    };
+    if (typeof obj.simpleText === 'string' && obj.simpleText.trim()) return obj.simpleText.trim();
+    if (typeof obj.content === 'string' && obj.content.trim()) return obj.content.trim();
+    if (Array.isArray(obj.runs)) {
+      return obj.runs
+        .map((r) => (typeof r?.text === 'string' ? r.text : ''))
+        .join('')
+        .trim();
+    }
+    return '';
+  };
+
+  const walk = (node: unknown, depth: number) => {
+    if (!node || typeof node !== 'object' || depth > 14) return;
+    if (title && channelName && description) return;
+    if (Array.isArray(node)) {
+      for (const item of node) walk(item, depth + 1);
+      return;
+    }
+    const obj = node as Record<string, unknown>;
+    if (!title && obj.videoPrimaryInfoRenderer && typeof obj.videoPrimaryInfoRenderer === 'object') {
+      title = readText((obj.videoPrimaryInfoRenderer as { title?: unknown }).title);
+    }
+    if (obj.videoSecondaryInfoRenderer && typeof obj.videoSecondaryInfoRenderer === 'object') {
+      const sec = obj.videoSecondaryInfoRenderer as {
+        owner?: { videoOwnerRenderer?: { title?: unknown } };
+        attributedDescription?: unknown;
+        description?: unknown;
+      };
+      if (!channelName) channelName = readText(sec.owner?.videoOwnerRenderer?.title);
+      if (!description) {
+        description = readText(sec.attributedDescription) || readText(sec.description);
+      }
+    }
+    for (const key of Object.keys(obj)) {
+      const val = obj[key];
+      if (val && typeof val === 'object') walk(val, depth + 1);
+    }
+  };
+
+  walk(initialData, 0);
+  return { title, channelName, description };
+}
+
 function inspectNextData(data: unknown, explicitVideoId?: string | null): void {
   if (!data || typeof data !== 'object') return;
   const videoId =
@@ -193,6 +256,28 @@ function inspectNextData(data: unknown, explicitVideoId?: string | null): void {
   const params = findTranscriptParamsDeep(data);
   if (params) {
     transcriptParamsByVideoId.set(videoId, params);
+  }
+
+  // Extract verified Content-ID Music attribution (e.g. when upload category was "People & Blogs")
+  // directly from in-page ytInitialData / /youtubei/v1/next on /watch with zero extra requests!
+  const basic = extractWatchNextBasicMeta(data);
+  const domTitle = document.title.replace(/ - YouTube$/, '').trim();
+  const effectiveTitle = basic.title || (domTitle && domTitle !== 'YouTube' ? domTitle : '');
+  const musicCategory = extractVerifiedMusicCategoryFromInitialData(
+    data,
+    effectiveTitle,
+    basic.channelName
+  );
+  if (musicCategory) {
+    emitShortsVideoMeta(
+      videoId,
+      basic.title,
+      basic.channelName,
+      false,
+      basic.description ? basic.description.slice(0, 2500) : undefined,
+      [musicCategory],
+      musicCategory
+    );
   }
 }
 
@@ -345,7 +430,11 @@ function extractDescriptionAndTagsFromPlayerResponse(pr?: RawPlayerResponse): {
       if (t && tags.length < 40) tags.push(t);
     }
   }
-  const categoryTag = normalizeYouTubeCategoryTag(pr.microformat?.playerMicroformatRenderer?.category);
+  const mvt = pr.videoDetails?.musicVideoType;
+  const isMusicType = typeof mvt === 'string' && mvt.startsWith('MUSIC_VIDEO_TYPE_');
+  const categoryTag =
+    normalizeYouTubeCategoryTag(pr.microformat?.playerMicroformatRenderer?.category) ??
+    (isMusicType ? 'Music' : null);
   if (categoryTag && !tags.some((t) => t.toLocaleLowerCase() === categoryTag.toLocaleLowerCase())) {
     tags.push(categoryTag);
   }

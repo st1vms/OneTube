@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { createNewRule } from '../../src/shared/storage';
 import {
   matchRuleDeterministic,
+  meetsThreshold,
   normalizeMultilingualText,
   scoreKeywordAgainstText,
 } from '../../src/shared/text-matcher';
@@ -111,5 +112,19 @@ describe('Multilingual Stage 0 Text Matcher', () => {
 
     const disabledHit = matchRuleDeterministic({ ...rule, enabled: false }, 'Rust Programming');
     expect(disabledHit).toBeNull();
+  });
+
+  it('aligns meetsThreshold with rounded percentage UI comparisons (65% satisfies >= 65%)', () => {
+    expect(meetsThreshold(0.65, 0.65)).toBe(true);
+    expect(meetsThreshold(0.645, 0.65)).toBe(true);
+    expect(meetsThreshold(0.648, 0.65)).toBe(true);
+    expect(meetsThreshold(0.6449, 0.65)).toBe(false);
+    // Floating-point range slider inaccuracies still match equal UI percentages
+    expect(meetsThreshold(0.65, 0.6500000000000001)).toBe(true);
+    // Threshold 0 (probe mode) matches any positive score
+    expect(meetsThreshold(0.01, 0)).toBe(true);
+    expect(meetsThreshold(0, 0)).toBe(false);
+    // 96%+ still blocks capped AI scores (0.95 -> 95% < 96%)
+    expect(meetsThreshold(0.95, 0.96)).toBe(false);
   });
 });

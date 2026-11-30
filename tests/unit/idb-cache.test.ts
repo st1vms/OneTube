@@ -2,6 +2,7 @@ import 'fake-indexeddb/auto';
 import { beforeEach, describe, expect, it } from 'vitest';
 import {
   appendActivityLog,
+  appendActivityLogs,
   appendDiagnosticLogs,
   clearActivityLogs,
   clearDiagnosticLogs,
@@ -141,5 +142,26 @@ describe('IndexedDB Embedding Cache & Activity Log', () => {
 
     const stats = await getCacheStats();
     expect(stats.diagnosticLogEntries).toBe(2);
+  });
+
+  it('batches high-volume blocked activity log writes in a single transaction while enforcing maxLogEntries', async () => {
+    const entries = Array.from({ length: 12 }, (_, idx) => ({
+      timestamp: (idx + 1) * 1000,
+      videoId: `bulkVid000${idx}`,
+      title: `Blocked Video ${idx}`,
+      channelName: 'Channel',
+      surface: 'feed' as const,
+      action: 'blocked' as const,
+      ruleId: 'r-bulk',
+      ruleName: 'Bulk Rule',
+      modality: 'exact_text' as const,
+      score: 0.98,
+    }));
+
+    await appendActivityLogs(entries, 5);
+    const logs = await getActivityLogs(20);
+    expect(logs).toHaveLength(5);
+    expect(logs[0].videoId).toBe('bulkVid00011');
+    expect(logs[4].videoId).toBe('bulkVid0007');
   });
 });

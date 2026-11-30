@@ -48,7 +48,9 @@ const TEXT_NOISE_ANCHOR_PROMPTS = [
 const TEXT_TOPIC_ANCHOR_PROMPTS = [
   'food, cooking, recipe, restaurant',
   'breaking news, journalism, headlines',
-  'television sitcom, comedy show, drama series',
+  'television sitcom, comedy show, standup',
+  'television drama serial, soap opera, episode, cast actors',
+  'live action movie, cinema film, bollywood hollywood',
   'anime, manga, cartoon, animation',
   'music song, concert, album',
   'video game, gaming, gameplay',
@@ -189,7 +191,9 @@ export interface LoadedEngine {
   /** Returns 1 ensembled 512-d CLIP vector per keyword (or empty Float32Array(0) for non-Latin keywords) */
   encodeVisualPrompts?: (keywords: string[]) => Promise<Float32Array[]>;
   encodeImage?: (blob: Blob) => Promise<Float32Array>;
+  encodeImages?: (blobs: Blob[]) => Promise<Float32Array[]>;
   textAnchorVectors?: Float32Array[];
+  textTopicAnchorVectors?: Float32Array[];
   textReferenceVectors?: Float32Array[];
   textGeoAnchorVectors?: Float32Array[];
   textCodeAnchorVectors?: Float32Array[];
@@ -771,6 +775,7 @@ export async function loadInferenceEngine(options: {
     const visGeoEnd = visDomEnd + VISUAL_GEO_DOMAIN_LABELS.length;
 
     const textAnchorVectors = initTextVecs.slice(0, uiEnd);
+    const textTopicAnchorVectors = initTextVecs.slice(uiEnd, topicEnd);
     const textReferenceVectors = initTextVecs.slice(uiEnd, geoEnd);
     const textGeoAnchorVectors = initTextVecs.slice(topicEnd, geoEnd);
     const textCodeAnchorVectors = initTextVecs.slice(geoEnd, codeEnd);
@@ -794,6 +799,7 @@ export async function loadInferenceEngine(options: {
       backend: activeBackend,
       encodeText,
       textAnchorVectors,
+      textTopicAnchorVectors,
       textReferenceVectors,
       textGeoAnchorVectors,
       textCodeAnchorVectors,
@@ -1099,26 +1105,30 @@ export async function loadInferenceEngine(options: {
           });
         });
       };
-      engine.encodeImage = (blob: Blob) =>
-        runSerialized(async () => {
-          if (!clipVisionModel) return new Float32Array(0);
+      engine.encodeImages = (blobs: Blob[]) => {
+        if (blobs.length === 0) return Promise.resolve([]);
+        return runSerialized(async () => {
+          if (!clipVisionModel) return [];
           const model = clipVisionModel;
           return withTimeout(
             (async () => {
-              const image = await RawImage.fromBlob(blob);
-              const imageInputs = await clipImageProcessor(image);
+              const images = await Promise.all(blobs.map((b) => RawImage.fromBlob(b)));
+              const imageInputs = await clipImageProcessor(images.length === 1 ? images[0] : images);
               const out = (await (
                 model as unknown as (inp: unknown) => Promise<Record<string, unknown>>
               )(imageInputs)) as Record<string, unknown>;
               const tensor = pickEmbeddingTensor(out);
-              return tensor
-                ? (extractRowsFromTensor(tensor)[0] ?? new Float32Array(0))
-                : new Float32Array(0);
+              return tensor ? extractRowsFromTensor(tensor) : [];
             })(),
-            20000,
-            'CLIP image encoding'
+            25000,
+            'CLIP batched image encoding'
           );
         });
+      };
+      engine.encodeImage = async (blob: Blob) => {
+        const vecs = await engine.encodeImages!([blob]);
+        return vecs[0] ?? new Float32Array(0);
+      };
       disposeVision = () =>
         runSerialized(async () => {
           const tasks: Array<Promise<void> | undefined> = [];

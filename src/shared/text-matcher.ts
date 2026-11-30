@@ -252,6 +252,24 @@ export function scoreKeywordAgainstText(rawKeyword: string, rawText: string): nu
   return 0;
 }
 
+export function normalizeThreshold(raw: number): number {
+  if (!Number.isFinite(raw)) return 0.65;
+  const scaled = raw > 1 ? raw / 100 : raw;
+  return Math.max(0, Math.min(0.99, scaled));
+}
+
+/**
+ * Compares a raw [0, 1] confidence score against a rule threshold using the same
+ * whole-percentage rounding (`Math.round(x * 100)`) displayed across the UI, so a
+ * score shown as e.g. `65%` always satisfies a `>= 65%` rule in Sandbox and pages.
+ */
+export function meetsThreshold(score: number, threshold: number): boolean {
+  if (!Number.isFinite(score) || score <= 0) return false;
+  const normalized = normalizeThreshold(threshold);
+  if (normalized <= 0) return true;
+  return Math.round(score * 100) >= Math.round(normalized * 100);
+}
+
 export function matchRuleDeterministic(
   rule: Rule,
   text: string,
@@ -270,7 +288,7 @@ export function matchRuleDeterministic(
     }
   }
 
-  if (bestScore >= rule.threshold && bestScore > 0) {
+  if (meetsThreshold(bestScore, rule.threshold)) {
     return {
       ruleId: rule.id,
       ruleName: rule.name,

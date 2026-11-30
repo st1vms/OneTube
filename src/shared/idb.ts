@@ -18,6 +18,7 @@ export interface VideoEmbeddingRecord {
   tagsVec?: Float32Array;
   descriptionHash?: string;
   imageVec?: Float32Array;
+  imageVecs?: Float32Array[];
   updatedAt: number;
 }
 
@@ -31,6 +32,7 @@ export interface RuleEmbeddingRecord {
 }
 
 let dbPromise: Promise<IDBDatabase> | null = null;
+let videoEmbeddingWriteCount = 0;
 
 function openDb(): Promise<IDBDatabase> {
   if (dbPromise) return dbPromise;
@@ -119,10 +121,13 @@ export async function putVideoEmbedding(
   store.put(record);
   await txDone(tx);
 
-  // Periodic LRU prune when exceeding budget
-  const count = await countStore(db, STORES.VIDEO_EMBEDDINGS);
-  if (count > maxCachedVideos) {
-    await pruneOldest(db, STORES.VIDEO_EMBEDDINGS, 'byUpdatedAt', count - maxCachedVideos);
+  // Periodic LRU prune when exceeding budget (skip recounting on every single card during large bursts)
+  videoEmbeddingWriteCount++;
+  if (maxCachedVideos <= 50 || videoEmbeddingWriteCount % 20 === 0) {
+    const count = await countStore(db, STORES.VIDEO_EMBEDDINGS);
+    if (count > maxCachedVideos) {
+      await pruneOldest(db, STORES.VIDEO_EMBEDDINGS, 'byUpdatedAt', count - maxCachedVideos);
+    }
   }
 }
 
@@ -150,19 +155,30 @@ export async function clearEmbeddingCache(): Promise<void> {
   await txDone(tx);
 }
 
-export async function appendActivityLog(
-  entry: Omit<ActivityLogEntry, 'id'>,
+export async function appendActivityLogs(
+  entries: Array<Omit<ActivityLogEntry, 'id'>>,
   maxLogEntries = 1000
 ): Promise<void> {
+  if (entries.length === 0) return;
   const db = await openDb();
   const tx = db.transaction(STORES.ACTIVITY_LOG, 'readwrite');
-  tx.objectStore(STORES.ACTIVITY_LOG).add(entry);
+  const store = tx.objectStore(STORES.ACTIVITY_LOG);
+  for (const entry of entries) {
+    store.add(entry);
+  }
   await txDone(tx);
 
   const count = await countStore(db, STORES.ACTIVITY_LOG);
   if (count > maxLogEntries) {
     await pruneOldest(db, STORES.ACTIVITY_LOG, 'byTimestamp', count - maxLogEntries);
   }
+}
+
+export async function appendActivityLog(
+  entry: Omit<ActivityLogEntry, 'id'>,
+  maxLogEntries = 1000
+): Promise<void> {
+  await appendActivityLogs([entry], maxLogEntries);
 }
 
 export async function getActivityLogs(limit = 200): Promise<ActivityLogEntry[]> {
