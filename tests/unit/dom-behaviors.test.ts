@@ -337,6 +337,65 @@ describe('Dedicated Highlighted Shelf (Feed & Sidebar)', () => {
     ).toEqual(['hl-music', 'hl-live', 'hl-jazz', 'hl-acoustic']);
   });
 
+  it('orders same-rule-count highlights from the rarest rule to the most frequent one', () => {
+    document.body.innerHTML = '<div id="feed-mount"></div><div id="orig-x"></div>';
+    const mount = document.getElementById('feed-mount')!;
+    const orig = document.getElementById('orig-x')!;
+    const shelf = new HighlightShelfController({
+      orientation: 'horizontal',
+      mountResolver: () => mount,
+    });
+
+    const hl = (ruleId: string, score: number) => ({
+      ruleId,
+      ruleName: ruleId,
+      ruleType: 'highlighter' as const,
+      score,
+      modality: 'exact_text' as const,
+      glowColor: '#38bdf8',
+    });
+    const add = (videoId: string, matches: ReturnType<typeof hl>[]) =>
+      shelf.upsertHighlighted(
+        makeCard(videoId, videoId),
+        {
+          videoId,
+          surface: 'feed',
+          ruleSetHash: 'h-rarity',
+          topFilter: null,
+          topHighlighter: matches[0],
+          allMatches: matches,
+          inferenceMs: 1,
+          fromCache: false,
+        },
+        orig
+      );
+
+    // "common" rule: 4 high-score single matches; "medium": 2; "rare": 1 low-score match
+    add('common1', [hl('common', 0.99)]);
+    add('medium1', [hl('medium', 0.9)]);
+    add('common2', [hl('common', 0.97)]);
+    add('rare1', [hl('rare', 0.6)]);
+    add('common3', [hl('common', 0.95)]);
+    add('medium2', [hl('medium', 0.92)]);
+    add('common4', [hl('common', 0.93)]);
+    // 2-rule match still ranks first even though it uses the most common rule
+    add('both1', [hl('common', 0.7), hl('medium', 0.65)]);
+
+    const order = [...mount.querySelectorAll<HTMLElement>('.ytai-shelf-card')].map((c) =>
+      c.getAttribute('data-ytai-video-id')
+    );
+    expect(order).toEqual([
+      'both1',
+      'rare1',
+      'medium2',
+      'medium1',
+      'common1',
+      'common2',
+      'common3',
+      'common4',
+    ]);
+  });
+
   it('renders a tag for every matched highlight rule on inline /results cards and orders the panel by match count', () => {
     window.history.pushState({}, '', '/results?search_query=live+jazz');
     document.body.innerHTML = `

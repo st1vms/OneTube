@@ -60,7 +60,7 @@ export const DASHBOARD_TAB_GUIDES: Record<DashboardTabKey, TabGuideSpec> = {
           },
           {
             label: 'Multiple highlight rules',
-            text: 'Videos matching the most highlight rules rank first and display a color-coded tag for every matched rule. Hover a tag in the highlight panel to see why it matched.',
+            text: 'Videos matching the most highlight rules rank first and display a color-coded tag for every matched rule. Next come matches of your rarest rules, then progressively more common ones, so a single match of a specific rule is never buried below many matches of a frequent rule. Hover a tag in the highlight panel to see why it matched.',
           },
           {
             label: 'Hide + Highlight conflicts',

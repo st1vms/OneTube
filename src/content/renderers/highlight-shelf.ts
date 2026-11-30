@@ -391,22 +391,68 @@ export class HighlightShelfController {
     }
   }
 
+  /**
+   * Shelf ordering:
+   * 1. Videos matching the most distinct highlight rules rank first.
+   * 2. Within the same rule count, videos whose rules are RAREST across the whole shelf
+   *    come next (least frequent → most frequent), so a lone match of a specific rule is
+   *    never buried below dozens of matches of a very common rule.
+   * 3. Videos with the same rule combination stay grouped together; groups with equal
+   *    rarity are ordered by their best combined confidence.
+   * 4. Inside a group: highest combined confidence, then top score, then arrival order.
+   */
   public getSortedEntries(): ShelfItemRecord[] {
-    return [...this.items.values()].sort((a, b) => {
-      const hlA = getMatchedHighlighters(a.result);
-      const hlB = getMatchedHighlighters(b.result);
-      // 1. Videos matching the most distinct highlight rules always rank first
-      if (hlB.length !== hlA.length) return hlB.length - hlA.length;
-      // 2. Among ties with the same rule count, rank by highest combined confidence
-      //    (identical to topHighlighter.score when 1 rule matched)
-      const totalA = hlA.reduce((sum, m) => sum + m.score, 0);
-      const totalB = hlB.reduce((sum, m) => sum + m.score, 0);
-      if (Math.abs(totalB - totalA) > 1e-9) return totalB - totalA;
-      const topA = hlA[0]?.score ?? a.result.topHighlighter?.score ?? 0;
-      const topB = hlB[0]?.score ?? b.result.topHighlighter?.score ?? 0;
-      if (topB !== topA) return topB - topA;
-      return a.orderIndex - b.orderIndex;
+    const entries = [...this.items.values()].map((record) => {
+      const hl = getMatchedHighlighters(record.result);
+      const ruleIds = [...new Set(hl.map((m) => m.ruleId))].sort();
+      return {
+        record,
+        hl,
+        ruleIds,
+        groupKey: ruleIds.join('\u0000'),
+        total: hl.reduce((sum, m) => sum + m.score, 0),
+        top: hl[0]?.score ?? record.result.topHighlighter?.score ?? 0,
+        rarity: [] as number[],
+      };
     });
+
+    // How many shelf videos matched each highlight rule
+    const ruleFrequency = new Map<string, number>();
+    for (const e of entries) {
+      for (const id of e.ruleIds) {
+        ruleFrequency.set(id, (ruleFrequency.get(id) ?? 0) + 1);
+      }
+    }
+
+    // Best combined confidence per rule-combination group (keeps groups contiguous)
+    const groupBest = new Map<string, number>();
+    for (const e of entries) {
+      e.rarity = e.ruleIds.map((id) => ruleFrequency.get(id) ?? 0).sort((x, y) => x - y);
+      groupBest.set(e.groupKey, Math.max(groupBest.get(e.groupKey) ?? 0, e.total));
+    }
+
+    entries.sort((a, b) => {
+      // 1. Most matched rules first
+      if (b.hl.length !== a.hl.length) return b.hl.length - a.hl.length;
+      // 2. Rarest rules first (lexicographic over ascending rule frequencies)
+      const len = Math.min(a.rarity.length, b.rarity.length);
+      for (let i = 0; i < len; i++) {
+        if (a.rarity[i] !== b.rarity[i]) return a.rarity[i] - b.rarity[i];
+      }
+      // 3. Keep identical rule combinations grouped; stronger groups first
+      if (a.groupKey !== b.groupKey) {
+        const bestA = groupBest.get(a.groupKey) ?? 0;
+        const bestB = groupBest.get(b.groupKey) ?? 0;
+        if (Math.abs(bestB - bestA) > 1e-9) return bestB - bestA;
+        return a.groupKey < b.groupKey ? -1 : 1;
+      }
+      // 4. Within a group: combined confidence, top score, arrival order
+      if (Math.abs(b.total - a.total) > 1e-9) return b.total - a.total;
+      if (b.top !== a.top) return b.top - a.top;
+      return a.record.orderIndex - b.record.orderIndex;
+    });
+
+    return entries.map((e) => e.record);
   }
 
   private placeShelfAtMountPoint(el: HTMLDivElement, mountPoint: ShelfMountPoint): void {
