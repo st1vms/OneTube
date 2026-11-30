@@ -249,18 +249,20 @@ export function ModelsView({
   return (
     <>
       <div className="section-header">
-        <div>
+        <div className="section-header-top">
           <h1 className="section-title">Smart AI</h1>
-          <p className="section-subtitle">
-            Runs 100% locally on your computer. Your watch history and topics never leave your
-            device.
-          </p>
+          {advancedMode && (
+            <div className="section-header-actions">
+              <span className="badge badge-neutral">
+                Build:{' '}
+                {modelStatus.buildMode === 'bundled' ? 'Offline Bundled' : 'Chrome Web Store Slim'}
+              </span>
+            </div>
+          )}
         </div>
-        {advancedMode && (
-          <span className="badge badge-neutral">
-            Build: {modelStatus.buildMode === 'bundled' ? 'Offline Bundled' : 'Chrome Web Store Slim'}
-          </span>
-        )}
+        <p className="section-subtitle">
+          Runs 100% locally on your computer. Your watch history and topics never leave your device.
+        </p>
       </div>
 
       <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>

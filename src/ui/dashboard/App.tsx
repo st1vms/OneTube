@@ -208,6 +208,19 @@ export function DashboardApp(): React.JSX.Element {
       </aside>
 
       <main className="dash-main">
+        {guideCollapsed && (
+          <div className="dash-guide-reopen">
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={() => handleToggleGuideCollapsed(false)}
+              aria-expanded="false"
+              aria-controls="dash-guide-panel"
+            >
+              Show Guide &amp; Tips
+            </button>
+          </div>
+        )}
         {!snapshot ? (
           <div className="card muted">Getting everything ready...</div>
         ) : tab === 'rules' ? (
@@ -237,13 +250,15 @@ export function DashboardApp(): React.JSX.Element {
         )}
       </main>
 
-      <GuidePanel
-        activeTab={tab}
-        advancedMode={advancedMode}
-        collapsed={guideCollapsed}
-        onToggleCollapsed={handleToggleGuideCollapsed}
-        onEnableAdvancedMode={() => toggleAdvancedMode(true)}
-      />
+      {!guideCollapsed && (
+        <GuidePanel
+          activeTab={tab}
+          advancedMode={advancedMode}
+          collapsed={false}
+          onToggleCollapsed={handleToggleGuideCollapsed}
+          onEnableAdvancedMode={() => toggleAdvancedMode(true)}
+        />
+      )}
     </div>
   );
 }

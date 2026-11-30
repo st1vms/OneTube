@@ -267,45 +267,45 @@ export function RulesView({
   return (
     <>
       <div className="section-header">
-        <div>
+        <div className="section-header-top">
           <h1 className="section-title">My Topics</h1>
-          <p className="section-subtitle">
-            Tell YouTube what you want to hide or highlight. Works in any language, privately on
-            your device.
-          </p>
+          <div className="section-header-actions">
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={() => void addStarterRule('spoilers')}
+            >
+              + Example: Hide Spoilers
+            </button>
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={() => void addStarterRule('music')}
+            >
+              + Example: Highlight Music
+            </button>
+            {advancedMode && (
+              <>
+                <button type="button" className="btn btn-sm" onClick={handleExport}>
+                  Export JSON
+                </button>
+                <label className="btn btn-sm" style={{ margin: 0 }}>
+                  Import JSON
+                  <input
+                    type="file"
+                    accept="application/json"
+                    hidden
+                    onChange={(e) => void handleImport(e)}
+                  />
+                </label>
+              </>
+            )}
+          </div>
         </div>
-        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-          <button
-            type="button"
-            className="btn btn-sm"
-            onClick={() => void addStarterRule('spoilers')}
-          >
-            + Example: Hide Spoilers
-          </button>
-          <button
-            type="button"
-            className="btn btn-sm"
-            onClick={() => void addStarterRule('music')}
-          >
-            + Example: Highlight Music
-          </button>
-          {advancedMode && (
-            <>
-              <button type="button" className="btn btn-sm" onClick={handleExport}>
-                Export JSON
-              </button>
-              <label className="btn btn-sm" style={{ margin: 0 }}>
-                Import JSON
-                <input
-                  type="file"
-                  accept="application/json"
-                  hidden
-                  onChange={(e) => void handleImport(e)}
-                />
-              </label>
-            </>
-          )}
-        </div>
+        <p className="section-subtitle">
+          Tell YouTube what you want to hide or highlight. Works in any language, privately on your
+          device.
+        </p>
       </div>
 
       <div className={advancedMode ? 'grid-2' : ''}>

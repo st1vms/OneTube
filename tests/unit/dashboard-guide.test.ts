@@ -179,8 +179,23 @@ describe('Dashboard Right-Hand Guide & Tips Side Panel', () => {
     ).toBe(true);
     expect(window.localStorage.getItem('ytai_dash_guide_collapsed')).toBe('1');
 
+    // Reopen button lives at the top of .dash-main (before .section-header) so it never floats over
+    // section action buttons or drops to the bottom on narrower viewports, and example buttons stay aligned with the title.
+    const mainEl = container.querySelector('.dash-main')!;
+    const reopenEl = mainEl.querySelector('.dash-guide-reopen')!;
+    const sectionHeaderEl = mainEl.querySelector('.section-header')!;
+    expect(reopenEl).not.toBeNull();
+    expect(
+      reopenEl.compareDocumentPosition(sectionHeaderEl) & Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeTruthy();
+    const headerTop = sectionHeaderEl.querySelector('.section-header-top')!;
+    expect(headerTop.querySelector('.section-title')?.textContent).toBe('My Topics');
+    expect(headerTop.querySelector('.section-header-actions')?.textContent).toContain(
+      '+ Example: Hide Spoilers'
+    );
+
     // Reopen the guide panel
-    const showBtn = container.querySelector<HTMLButtonElement>('.dash-guide-reopen button')!;
+    const showBtn = reopenEl.querySelector<HTMLButtonElement>('button')!;
     expect(showBtn.textContent).toContain('Show Guide & Tips');
     await act(async () => {
       showBtn.click();

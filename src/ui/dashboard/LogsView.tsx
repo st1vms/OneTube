@@ -214,29 +214,29 @@ export function LogsView({
   return (
     <>
       <div className="section-header">
-        <div>
+        <div className="section-header-top">
           <h1 className="section-title">
             {advancedMode ? 'Activity & Diagnostics' : 'Recent Activity'}
           </h1>
-          <p className="section-subtitle">
-            See what was hidden, highlighted, or paused. Stored privately on this device only.
-          </p>
+          <div className="section-header-actions">
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={() => {
+                void loadLogs();
+                if (advancedMode) void loadDiagLogs();
+              }}
+            >
+              Refresh
+            </button>
+            <button type="button" className="btn btn-sm btn-hide" onClick={() => void handleClear()}>
+              Clear History
+            </button>
+          </div>
         </div>
-        <div style={{ display: 'flex', gap: 8 }}>
-          <button
-            type="button"
-            className="btn btn-sm"
-            onClick={() => {
-              void loadLogs();
-              if (advancedMode) void loadDiagLogs();
-            }}
-          >
-            Refresh
-          </button>
-          <button type="button" className="btn btn-sm btn-hide" onClick={() => void handleClear()}>
-            Clear History
-          </button>
-        </div>
+        <p className="section-subtitle">
+          See what was hidden, highlighted, or paused. Stored privately on this device only.
+        </p>
       </div>
 
       <div
