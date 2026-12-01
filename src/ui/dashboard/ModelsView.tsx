@@ -39,10 +39,10 @@ const FRIENDLY_PACK_COPY: Record<
     tag: 'Lowest memory',
   },
   'multilingual-balanced': {
-    title: 'High Precision (Visual + Text)',
+    title: 'High Visual Precision (WebGPU)',
     summary:
-      'Extra visual and language accuracy for computers with a dedicated graphics card.',
-    tag: 'Best accuracy',
+      'Uses the same multilingual text AI as Recommended, with higher-precision FP16 thumbnail and video-frame scanning on WebGPU GPUs.',
+    tag: 'Best visual precision',
   },
 };
 

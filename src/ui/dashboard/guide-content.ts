@@ -110,7 +110,7 @@ export const DASHBOARD_TAB_GUIDES: Record<DashboardTabKey, TabGuideSpec> = {
           },
           {
             label: 'Descriptions & Tags',
-            text: 'Scans cleaned description lines (ignoring BGM/outro/auto-generated release boilerplate) and uploader hashtags/tags. Isolated mentions and crowded SEO tag lists are weighted lower when Title & Channel are unrelated.',
+            text: 'Scans cleaned description lines (ignoring BGM/outro/auto-generated release boilerplate) and uploader hashtags/tags separately from YouTube categories. Isolated mentions and sparse hits buried inside crowded SEO tag lists are weighted lower when Title, Channel, Description prose, and Thumbnail do not corroborate the topic.',
           },
           {
             label: 'Thumbnails & Video Frames',
@@ -203,8 +203,8 @@ export const DASHBOARD_TAB_GUIDES: Record<DashboardTabKey, TabGuideSpec> = {
             text: 'Smallest download and lowest RAM usage for older laptops or when you only want text/caption matching.',
           },
           {
-            label: 'High Precision (Visual + Text)',
-            text: 'Higher-precision weights best suited for machines with WebGPU and a dedicated GPU.',
+            label: 'High Visual Precision (WebGPU)',
+            text: 'Uses the same multilingual text encoder as Recommended while upgrading the CLIP visual encoder to FP16 on WebGPU GPUs for sharper thumbnail and video-frame precision (falls back to quantized vision on CPU/WASM).',
           },
         ],
       },

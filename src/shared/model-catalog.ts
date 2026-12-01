@@ -49,7 +49,7 @@ export const MODEL_CATALOG: Record<ModelPackId, ModelPackDescriptor> = {
     id: 'multilingual-balanced',
     label: 'Multilingual Text + High-Precision Visual',
     description:
-      'MiniLM multilingual text encoder + FP16 GPU (or quantized CPU fallback) CLIP ViT-B/16 image encoder for maximum thumbnail and video frame precision.',
+      'Same quantized MiniLM multilingual text encoder as Recommended + FP16 WebGPU (or quantized CPU fallback) CLIP ViT-B/16 image encoder for higher thumbnail and video frame precision.',
     repoId: `${MINILM_REPO} + ${CLIP_REPO}`,
     textRepoId: MINILM_REPO,
     visionRepoId: CLIP_REPO,

@@ -183,6 +183,23 @@ export function calibrateTextWithContext(
     const topicMargin = rawCosine - metrics.topCompetingTopic;
     const topicConf = Math.min(0.92, 1 / (1 + Math.exp(-(topicMargin - 0.03) * 14)));
     conf = Math.min(conf, topicConf);
+    // Also apply symmetric home-topic comparison on channel names (excluding geographic rules)
+    // so non-matching TV show / drama channel names ("Taarak Mehta Ka Ooltah Chashmah Episodes")
+    // cannot rely on bare-word hubness when a competing content topic anchor clearly wins.
+    if (
+      metrics.geoSiblingMax === null &&
+      metrics.homeTopicSim !== undefined &&
+      metrics.homeTopicSim !== null &&
+      metrics.topicSiblingMax !== undefined &&
+      metrics.topicSiblingMax !== null &&
+      metrics.topicSiblingMax >= 0.32
+    ) {
+      const homeChannelConf = Math.min(
+        0.92,
+        1 / (1 + Math.exp(-(metrics.homeTopicSim - metrics.topicSiblingMax - 0.015) * 15))
+      );
+      conf = Math.min(conf, homeChannelConf);
+    }
   } else if (
     fieldKind !== 'channel' &&
     metrics.geoSiblingMax === null &&
@@ -196,15 +213,18 @@ export function calibrateTextWithContext(
     // When the keyword maps strongly to a home topic anchor (e.g. "anime", "music", "food", "gaming"),
     // compare apples-to-apples (`homeTopicSim` vs competing multi-word topic anchors) so bare-word
     // hubness on foreign/live-action titles cannot beat a higher-scoring competing topic anchor.
+    // Require genuinely strong home-topic alignment (>= 0.43) and tight closeness to topicSiblingMax
+    // (>= -0.025) before invoking dual-topic forgiveness so single-topic foreign drama titles with
+    // lukewarm hubness (~0.38–0.41) cannot discard their winning competing drama/movie anchor.
     const useHomeTopic =
       metrics.homeTopicSim !== undefined && metrics.homeTopicSim !== null;
     const topicLhs = useHomeTopic ? metrics.homeTopicSim! : rawCosine;
     const isDualTopic =
-      topicLhs >= (useHomeTopic ? 0.34 : 0.48) &&
+      topicLhs >= (useHomeTopic ? 0.43 : 0.48) &&
       metrics.topicSiblingSecond !== undefined &&
       metrics.topicSiblingSecond !== null &&
       topicLhs - metrics.topicSiblingSecond >= 0.09 &&
-      topicLhs - metrics.topicSiblingMax >= -0.06;
+      topicLhs - metrics.topicSiblingMax >= (useHomeTopic ? -0.025 : -0.06);
     const refTopic = isDualTopic ? metrics.topicSiblingSecond! : metrics.topicSiblingMax;
     const topicMid = useHomeTopic
       ? fieldKind === 'description' || fieldKind === 'tags'
@@ -1013,10 +1033,31 @@ export function scaleTagMatchScore(
     return Math.min(0.85, rawScore * 0.86);
   }
 
-  // Multiple distinct tags matching the same rule indicate genuine topical focus, not a stray SEO keyword
+  // Multiple distinct tags matching the same rule
   if (matchingTagCount >= 2) {
     if (corroboration !== null && corroboration >= 0.45) {
       return Math.min(0.86, rawScore * 0.88);
+    }
+    const matchRatio = tagCount > 0 ? matchingTagCount / tagCount : 1;
+    // Crowded SEO tag block (10+ tags) where only a sparse minority (< 35%) of tags match
+    // (e.g. live-action K-drama stuffing 2–3 "anime ..." SEO phrases inside 20+ tags):
+    // require independent corroboration from Title, Channel, Description, Thumbnail, or Captions
+    // before clearing Balanced (65%) or Strict (80%).
+    if (tagCount >= 10 && matchRatio < 0.35) {
+      if (corroboration !== null && corroboration >= 0.32) {
+        return Math.min(0.75, rawScore * 0.77);
+      }
+      if (corroboration !== null) {
+        const crowdPenalty = Math.min(0.05, Math.max(0, tagCount - 10) * 0.003);
+        const factor = Math.max(0.58, 0.64 - crowdPenalty);
+        return Math.min(0.62, rawScore * factor);
+      }
+      // Keyword-only mode (no AI embeddings available to verify corroboration): stay below Strict (80%)
+      return Math.min(0.72, rawScore * 0.74);
+    }
+    // Medium tag list (5–9 tags) or dense topical tag block (>= 35% of tags match)
+    if (corroboration !== null && corroboration < 0.3) {
+      return Math.min(0.74, rawScore * 0.76);
     }
     return Math.min(0.8, rawScore * 0.82);
   }
@@ -1221,6 +1262,7 @@ export function evaluateRulesHybrid(params: ScoreVideoParams): VideoEvaluationRe
     let semanticTextScore = 0;
     let semanticTextExcerpt: string | undefined;
     let visualScore = visualCorroboration ?? 0;
+    let hasVisualCorroborationSignal = visualCorroboration !== undefined;
     let visualExcerpt: string | undefined;
 
     // 2. Stage 1A: Multilingual semantic text embedding match on Title AND Channel name
@@ -1346,6 +1388,7 @@ export function evaluateRulesHybrid(params: ScoreVideoParams): VideoEvaluationRe
       }
       if (bestVisIdx >= 0) {
         visualScore = bestVisScore;
+        hasVisualCorroborationSignal = true;
         visualExcerpt =
           effectiveRule.keywords[bestVisIdx % effectiveRule.keywords.length] ??
           effectiveRule.keywords[0];
@@ -1511,25 +1554,60 @@ export function evaluateRulesHybrid(params: ScoreVideoParams): VideoEvaluationRe
     }
 
     // 2A. Stage 0C: Tiered deterministic match on sanitized Description lines & uploader Video Tags
-    //     (weighted by tag/line density & Title/Channel corroboration to prevent incidental/SEO false positives)
+    //     (weighted by tag/line density & cross-source corroboration to prevent incidental/SEO false positives)
+    const hasDescExternalCorroboration =
+      titleChannelCorroboration !== null ||
+      hasVisualCorroborationSignal ||
+      captionCorroboration !== undefined;
+    const descExternalCorroboration: number | null = hasDescExternalCorroboration
+      ? Math.max(
+          titleChannelCorroboration ?? 0,
+          hasVisualCorroborationSignal ? visualScore : 0,
+          captionCorroboration ?? 0
+        )
+      : null;
+
+    const isIsolatedUncorroboratedDescMention = Boolean(
+      bestDescDet &&
+        (descriptionLines?.length ?? 0) >= 2 &&
+        matchingDescLineCount <= 1 &&
+        descExternalCorroboration !== null &&
+        descExternalCorroboration < 0.3 &&
+        (!descriptionEmbedding ||
+          descriptionEmbedding.length === 0 ||
+          rawDescSemScore < 0.55)
+    );
+    const untrustedMusicDescDet = Boolean(
+      bestDescDet &&
+        musicEvidence &&
+        isGenericMusicKeyword(bestDescDet.matchedExcerpt) &&
+        !musicEvidence.canTrustDescMatch
+    );
+    const descProseCorroboration = Math.max(
+      rawDescSemIdx >= 0 ? rawDescSemScore : 0,
+      bestDescDet &&
+        bestDescDet.score >= 0.72 &&
+        !isIsolatedUncorroboratedDescMention &&
+        !untrustedMusicDescDet
+        ? matchingDescLineCount >= 2
+          ? 0.65
+          : 0.48
+        : 0
+    );
+    const hasTagCorroborationSignal =
+      hasDescExternalCorroboration ||
+      rawDescSemIdx >= 0 ||
+      Boolean(bestDescDet && !isIsolatedUncorroboratedDescMention && !untrustedMusicDescDet);
+    const tagCorroboration: number | null = hasTagCorroborationSignal
+      ? Math.max(descExternalCorroboration ?? 0, descProseCorroboration)
+      : null;
+
     if (descriptionEnabled) {
       if (bestDescDet) {
-        const isIsolatedUncorroboratedMention =
-          (descriptionLines?.length ?? 0) >= 2 &&
-          matchingDescLineCount <= 1 &&
-          titleChannelCorroboration !== null &&
-          titleChannelCorroboration < 0.3 &&
-          (!descriptionEmbedding ||
-            descriptionEmbedding.length === 0 ||
-            rawDescSemScore < 0.55);
-        let scaled = isIsolatedUncorroboratedMention
+        let scaled = isIsolatedUncorroboratedDescMention
           ? Math.min(0.62, bestDescDet.score * 0.63)
-          : scaleDescriptionMatchScore(bestDescDet.score, titleChannelCorroboration);
-        if (
-          musicEvidence &&
-          isGenericMusicKeyword(bestDescDet.matchedExcerpt) &&
-          !musicEvidence.canTrustDescMatch
-        ) {
+          : scaleDescriptionMatchScore(bestDescDet.score, descExternalCorroboration);
+        if (untrustedMusicDescDet) {
           scaled = Math.min(0.48, scaled * 0.62);
         }
         if (
@@ -1561,7 +1639,7 @@ export function evaluateRulesHybrid(params: ScoreVideoParams): VideoEvaluationRe
             bestTagHit.hit.score,
             nonStructuredTags.length,
             matchingTagCount,
-            titleChannelCorroboration
+            tagCorroboration
           );
           if (
             musicEvidence &&
@@ -1572,7 +1650,9 @@ export function evaluateRulesHybrid(params: ScoreVideoParams): VideoEvaluationRe
           }
           const matchDetail =
             matchingTagCount >= 2
-              ? `${matchingTagCount} matching tags`
+              ? nonStructuredTags.length >= 10
+                ? `${matchingTagCount} of ${nonStructuredTags.length} tags`
+                : `${matchingTagCount} matching tags`
               : nonStructuredTags.length >= 10
                 ? `1 of ${nonStructuredTags.length} tags`
                 : undefined;
@@ -1605,9 +1685,9 @@ export function evaluateRulesHybrid(params: ScoreVideoParams): VideoEvaluationRe
           effectiveRule.keywords[rawDescSemIdx % effectiveRule.keywords.length] ??
           effectiveRule.keywords[0];
         let descSemScore =
-          titleChannelCorroboration !== null && titleChannelCorroboration < 0.32
+          descExternalCorroboration !== null && descExternalCorroboration < 0.32
             ? Math.min(0.62, rawDescSemScore * 0.74)
-            : titleChannelCorroboration !== null && titleChannelCorroboration < 0.48
+            : descExternalCorroboration !== null && descExternalCorroboration < 0.48
               ? Math.min(0.76, rawDescSemScore * 0.86)
               : Math.min(0.85, rawDescSemScore);
         if (musicEvidence && isGenericMusicKeyword(descKw) && !musicEvidence.canTrustDescMatch) {
@@ -1625,12 +1705,12 @@ export function evaluateRulesHybrid(params: ScoreVideoParams): VideoEvaluationRe
           effectiveRule.keywords[rawTagsSemIdx % effectiveRule.keywords.length] ??
           effectiveRule.keywords[0];
         let tagSemScore = Math.min(0.84, rawTagsSemScore);
-        if (titleChannelCorroboration !== null && titleChannelCorroboration < 0.35) {
+        if (tagCorroboration !== null && tagCorroboration < 0.35) {
           tagSemScore =
             nonStructuredTags.length >= 10
               ? Math.min(0.6, rawTagsSemScore * 0.72)
               : Math.min(0.76, rawTagsSemScore * 0.86);
-        } else if (titleChannelCorroboration !== null && titleChannelCorroboration < 0.48) {
+        } else if (tagCorroboration !== null && tagCorroboration < 0.48) {
           tagSemScore = Math.min(0.76, rawTagsSemScore * 0.86);
         }
         if (musicEvidence && isGenericMusicKeyword(tagKw) && !musicEvidence.canTrustTagMatch) {

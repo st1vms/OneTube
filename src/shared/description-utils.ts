@@ -620,6 +620,42 @@ export function sanitizeVideoDescription(rawDescription?: string | null): Saniti
 }
 
 /**
+ * Removes authoritative YouTube structured labels (Category, Live, Mix, official Music)
+ * from uploader tag lists so YouTube Categories like "Film & Animation" are evaluated
+ * strictly by the YouTube Category modality rather than leaking into Video Tags semantic AI.
+ */
+export function filterNonStructuredTags(
+  tags: string[] | undefined,
+  options?: {
+    category?: string | null;
+    isLive?: boolean;
+    isMix?: boolean;
+    isOfficialMusicTrack?: boolean;
+    videoId?: string;
+  }
+): string[] {
+  if (!tags || tags.length === 0) return [];
+  const structuredKeys = new Set<string>();
+  const addKey = (label?: string | null) => {
+    const clean = label?.trim();
+    if (clean) structuredKeys.add(clean.toLocaleLowerCase());
+  };
+  addKey(options?.category);
+  if (options?.isLive) addKey('Live');
+  if (options?.isMix || options?.videoId?.startsWith('mix:')) {
+    addKey('Mix');
+    addKey('Music');
+  }
+  if (options?.isOfficialMusicTrack) {
+    addKey('Music');
+  }
+  return tags.filter((t) => {
+    const clean = t?.trim();
+    return Boolean(clean) && !structuredKeys.has(clean.toLocaleLowerCase());
+  });
+}
+
+/**
  * Formats sanitized tags into a compact comma-separated summary for MiniLM semantic embedding,
  * deduplicating repeated words across multi-tag SEO permutations so distinctive topic terms
  * (e.g. "lyrics", "acoustic", "gameplay") are preserved instead of getting crowded out.

@@ -378,4 +378,34 @@ describe('Dashboard Right-Hand Guide & Tips Side Panel', () => {
       vi.useRealTimers();
     }
   });
+
+  it('describes the High Visual Precision pack accurately as a WebGPU visual-only precision upgrade sharing the same multilingual text encoder', async () => {
+    createMockChrome({ advancedMode: false });
+
+    root = createRoot(container);
+    await act(async () => {
+      root!.render(React.createElement(DashboardApp));
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    const navButtons = [...container.querySelectorAll<HTMLButtonElement>('.dash-nav-btn')];
+    const smartAiBtn = navButtons.find((b) => b.textContent?.includes('Smart AI'))!;
+    await act(async () => {
+      smartAiBtn.click();
+    });
+
+    const mainText = container.querySelector('.dash-main')?.textContent ?? '';
+    const guideText = container.querySelector('#dash-guide-panel')?.textContent ?? '';
+
+    expect(mainText).toContain('High Visual Precision (WebGPU)');
+    expect(mainText).toContain('same multilingual text AI as Recommended');
+    expect(mainText).toContain('FP16');
+    expect(mainText).not.toContain('Extra visual and language accuracy');
+
+    expect(guideText).toContain('High Visual Precision (WebGPU)');
+    expect(guideText).toContain('same multilingual text encoder as Recommended');
+    expect(guideText).not.toContain('Extra visual and language accuracy');
+  });
 });
