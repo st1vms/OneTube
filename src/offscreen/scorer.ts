@@ -49,7 +49,7 @@ export function cosineSimilarity(a: Float32Array, b: Float32Array): number {
 
 /**
  * Empirically calibrated mapping from raw cosine similarity to [0, 1] confidence
- * aligned with user sensitivity presets (Broad 52% / Balanced 65% / Strict 80% / Exact 96%+):
+ * aligned with user sensitivity presets (Broad 52% / Balanced 70% / Strict 85% / Exact 96%+):
  *
  * - `text_text` (paraphrase-multilingual-MiniLM-L12-v2 on clean titles):
  *   Spread across the full dynamic range so raising the threshold smoothly filters weaker matches:
@@ -62,7 +62,7 @@ export function cosineSimilarity(a: Float32Array, b: Float32Array): number {
  *   Empirically calibrated on real YouTube thumbnails & frames:
  *   Raw cosine gate `(c - 0.228) * 28` AND competing-domain zero-shot margin
  *   `posCosine - top2CompetingMean` `(m - 0.012) * 38` so genuine food/meat thumbnails
- *   (raw ~0.25–0.29, margin +0.029..+0.078) pass Balanced (>=65%) and Strict (>=80%),
+ *   (raw ~0.25–0.29, margin +0.029..+0.078) pass Balanced (>=70%) and Strict (>=85%),
  *   while ads, music covers, dark screens, and off-topic frames stay <= 52%.
  *   Capped at 0.94 so high thresholds stay strictly respected.
  */
@@ -1042,7 +1042,7 @@ export function scaleTagMatchScore(
     // Crowded SEO tag block (10+ tags) where only a sparse minority (< 35%) of tags match
     // (e.g. live-action K-drama stuffing 2–3 "anime ..." SEO phrases inside 20+ tags):
     // require independent corroboration from Title, Channel, Description, Thumbnail, or Captions
-    // before clearing Balanced (65%) or Strict (80%).
+    // before clearing Balanced (70%) or Strict (85%).
     if (tagCount >= 10 && matchRatio < 0.35) {
       if (corroboration !== null && corroboration >= 0.32) {
         return Math.min(0.75, rawScore * 0.77);
@@ -1052,7 +1052,7 @@ export function scaleTagMatchScore(
         const factor = Math.max(0.58, 0.64 - crowdPenalty);
         return Math.min(0.62, rawScore * factor);
       }
-      // Keyword-only mode (no AI embeddings available to verify corroboration): stay below Strict (80%)
+      // Keyword-only mode (no AI embeddings available to verify corroboration): stay below Strict (85%)
       return Math.min(0.72, rawScore * 0.74);
     }
     // Medium tag list (5–9 tags) or dense topical tag block (>= 35% of tags match)

@@ -12,6 +12,9 @@ import {
 import { meetsThreshold } from '../../shared/text-matcher';
 import {
   DEFAULT_GLOW_PRESETS,
+  DEFAULT_RULE_THRESHOLD,
+  getSensitivityPresetKey,
+  SENSITIVITY_PRESETS,
   type Rule,
   type RuleType,
   type SurfaceType,
@@ -43,16 +46,9 @@ interface DraftState {
   };
 }
 
-const SENSITIVITY_PRESETS = [
-  { key: 'strict', label: 'Strict', hint: 'Only very close matches', value: 0.8 },
-  { key: 'balanced', label: 'Balanced', hint: 'Recommended', value: 0.65 },
-  { key: 'broad', label: 'Broad', hint: 'Catches related ideas', value: 0.52 },
-] as const;
-
 function sensitivityLabel(threshold: number): string {
-  if (threshold >= 0.74) return 'Strict';
-  if (threshold <= 0.58) return 'Broad';
-  return 'Balanced';
+  const key = getSensitivityPresetKey(threshold);
+  return SENSITIVITY_PRESETS.find((p) => p.key === key)?.label ?? 'Balanced';
 }
 
 function createEmptyDraft(type: RuleType = 'filter'): DraftState {
@@ -61,7 +57,7 @@ function createEmptyDraft(type: RuleType = 'filter'): DraftState {
     name: '',
     type,
     keywordsText: '',
-    threshold: 0.65,
+    threshold: DEFAULT_RULE_THRESHOLD,
     glowColor: DEFAULT_GLOW_PRESETS[0],
     surfaces: {
       feed: true,
@@ -362,7 +358,7 @@ export function RulesView({
             name: 'Spoilers & Leaks',
             type: 'filter',
             keywords: ['spoiler', 'ending explained', 'leaked finale'],
-            threshold: 0.65,
+            threshold: DEFAULT_RULE_THRESHOLD,
             modalities: {
               text: true,
               category: true,
@@ -375,7 +371,7 @@ export function RulesView({
             name: 'Music',
             type: 'highlighter',
             keywords: ['music'],
-            threshold: 0.65,
+            threshold: DEFAULT_RULE_THRESHOLD,
             glowColor: '#38bdf8',
             modalities: {
               text: true,
@@ -389,8 +385,7 @@ export function RulesView({
     await onRefresh();
   };
 
-  const activePresetKey =
-    draft.threshold >= 0.74 ? 'strict' : draft.threshold <= 0.58 ? 'broad' : 'balanced';
+  const activePresetKey = getSensitivityPresetKey(draft.threshold);
 
   return (
     <>

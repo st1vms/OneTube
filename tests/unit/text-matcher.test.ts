@@ -4,8 +4,10 @@ import {
   matchRuleDeterministic,
   meetsThreshold,
   normalizeMultilingualText,
+  normalizeThreshold,
   scoreKeywordAgainstText,
 } from '../../src/shared/text-matcher';
+import { DEFAULT_RULE_THRESHOLD, getSensitivityPresetKey, SENSITIVITY_PRESETS } from '../../src/shared/types';
 
 describe('Multilingual Stage 0 Text Matcher', () => {
   it('normalizes diacritics and punctuation across European languages', () => {
@@ -114,13 +116,27 @@ describe('Multilingual Stage 0 Text Matcher', () => {
     expect(disabledHit).toBeNull();
   });
 
-  it('aligns meetsThreshold with rounded percentage UI comparisons (65% satisfies >= 65%)', () => {
-    expect(meetsThreshold(0.65, 0.65)).toBe(true);
-    expect(meetsThreshold(0.645, 0.65)).toBe(true);
-    expect(meetsThreshold(0.648, 0.65)).toBe(true);
-    expect(meetsThreshold(0.6449, 0.65)).toBe(false);
+  it('aligns meetsThreshold with rounded percentage UI comparisons and exposes Balanced 70% / Strict 85% presets', () => {
+    expect(DEFAULT_RULE_THRESHOLD).toBe(0.7);
+    expect(normalizeThreshold(Number.NaN)).toBe(0.7);
+    expect(SENSITIVITY_PRESETS.find((p) => p.key === 'balanced')?.value).toBe(0.7);
+    expect(SENSITIVITY_PRESETS.find((p) => p.key === 'strict')?.value).toBe(0.85);
+    expect(SENSITIVITY_PRESETS.find((p) => p.key === 'broad')?.value).toBe(0.52);
+
+    // Preset mapping covers both new (70%/85%) and legacy (65%/80%) saved rules cleanly
+    expect(getSensitivityPresetKey(0.85)).toBe('strict');
+    expect(getSensitivityPresetKey(0.8)).toBe('strict');
+    expect(getSensitivityPresetKey(0.7)).toBe('balanced');
+    expect(getSensitivityPresetKey(0.65)).toBe('balanced');
+    expect(getSensitivityPresetKey(0.52)).toBe('broad');
+
+    expect(meetsThreshold(0.7, 0.7)).toBe(true);
+    expect(meetsThreshold(0.695, 0.7)).toBe(true);
+    expect(meetsThreshold(0.6949, 0.7)).toBe(false);
+    expect(meetsThreshold(0.845, 0.85)).toBe(true);
+    expect(meetsThreshold(0.8449, 0.85)).toBe(false);
     // Floating-point range slider inaccuracies still match equal UI percentages
-    expect(meetsThreshold(0.65, 0.6500000000000001)).toBe(true);
+    expect(meetsThreshold(0.7, 0.7000000000000001)).toBe(true);
     // Threshold 0 (probe mode) matches any positive score
     expect(meetsThreshold(0.01, 0)).toBe(true);
     expect(meetsThreshold(0, 0)).toBe(false);

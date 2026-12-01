@@ -1,4 +1,9 @@
-import { DEFAULT_SETTINGS, type ExtensionSettings, type Rule } from './types';
+import {
+  DEFAULT_RULE_THRESHOLD,
+  DEFAULT_SETTINGS,
+  type ExtensionSettings,
+  type Rule,
+} from './types';
 
 export const STORAGE_KEYS = {
   RULES: 'ytai_rules',
@@ -127,7 +132,7 @@ export async function updateRuleThresholdAtomic(
   return runRulesWriteSerialized(async () => {
     const normalized = Number.isFinite(threshold)
       ? Math.max(0.05, Math.min(0.99, threshold > 1 ? threshold / 100 : threshold))
-      : 0.65;
+      : DEFAULT_RULE_THRESHOLD;
     const latest = await getRules();
     const next = latest.map((r) =>
       r.id === ruleId ? { ...r, threshold: normalized, updatedAt: Date.now() } : r
@@ -218,10 +223,10 @@ export async function resetPersistedTotals(): Promise<void> {
 
 export function createNewRule(partial: Partial<Rule> & Pick<Rule, 'name' | 'type' | 'keywords'>): Rule {
   const now = Date.now();
-  const rawThreshold = partial.threshold ?? 0.65;
+  const rawThreshold = partial.threshold ?? DEFAULT_RULE_THRESHOLD;
   const normalizedThreshold = Number.isFinite(rawThreshold)
     ? Math.max(0.05, Math.min(0.99, rawThreshold > 1 ? rawThreshold / 100 : rawThreshold))
-    : 0.65;
+    : DEFAULT_RULE_THRESHOLD;
   return {
     id: crypto.randomUUID(),
     name: partial.name.trim(),

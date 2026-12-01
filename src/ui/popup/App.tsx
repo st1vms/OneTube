@@ -10,7 +10,14 @@ import {
   updateRuleModalitiesAtomic,
   updateRuleThresholdAtomic,
 } from '../../shared/storage';
-import { DEFAULT_GLOW_PRESETS, type Rule, type RuleType } from '../../shared/types';
+import {
+  DEFAULT_GLOW_PRESETS,
+  DEFAULT_RULE_THRESHOLD,
+  getSensitivityPresetKey,
+  SENSITIVITY_PRESETS,
+  type Rule,
+  type RuleType,
+} from '../../shared/types';
 import { fetchUiSnapshot, openDashboardTab, requestClassifyKeywordsVisual } from '../shared/api';
 
 type ModalityKey = keyof Rule['modalities'];
@@ -105,21 +112,9 @@ function SourcePicker({
   );
 }
 
-const SENSITIVITY_PRESETS = [
-  { key: 'strict', label: 'Strict', hint: 'Only very close matches', value: 0.8 },
-  { key: 'balanced', label: 'Balanced', hint: 'Recommended', value: 0.65 },
-  { key: 'broad', label: 'Broad', hint: 'Catches related ideas', value: 0.52 },
-] as const;
-
 const SLIDER_MIN = 0.35;
 const SLIDER_MAX = 0.98;
 const SLIDER_STEP = 0.01;
-
-function getSensitivityPresetKey(threshold: number): (typeof SENSITIVITY_PRESETS)[number]['key'] {
-  if (threshold >= 0.74) return 'strict';
-  if (threshold <= 0.58) return 'broad';
-  return 'balanced';
-}
 
 interface ThresholdPickerProps {
   threshold: number;
@@ -241,7 +236,7 @@ export function PopupApp(): React.JSX.Element {
   const [quickType, setQuickType] = useState<RuleType>('filter');
   const [quickName, setQuickName] = useState('');
   const [quickKeywords, setQuickKeywords] = useState('');
-  const [quickThreshold, setQuickThreshold] = useState(0.65);
+  const [quickThreshold, setQuickThreshold] = useState(DEFAULT_RULE_THRESHOLD);
   const [quickModalities, setQuickModalities] = useState<Required<Rule['modalities']>>({
     ...DEFAULT_MODALITIES,
   });
@@ -482,7 +477,7 @@ export function PopupApp(): React.JSX.Element {
     setQuickVisualHint(null);
     setQuickName('');
     setQuickKeywords('');
-    setQuickThreshold(0.65);
+    setQuickThreshold(DEFAULT_RULE_THRESHOLD);
     setQuickModalities({ ...DEFAULT_MODALITIES });
     await refresh();
   };

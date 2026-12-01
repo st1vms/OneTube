@@ -109,7 +109,8 @@ describe('Dashboard Right-Hand Guide & Tips Side Panel', () => {
     expect(panel).not.toBeNull();
     expect(panel.textContent).toContain('Managing Topics & Rules');
     expect(panel.textContent).toContain('Hide vs. Highlight');
-    expect(panel.textContent).toContain('Strict (80%)');
+    expect(panel.textContent).toContain('Strict (85%)');
+    expect(panel.textContent).toContain('Balanced (70%, Recommended)');
 
     // In Easy mode, Advanced section is hidden behind the callout CTA
     expect(panel.textContent).not.toContain('Exact threshold & backups');

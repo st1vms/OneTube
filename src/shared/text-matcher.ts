@@ -1,4 +1,4 @@
-import type { MatchModality, Rule, RuleMatch } from './types';
+import { DEFAULT_RULE_THRESHOLD, type MatchModality, type Rule, type RuleMatch } from './types';
 
 const CJK_OR_NOSPACE_REGEX =
   /[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af\u0e00-\u0e7f]/;
@@ -253,7 +253,7 @@ export function scoreKeywordAgainstText(rawKeyword: string, rawText: string): nu
 }
 
 export function normalizeThreshold(raw: number): number {
-  if (!Number.isFinite(raw)) return 0.65;
+  if (!Number.isFinite(raw)) return DEFAULT_RULE_THRESHOLD;
   const scaled = raw > 1 ? raw / 100 : raw;
   return Math.max(0, Math.min(0.99, scaled));
 }
@@ -261,7 +261,7 @@ export function normalizeThreshold(raw: number): number {
 /**
  * Compares a raw [0, 1] confidence score against a rule threshold using the same
  * whole-percentage rounding (`Math.round(x * 100)`) displayed across the UI, so a
- * score shown as e.g. `65%` always satisfies a `>= 65%` rule in Sandbox and pages.
+ * score shown as e.g. `70%` always satisfies a `>= 70%` rule in Sandbox and pages.
  */
 export function meetsThreshold(score: number, threshold: number): boolean {
   if (!Number.isFinite(score) || score <= 0) return false;

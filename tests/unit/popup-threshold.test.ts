@@ -99,22 +99,24 @@ describe('Popup Rule Threshold Picker', () => {
   });
 
   it('updateRuleThresholdAtomic updates only the targeted rule and clamps values safely', async () => {
-    const r1 = createNewRule({ name: 'Spoilers', type: 'filter', keywords: ['spoiler'], threshold: 0.65 });
-    const r2 = createNewRule({ name: 'Jazz', type: 'highlighter', keywords: ['jazz'], threshold: 0.65 });
+    const r1 = createNewRule({ name: 'Spoilers', type: 'filter', keywords: ['spoiler'] });
+    const r2 = createNewRule({ name: 'Jazz', type: 'highlighter', keywords: ['jazz'] });
+    expect(r1.threshold).toBe(0.7);
+    expect(r2.threshold).toBe(0.7);
     const { store } = createMockChrome([r1, r2], false);
 
-    const updated = await updateRuleThresholdAtomic(r1.id, 0.8);
-    expect(updated.find((r) => r.id === r1.id)?.threshold).toBe(0.8);
-    expect(updated.find((r) => r.id === r2.id)?.threshold).toBe(0.65);
+    const updated = await updateRuleThresholdAtomic(r1.id, 0.85);
+    expect(updated.find((r) => r.id === r1.id)?.threshold).toBe(0.85);
+    expect(updated.find((r) => r.id === r2.id)?.threshold).toBe(0.7);
 
     const clamped = await updateRuleThresholdAtomic(r2.id, 5); // 5 -> 0.05 via >1 percent normalization
     expect(clamped.find((r) => r.id === r2.id)?.threshold).toBe(0.05);
-    expect((store[STORAGE_KEYS.RULES] as Rule[]).find((r) => r.id === r1.id)?.threshold).toBe(0.8);
+    expect((store[STORAGE_KEYS.RULES] as Rule[]).find((r) => r.id === r1.id)?.threshold).toBe(0.85);
   });
 
   it('renders 3 preset buttons (Strict / Balanced / Broad) for new topics and every rule in Easy mode', async () => {
-    const r1 = createNewRule({ name: 'Spoilers', type: 'filter', keywords: ['spoiler'], threshold: 0.65 });
-    const r2 = createNewRule({ name: 'Cooking', type: 'highlighter', keywords: ['cooking'], threshold: 0.8 });
+    const r1 = createNewRule({ name: 'Spoilers', type: 'filter', keywords: ['spoiler'], threshold: 0.7 });
+    const r2 = createNewRule({ name: 'Cooking', type: 'highlighter', keywords: ['cooking'], threshold: 0.85 });
     const { store } = createMockChrome([r1, r2], false);
 
     root = createRoot(container);
@@ -157,9 +159,16 @@ describe('Popup Rule Threshold Picker', () => {
 
     const rulesAfterClick = store[STORAGE_KEYS.RULES] as Rule[];
     expect(rulesAfterClick.find((r) => r.id === r1.id)?.threshold).toBe(0.52);
-    expect(rulesAfterClick.find((r) => r.id === r2.id)?.threshold).toBe(0.8);
+    expect(rulesAfterClick.find((r) => r.id === r2.id)?.threshold).toBe(0.85);
 
-    // Pick "Strict" in the quick-add form and add a new topic -> created with 0.80 threshold
+    // Click "Balanced" on Spoilers -> persists 0.70
+    await act(async () => {
+      spoilersBalanced.click();
+      await Promise.resolve();
+    });
+    expect((store[STORAGE_KEYS.RULES] as Rule[]).find((r) => r.id === r1.id)?.threshold).toBe(0.7);
+
+    // Pick "Strict" in the quick-add form and add a new topic -> created with 0.85 threshold
     const newStrict = [...newTopicGroup.querySelectorAll('button')].find(
       (b) => b.textContent === 'Strict'
     )!;
@@ -177,12 +186,12 @@ describe('Popup Rule Threshold Picker', () => {
     const rulesAfterAdd = store[STORAGE_KEYS.RULES] as Rule[];
     const added = rulesAfterAdd.find((r) => r.keywords.includes('chess'));
     expect(added).toBeDefined();
-    expect(added?.threshold).toBe(0.8);
+    expect(added?.threshold).toBe(0.85);
   });
 
   it('renders percentage sliders for new topics and every saved rule in Advanced mode', async () => {
-    const r1 = createNewRule({ name: 'Spoilers', type: 'filter', keywords: ['spoiler'], threshold: 0.65 });
-    const r2 = createNewRule({ name: 'Cooking', type: 'highlighter', keywords: ['cooking'], threshold: 0.82 });
+    const r1 = createNewRule({ name: 'Spoilers', type: 'filter', keywords: ['spoiler'], threshold: 0.7 });
+    const r2 = createNewRule({ name: 'Cooking', type: 'highlighter', keywords: ['cooking'], threshold: 0.85 });
     const { store } = createMockChrome([r1, r2], true);
 
     root = createRoot(container);
@@ -203,8 +212,9 @@ describe('Popup Rule Threshold Picker', () => {
     expect(newSlider).not.toBeNull();
     expect(spoilersSlider).not.toBeNull();
     expect(cookingSlider).not.toBeNull();
-    expect(spoilersSlider.value).toBe('0.65');
-    expect(cookingSlider.value).toBe('0.82');
+    expect(newSlider.value).toBe('0.7');
+    expect(spoilersSlider.value).toBe('0.7');
+    expect(cookingSlider.value).toBe('0.85');
 
     // Drag Spoilers slider to 0.77 and release -> updates readout & persists 0.77 atomically
     await act(async () => {
@@ -219,7 +229,7 @@ describe('Popup Rule Threshold Picker', () => {
 
     const rulesAfterSlide = store[STORAGE_KEYS.RULES] as Rule[];
     expect(rulesAfterSlide.find((r) => r.id === r1.id)?.threshold).toBe(0.77);
-    expect(rulesAfterSlide.find((r) => r.id === r2.id)?.threshold).toBe(0.82);
+    expect(rulesAfterSlide.find((r) => r.id === r2.id)?.threshold).toBe(0.85);
 
     const footer = container.querySelector('.popup-footer');
     expect(footer?.textContent).toContain(`v${packageJson.version}`);

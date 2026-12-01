@@ -3300,14 +3300,14 @@ describe('Descriptions & Tags Sanitization and Scoring', () => {
       name: 'Anime Strict',
       type: 'filter',
       keywords: ['anime'],
-      threshold: 0.8,
+      threshold: 0.85,
       modalities: { text: false, category: true, description: true, visual: true, captions: true },
     });
     const animeBalanced = createNewRule({
       name: 'Anime Balanced',
       type: 'filter',
       keywords: ['anime'],
-      threshold: 0.65,
+      threshold: 0.7,
       modalities: { text: false, category: true, description: true, visual: true, captions: true },
     });
 
@@ -3373,7 +3373,7 @@ describe('Descriptions & Tags Sanitization and Scoring', () => {
     expect(ybmEval.topFilter).toBeNull();
 
     // When the same 22-tag block IS corroborated by an anime thumbnail (e.g. genuine Crunchyroll anime),
-    // it clears both Balanced (65%) and Strict (80%) cleanly!
+    // it clears both Balanced (70%) and Strict (85%) cleanly!
     const genuineAnimeEval = evaluateRulesHybrid({
       videoId: 'realAnime22',
       surface: 'feed',
@@ -3395,7 +3395,7 @@ describe('Descriptions & Tags Sanitization and Scoring', () => {
       fromCache: false,
     });
     expect(genuineAnimeEval.allMatches).toHaveLength(2);
-    expect(genuineAnimeEval.topFilter?.score).toBeGreaterThanOrEqual(0.8);
+    expect(genuineAnimeEval.topFilter?.score).toBeGreaterThanOrEqual(0.85);
 
     // 4. lDPXVe6oZvE ("Severus & Lily // Arcade", category "Film & Animation", 0 uploader tags):
     //    Structured category labels must be stripped before building tags semantic text.

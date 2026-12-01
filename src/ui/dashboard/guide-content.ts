@@ -80,11 +80,11 @@ export const DASHBOARD_TAB_GUIDES: Record<DashboardTabKey, TabGuideSpec> = {
             text: 'Separate multiple words, phrases, or channel names with commas (e.g. "spiders, tarantula, ragni"). Exact words, plurals, compound hashtags, and minor typos match even without Smart AI.',
           },
           {
-            label: 'Strict (80%)',
+            label: 'Strict (85%)',
             text: 'Best for specific creators, artists, or narrow topics. Focuses on direct title/channel matches and authoritative categories while ignoring noisy SEO tags.',
           },
           {
-            label: 'Balanced (65%, Recommended)',
+            label: 'Balanced (70%, Recommended)',
             text: 'Great everyday default. Catches direct matches, multilingual synonyms, and closely related thumbnails while keeping tangential SEO tag-stuffing out.',
           },
           {
@@ -268,7 +268,7 @@ export const DASHBOARD_TAB_GUIDES: Record<DashboardTabKey, TabGuideSpec> = {
         items: [
           {
             label: 'Too many unexpected matches?',
-            text: 'Raise that topic to Strict (80%), toggle off noisy sources (like Thumbnails or Desc/Tags) directly in the Popup or Dashboard, and test the video URL in the Live Rule Sandbox.',
+            text: 'Raise that topic to Strict (85%), toggle off noisy sources (like Thumbnails or Desc/Tags) directly in the Popup or Dashboard, and test the video URL in the Live Rule Sandbox.',
           },
           {
             label: 'Missing videos you expected?',
