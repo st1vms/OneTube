@@ -3867,4 +3867,174 @@ describe('Feed Card Masking, Multi-Filter Support & Hover Isolation', () => {
     expect(gridPl.videoId).toBe('pl:PLmusicExplore2026');
     expect(gridPl.seedVideoId).toBe('w6LbRZTqkik');
   });
+
+  it('promotes off-screen unmatched cards awaiting visual evaluation when scrolled into viewport, and stops once markVisualEvaluated is received', () => {
+    document.body.innerHTML = `
+      <ytd-browse role="main">
+        <div id="feed-root">
+          <ytd-rich-item-renderer id="anime-card">
+            <a id="video-title-link" href="/watch?v=STM1CP0i0Ao" title="Giyu x Shinobu Fan Story">Giyu x Shinobu Fan Story</a>
+            <ytd-channel-name><a href="/@demonfan">DemonFan</a></ytd-channel-name>
+          </ytd-rich-item-renderer>
+        </div>
+      </ytd-browse>
+    `;
+
+    const cardEl = document.getElementById('anime-card')!;
+    let isNearViewport = false;
+    cardEl.getBoundingClientRect = () =>
+      (isNearViewport
+        ? { top: 100, bottom: 320, left: 0, right: 320, width: 320, height: 220 }
+        : { top: 3000, bottom: 3220, left: 0, right: 320, width: 320, height: 220 }) as DOMRect;
+
+    const dispatched: VideoCardInput[] = [];
+    const scanner = new CardSurfaceScanner({
+      surface: 'feed',
+      cardSelector: 'ytd-rich-item-renderer',
+      scanRootResolver: findFeedScanRoot,
+      mountResolver: () => document.getElementById('feed-root'),
+      onRequestEvaluate: (batch) => dispatched.push(...batch),
+    });
+
+    try {
+      scanner.start('hash-anime', true);
+      expect(dispatched).toHaveLength(1);
+      expect(dispatched[0].videoId).toBe('STM1CP0i0Ao');
+      expect(dispatched[0].priority).toBe(3);
+
+      // Pass 1 text completes with no match and visualEvaluated = false (visual still pending)
+      scanner.applyEvaluationResult({
+        videoId: 'STM1CP0i0Ao',
+        surface: 'feed',
+        ruleSetHash: 'hash-anime',
+        topFilter: null,
+        topHighlighter: null,
+        allMatches: [],
+        inferenceMs: 12,
+        fromCache: false,
+        visualEvaluated: false,
+      });
+
+      // Rescan while still off-screen -> no duplicate dispatch
+      scanner.scanNow();
+      expect(dispatched).toHaveLength(1);
+
+      // User scrolls onto the card -> priority drops 3 -> 2 -> MUST promote to SW!
+      isNearViewport = true;
+      scanner.scanNow();
+      expect(dispatched).toHaveLength(2);
+      expect(dispatched[1].videoId).toBe('STM1CP0i0Ao');
+      expect(dispatched[1].priority).toBe(2);
+
+      // Visual check finishes cleanly without match -> markVisualEvaluated
+      scanner.markVisualEvaluated('STM1CP0i0Ao', 'hash-anime');
+
+      // Scroll away and back into viewport -> MUST NOT re-dispatch once visual is complete!
+      isNearViewport = false;
+      scanner.scanNow();
+      isNearViewport = true;
+      scanner.scanNow();
+      expect(dispatched).toHaveLength(2);
+    } finally {
+      scanner.stop();
+    }
+  });
+
+  it('invokes onFilterChipChanged when switching Home filter chips without firing on initial scan', () => {
+    document.body.innerHTML = `
+      <ytd-browse role="main">
+        <ytd-feed-filter-chip-bar-renderer>
+          <yt-chip-cloud-chip-renderer id="chip-all" selected>All</yt-chip-cloud-chip-renderer>
+          <yt-chip-cloud-chip-renderer id="chip-anime">Anime</yt-chip-cloud-chip-renderer>
+        </ytd-feed-filter-chip-bar-renderer>
+        <div id="feed-root">
+          <ytd-rich-item-renderer>
+            <a id="video-title-link" href="/watch?v=cSO7dFFtJL0" title="Demon Slayer Ending">Demon Slayer Ending</a>
+          </ytd-rich-item-renderer>
+        </div>
+      </ytd-browse>
+    `;
+
+    let chipChangeCount = 0;
+    const scanner = new CardSurfaceScanner({
+      surface: 'feed',
+      cardSelector: 'ytd-rich-item-renderer',
+      scanRootResolver: findFeedScanRoot,
+      mountResolver: () => document.getElementById('feed-root'),
+      onRequestEvaluate: () => {},
+      onFilterChipChanged: () => {
+        chipChangeCount++;
+      },
+    });
+
+    try {
+      scanner.start('hash-chip', true);
+      expect(chipChangeCount).toBe(0);
+
+      // Switching active chip from All -> Anime fires onFilterChipChanged once
+      document.getElementById('chip-all')!.removeAttribute('selected');
+      document.getElementById('chip-anime')!.setAttribute('selected', '');
+      scanner.scanNow();
+      expect(chipChangeCount).toBe(1);
+
+      // Repeated scan on the same chip does not fire again
+      scanner.scanNow();
+      expect(chipChangeCount).toBe(1);
+    } finally {
+      scanner.stop();
+    }
+  });
+
+  it('extracts channelName from modern Home yt-lockup-view-model even when channel link sits inside MetadataRowWrap or follows an empty avatar anchor', () => {
+    document.body.innerHTML = `
+      <ytd-rich-item-renderer id="home-wrapped-link-card">
+        <yt-lockup-view-model>
+          <a href="/watch?v=STM1CP0i0Ao"><h3>Giyu x Shinobu Fan Story</h3></a>
+          <yt-lockup-metadata-view-model>
+            <yt-decorated-avatar-view-model>
+              <a href="/@AnimeStoryKR"><img src="https://yt3.ggpht.com/avatar.jpg" /></a>
+            </yt-decorated-avatar-view-model>
+            <yt-content-metadata-view-model class="ytContentMetadataViewModelHost">
+              <div class="ytContentMetadataViewModelMetadataRow ytContentMetadataViewModelMetadataRowWrap">
+                <span class="ytAttributedStringHost">
+                  <a class="yt-core-attributed-string__link" href="/@AnimeStoryKR">AnimeStoryKR</a>
+                </span>
+              </div>
+              <div class="ytContentMetadataViewModelMetadataRow ytContentMetadataViewModelMetadataRowWrap">
+                <span class="ytAttributedStringHost">245K views · 3 days ago</span>
+              </div>
+            </yt-content-metadata-view-model>
+          </yt-lockup-metadata-view-model>
+        </yt-lockup-view-model>
+      </ytd-rich-item-renderer>
+
+      <ytd-rich-item-renderer id="home-two-row-wrap-span-card">
+        <yt-lockup-view-model>
+          <a href="/watch?v=NpJhPiTpkVk"><h3>Sasuke Vs Itachi Full Fight</h3></a>
+          <yt-content-metadata-view-model class="ytContentMetadataViewModelHost">
+            <div class="ytContentMetadataViewModelMetadataRow ytContentMetadataViewModelMetadataRowWrap">
+              <span class="ytAttributedStringHost">Shinobi Clips</span>
+            </div>
+            <div class="ytContentMetadataViewModelMetadataRow ytContentMetadataViewModelMetadataRowWrap">
+              <span class="ytAttributedStringHost">1.2M views · 2 weeks ago</span>
+            </div>
+          </yt-content-metadata-view-model>
+        </yt-lockup-view-model>
+      </ytd-rich-item-renderer>
+    `;
+
+    const wrappedLinkCard = extractCardInput(
+      document.getElementById('home-wrapped-link-card')!,
+      'feed',
+      2
+    );
+    expect(wrappedLinkCard?.channelName).toBe('AnimeStoryKR');
+
+    const twoRowSpanCard = extractCardInput(
+      document.getElementById('home-two-row-wrap-span-card')!,
+      'feed',
+      2
+    );
+    expect(twoRowSpanCard?.channelName).toBe('Shinobi Clips');
+  });
 });

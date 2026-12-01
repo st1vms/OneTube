@@ -1,25 +1,52 @@
-import type {
-  ActivityLogEntry,
-  DiagnosticCategory,
-  DiagnosticEnvironmentSnapshot,
-  DiagnosticExportBundle,
-  DiagnosticExportSummary,
-  DiagnosticLevel,
-  DiagnosticLogEntry,
-  DiagnosticRedactionMode,
-  DiagnosticSource,
-  Rule,
+import {
+  SHORTS_AD_RULE_ID,
+  SHORTS_AD_RULE_NAME,
+  type ActivityLogEntry,
+  type DiagnosticCategory,
+  type DiagnosticEnvironmentSnapshot,
+  type DiagnosticExportBundle,
+  type DiagnosticExportSummary,
+  type DiagnosticLevel,
+  type DiagnosticLogEntry,
+  type DiagnosticRedactionMode,
+  type DiagnosticRuntimeState,
+  type DiagnosticSource,
+  type ExtensionSettings,
+  type MatchModality,
+  type MatchSource,
+  type ModelStatus,
+  type Rule,
 } from './types';
+import { fallbackClassifyKeywordVisual } from './visualizability';
 
 export const DIAGNOSTIC_DISCLAIMER_REDACTED =
-  'PRIVACY NOTICE (Privacy-Safe / Redacted Export): YoutubeOne stores all diagnostic logs 100% locally on your device and never transmits data automatically. This exported file contains technical telemetry (extension version, browser/OS version, CPU/GPU/WebGPU capabilities, local AI model download & cache state, inference timings, scores, DOM/caption diagnostics, and error messages). Video IDs, titles, channel names, excerpts, and your rule names/keywords have been replaced with consistent one-way per-export pseudonyms so developers or AI agents can diagnose issues without seeing what you searched or watched. Cookies, tokens, signed URLs, and full transcripts are never logged. Please review this file before sharing it.';
+  'PRIVACY NOTICE (Privacy-Safe / Redacted Export — Default): YoutubeOne records all activity and diagnostic logs 100% locally on your device and never transmits data automatically. This exported file contains technical and scoring telemetry (extension version & build mode, browser/OS/CPU/RAM/WebGPU capabilities, local AI model & cache inventory, settings, queue/tab state, inference timings, per-source scores, match sources, YouTube categories, DOM/network diagnostics, and error messages). Video IDs, Mix seed IDs, titles, channel names/handles, matched text/tag/caption excerpts, and your custom rule names/keywords have been replaced with consistent one-way per-export pseudonyms (vid_*, chan_*, rule_*, kw_*) so developers or AI agents can trace timelines without seeing what you watched or filtered. Cookies, auth tokens, API keys, URL search queries, signed timedtext URLs, raw images/frames, and full transcripts are never logged. Please review this file before sharing it publicly.';
 
 export const DIAGNOSTIC_DISCLAIMER_FULL =
-  'PRIVACY NOTICE (Full / Unredacted Content Export): YoutubeOne stores all diagnostic logs 100% locally on your device and never transmits data automatically. You opted to include unredacted video IDs, titles, channel names, short matched excerpts, and rule names/keywords in addition to technical telemetry (browser/OS version, GPU/WebGPU info, model cache state, timings, scores, and errors). Cookies, auth headers, signed timedtext URLs, and full transcripts are still excluded. Please review this file carefully before sharing it with developers or AI agents.';
+  'PRIVACY NOTICE (Sensitive Data Opt-In — Unredacted Export): YoutubeOne records all activity and diagnostic logs 100% locally on your device and never transmits data automatically. Because you checked the sensitive-data opt-in box, this exported file includes UNREDACTED YouTube video IDs, video titles, channel names/handles, short matched text/tag/description/caption excerpts, and your custom topic/rule names & keywords alongside technical telemetry (browser/OS/GPU info, model cache state, settings, timings, scores, and errors). This data can reveal videos that appeared on your YouTube pages and personal topics you chose to hide or highlight—do not post unredacted exports publicly (e.g. on public GitHub issues) unless you are comfortable sharing that content. Cookies, auth headers, API keys, URL search queries, signed timedtext URLs, raw images/frames, and full transcripts remain excluded. Please review this file carefully before sharing it.';
 
-const SENSITIVE_ID_KEYS = new Set(['videoId', 'videoid']);
+export const DIAGNOSTIC_SENSITIVE_CHECKBOX_LABEL =
+  'Include sensitive data: unredacted YouTube video IDs, titles, channel names, matched excerpts & rule keywords';
+
+export const DIAGNOSTIC_SENSITIVE_CHECKBOX_NOTE =
+  'Optional — enable only when troubleshooting a content-specific false positive or missed video that requires exact titles or keywords to reproduce. Never sent anywhere automatically (applies only to the JSON you export/copy now and resets when you leave this tab). Avoid uploading unredacted files to public issue trackers.';
+
+const SENSITIVE_ID_KEYS = new Set([
+  'videoId',
+  'videoid',
+  'seedVideoId',
+  'fetchVid',
+  'shortId',
+  'playlistId',
+]);
 const SENSITIVE_CHANNEL_KEYS = new Set(['channelName', 'channel', 'sampleChannel', 'author']);
-const SENSITIVE_RULE_KEYS = new Set(['ruleName', 'rule']);
+const SENSITIVE_RULE_KEYS = new Set(['ruleId', 'ruleName', 'rule']);
+const SENSITIVE_KEYWORD_KEYS = new Set([
+  'keyword',
+  'keywords',
+  'visualKeywords',
+  'skippedNonVisualKeywords',
+]);
 const SENSITIVE_TEXT_KEYS = new Set([
   'title',
   'sampleTitle',
@@ -30,14 +57,80 @@ const SENSITIVE_TEXT_KEYS = new Set([
   'snippet',
   'query',
   'text',
-  'keyword',
-  'keywords',
+  'description',
+  'sampleDescription',
+  'descriptionPreview',
+  'chipLabel',
+  'activeChip',
 ]);
-const SENSITIVE_URL_KEYS = new Set(['url', 'href', 'baseUrl', 'thumbnailUrl', 'sampleUrl']);
+const SENSITIVE_DETAIL_KEYS = new Set([
+  'descriptionDetail',
+  'visionDetail',
+  'matchDetail',
+  'categoryDetail',
+  'captionsDetail',
+]);
+const SENSITIVE_URL_KEYS = new Set([
+  'url',
+  'href',
+  'baseUrl',
+  'thumbnailUrl',
+  'sampleUrl',
+  'videoUrl',
+]);
+const SENSITIVE_PATH_KEYS = new Set(['pathname', 'path']);
+
+const SENTINEL_IDS = new Set(['__manual__', '__preview__', '']);
+
+const SAFE_DETAIL_EXACT = new Set([
+  'Thumbnails & Video Frames unchecked',
+  'Title & Channel unchecked',
+  'YouTube Category unchecked',
+  'Descriptions & Tags unchecked',
+  'Watch Captions unchecked',
+  'Not used for Highlighters (filters /watch only)',
+  'Watch Playback (/watch) unchecked',
+  'Video has no YouTube caption tracks (burnt-in screen text is not CC)',
+  'No category available',
+  'No description or tags available',
+  'Scanned description',
+  'No thumbnail fetched',
+  'Smart AI is turned off',
+  'Download Recommended mode in Smart AI to enable vision',
+  'Text-Only mode active — switch to Recommended in Smart AI',
+  'CLIP visual matches Latin/English keywords (text AI active in all languages)',
+  'Vision AI inactive',
+  'Vision encoder returned empty embedding',
+]);
+
+/**
+ * Classifies a YouTube pathname into a privacy-safe route bucket so diagnostic messages
+ * never need to embed raw `/shorts/<videoId>` or `/@ChannelHandle` strings.
+ */
+export function classifyYouTubePageType(pathname: string): string {
+  const clean = (pathname || '/').trim();
+  if (clean === '/' || clean === '') return 'home';
+  if (clean.startsWith('/results')) return 'search';
+  if (clean.startsWith('/watch')) return 'watch';
+  if (clean.startsWith('/shorts')) return 'shorts';
+  if (clean.startsWith('/live')) return 'live';
+  if (clean.startsWith('/playlist')) return 'playlist';
+  if (clean.startsWith('/feed/subscriptions')) return 'subscriptions';
+  if (clean.startsWith('/feed/')) return 'explore';
+  if (
+    clean.startsWith('/@') ||
+    clean.startsWith('/channel/') ||
+    clean.startsWith('/c/') ||
+    clean.startsWith('/user/')
+  ) {
+    return 'channel';
+  }
+  return 'other';
+}
 
 /**
  * Strips query strings and fragments from URLs at capture time so YouTube search queries,
- * signed `pot` / `sig` timedtext tokens, and API keys are never persisted into IndexedDB.
+ * signed `pot` / `sig` timedtext tokens, client IP parameters, and API keys are never persisted into IndexedDB.
  */
 export function sanitizeUrlForLog(rawUrl: string): string {
   const trimmed = rawUrl.trim();
@@ -45,13 +138,53 @@ export function sanitizeUrlForLog(rawUrl: string): string {
   if (trimmed.startsWith('data:')) {
     return `data:[omitted, ${trimmed.length} chars]`;
   }
+  if (trimmed.startsWith('blob:')) {
+    return 'blob:[omitted]';
+  }
   try {
     const parsed = new URL(trimmed, 'https://www.youtube.com');
     return `${parsed.origin}${parsed.pathname}`;
   } catch {
     const qIdx = trimmed.indexOf('?');
-    return qIdx >= 0 ? trimmed.slice(0, qIdx) : trimmed.slice(0, 120);
+    const hIdx = trimmed.indexOf('#');
+    const cut =
+      qIdx >= 0 && hIdx >= 0 ? Math.min(qIdx, hIdx) : qIdx >= 0 ? qIdx : hIdx >= 0 ? hIdx : -1;
+    return cut >= 0 ? trimmed.slice(0, cut) : trimmed.slice(0, 120);
   }
+}
+
+function scrubInlineSecretsAndUrls(raw: string): string {
+  // First strip query/hash parameters from any full URLs embedded inside error/log strings
+  const withSanitizedUrls = raw.replace(/https?:\/\/[^\s"'<>)]+/gi, (match) =>
+    sanitizeUrlForLog(match)
+  );
+  // Also scrub any standalone or relative query parameters carrying tokens, keys, IPs, or queries
+  return withSanitizedUrls.replace(
+    /([?&](?:key|pot|sig|signature|expire|sparams|ip|token|access_token|auth|sid|sapisid|search_query|list|v)=)[^&\s"']+/gi,
+    '$1[redacted]'
+  );
+}
+
+function isCaptureOmittedKey(keyName: string): boolean {
+  const lower = keyName.toLowerCase();
+  return (
+    lower.includes('cookie') ||
+    lower.includes('token') ||
+    lower.includes('authorization') ||
+    lower.includes('apikey') ||
+    lower.includes('api_key') ||
+    lower.includes('secret') ||
+    lower.includes('password') ||
+    lower.includes('passwd') ||
+    lower.includes('sapisid') ||
+    lower === 'rawcaptionpayload' ||
+    lower === 'rawpayload' ||
+    lower === 'framebase64' ||
+    lower === 'thumbnailbase64' ||
+    lower === 'thumbnailframesbase64' ||
+    lower === 'sampleimagebase64' ||
+    lower === 'sampleimagesbase64'
+  );
 }
 
 function sanitizeValue(value: unknown, keyName: string, depth: number): unknown {
@@ -60,14 +193,16 @@ function sanitizeValue(value: unknown, keyName: string, depth: number): unknown 
     return Number.isFinite(value as number) || typeof value === 'boolean' ? value : String(value);
   }
   if (typeof value === 'string') {
-    if (value.startsWith('data:') && value.length > 64) {
+    if (value.startsWith('data:')) {
       return `data:[omitted, ${value.length} chars]`;
+    }
+    if (value.startsWith('blob:')) {
+      return 'blob:[omitted]';
     }
     if (SENSITIVE_URL_KEYS.has(keyName) || /^https?:\/\//i.test(value)) {
       return sanitizeUrlForLog(value);
     }
-    // Strip inline query tokens if embedded inside a message/error string
-    const scrubbed = value.replace(/([?&](?:key|pot|sig|signature|expire|sparams)=)[^&\s"']+/gi, '$1[redacted]');
+    const scrubbed = scrubInlineSecretsAndUrls(value);
     return scrubbed.length > 320 ? `${scrubbed.slice(0, 320)}…` : scrubbed;
   }
   if (ArrayBuffer.isView(value) || value instanceof ArrayBuffer) {
@@ -78,21 +213,22 @@ function sanitizeValue(value: unknown, keyName: string, depth: number): unknown 
     return {
       name: value.name,
       message: sanitizeValue(value.message, 'message', depth + 1),
-      stack: value.stack ? sanitizeValue(value.stack.split('\n').slice(0, 4).join(' | '), 'stack', depth + 1) : undefined,
+      stack: value.stack
+        ? sanitizeValue(value.stack.split('\n').slice(0, 4).join(' | '), 'stack', depth + 1)
+        : undefined,
     };
   }
-  if (depth >= 4) return '[max-depth]';
+  if (depth >= 5) return '[max-depth]';
   if (Array.isArray(value)) {
-    const sliced = value.slice(0, 20).map((item) => sanitizeValue(item, keyName, depth + 1));
-    if (value.length > 20) sliced.push(`[+${value.length - 20} more]`);
+    const sliced = value.slice(0, 25).map((item) => sanitizeValue(item, keyName, depth + 1));
+    if (value.length > 25) sliced.push(`[+${value.length - 25} more]`);
     return sliced;
   }
   if (typeof value === 'object') {
     const out: Record<string, unknown> = {};
-    const keys = Object.keys(value as Record<string, unknown>).slice(0, 24);
+    const keys = Object.keys(value as Record<string, unknown>).slice(0, 40);
     for (const k of keys) {
-      const lower = k.toLowerCase();
-      if (lower.includes('cookie') || lower.includes('token') || lower.includes('authorization') || lower.includes('apikey')) {
+      if (isCaptureOmittedKey(k)) {
         out[k] = '[omitted]';
         continue;
       }
@@ -223,21 +359,35 @@ function fnv1aHex(input: string): string {
     h2 ^= code + i;
     h2 = Math.imul(h2, 0x85ebca6b);
   }
-  return (h1 >>> 0).toString(16).padStart(8, '0').slice(0, 4) +
-    (h2 >>> 0).toString(16).padStart(8, '0').slice(0, 4);
+  return (
+    (h1 >>> 0).toString(16).padStart(8, '0').slice(0, 4) +
+    (h2 >>> 0).toString(16).padStart(8, '0').slice(0, 4)
+  );
 }
 
 class ExportRedactor {
   private readonly salt: string;
   private readonly ruleLabelByIdOrName = new Map<string, string>();
+  private readonly knownSensitiveTerms = new Map<string, string>();
   private nextRuleIndex = 1;
 
   constructor(salt: string, rules: Rule[]) {
     this.salt = salt;
     for (const r of rules) {
+      if (r.id === SHORTS_AD_RULE_ID) continue;
       const label = `rule_${this.nextRuleIndex++}`;
       this.ruleLabelByIdOrName.set(r.id, label);
-      if (r.name) this.ruleLabelByIdOrName.set(r.name.toLowerCase(), label);
+      if (r.name && r.name.trim()) {
+        const lowerName = r.name.trim().toLowerCase();
+        this.ruleLabelByIdOrName.set(lowerName, label);
+        this.knownSensitiveTerms.set(lowerName, label);
+      }
+      for (const kw of r.keywords) {
+        const cleanKw = kw.trim().toLowerCase();
+        if (cleanKw) {
+          this.knownSensitiveTerms.set(cleanKw, this.pseudonymize('kw', cleanKw));
+        }
+      }
     }
   }
 
@@ -247,13 +397,44 @@ class ExportRedactor {
     return `${prefix}_${fnv1aHex(`${this.salt}:${prefix}:${clean.toLowerCase()}`)}`;
   }
 
+  public redactVideoId(raw: string): string {
+    const clean = raw.trim();
+    if (SENTINEL_IDS.has(clean)) return clean;
+    if (/^ytai-ad-\d+$/.test(clean)) return clean;
+    const mixSeed = /^mix:RD([A-Za-z0-9_-]{11})$/.exec(clean);
+    if (mixSeed) {
+      return `mix:${this.pseudonymize('vid', mixSeed[1])}`;
+    }
+    const mixGeneric = /^mix:(.+)$/.exec(clean);
+    if (mixGeneric) {
+      return `mix:${this.pseudonymize('vid', mixGeneric[1])}`;
+    }
+    return this.pseudonymize('vid', clean);
+  }
+
+  public redactChannel(raw: string): string {
+    const clean = raw.trim();
+    if (!clean) return '';
+    if (clean === 'Sponsored') return clean;
+    const isTopic = /-\s*topic\s*$/i.test(clean);
+    const pseudo = this.pseudonymize('chan', clean);
+    return isTopic ? `${pseudo} [Topic]` : pseudo;
+  }
+
   public redactRuleName(nameOrId: string): string {
     const clean = nameOrId.trim();
     if (!clean) return '';
+    if (clean === SHORTS_AD_RULE_ID || clean === SHORTS_AD_RULE_NAME) return clean;
     const existing =
       this.ruleLabelByIdOrName.get(clean) ?? this.ruleLabelByIdOrName.get(clean.toLowerCase());
     if (existing) return existing;
     return this.pseudonymize('rule', clean);
+  }
+
+  public redactKeyword(raw: string): string {
+    const clean = raw.trim();
+    if (!clean) return '';
+    return `${this.pseudonymize('kw', clean)} (len=${clean.length})`;
   }
 
   public redactText(raw: string, label: string): string {
@@ -262,15 +443,108 @@ class ExportRedactor {
     return `[redacted ${label}, ${clean.length} chars, ${this.pseudonymize('txt', clean)}]`;
   }
 
+  public redactYouTubePathname(rawPath: string): string {
+    if (!rawPath) return '';
+    let p = rawPath;
+    const qIdx = p.indexOf('?');
+    if (qIdx >= 0) p = p.slice(0, qIdx);
+    const hIdx = p.indexOf('#');
+    if (hIdx >= 0) p = p.slice(0, hIdx);
+
+    p = p.replace(
+      /\/(shorts|live|embed|v)\/([A-Za-z0-9_-]{11})(?=\/|$)/g,
+      (_m, seg: string, vid: string) => `/${seg}/${this.redactVideoId(vid)}`
+    );
+    p = p.replace(
+      /\/(vi(?:_webp)?|an_webp)\/([A-Za-z0-9_-]{11})(?=\/|$)/g,
+      (_m, seg: string, vid: string) => `/${seg}/${this.redactVideoId(vid)}`
+    );
+    p = p.replace(/\/@([^/?#\s)]+)/g, (_m, handle: string) => `/@${this.pseudonymize('chan', handle)}`);
+    p = p.replace(
+      /\/(channel|c|user)\/([^/?#\s)]+)/g,
+      (_m, kind: string, id: string) => `/${kind}/${this.pseudonymize('chan', id)}`
+    );
+    return p;
+  }
+
+  public redactUrl(rawUrl: string): string {
+    const sanitized = sanitizeUrlForLog(rawUrl);
+    if (!sanitized || sanitized.startsWith('data:') || sanitized.startsWith('blob:')) {
+      return sanitized;
+    }
+    try {
+      const parsed = new URL(sanitized, 'https://www.youtube.com');
+      return `${parsed.origin}${this.redactYouTubePathname(parsed.pathname)}`;
+    } catch {
+      return this.redactYouTubePathname(sanitized);
+    }
+  }
+
+  public redactDetail(raw: string, keyName: string): string {
+    const clean = raw.trim();
+    if (!clean) return '';
+    if (SAFE_DETAIL_EXACT.has(clean)) return clean;
+
+    if (/^Smart AI is loading \(\d+%\)\.\.\.$/.test(clean)) return clean;
+    if (/^YouTube listed tracks \([A-Za-z0-9_,\s-]+\) but blocked offline fetch/.test(clean)) {
+      return clean;
+    }
+    if (/^Scanned description & \d+ tags?$/.test(clean)) return clean;
+    if (/^\d+\s+(?:of\s+\d+\s+)?(?:matching\s+)?tags?$/i.test(clean)) return clean;
+
+    if (keyName === 'categoryDetail' && /^Category:\s*[A-Za-z0-9 &/-]+(?:\s*\(no match\))?$/.test(clean)) {
+      return clean;
+    }
+
+    if (keyName === 'visionDetail') {
+      if (clean.startsWith('CLIP ViT-B/16 visual (')) {
+        // Strip listed visual keyword names while preserving backend, keyframe count, and active ratio
+        return clean.replace(/(\d+\/\d+\s+visual)\s*\([^)]*\)/, '$1 [redacted]');
+      }
+      if (clean.startsWith('Skipped — non-visual topic')) {
+        return 'Skipped — non-visual topic ([redacted])';
+      }
+      if (clean.startsWith('Vision error:')) {
+        return this.redactMessage(clean);
+      }
+    }
+
+    if (keyName === 'descriptionDetail') {
+      const tagSuffixMatch = /^(.*?)\s*·\s*(\d+\s+(?:of\s+\d+\s+)?(?:matching\s+)?tags?)$/i.exec(clean);
+      if (tagSuffixMatch) {
+        return `${this.redactText(tagSuffixMatch[1], 'matchedExcerpt')} · ${tagSuffixMatch[2]}`;
+      }
+    }
+
+    return this.redactText(clean, keyName);
+  }
+
+  public redactMessage(rawMessage: string): string {
+    if (!rawMessage) return rawMessage;
+    let out = rawMessage.replace(/https?:\/\/[^\s"'<>)]+/gi, (u) => this.redactUrl(u));
+    out = this.redactYouTubePathname(out);
+    // Redact any quoted user rule name or keyword inside messages
+    out = out.replace(/"([^"]{1,80})"/g, (full, inner: string) => {
+      const replacement = this.knownSensitiveTerms.get(inner.trim().toLowerCase());
+      return replacement ? `"${replacement}"` : full;
+    });
+    return out;
+  }
+
   public redactData(value: unknown, keyName = ''): unknown {
     if (value === null || value === undefined) return value;
     if (typeof value === 'string') {
-      if (SENSITIVE_ID_KEYS.has(keyName)) return this.pseudonymize('vid', value);
-      if (SENSITIVE_CHANNEL_KEYS.has(keyName)) return this.pseudonymize('chan', value);
+      if (SENSITIVE_ID_KEYS.has(keyName)) return this.redactVideoId(value);
+      if (SENSITIVE_CHANNEL_KEYS.has(keyName)) return this.redactChannel(value);
       if (SENSITIVE_RULE_KEYS.has(keyName)) return this.redactRuleName(value);
+      if (SENSITIVE_KEYWORD_KEYS.has(keyName)) return this.redactKeyword(value);
+      if (SENSITIVE_DETAIL_KEYS.has(keyName)) return this.redactDetail(value, keyName);
       if (SENSITIVE_TEXT_KEYS.has(keyName)) return this.redactText(value, keyName);
-      if (SENSITIVE_URL_KEYS.has(keyName)) return sanitizeUrlForLog(value);
-      return value;
+      if (SENSITIVE_URL_KEYS.has(keyName) || /^https?:\/\//i.test(value)) {
+        return this.redactUrl(value);
+      }
+      if (SENSITIVE_PATH_KEYS.has(keyName)) return this.redactYouTubePathname(value);
+      return this.redactMessage(value);
     }
     if (Array.isArray(value)) {
       return value.map((item) => this.redactData(item, keyName));
@@ -290,6 +564,146 @@ function percentile(sorted: number[], p: number): number {
   if (sorted.length === 0) return 0;
   const idx = Math.min(sorted.length - 1, Math.floor((p / 100) * sorted.length));
   return Math.round(sorted[idx]);
+}
+
+function computeRuleKeywordStats(keywords: string[]): {
+  total: number;
+  multiWordCount: number;
+  nonLatinCount: number;
+  likelyVisualCount: number;
+} {
+  let multiWordCount = 0;
+  let nonLatinCount = 0;
+  let likelyVisualCount = 0;
+  for (const raw of keywords) {
+    const clean = raw.trim();
+    if (!clean) continue;
+    if (/\s/.test(clean)) multiWordCount++;
+    const hasLatinOrDigit = /[A-Za-z0-9]/.test(clean);
+    if (!hasLatinOrDigit) nonLatinCount++;
+    if (hasLatinOrDigit && fallbackClassifyKeywordVisual(clean).visual) {
+      likelyVisualCount++;
+    }
+  }
+  return {
+    total: keywords.length,
+    multiWordCount,
+    nonLatinCount,
+    likelyVisualCount,
+  };
+}
+
+/**
+ * Generates actionable, privacy-safe troubleshooting hints for both Dashboard users
+ * and developers/AI agents inspecting an exported diagnostic bundle.
+ */
+export function computeDiagnosticHints(params: {
+  settings: ExtensionSettings;
+  modelStatus: ModelStatus;
+  rules: Rule[];
+  runtimeState?: DiagnosticRuntimeState;
+  workerCrashes?: number;
+  p95LatencyMs?: number;
+  networkHealth?: DiagnosticExportSummary['networkHealth'];
+}): string[] {
+  const {
+    settings,
+    modelStatus,
+    rules,
+    runtimeState,
+    workerCrashes = 0,
+    p95LatencyMs = 0,
+    networkHealth,
+  } = params;
+  const hints: string[] = [];
+  const enabledRules = rules.filter((r) => r.enabled);
+
+  if (!settings.masterEnabled) {
+    hints.push(
+      'YoutubeOne is currently Paused (master switch is Off). Turn it back On in the sidebar or popup to resume filtering and highlighting.'
+    );
+  }
+
+  if (enabledRules.length === 0 && !settings.hideShortsAds) {
+    hints.push(
+      'No active topics or built-in Shorts Ad rules are enabled yet. Add or enable a topic in My Topics to start filtering or highlighting.'
+    );
+  }
+
+  const anySemanticRule = enabledRules.some((r) => r.threshold < 0.96);
+  const anyVisualRule = enabledRules.some((r) => r.modalities.visual && r.threshold < 0.95);
+
+  if (settings.aiEnabled && modelStatus.state === 'not_downloaded' && (anySemanticRule || anyVisualRule)) {
+    hints.push(
+      'Smart AI is enabled, but the selected model pack has not been downloaded yet—YoutubeOne is currently running in Basic keyword-only mode. Open the Smart AI tab to download the pack.'
+    );
+  } else if (modelStatus.state === 'error') {
+    hints.push(
+      `Smart AI reported an initialization or worker error (${modelStatus.error || 'unknown'}). Try switching to Fast & Lightweight (Text Only) or WASM backend in Smart AI.`
+    );
+  } else if (!settings.aiEnabled && anyVisualRule) {
+    hints.push(
+      'One or more active rules have Thumbnails & Video Frames checked, but Smart AI is turned Off (visual matching requires Smart AI with a visual model pack).'
+    );
+  } else if (settings.aiEnabled && anyVisualRule && settings.modelPack === 'text-only-lite') {
+    hints.push(
+      'One or more active rules have Thumbnails & Video Frames checked, but the active pack is Fast & Lightweight (Text Only). Switch to Recommended (Smart & Visual) to scan thumbnails and video frames.'
+    );
+  } else if (settings.aiEnabled && anyVisualRule && modelStatus.state === 'ready' && !modelStatus.visionReady) {
+    hints.push(
+      `Vision AI is currently inactive (${modelStatus.warning || 'vision stage skipped'}); text, category, description, and caption matching remain active.`
+    );
+  }
+
+  for (let i = 0; i < enabledRules.length; i++) {
+    const r = enabledRules[i];
+    if (!r.modalities.visual || r.keywords.length === 0) continue;
+    const stats = computeRuleKeywordStats(r.keywords);
+    if (stats.nonLatinCount === stats.total) {
+      hints.push(
+        `Rule #${i + 1} has Thumbnails & Video Frames enabled with non-Latin keywords only; CLIP visual matching requires Latin/English keywords (multilingual text AI still matches all scripts).`
+      );
+      break;
+    }
+  }
+
+  if (
+    runtimeState &&
+    settings.masterEnabled &&
+    (enabledRules.length > 0 || settings.hideShortsAds) &&
+    runtimeState.connectedYouTubeTabs === 0
+  ) {
+    hints.push(
+      'No active YouTube tab is currently connected to YoutubeOne. Open YouTube—or reload an already-open YouTube tab if YoutubeOne was just installed or updated.'
+    );
+  }
+
+  if (workerCrashes > 0) {
+    hints.push(
+      `The inference worker crashed and respawned ${workerCrashes} time(s). If crashes persist, switch Hardware Backend to WASM or select Fast & Lightweight (Text Only) in Smart AI.`
+    );
+  }
+
+  if (networkHealth) {
+    if (networkHealth.playerBotCooldowns > 0 || networkHealth.timedtextBlocks > 0) {
+      hints.push(
+        'YouTube temporarily rate-limited or bot-gated one or more background metadata/caption requests (HTTP 403/429); YoutubeOne automatically fell back to watch-HTML / in-page caption extraction.'
+      );
+    }
+    if (networkHealth.drmFrameBlocks > 0) {
+      hints.push(
+        'Live /watch frame sampling encountered DRM-protected or blank video frames (expected on DRM movies/streams); title, category, description, and caption filtering still work normally.'
+      );
+    }
+  }
+
+  if (p95LatencyMs > 1500) {
+    hints.push(
+      `95th-percentile evaluation latency is ${p95LatencyMs}ms. Enabling WebGPU (if available) or lowering Watch Frame Sampling FPS can improve responsiveness.`
+    );
+  }
+
+  return hints;
 }
 
 export function buildDiagnosticExportBundle(params: {
@@ -327,6 +741,14 @@ export function buildDiagnosticExportBundle(params: {
   let workerCrashes = 0;
   const latencies: number[] = [];
   const recentErrors: DiagnosticExportSummary['recentErrors'] = [];
+  const networkHealth: DiagnosticExportSummary['networkHealth'] = {
+    timedtextBlocks: 0,
+    playerHttpErrors: 0,
+    playerBotCooldowns: 0,
+    emptyCardMetaLookups: 0,
+    emptyThumbnailFetches: 0,
+    drmFrameBlocks: 0,
+  };
 
   const formattedEvents: Array<DiagnosticLogEntry & { iso: string }> = chronological.map((ev) => {
     byLevel[ev.level] = (byLevel[ev.level] ?? 0) + 1;
@@ -336,12 +758,20 @@ export function buildDiagnosticExportBundle(params: {
     if (ev.event === 'worker_crash' || ev.event === 'worker_unhandled_rejection') {
       workerCrashes++;
     }
+    if (ev.event === 'caption_timedtext_http_blocked') networkHealth.timedtextBlocks++;
+    if (ev.event === 'caption_android_player_http_error') networkHealth.playerHttpErrors++;
+    if (ev.event === 'innertube_player_bot_cooldown') networkHealth.playerBotCooldowns++;
+    if (ev.event === 'card_meta_fetch_empty') networkHealth.emptyCardMetaLookups++;
+    if (ev.event === 'pass2_thumbnail_fetch_empty') networkHealth.emptyThumbnailFetches++;
+    if (ev.event === 'watch_drm_or_blank_frames_blocked') networkHealth.drmFrameBlocks++;
+
     const ms = ev.data?.inferenceMs;
     if (typeof ms === 'number' && Number.isFinite(ms) && ms >= 0) {
       latencies.push(ms);
     }
 
     const iso = new Date(ev.timestamp).toISOString();
+    const safeMessage = isRedacted ? redactor.redactMessage(ev.message) : ev.message;
     const redactedData = isRedacted
       ? (redactor.redactData(ev.data) as Record<string, unknown> | undefined)
       : ev.data;
@@ -352,13 +782,14 @@ export function buildDiagnosticExportBundle(params: {
         source: ev.source,
         category: ev.category,
         event: ev.event,
-        message: ev.message,
+        message: safeMessage,
       });
     }
 
     return {
       ...ev,
       iso,
+      message: safeMessage,
       data: redactedData,
     };
   });
@@ -368,6 +799,7 @@ export function buildDiagnosticExportBundle(params: {
     latencies.length > 0
       ? Math.round(latencies.reduce((sum, x) => sum + x, 0) / latencies.length)
       : 0;
+  const p95Latency = percentile(latencies, 95);
 
   const formattedRules: DiagnosticEnvironmentSnapshot['rules'] = rules.map((r) => ({
     id: isRedacted ? redactor.redactRuleName(r.id) : r.id,
@@ -376,34 +808,85 @@ export function buildDiagnosticExportBundle(params: {
     enabled: r.enabled,
     threshold: r.threshold,
     keywordCount: r.keywords.length,
-    keywords: isRedacted
-      ? r.keywords.map((k) => `${redactor.pseudonymize('kw', k)} (len=${k.length})`)
-      : r.keywords,
-    surfaces: r.surfaces,
-    modalities: r.modalities,
+    keywords: isRedacted ? r.keywords.map((k) => redactor.redactKeyword(k)) : r.keywords,
+    keywordStats: computeRuleKeywordStats(r.keywords),
+    surfaces: { ...r.surfaces },
+    modalities: {
+      text: Boolean(r.modalities.text),
+      category: r.modalities.category !== false,
+      description: r.modalities.description !== false,
+      visual: Boolean(r.modalities.visual),
+      captions: Boolean(r.modalities.captions),
+    },
   }));
 
-  const formattedActivity: ActivityLogEntry[] = recentActivity.map((item) =>
-    isRedacted
-      ? {
-          ...item,
-          videoId: redactor.pseudonymize('vid', item.videoId),
-          title: redactor.redactText(item.title, 'title'),
-          channelName: item.channelName ? redactor.pseudonymize('chan', item.channelName) : '',
-          ruleId: redactor.redactRuleName(item.ruleId),
-          ruleName: redactor.redactRuleName(item.ruleName),
-        }
-      : item
-  );
+  const byModality: Partial<Record<MatchModality, number>> = {};
+  const byMatchSource: Partial<Record<MatchSource, number>> = {};
+  let actBlocked = 0;
+  let actHighlighted = 0;
+  let actWatchPauses = 0;
+
+  const formattedActivity: ActivityLogEntry[] = recentActivity.map((item) => {
+    if (item.action === 'blocked') actBlocked++;
+    else if (item.action === 'highlighted') actHighlighted++;
+    else if (item.action === 'watch_paused') actWatchPauses++;
+
+    byModality[item.modality] = (byModality[item.modality] ?? 0) + 1;
+    if (item.matchSource) {
+      byMatchSource[item.matchSource] = (byMatchSource[item.matchSource] ?? 0) + 1;
+    }
+
+    if (!isRedacted) return item;
+
+    return {
+      ...item,
+      videoId: redactor.redactVideoId(item.videoId),
+      title: redactor.redactText(item.title, 'title'),
+      channelName: item.channelName ? redactor.redactChannel(item.channelName) : '',
+      ruleId: redactor.redactRuleName(item.ruleId),
+      ruleName: redactor.redactRuleName(item.ruleName),
+      matchedExcerpt: item.matchedExcerpt
+        ? item.matchSource === 'category'
+          ? item.matchedExcerpt
+          : redactor.redactText(item.matchedExcerpt, 'matchedExcerpt')
+        : undefined,
+      matchDetail: item.matchDetail
+        ? redactor.redactDetail(item.matchDetail, 'matchDetail')
+        : undefined,
+    };
+  });
+
+  const diagnosticHints = computeDiagnosticHints({
+    settings: environment.settings,
+    modelStatus: environment.modelStatus,
+    rules,
+    runtimeState: environment.runtimeState,
+    workerCrashes,
+    p95LatencyMs: p95Latency,
+    networkHealth,
+  });
+
+  const safeModelStatus: ModelStatus = isRedacted
+    ? {
+        ...environment.modelStatus,
+        warning: environment.modelStatus.warning
+          ? redactor.redactMessage(environment.modelStatus.warning)
+          : undefined,
+        error: environment.modelStatus.error
+          ? redactor.redactMessage(environment.modelStatus.error)
+          : undefined,
+      }
+    : environment.modelStatus;
 
   return {
-    schemaVersion: '1.0',
+    schemaVersion: '1.1',
     app: 'YoutubeOne',
     exportedAt: new Date().toISOString(),
     redactionMode,
     disclaimer: isRedacted ? DIAGNOSTIC_DISCLAIMER_REDACTED : DIAGNOSTIC_DISCLAIMER_FULL,
     environment: {
       ...environment,
+      modelStatus: safeModelStatus,
       rules: formattedRules,
     },
     summary: {
@@ -418,9 +901,19 @@ export function buildDiagnosticExportBundle(params: {
         samples: latencies.length,
         avg: avgLatency,
         p50: percentile(latencies, 50),
-        p95: percentile(latencies, 95),
+        p95: p95Latency,
         max: latencies.length > 0 ? Math.round(latencies[latencies.length - 1]) : 0,
       },
+      activityCounts: {
+        total: formattedActivity.length,
+        blocked: actBlocked,
+        highlighted: actHighlighted,
+        watchPauses: actWatchPauses,
+        byModality,
+        byMatchSource,
+      },
+      networkHealth,
+      diagnosticHints,
       recentErrors: recentErrors.slice(-30),
     },
     recentActivity: formattedActivity,

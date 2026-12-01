@@ -241,6 +241,7 @@ export async function requestExportDiagnostics(
         bundledModels: [],
       },
       settings,
+      sessionStats: snap?.stats,
       cacheStats,
       transformersCache,
     },

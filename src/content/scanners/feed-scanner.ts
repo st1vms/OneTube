@@ -1,3 +1,4 @@
+import { classifyYouTubePageType } from '../../shared/diagnostics';
 import { formatMatchReason } from '../../shared/match-reason';
 import type {
   DiagnosticLevel,
@@ -175,6 +176,7 @@ export class CardSurfaceScanner {
   private readonly deduplicateOriginal: () => boolean;
   private readonly shelf: HighlightShelfController;
   private readonly onRequestEvaluate: (videos: VideoCardInput[]) => void;
+  private readonly onFilterChipChanged?: () => void;
   private readonly onDiagnostic?: (
     level: DiagnosticLevel,
     event: string,
@@ -219,6 +221,7 @@ export class CardSurfaceScanner {
     deduplicateOriginal?: () => boolean;
     maxShelfItems?: () => number;
     onRequestEvaluate: (videos: VideoCardInput[]) => void;
+    onFilterChipChanged?: () => void;
     onDiagnostic?: (
       level: DiagnosticLevel,
       event: string,
@@ -231,6 +234,7 @@ export class CardSurfaceScanner {
     this.scanRootResolver = options.scanRootResolver ?? (() => document);
     this.deduplicateOriginal = options.deduplicateOriginal ?? (() => true);
     this.onRequestEvaluate = options.onRequestEvaluate;
+    this.onFilterChipChanged = options.onFilterChipChanged;
     this.onDiagnostic = options.onDiagnostic;
     this.shelf = new HighlightShelfController({
       orientation: options.surface === 'sidebar' ? 'vertical' : 'horizontal',
@@ -256,7 +260,17 @@ export class CardSurfaceScanner {
               if (entry.target instanceof HTMLElement) {
                 const vid = this.elementToVideoId.get(entry.target);
                 const rec = vid ? this.trackedByVideoId.get(vid) : undefined;
-                if (!vid || !rec || (!rec.lastResult && rec.input.priority > 2)) {
+                const needsVisualPending = Boolean(
+                  rec?.lastResult &&
+                    !rec.lastResult.visualEvaluated &&
+                    !rec.lastResult.topFilter &&
+                    !rec.lastResult.topHighlighter
+                );
+                if (
+                  !vid ||
+                  !rec ||
+                  ((!rec.lastResult || needsVisualPending) && rec.input.priority > 2)
+                ) {
                   needsViewportScan = true;
                 }
               }
@@ -623,6 +637,13 @@ export class CardSurfaceScanner {
       };
     }
 
+    const prevHadVisualEval = Boolean(
+      prevResult && prevResult.ruleSetHash === result.ruleSetHash && prevResult.visualEvaluated
+    );
+    if (prevHadVisualEval && !effectiveResult.visualEvaluated) {
+      effectiveResult = { ...effectiveResult, visualEvaluated: true };
+    }
+
     rec.lastResult = effectiveResult;
     rec.lastEvaluatedHash = effectiveResult.ruleSetHash;
     rec.inFlightAt = 0;
@@ -739,6 +760,22 @@ export class CardSurfaceScanner {
     }
   }
 
+  public markVisualEvaluated(videoId: string, ruleSetHash: string): void {
+    if (!this.active) return;
+    if (this.ruleSetHash && ruleSetHash && ruleSetHash !== this.ruleSetHash) return;
+    const rec = this.trackedByVideoId.get(videoId);
+    if (!rec || !rec.lastResult) return;
+    if (ruleSetHash && rec.lastResult.ruleSetHash !== ruleSetHash) return;
+    if (!rec.lastResult.visualEvaluated) {
+      rec.lastResult = { ...rec.lastResult, visualEvaluated: true };
+    }
+    const cacheKey = `${rec.lastResult.ruleSetHash}:${videoId}`;
+    const cached = this.recentResultsByKey.get(cacheKey);
+    if (cached && !cached.result.visualEvaluated) {
+      cached.result = { ...cached.result, visualEvaluated: true };
+    }
+  }
+
   private isElementNearViewport(el: HTMLElement): boolean {
     if (this.visibleElements.has(el)) return true;
     if (typeof window === 'undefined' || typeof el.getBoundingClientRect !== 'function') {
@@ -769,9 +806,11 @@ export class CardSurfaceScanner {
     if (!scanRoot) {
       if (!this.lastScanMissingRootLogged) {
         this.lastScanMissingRootLogged = true;
+        const pathname = typeof window !== 'undefined' ? window.location.pathname : '';
         this.onDiagnostic?.('debug', 'scan_root_pending', `Scan root not visible yet for ${this.surface}`, {
           surface: this.surface,
-          pathname: typeof window !== 'undefined' ? window.location.pathname : '',
+          pageType: classifyYouTubePageType(pathname),
+          pathname,
         });
       }
       this.scheduleRootDiscoveryRetry(false);
@@ -780,12 +819,30 @@ export class CardSurfaceScanner {
     this.lastScanMissingRootLogged = false;
 
     // Detect in-place YouTube Home/Feed filter chip or channel tab switches (e.g. All -> Music)
-    // and reset "Reveal anyway" overrides so previously revealed cards re-mask cleanly in the new section.
+    // and reset "Reveal anyway" overrides + stale off-chip SW/worker backlog.
     const activeChipSig = readActiveFilterChipSignature(scanRoot);
     if (activeChipSig) {
       if (this.lastActiveChipSignature !== null && activeChipSig !== this.lastActiveChipSignature) {
         this.lastActiveChipSignature = activeChipSig;
         this.resetAllRevealedMasks();
+        this.onFilterChipChanged?.();
+        for (const rec of this.trackedByVideoId.values()) {
+          if (!rec.lastResult) {
+            rec.inFlightHash = '';
+            rec.inFlightAt = 0;
+          } else if (
+            !rec.lastResult.visualEvaluated &&
+            !rec.lastResult.topFilter &&
+            !rec.lastResult.topHighlighter &&
+            rec.element.isConnected &&
+            !isInsideHiddenYouTubePage(rec.element) &&
+            this.isElementNearViewport(rec.element)
+          ) {
+            rec.lastEvaluatedHash = '';
+            rec.inFlightHash = '';
+            rec.inFlightAt = 0;
+          }
+        }
       } else if (this.lastActiveChipSignature === null) {
         this.lastActiveChipSignature = activeChipSig;
       }
@@ -883,7 +940,15 @@ export class CardSurfaceScanner {
         const hydratedOrChanged =
           metadataChanged || (!existing.input.thumbnailUrl && Boolean(input.thumbnailUrl));
 
-        const promotedToViewport = !existing.lastResult && input.priority < existing.input.priority;
+        const needsVisualPending = Boolean(
+          existing.lastResult &&
+            !existing.lastResult.visualEvaluated &&
+            !existing.lastResult.topFilter &&
+            !existing.lastResult.topHighlighter
+        );
+        const promotedToViewport =
+          input.priority < existing.input.priority &&
+          (!existing.lastResult || (needsVisualPending && now - existing.inFlightAt >= 4000));
 
         existing.element = el;
         existing.input = input;
@@ -901,13 +966,18 @@ export class CardSurfaceScanner {
             }
           }
           newlyDiscoveredOrHydrated = true;
+        } else if (promotedToViewport) {
+          // Card just entered the viewport while awaiting initial or Pass 2 visual evaluation:
+          // preserve current DOM rendering and re-dispatch at priority=2 so SW promotes it to front.
+          if (existing.lastEvaluatedHash === this.ruleSetHash && existing.lastResult) {
+            this.applyEvaluationResult(existing.lastResult, true);
+          }
         } else if (existing.lastEvaluatedHash === this.ruleSetHash && existing.lastResult) {
           // Re-apply in case Polymer re-rendered the DOM element
           this.applyEvaluationResult(existing.lastResult, true);
           continue;
         } else if (
           !isRetrySweep &&
-          !promotedToViewport &&
           existing.inFlightHash === activeDispatchHash &&
           now - existing.inFlightAt < IN_FLIGHT_RETRY_TIMEOUT_MS
         ) {
@@ -969,9 +1039,11 @@ export class CardSurfaceScanner {
     if (toEvaluate.length > 0) {
       // Evaluate cards currently inside the user's viewport before off-screen cards
       toEvaluate.sort((a, b) => a.priority - b.priority);
+      const pathname = typeof window !== 'undefined' ? window.location.pathname : '';
       this.onDiagnostic?.('debug', 'cards_queued_for_eval', `Queued ${toEvaluate.length} card(s) on ${this.surface}`, {
         surface: this.surface,
-        pathname: typeof window !== 'undefined' ? window.location.pathname : '',
+        pageType: classifyYouTubePageType(pathname),
+        pathname,
         scanRootTag: scanRoot instanceof Element ? scanRoot.tagName : 'DOCUMENT',
         domElementsFound: elements.length,
         queuedCount: toEvaluate.length,

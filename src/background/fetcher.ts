@@ -45,6 +45,12 @@ export interface CardVideoMetadata {
   isLive: boolean;
   isOfficialMusicTrack?: boolean;
   musicAttributionChecked?: boolean;
+  resolvedVia?:
+    | 'web_player'
+    | 'watch_html'
+    | 'web_plus_watch_html'
+    | 'watch_next'
+    | 'android_player';
 }
 
 const MAX_CARD_META_CACHE = 600;
@@ -136,6 +142,7 @@ function upsertCardMetaCache(videoId: string, incoming: CardVideoMetadata): Card
       Boolean(prev?.isOfficialMusicTrack || incoming.isOfficialMusicTrack) || undefined,
     musicAttributionChecked:
       Boolean(prev?.musicAttributionChecked || incoming.musicAttributionChecked) || undefined,
+    resolvedVia: incoming.resolvedVia ?? prev?.resolvedVia,
   };
   if (cardMetaCache.size >= MAX_CARD_META_CACHE && !cardMetaCache.has(videoId)) {
     const oldest = cardMetaCache.keys().next().value;
@@ -232,6 +239,19 @@ export function ensureYouTubeInnertubeHeaderRule(): Promise<void> {
     }
   })();
   return headerRuleInitPromise;
+}
+
+export async function areYouTubeDnrRulesRegistered(): Promise<boolean | undefined> {
+  if (typeof chrome === 'undefined' || !chrome.declarativeNetRequest?.getDynamicRules) {
+    return undefined;
+  }
+  try {
+    const rules = await chrome.declarativeNetRequest.getDynamicRules();
+    const ids = new Set(rules.map((r) => r.id));
+    return ids.has(YT_INNERTUBE_DNR_RULE_ID) && ids.has(YT_TIMEDTEXT_DNR_RULE_ID);
+  } catch {
+    return undefined;
+  }
 }
 
 function arrayBufferToBase64(buffer: ArrayBuffer): string {
@@ -946,12 +966,22 @@ export async function fetchVideoMetadataForCard(
         const anonRes = await fetchWithClient('WEB', webVer, 'omit');
         if (anonRes.meta) {
           consecutivePlayerBotBlocks = 0;
-          meta = anonRes.meta;
+          meta = { ...anonRes.meta, resolvedVia: 'web_player' };
           hasRawCategory = anonRes.hasRawCategory;
         } else if (anonRes.botBlocked) {
           consecutivePlayerBotBlocks++;
           if (consecutivePlayerBotBlocks >= 3) {
             playerBotBlockedUntil = Date.now() + PLAYER_BOT_BLOCK_COOLDOWN_MS;
+            diagLog?.(
+              'network',
+              'warn',
+              'innertube_player_bot_cooldown',
+              'Innertube WEB player returned repeated 401/403/429/LOGIN_REQUIRED; entering watch-HTML cooldown',
+              {
+                consecutiveBlocks: consecutivePlayerBotBlocks,
+                cooldownMs: PLAYER_BOT_BLOCK_COOLDOWN_MS,
+              }
+            );
           }
         }
       }
@@ -961,7 +991,11 @@ export async function fetchVideoMetadataForCard(
       if (!meta || !hasRawCategory || (!meta.description && meta.tags.length <= 1)) {
         const watchMeta = await fetchFromWatchHtml();
         if (watchMeta) {
-          meta = mergePartialMeta(meta, watchMeta);
+          const hadWeb = Boolean(meta);
+          meta = {
+            ...mergePartialMeta(meta, watchMeta),
+            resolvedVia: hadWeb ? 'web_plus_watch_html' : 'watch_html',
+          };
         }
       }
 
@@ -982,17 +1016,18 @@ export async function fetchVideoMetadataForCard(
             isLive: false,
             isOfficialMusicTrack: nextOfficialMusic || undefined,
             musicAttributionChecked: true,
+            resolvedVia: 'watch_next',
           };
         }
       }
 
       if (!meta) {
         const androidRes = await fetchWithClient('ANDROID', '20.10.38', 'omit');
-        meta = androidRes.meta;
+        meta = androidRes.meta ? { ...androidRes.meta, resolvedVia: 'android_player' } : null;
       }
 
       if (!meta) {
-        diagLog?.('network', 'debug', 'card_meta_fetch_empty', `Card metadata lookup returned empty for ${videoId}`, {
+        diagLog?.('network', 'debug', 'card_meta_fetch_empty', 'Card metadata lookup returned empty', {
           videoId,
           botBlockedActive: Date.now() < playerBotBlockedUntil,
         });
@@ -2008,32 +2043,6 @@ export async function fetchYouTubeVideoBundle(
   const thumbnailFramesBase64 = await thumbFramesPromise;
   const thumbnailBase64 = thumbnailFramesBase64[0];
 
-  diagLog?.(
-    'network',
-    title || thumbnailBase64 ? 'info' : 'warn',
-    'video_bundle_fetched',
-    `Fetched video bundle for sandbox test`,
-    {
-      videoId,
-      includeCaptions,
-      hasTitle: Boolean(title),
-      hasChannel: Boolean(channelName),
-      hasDescription: Boolean(description),
-      tagsCount: tags.length,
-      hasThumb: Boolean(thumbnailBase64),
-      hasCaptions: Boolean(rawCaptionPayload || (captionCues && captionCues.length > 0)),
-      captionFormat: captionFormat ?? (captionCues ? 'cues' : null),
-      captionBytes: rawCaptionPayload?.length ?? 0,
-      captionLanguage: captionLanguage ?? null,
-    }
-  );
-
-  if (!title && !thumbnailBase64) {
-    return {
-      error: `Failed to fetch video details for ${videoId}. Make sure the video is public and reachable.`,
-    };
-  }
-
   const availableCaptionLangs = Array.from(
     new Set(
       [
@@ -2061,6 +2070,38 @@ export async function fetchYouTubeVideoBundle(
         isAutoGeneratedArtTrackDescription(description) ||
         /-\s*topic\s*$/i.test(channelName)
     ) || undefined;
+
+  diagLog?.(
+    'network',
+    title || thumbnailBase64 ? 'info' : 'warn',
+    'video_bundle_fetched',
+    'Fetched video bundle for sandbox test',
+    {
+      videoId,
+      includeCaptions,
+      hasTitle: Boolean(title),
+      hasChannel: Boolean(channelName),
+      hasDescription: Boolean(description),
+      tagsCount: tags.length,
+      category: category ?? null,
+      isLive,
+      isOfficialMusicTrack: Boolean(resolvedOfficialMusic),
+      hasThumb: Boolean(thumbnailBase64),
+      thumbFrameCount: thumbnailFramesBase64.length,
+      hasCaptions: hasResolvedCaptions,
+      captionsStatus: captionsStatus ?? null,
+      availableCaptionLangs,
+      captionFormat: captionFormat ?? (captionCues ? 'cues' : null),
+      captionBytes: rawCaptionPayload?.length ?? 0,
+      captionLanguage: captionLanguage ?? null,
+    }
+  );
+
+  if (!title && !thumbnailBase64) {
+    return {
+      error: `Failed to fetch video details for ${videoId}. Make sure the video is public and reachable.`,
+    };
+  }
 
   // Keep live Feed/Search/Sidebar cardMetaCache 100% synchronized with any richer
   // category, Art Track, description, or tag data discovered during Sandbox testing.

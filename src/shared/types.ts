@@ -101,6 +101,8 @@ export interface VideoEvaluationResult {
   allMatches: RuleMatch[];
   inferenceMs: number;
   fromCache: boolean;
+  /** True when visual CLIP thumbnail evaluation is already complete or not required for this card under the current ruleset */
+  visualEvaluated?: boolean;
 }
 
 export interface CaptionTrackInfo {
@@ -199,6 +201,14 @@ export interface ActivityLogEntry {
   ruleId: string;
   ruleName: string;
   modality: MatchModality;
+  /** Specific signal that produced this match (e.g. title, channel, category, tag, description, thumbnail, cross_modal) */
+  matchSource?: MatchSource;
+  /** Matched keyword, #tag, category label, or short caption excerpt */
+  matchedExcerpt?: string;
+  /** Optional supporting context (e.g. "1 of 20 tags", "2 matching tags") */
+  matchDetail?: string;
+  /** Total number of same-type rules (filter or highlighter) triggered on this video when > 1 */
+  matchedRuleCount?: number;
   score: number;
 }
 
@@ -231,6 +241,30 @@ export interface DiagnosticCacheInventoryItem {
   sizeBytes: number | null;
 }
 
+export interface DiagnosticRuntimeState {
+  offscreenReady: boolean;
+  hasOffscreenPort: boolean;
+  connectedYouTubeTabs: number;
+  dnrHeaderRulesRegistered?: boolean;
+  pendingOffscreenQueueDepth: number;
+  inFlightVisualJobs: number;
+  pass2Queues: {
+    meta: number;
+    attr: number;
+    visual: number;
+  };
+  activeTabs?: Array<{
+    tabIndex: number;
+    hasWatchContext: boolean;
+    scanned: number;
+    blocked: number;
+    highlighted: number;
+    watchPauses: number;
+    inferences: number;
+    cacheHits: number;
+  }>;
+}
+
 export interface DiagnosticEnvironmentSnapshot {
   extensionName: string;
   extensionVersion: string;
@@ -248,6 +282,8 @@ export interface DiagnosticEnvironmentSnapshot {
   };
   modelStatus: ModelStatus;
   settings: ExtensionSettings;
+  sessionStats?: SessionStats;
+  runtimeState?: DiagnosticRuntimeState;
   cacheStats: CacheStats;
   transformersCache: {
     fileCount: number;
@@ -262,11 +298,17 @@ export interface DiagnosticEnvironmentSnapshot {
     threshold: number;
     keywordCount: number;
     keywords?: string[];
+    keywordStats?: {
+      total: number;
+      multiWordCount: number;
+      nonLatinCount: number;
+      likelyVisualCount: number;
+    };
     surfaces: Record<SurfaceType, boolean>;
     modalities: {
       text: boolean;
-      category?: boolean;
-      description?: boolean;
+      category: boolean;
+      description: boolean;
       visual: boolean;
       captions: boolean;
     };
@@ -288,6 +330,23 @@ export interface DiagnosticExportSummary {
     p95: number;
     max: number;
   };
+  activityCounts: {
+    total: number;
+    blocked: number;
+    highlighted: number;
+    watchPauses: number;
+    byModality: Partial<Record<MatchModality, number>>;
+    byMatchSource: Partial<Record<MatchSource, number>>;
+  };
+  networkHealth: {
+    timedtextBlocks: number;
+    playerHttpErrors: number;
+    playerBotCooldowns: number;
+    emptyCardMetaLookups: number;
+    emptyThumbnailFetches: number;
+    drmFrameBlocks: number;
+  };
+  diagnosticHints: string[];
   recentErrors: Array<{
     iso: string;
     source: DiagnosticSource;
@@ -298,7 +357,7 @@ export interface DiagnosticExportSummary {
 }
 
 export interface DiagnosticExportBundle {
-  schemaVersion: '1.0';
+  schemaVersion: '1.0' | '1.1';
   app: 'YoutubeOne';
   exportedAt: string;
   redactionMode: DiagnosticRedactionMode;

@@ -251,6 +251,8 @@ export function DashboardApp(): React.JSX.Element {
           <LogsView
             stats={snapshot.stats}
             settings={snapshot.settings}
+            modelStatus={snapshot.modelStatus}
+            rules={snapshot.rules}
             cacheStats={snapshot.cacheStats}
             advancedMode={advancedMode}
             onRefreshSnapshot={refresh}

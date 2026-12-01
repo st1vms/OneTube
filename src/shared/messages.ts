@@ -29,6 +29,7 @@ export const MAIN_WORLD_CHANNEL = 'ytai-main-world-bridge-v1';
 export type ContentToSwMessage =
   | { type: 'EVALUATE_VIDEOS'; requestId: string; videos: VideoCardInput[] }
   | { type: 'PAGE_NAVIGATED'; url: string; surface: string }
+  | { type: 'FEED_VIEW_RESET'; surface: string }
   | { type: 'WATCH_CONTEXT'; context: WatchContext | null }
   | { type: 'WATCH_CAPTIONS_TRACKS'; videoId: string; tracks: CaptionTrackInfo[] }
   | {
@@ -79,6 +80,7 @@ export type RulesUpdateReason =
 // Messages from Service Worker -> Content Script (over Port)
 export type SwToContentMessage =
   | { type: 'VIDEO_EVALUATED'; result: VideoEvaluationResult }
+  | { type: 'VIDEO_VISUAL_DONE'; videoId: string; ruleSetHash: string }
   | { type: 'WATCH_CAPTION_MATCHES'; videoId: string; matches: WatchCaptionMatch[] }
   | { type: 'WATCH_FRAME_MATCH'; videoId: string; timestampSec: number; match: RuleMatch | null }
   | {
@@ -219,6 +221,13 @@ export type OffscreenToSwMessage =
     }
   | { type: 'MODEL_STATUS'; status: ModelStatus; reconnected?: boolean }
   | { type: 'VIDEO_RESULT'; tabId: number; result: VideoEvaluationResult }
+  | {
+      type: 'VISUAL_JOB_DONE';
+      tabId: number;
+      videoId: string;
+      ruleSetHash: string;
+      evaluated: boolean;
+    }
   | { type: 'CAPTIONS_RESULT'; tabId: number; videoId: string; matches: WatchCaptionMatch[] }
   | {
       type: 'FRAME_RESULT';

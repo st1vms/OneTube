@@ -201,6 +201,76 @@ const LIVE_BADGE_TEXT_REGEX = /^(?:live|dal vivo|en vivo|en direct|ao vivo|ãƒ©ã‚
 const GENERIC_AD_CTA_TITLE_REGEX =
   /^(?:guarda|watch|play|riproduci|apri|open|sponsored|sponsorizzato|ad|annuncio)$/i;
 
+const CHANNEL_NAME_TIER_SELECTORS = [
+  'ytd-channel-name a',
+  'ytd-channel-name #text',
+  '#channel-name #text',
+  '#byline-container a',
+  '#byline-container yt-formatted-string',
+  '#subtitle.ytd-watch-card-compact-video-renderer',
+  // Explicit channel links inside modern yt-lockup-view-model (even when wrapped in MetadataRowWrap)
+  'yt-content-metadata-view-model a[href^="/@"]',
+  'yt-content-metadata-view-model a[href^="/channel/"]',
+  'yt-content-metadata-view-model a[href^="/c/"]',
+  'yt-content-metadata-view-model a[href^="/user/"]',
+  'yt-lockup-metadata-view-model a[href^="/@"]',
+  'yt-lockup-metadata-view-model a[href^="/channel/"]',
+  'yt-lockup-metadata-view-model a[href^="/c/"]',
+  'yt-lockup-metadata-view-model a[href^="/user/"]',
+  // Modern YouTube yt-lockup-view-model camelCase metadata rows (exclude views/date Wrap & Badges rows)
+  'yt-content-metadata-view-model .ytContentMetadataViewModelMetadataRow:not(.ytContentMetadataViewModelMetadataRowWrap):not(.ytContentMetadataViewModelMetadataRowWrapBadges) a',
+  'yt-content-metadata-view-model .ytContentMetadataViewModelMetadataRow:not(.ytContentMetadataViewModelMetadataRowWrap):not(.ytContentMetadataViewModelMetadataRowWrapBadges) span.ytAttributedStringHost',
+  'yt-content-metadata-view-model .ytContentMetadataViewModelMetadataRow:not(.ytContentMetadataViewModelMetadataRowWrap):not(.ytContentMetadataViewModelMetadataRowWrapBadges)',
+  // Legacy kebab-case / -wiz lockup metadata rows
+  '.yt-content-metadata-view-model__metadata-row:first-of-type a',
+  '.yt-content-metadata-view-model__metadata-row:first-of-type span',
+  '.yt-content-metadata-view-model-wiz__metadata-row:first-of-type a',
+  '.yt-content-metadata-view-model-wiz__metadata-row:first-of-type span',
+  '[class*="content-metadata-view-model"] a',
+  '[class*="content-metadata-view-model"] span.yt-core-attributed-string',
+] as const;
+
+const CHANNEL_FALLBACK_LINK_SELECTOR =
+  'a[href^="/@"], a[href^="/channel/"], a[href^="/c/"], a[href^="/user/"]';
+const DESCRIPTION_SNIPPET_ANCESTOR_SELECTOR =
+  '.metadata-snippet-text, .metadata-snippet-container, #description-text';
+const VIEWS_OR_DATE_ROW_REGEX =
+  /^\d[\d.,\s]*(?:[KMB]|mln|mila|mil|mio|mrd|views?|visualizzazioni|aufrufe|vues|vistas|watching|spettatori)\b/i;
+
+function extractCardChannelName(cardEl: HTMLElement): string {
+  for (const selector of CHANNEL_NAME_TIER_SELECTORS) {
+    for (const el of cardEl.querySelectorAll(selector)) {
+      const text = getCleanText(el);
+      if (text) return text;
+    }
+  }
+
+  // Modern Home yt-lockup-view-model where both rows use MetadataRowWrap (e.g. collaborator/verified
+  // channels without <a> tags): only inspect row 0 when >= 2 non-badge rows exist so single-row
+  // channel-page cards (views + date only) still return ''.
+  const nonBadgeRows = cardEl.querySelectorAll(
+    'yt-content-metadata-view-model .ytContentMetadataViewModelMetadataRow:not(.ytContentMetadataViewModelMetadataRowWrapBadges)'
+  );
+  if (nonBadgeRows.length >= 2) {
+    const firstRow = nonBadgeRows[0];
+    const candidateEl =
+      firstRow.querySelector('a, span.ytAttributedStringHost, span.yt-core-attributed-string') ??
+      firstRow;
+    const text = getCleanText(candidateEl);
+    if (text && !VIEWS_OR_DATE_ROW_REGEX.test(text)) {
+      return text;
+    }
+  }
+
+  for (const el of cardEl.querySelectorAll(CHANNEL_FALLBACK_LINK_SELECTOR)) {
+    if (el.closest(DESCRIPTION_SNIPPET_ANCESTOR_SELECTOR)) continue;
+    const text = getCleanText(el);
+    if (text) return text;
+  }
+
+  return '';
+}
+
 export function extractCardInput(
   cardEl: HTMLElement,
   surface: SurfaceType,
@@ -329,28 +399,7 @@ export function extractCardInput(
   }
   const title = rawTitle;
 
-  const channelEl = cardEl.querySelector(
-    [
-      'ytd-channel-name a',
-      'ytd-channel-name #text',
-      '#channel-name #text',
-      '#byline-container a',
-      '#byline-container yt-formatted-string',
-      '#subtitle.ytd-watch-card-compact-video-renderer',
-      // Modern YouTube yt-lockup-view-model camelCase metadata rows (exclude views/date Wrap & Badges rows)
-      'yt-content-metadata-view-model .ytContentMetadataViewModelMetadataRow:not(.ytContentMetadataViewModelMetadataRowWrap):not(.ytContentMetadataViewModelMetadataRowWrapBadges) a',
-      'yt-content-metadata-view-model .ytContentMetadataViewModelMetadataRow:not(.ytContentMetadataViewModelMetadataRowWrap):not(.ytContentMetadataViewModelMetadataRowWrapBadges) span.ytAttributedStringHost',
-      'yt-content-metadata-view-model .ytContentMetadataViewModelMetadataRow:not(.ytContentMetadataViewModelMetadataRowWrap):not(.ytContentMetadataViewModelMetadataRowWrapBadges)',
-      // Legacy kebab-case / -wiz lockup metadata rows
-      '.yt-content-metadata-view-model__metadata-row:first-of-type a',
-      '.yt-content-metadata-view-model__metadata-row:first-of-type span',
-      '.yt-content-metadata-view-model-wiz__metadata-row:first-of-type a',
-      '.yt-content-metadata-view-model-wiz__metadata-row:first-of-type span',
-      '[class*="content-metadata-view-model"] a',
-      '[class*="content-metadata-view-model"] span.yt-core-attributed-string',
-    ].join(', ')
-  );
-  const channelName = getCleanText(channelEl);
+  const channelName = extractCardChannelName(cardEl);
 
   // Wait until YouTube hydrates at least the title or channel text before evaluating skeleton cards
   if (!title && !channelName) return null;

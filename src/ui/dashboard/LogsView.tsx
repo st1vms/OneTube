@@ -1,19 +1,25 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  computeDiagnosticHints,
   DIAGNOSTIC_DISCLAIMER_FULL,
   DIAGNOSTIC_DISCLAIMER_REDACTED,
+  DIAGNOSTIC_SENSITIVE_CHECKBOX_LABEL,
+  DIAGNOSTIC_SENSITIVE_CHECKBOX_NOTE,
 } from '../../shared/diagnostics';
+import { formatMatchReason } from '../../shared/match-reason';
 import { saveSettings } from '../../shared/storage';
 import type {
   ActivityLogEntry,
   CacheStats,
   DiagnosticCategory,
+  DiagnosticExportSummary,
   DiagnosticLevel,
   DiagnosticLogEntry,
   DiagnosticRedactionMode,
   DiagnosticSource,
   ExtensionSettings,
-  MatchModality,
+  ModelStatus,
+  Rule,
   SessionStats,
 } from '../../shared/types';
 import {
@@ -27,28 +33,46 @@ import {
 interface LogsViewProps {
   stats: SessionStats;
   settings: ExtensionSettings;
+  modelStatus: ModelStatus;
+  rules: Rule[];
   cacheStats: CacheStats;
   advancedMode: boolean;
   onRefreshSnapshot: () => Promise<void>;
 }
 
-function friendlyModality(modality: MatchModality): string {
-  switch (modality) {
-    case 'exact_text':
-      return 'Title or channel';
-    case 'semantic_text':
-      return 'Related topic';
-    case 'description_tags':
-      return 'Description or tags';
-    case 'visual_thumbnail':
-      return 'Thumbnail image';
-    case 'caption':
-      return 'Video captions';
-    case 'video_frame':
-      return 'Video scene';
-    case 'shorts_ad':
-      return 'Shorts ad';
+function formatActivityMatchSummary(entry: ActivityLogEntry): {
+  heading: string;
+  detail?: string;
+} {
+  const formatted = formatMatchReason({
+    ruleId: entry.ruleId,
+    ruleName: entry.ruleName,
+    ruleType: entry.action === 'highlighted' ? 'highlighter' : 'filter',
+    score: entry.score,
+    modality: entry.modality,
+    matchSource: entry.matchSource,
+    matchedExcerpt: entry.matchedExcerpt,
+    matchDetail: entry.matchDetail,
+  });
+  return { heading: formatted.heading, detail: formatted.detail };
+}
+
+function buildActivityVideoHref(
+  videoId: string,
+  surface: ActivityLogEntry['surface']
+): string | null {
+  const clean = videoId.trim();
+  if (!clean || /^ytai-ad-\d+$/.test(clean)) return null;
+  const mixMatch = /^mix:RD([A-Za-z0-9_-]{11})$/.exec(clean);
+  if (mixMatch) {
+    const seed = mixMatch[1];
+    return `https://www.youtube.com/watch?v=${seed}&list=RD${seed}&start_radio=1`;
   }
+  if (/^mix:/.test(clean)) return null;
+  if (surface === 'shorts' && /^[A-Za-z0-9_-]{11}$/.test(clean)) {
+    return `https://www.youtube.com/shorts/${clean}`;
+  }
+  return `https://www.youtube.com/watch?v=${encodeURIComponent(clean)}`;
 }
 
 function friendlyActionLabel(action: ActivityLogEntry['action']): string {
@@ -87,6 +111,8 @@ function formatDiagTime(ts: number): string {
 export function LogsView({
   stats,
   settings,
+  modelStatus,
+  rules,
   cacheStats,
   advancedMode,
   onRefreshSnapshot,
@@ -103,6 +129,7 @@ export function LogsView({
   const [diagCategory, setDiagCategory] = useState<'all' | DiagnosticCategory>('all');
   const [diagSource, setDiagSource] = useState<'all' | DiagnosticSource>('all');
   const [includeUnredacted, setIncludeUnredacted] = useState(false);
+  const [expandedDiagKeys, setExpandedDiagKeys] = useState<Set<string>>(() => new Set());
   const [exportBusy, setExportBusy] = useState(false);
   const [exportFeedback, setExportFeedback] = useState<string | null>(null);
 
@@ -127,6 +154,51 @@ export function LogsView({
     }
   }, [advancedMode, loadDiagLogs]);
 
+  const liveHints = useMemo(() => {
+    let workerCrashes = 0;
+    const networkHealth: DiagnosticExportSummary['networkHealth'] = {
+      timedtextBlocks: 0,
+      playerHttpErrors: 0,
+      playerBotCooldowns: 0,
+      emptyCardMetaLookups: 0,
+      emptyThumbnailFetches: 0,
+      drmFrameBlocks: 0,
+    };
+    for (const ev of diagLogs) {
+      if (ev.event === 'worker_crash' || ev.event === 'worker_unhandled_rejection') {
+        workerCrashes++;
+      } else if (ev.event === 'caption_timedtext_http_blocked') {
+        networkHealth.timedtextBlocks++;
+      } else if (ev.event === 'caption_android_player_http_error') {
+        networkHealth.playerHttpErrors++;
+      } else if (ev.event === 'innertube_player_bot_cooldown') {
+        networkHealth.playerBotCooldowns++;
+      } else if (ev.event === 'card_meta_fetch_empty') {
+        networkHealth.emptyCardMetaLookups++;
+      } else if (ev.event === 'pass2_thumbnail_fetch_empty') {
+        networkHealth.emptyThumbnailFetches++;
+      } else if (ev.event === 'watch_drm_or_blank_frames_blocked') {
+        networkHealth.drmFrameBlocks++;
+      }
+    }
+    return computeDiagnosticHints({
+      settings,
+      modelStatus,
+      rules,
+      workerCrashes,
+      networkHealth,
+    });
+  }, [diagLogs, modelStatus, rules, settings]);
+
+  const toggleDiagRowExpanded = (rowKey: string) => {
+    setExpandedDiagKeys((prev) => {
+      const next = new Set(prev);
+      if (next.has(rowKey)) next.delete(rowKey);
+      else next.add(rowKey);
+      return next;
+    });
+  };
+
   const handleClear = async () => {
     await requestClearLogs();
     await loadLogs();
@@ -140,6 +212,7 @@ export function LogsView({
 
   const handleClearDiagLogs = async () => {
     await requestClearDiagnosticLogs();
+    setExpandedDiagKeys(new Set());
     await loadDiagLogs();
     await onRefreshSnapshot();
     setExportFeedback('Diagnostic logs cleared.');
@@ -152,7 +225,9 @@ export function LogsView({
       const redactionMode: DiagnosticRedactionMode = includeUnredacted ? 'full' : 'redacted';
       const exported = await requestExportDiagnostics(redactionMode);
       if (!exported?.bundle?.summary) {
-        throw new Error('Diagnostic bundle was empty — try reloading YoutubeOne in chrome://extensions.');
+        throw new Error(
+          'Diagnostic bundle was empty — try reloading YoutubeOne in chrome://extensions.'
+        );
       }
       const { filename, bundle } = exported;
       const jsonText = JSON.stringify(bundle, null, 2);
@@ -160,7 +235,9 @@ export function LogsView({
       if (mode === 'copy') {
         await navigator.clipboard.writeText(jsonText);
         setExportFeedback(
-          `Copied ${bundle.summary.totalEvents} diagnostic event(s) (${redactionMode}) to clipboard.`
+          `Copied ${bundle.summary.totalEvents} diagnostic event(s) (${
+            redactionMode === 'full' ? 'unredacted sensitive' : 'privacy-safe redacted'
+          }) to clipboard.`
         );
       } else {
         const blob = new Blob([jsonText], { type: 'application/json' });
@@ -171,13 +248,13 @@ export function LogsView({
         a.click();
         URL.revokeObjectURL(url);
         setExportFeedback(
-          `Exported ${filename} (${bundle.summary.totalEvents} events, ${redactionMode}).`
+          `Exported ${filename} (${bundle.summary.totalEvents} events, ${
+            redactionMode === 'full' ? 'unredacted sensitive' : 'privacy-safe redacted'
+          }).`
         );
       }
     } catch (err) {
-      setExportFeedback(
-        `Export failed: ${err instanceof Error ? err.message : String(err)}`
-      );
+      setExportFeedback(`Export failed: ${err instanceof Error ? err.message : String(err)}`);
     } finally {
       setExportBusy(false);
     }
@@ -191,7 +268,10 @@ export function LogsView({
       entry.title.toLowerCase().includes(q) ||
       entry.channelName.toLowerCase().includes(q) ||
       entry.ruleName.toLowerCase().includes(q) ||
-      entry.videoId.toLowerCase().includes(q)
+      entry.videoId.toLowerCase().includes(q) ||
+      entry.surface.toLowerCase().includes(q) ||
+      (entry.matchSource?.toLowerCase().includes(q) ?? false) ||
+      (entry.matchedExcerpt?.toLowerCase().includes(q) ?? false)
     );
   });
 
@@ -235,9 +315,26 @@ export function LogsView({
           </div>
         </div>
         <p className="section-subtitle">
-          See what was hidden, highlighted, or paused. Stored privately on this device only.
+          See what was hidden, highlighted, or paused and why it matched. Stored privately on this
+          device only.
         </p>
       </div>
+
+      {liveHints.length > 0 && (
+        <div
+          className="banner banner-soft"
+          style={{ flexDirection: 'column', alignItems: 'flex-start', gap: 6, fontSize: 12 }}
+        >
+          <strong>Automated Troubleshooting Check</strong>
+          <ul style={{ margin: 0, paddingLeft: 18, display: 'flex', flexDirection: 'column', gap: 3 }}>
+            {liveHints.map((hint, idx) => (
+              <li key={idx} style={{ lineHeight: 1.4 }}>
+                {hint}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
 
       <div
         className="stats-grid"
@@ -299,9 +396,9 @@ export function LogsView({
                 </span>
               </div>
               <div className="muted" style={{ fontSize: 12, marginTop: 3 }}>
-                Records local model downloads, WebGPU/WASM initialization, caption &amp; thumbnail
-                fetches, evaluation timings, DOM/shelf events, and errors so testers can export a
-                structured troubleshooting file.
+                Records local AI model setup, WebGPU/WASM status, Pass 1/2 metadata &amp; keyframe
+                scoring, YouTube categories, caption/frame checks, DOM events, and errors locally
+                on this device so you can export a structured troubleshooting bundle.
               </div>
             </div>
 
@@ -317,28 +414,46 @@ export function LogsView({
 
           <div
             className={`banner ${includeUnredacted ? 'banner-warn' : 'banner-soft'}`}
-            style={{ flexDirection: 'column', alignItems: 'flex-start', gap: 6, fontSize: 12 }}
+            style={{ flexDirection: 'column', alignItems: 'flex-start', gap: 8, fontSize: 12 }}
           >
             <strong>
               {includeUnredacted
-                ? 'Privacy Disclaimer — Unredacted Content Selected'
+                ? 'Sensitive Data Warning — Unredacted Personal Content Enabled'
                 : 'Privacy Disclaimer — Privacy-Safe Redacted Export (Default)'}
             </strong>
             <div style={{ lineHeight: 1.45 }}>
               {includeUnredacted ? DIAGNOSTIC_DISCLAIMER_FULL : DIAGNOSTIC_DISCLAIMER_REDACTED}
             </div>
-            <label
-              className="checkbox-item"
-              style={{ marginTop: 4, fontSize: 12, fontWeight: 500 }}
+            <div
+              style={{
+                width: '100%',
+                borderTop: '1px solid var(--border)',
+                paddingTop: 8,
+                marginTop: 2,
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 4,
+              }}
             >
-              <input
-                type="checkbox"
-                checked={includeUnredacted}
-                onChange={(e) => setIncludeUnredacted(e.target.checked)}
-              />
-              Include unredacted video IDs, titles, channel names &amp; rule keywords (opt-in for
-              reproducing specific scoring issues)
-            </label>
+              <label
+                className="checkbox-item"
+                style={{ fontSize: 12, fontWeight: 600, alignItems: 'flex-start' }}
+              >
+                <input
+                  type="checkbox"
+                  checked={includeUnredacted}
+                  onChange={(e) => setIncludeUnredacted(e.target.checked)}
+                  style={{ marginTop: 2 }}
+                />
+                <span>{DIAGNOSTIC_SENSITIVE_CHECKBOX_LABEL}</span>
+              </label>
+              <div
+                className={includeUnredacted ? undefined : 'muted'}
+                style={{ paddingLeft: 22, fontSize: 11.5, lineHeight: 1.4 }}
+              >
+                {DIAGNOSTIC_SENSITIVE_CHECKBOX_NOTE}
+              </div>
+            </div>
           </div>
 
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
@@ -348,7 +463,11 @@ export function LogsView({
               disabled={exportBusy}
               onClick={() => void handleExportDiagnostics('download')}
             >
-              {exportBusy ? 'Preparing export...' : 'Export Diagnostic Log (.json)'}
+              {exportBusy
+                ? 'Preparing export...'
+                : includeUnredacted
+                  ? 'Export Unredacted Log (.json)'
+                  : 'Export Diagnostic Log (.json)'}
             </button>
             <button
               type="button"
@@ -356,13 +475,9 @@ export function LogsView({
               disabled={exportBusy}
               onClick={() => void handleExportDiagnostics('copy')}
             >
-              Copy JSON
+              {includeUnredacted ? 'Copy Unredacted JSON' : 'Copy JSON'}
             </button>
-            <button
-              type="button"
-              className="btn btn-sm"
-              onClick={() => void loadDiagLogs()}
-            >
+            <button type="button" className="btn btn-sm" onClick={() => void loadDiagLogs()}>
               Refresh Events
             </button>
             <button
@@ -415,7 +530,7 @@ export function LogsView({
             </select>
             <select
               className="select"
-              style={{ width: 125 }}
+              style={{ width: 140 }}
               value={diagSource}
               onChange={(e) => setDiagSource(e.target.value as typeof diagSource)}
             >
@@ -424,6 +539,7 @@ export function LogsView({
               <option value="sw">Service Worker</option>
               <option value="offscreen">Offscreen</option>
               <option value="content">Content Script</option>
+              <option value="ui">Dashboard / UI</option>
             </select>
           </div>
 
@@ -432,7 +548,7 @@ export function LogsView({
               No diagnostic events match the current filter.
             </div>
           ) : (
-            <div style={{ overflowX: 'auto', maxHeight: 360, overflowY: 'auto' }}>
+            <div style={{ overflowX: 'auto', maxHeight: 380, overflowY: 'auto' }}>
               <table className="log-table">
                 <thead>
                   <tr>
@@ -440,51 +556,80 @@ export function LogsView({
                     <th>Level</th>
                     <th>Source / Category</th>
                     <th>Event &amp; Message</th>
-                    <th>Data</th>
+                    <th>Data (click to expand)</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {filteredDiag.slice(0, 200).map((item) => (
-                    <tr key={item.id ?? `${item.timestamp}-${item.event}`}>
-                      <td
-                        className="muted"
-                        style={{ whiteSpace: 'nowrap', fontFamily: 'monospace', fontSize: 11 }}
-                      >
-                        {formatDiagTime(item.timestamp)}
-                      </td>
-                      <td>
-                        <span className={`badge ${levelBadgeClass(item.level)}`}>{item.level}</span>
-                      </td>
-                      <td className="muted" style={{ whiteSpace: 'nowrap', fontSize: 11 }}>
-                        <code>{item.source}</code> · {item.category}
-                      </td>
-                      <td style={{ fontSize: 12 }}>
-                        <div>
-                          <code>{item.event}</code>
-                        </div>
-                        <div className="muted" style={{ fontSize: 11 }}>
-                          {item.message}
-                        </div>
-                      </td>
-                      <td style={{ maxWidth: 320, fontSize: 11 }}>
-                        {item.data ? (
-                          <code
-                            style={{
-                              display: 'block',
-                              whiteSpace: 'nowrap',
-                              overflow: 'hidden',
-                              textOverflow: 'ellipsis',
-                            }}
-                            title={JSON.stringify(item.data, null, 2)}
-                          >
-                            {JSON.stringify(item.data)}
-                          </code>
-                        ) : (
-                          <span className="muted">—</span>
-                        )}
-                      </td>
-                    </tr>
-                  ))}
+                  {filteredDiag.slice(0, 200).map((item, idx) => {
+                    const rowKey = String(item.id ?? `${item.timestamp}-${item.event}-${idx}`);
+                    const isExpanded = expandedDiagKeys.has(rowKey);
+                    return (
+                      <tr key={rowKey}>
+                        <td
+                          className="muted"
+                          style={{ whiteSpace: 'nowrap', fontFamily: 'monospace', fontSize: 11 }}
+                        >
+                          {formatDiagTime(item.timestamp)}
+                        </td>
+                        <td>
+                          <span className={`badge ${levelBadgeClass(item.level)}`}>{item.level}</span>
+                        </td>
+                        <td className="muted" style={{ whiteSpace: 'nowrap', fontSize: 11 }}>
+                          <code>{item.source}</code> · {item.category}
+                        </td>
+                        <td style={{ fontSize: 12 }}>
+                          <div>
+                            <code>{item.event}</code>
+                          </div>
+                          <div className="muted" style={{ fontSize: 11 }}>
+                            {item.message}
+                          </div>
+                        </td>
+                        <td style={{ maxWidth: 360, fontSize: 11 }}>
+                          {item.data ? (
+                            <code
+                              role="button"
+                              tabIndex={0}
+                              onClick={() => toggleDiagRowExpanded(rowKey)}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter' || e.key === ' ') {
+                                  e.preventDefault();
+                                  toggleDiagRowExpanded(rowKey);
+                                }
+                              }}
+                              style={
+                                isExpanded
+                                  ? {
+                                      display: 'block',
+                                      whiteSpace: 'pre-wrap',
+                                      wordBreak: 'break-word',
+                                      cursor: 'pointer',
+                                    }
+                                  : {
+                                      display: 'block',
+                                      whiteSpace: 'nowrap',
+                                      overflow: 'hidden',
+                                      textOverflow: 'ellipsis',
+                                      cursor: 'pointer',
+                                    }
+                              }
+                              title={
+                                isExpanded
+                                  ? 'Click to collapse JSON payload'
+                                  : 'Click to expand full JSON payload'
+                              }
+                            >
+                              {isExpanded
+                                ? JSON.stringify(item.data, null, 2)
+                                : JSON.stringify(item.data)}
+                            </code>
+                          ) : (
+                            <span className="muted">—</span>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
@@ -497,7 +642,7 @@ export function LogsView({
           <input
             className="input"
             style={{ flex: 1, minWidth: 220 }}
-            placeholder="Search by video title, channel, or topic..."
+            placeholder="Search by video title, channel, topic, ID, or match source..."
             value={query}
             onChange={(e) => setQuery(e.target.value)}
           />
@@ -533,50 +678,72 @@ export function LogsView({
                 </tr>
               </thead>
               <tbody>
-                {filtered.map((item) => (
-                  <tr key={item.id ?? `${item.timestamp}-${item.videoId}`}>
-                    <td className="muted" style={{ whiteSpace: 'nowrap' }}>
-                      {new Date(item.timestamp).toLocaleTimeString([], {
-                        hour: '2-digit',
-                        minute: '2-digit',
-                      })}
-                    </td>
-                    <td>
-                      <span
-                        className={`badge ${
-                          item.action === 'highlighted'
-                            ? 'badge-highlight'
-                            : item.action === 'watch_paused'
-                              ? 'badge-warn'
-                              : 'badge-hide'
-                        }`}
-                      >
-                        {friendlyActionLabel(item.action)}
-                      </span>
-                    </td>
-                    <td>
-                      <a
-                        href={`https://www.youtube.com/watch?v=${item.videoId}`}
-                        target="_blank"
-                        rel="noreferrer"
-                      >
-                        {item.title}
-                      </a>
-                      {item.channelName && (
-                        <div className="muted" style={{ fontSize: 11 }}>
-                          {item.channelName}
+                {filtered.map((item) => {
+                  const href = buildActivityVideoHref(item.videoId, item.surface);
+                  const reason = formatActivityMatchSummary(item);
+                  const extraRuleCount =
+                    item.matchedRuleCount && item.matchedRuleCount > 1
+                      ? item.matchedRuleCount - 1
+                      : 0;
+                  return (
+                    <tr key={item.id ?? `${item.timestamp}-${item.videoId}`}>
+                      <td className="muted" style={{ whiteSpace: 'nowrap' }}>
+                        {new Date(item.timestamp).toLocaleTimeString([], {
+                          hour: '2-digit',
+                          minute: '2-digit',
+                        })}
+                      </td>
+                      <td>
+                        <span
+                          className={`badge ${
+                            item.action === 'highlighted'
+                              ? 'badge-highlight'
+                              : item.action === 'watch_paused'
+                                ? 'badge-warn'
+                                : 'badge-hide'
+                          }`}
+                        >
+                          {friendlyActionLabel(item.action)}
+                        </span>
+                      </td>
+                      <td>
+                        {href ? (
+                          <a href={href} target="_blank" rel="noreferrer">
+                            {item.title}
+                          </a>
+                        ) : (
+                          <span>{item.title}</span>
+                        )}
+                        {item.channelName && (
+                          <div className="muted" style={{ fontSize: 11 }}>
+                            {item.channelName}
+                          </div>
+                        )}
+                      </td>
+                      <td>
+                        <span>{item.ruleName}</span>
+                        {extraRuleCount > 0 && (
+                          <span
+                            className="badge badge-neutral"
+                            style={{ marginLeft: 6, fontSize: 10 }}
+                            title={`${item.matchedRuleCount} rules of this type matched this video`}
+                          >
+                            +{extraRuleCount} more
+                          </span>
+                        )}
+                      </td>
+                      <td className="muted" style={{ fontSize: 12 }}>
+                        <div>
+                          {advancedMode ? `${item.surface} · ${reason.heading}` : reason.heading}
                         </div>
-                      )}
-                    </td>
-                    <td>{item.ruleName}</td>
-                    <td className="muted">
-                      {advancedMode
-                        ? `${item.surface} · ${item.modality}`
-                        : friendlyModality(item.modality)}
-                    </td>
-                    {advancedMode && <td>{Math.round(item.score * 100)}%</td>}
-                  </tr>
-                ))}
+                        {reason.detail && (
+                          <div style={{ fontSize: 11, opacity: 0.85 }}>{reason.detail}</div>
+                        )}
+                      </td>
+                      {advancedMode && <td>{Math.round(item.score * 100)}%</td>}
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>

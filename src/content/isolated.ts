@@ -1,4 +1,4 @@
-import { DiagnosticBuffer } from '../shared/diagnostics';
+import { classifyYouTubePageType, DiagnosticBuffer } from '../shared/diagnostics';
 import {
   MAIN_WORLD_CHANNEL,
   PORT_NAMES,
@@ -120,6 +120,7 @@ const feedScanner = new CardSurfaceScanner({
   mountResolver: findFeedShelfMountPoint,
   deduplicateOriginal: () => !isSearchResultsPage(),
   onRequestEvaluate: sendVideoBatch,
+  onFilterChipChanged: () => postToSw({ type: 'FEED_VIEW_RESET', surface: 'feed' }),
   onDiagnostic: (level, event, message, data) => contentDiag.log('dom', level, event, message, data),
 });
 
@@ -174,6 +175,7 @@ const watchMonitor = new WatchPageMonitor({
   onRecordWatchPause: (videoId, title, channelName, match) => {
     postToSw({ type: 'RECORD_WATCH_PAUSE', videoId, title, channelName, match });
   },
+  onDiagnostic: (level, event, message, data) => contentDiag.log('dom', level, event, message, data),
 });
 
 let reconnectTimer: number | null = null;
@@ -264,6 +266,12 @@ function handleSwMessage(msg: SwToContentMessage): void {
       break;
     }
 
+    case 'VIDEO_VISUAL_DONE': {
+      feedScanner.markVisualEvaluated(msg.videoId, msg.ruleSetHash);
+      sidebarScanner.markVisualEvaluated(msg.videoId, msg.ruleSetHash);
+      break;
+    }
+
     case 'WATCH_CAPTION_MATCHES': {
       watchMonitor.onCaptionMatchesReceived(msg.videoId, msg.matches);
       break;
@@ -337,8 +345,10 @@ function activateRoute(force = false): void {
   }
 
   postToSw({ type: 'PAGE_NAVIGATED', url: href, surface: route });
-  contentDiag.log('dom', 'info', 'route_activated', `Activated YouTube route "${route}" (${window.location.pathname})`, {
+  const pageType = classifyYouTubePageType(window.location.pathname);
+  contentDiag.log('dom', 'info', 'route_activated', `Activated YouTube route "${route}" (${pageType})`, {
     route,
+    pageType,
     pathname: window.location.pathname,
   });
 
@@ -459,7 +469,9 @@ window.addEventListener('pagehide', () => {
 
 window.addEventListener('pageshow', (event: PageTransitionEvent) => {
   if (!event.persisted) return;
-  contentDiag.log('dom', 'info', 'bfcache_pageshow', 'Page restored from BFCache; reconnecting port & reactivating route', {
+  const pageType = classifyYouTubePageType(window.location.pathname);
+  contentDiag.log('dom', 'info', 'bfcache_pageshow', `Page restored from BFCache (${pageType}); reconnecting port & reactivating route`, {
+    pageType,
     pathname: window.location.pathname,
   });
   // Force a fresh runtime Port because Chrome disconnects ports upon entering BFCache

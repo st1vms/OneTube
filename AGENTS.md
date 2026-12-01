@@ -20,3 +20,24 @@ Whenever you add, rename, remove, or change any of the following, review and upd
 - Keep `DASHBOARD_TAB_GUIDES` keys aligned with `DashboardTabKey` if Dashboard tabs are added or renamed.
 - Update `tests/unit/dashboard-guide.test.ts` if guide tabs or visibility rules change.
 - Rebuild both `dist-cws` and `dist-bundled` (`npm run build:cws && npm run build:bundled`) after UI or extension edits.
+
+## Keep Activity & Diagnostic Logs Privacy-Safe, Synchronized, and Actionable
+
+Activity history (`ActivityLogEntry`) and diagnostic logs/exports (`src/shared/diagnostics.ts`, `src/ui/dashboard/LogsView.tsx`) must remain strictly privacy-respecting, synchronized with the codebase, and detailed enough to spot/reproduce bugs and give clear feedback to users:
+
+1. **Enforce privacy at capture time and zero leaks in Redacted exports:**
+   - Never persist cookies, auth/session headers, API keys, signed timedtext tokens (`pot`, `sig`, `ip`), URL query strings (`?search_query=`, `?v=`, `?list=`), raw base64 images/frames, embedding vectors, or full video descriptions/transcripts into IndexedDB (`sanitizeDiagnosticData`, `sanitizeUrlForLog`).
+   - Do not interpolate raw video IDs, Mix seed IDs, titles, channel names/handles, user rule names/keywords, or raw YouTube pathnames (`/shorts/<id>`, `/@handle`) into free-form diagnostic `message` strings—pass them as structured fields in `data` (using `classifyYouTubePageType` for human-readable route labels).
+   - Whenever adding a new field that can contain an ID, title, channel/handle, URL/pathname, rule ID/name/keyword, matched excerpt, or detail string, register its key in `ExportRedactor` (`src/shared/diagnostics.ts`) and verify zero leakage in `redactionMode: 'redacted'`.
+2. **Keep the sensitive-data checkbox & privacy disclaimers accurate:**
+   - Whenever logged fields, redaction behavior, or export capabilities change, review and update `DIAGNOSTIC_DISCLAIMER_REDACTED`, `DIAGNOSTIC_DISCLAIMER_FULL`, `DIAGNOSTIC_SENSITIVE_CHECKBOX_LABEL`, and `DIAGNOSTIC_SENSITIVE_CHECKBOX_NOTE` (`src/shared/diagnostics.ts`), `src/ui/dashboard/LogsView.tsx`, and `src/ui/dashboard/guide-content.ts`.
+   - Keep the unredacted sensitive-data checkbox unchecked by default (opt-in only, never persisted as `true` across tab openings/sessions) with clear guidance warning against posting unredacted exports to public issue trackers.
+3. **Keep logs synchronized with features for bug reproduction & user feedback:**
+   - Whenever adding, renaming, or changing rule modalities/sources, scoring logic (`src/offscreen/scorer.ts`), worker/model pipelines (`src/offscreen/inference.worker.ts`, `src/offscreen/model-loader.ts`), fetchers (`src/background/fetcher.ts`, `src/background/sw.ts`), or YouTube surface scanners (`src/content/*`), update:
+     - Diagnostic event payloads, `DiagnosticEnvironmentSnapshot` (`runtimeState`, `sessionStats`, `rules`), `DiagnosticExportSummary` (`activityCounts`, `networkHealth`), and `computeDiagnosticHints`.
+     - `ActivityLogEntry`, `formatMatchReason` (`src/shared/match-reason.ts`), and `src/ui/dashboard/LogsView.tsx` so users see accurate match reasons and actionable troubleshooting feedback.
+   - Add or update unit tests in `tests/unit/diagnostics.test.ts` for any logging, redaction, or disclaimer changes.
+
+## Include a Short Commit Message on Completion
+
+Whenever you finish making code or workspace changes, include a short, ready-to-use commit message (concise single-line summary) at the end of your final response.

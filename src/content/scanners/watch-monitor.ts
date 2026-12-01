@@ -2,6 +2,7 @@ import { stripCaptionStageCues } from '../../shared/description-utils';
 import type {
   CaptionCue,
   CaptionTrackInfo,
+  DiagnosticLevel,
   ExtensionSettings,
   RuleMatch,
   VideoCardInput,
@@ -26,6 +27,12 @@ export interface WatchMonitorCallbacks {
   onLiveCaptionText: (videoId: string, text: string, timestampSec: number) => void;
   onSampleFrame: (videoId: string, timestampSec: number, frameBase64: string) => void;
   onRecordWatchPause: (videoId: string, title: string, channelName: string, match: RuleMatch) => void;
+  onDiagnostic?: (
+    level: DiagnosticLevel,
+    event: string,
+    message: string,
+    data?: Record<string, unknown>
+  ) => void;
 }
 
 export class WatchPageMonitor {
@@ -580,6 +587,15 @@ export class WatchPageMonitor {
         this.consecutiveBlankFrames++;
         if (this.consecutiveBlankFrames >= 5) {
           this.drmBlockedFrames = true;
+          this.callbacks.onDiagnostic?.(
+            'info',
+            'watch_drm_or_blank_frames_blocked',
+            'Paused /watch frame sampling after 5 consecutive blank/DRM frames',
+            {
+              videoId: this.videoId,
+              reason: 'blank_frames',
+            }
+          );
           return;
         }
       } else {
@@ -592,6 +608,15 @@ export class WatchPageMonitor {
       this.callbacks.onSampleFrame(this.videoId, video.currentTime, dataUrl);
     } catch {
       this.drmBlockedFrames = true;
+      this.callbacks.onDiagnostic?.(
+        'info',
+        'watch_drm_or_blank_frames_blocked',
+        'Paused /watch frame sampling due to cross-origin/DRM canvas restriction',
+        {
+          videoId: this.videoId,
+          reason: 'canvas_restricted',
+        }
+      );
     }
   }
 }

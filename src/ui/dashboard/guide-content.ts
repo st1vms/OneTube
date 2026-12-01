@@ -247,11 +247,15 @@ export const DASHBOARD_TAB_GUIDES: Record<DashboardTabKey, TabGuideSpec> = {
         items: [
           {
             label: 'Filter & search',
-            text: 'Filter by Hidden, Highlighted, or Paused, or search by video title, channel name, video ID, or rule name.',
+            text: 'Filter by Hidden, Highlighted, or Paused, or search by video title, channel name, video ID, topic name, surface, or match source.',
           },
           {
-            label: 'Check the match source',
-            text: 'Each row shows whether a match came from Title/channel, Related topic, Description/tags, Thumbnail image, Video captions, Video scene, or Shorts ad.',
+            label: 'Detailed match reasons',
+            text: 'Each row explains the exact trigger—Title, Channel name, YouTube Category / Live / Mix, Video Tags (with matched tag count), Description, Thumbnail / Text + Thumbnail AI, Captions, Video Frame, or Shorts Ad—plus multi-topic match badges.',
+          },
+          {
+            label: 'Automated checks',
+            text: 'YoutubeOne highlights actionable setup or runtime notices automatically (such as un-downloaded Smart AI packs, Text-Only mode with Thumbnail rules, worker memory resets, or DRM-protected Watch frames).',
           },
         ],
       },
@@ -282,11 +286,15 @@ export const DASHBOARD_TAB_GUIDES: Record<DashboardTabKey, TabGuideSpec> = {
         items: [
           {
             label: 'Redacted by default',
-            text: 'Standard diagnostic exports strip video titles, channel names, URLs, and rule keywords so you can safely attach them to bug reports.',
+            text: 'Standard diagnostic exports replace video IDs, Mix seed IDs, titles, channel names/handles, matched excerpts, and your rule names/keywords with consistent per-export pseudonyms while never logging cookies, tokens, or search queries—safe for general bug reports.',
           },
           {
-            label: 'Full export',
-            text: 'Enable unredacted export only for your own local debugging when you need to inspect exact titles or rule inputs.',
+            label: 'Sensitive data opt-in',
+            text: 'Check "Include sensitive data" only when reproducing a specific false positive or missed video that requires exact titles or keywords. It resets when you leave the tab—avoid posting unredacted files on public issue trackers.',
+          },
+          {
+            label: 'Inspect payloads inline',
+            text: 'Filter events by level, category, or source (Worker, Service Worker, Offscreen, Content Script, Dashboard / UI) and click any Data cell to expand its full JSON payload.',
           },
         ],
       },

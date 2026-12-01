@@ -1102,6 +1102,14 @@ export async function loadInferenceEngine(options: {
           visualizabilityCache.clear();
         }
       } catch (visProtoErr) {
+        onDiagnostic?.(
+          'warn',
+          'model_visualizability_anchors_skipped',
+          'CLIP visualizability anchors skipped; using MiniLM visualizability anchors',
+          {
+            error: visProtoErr instanceof Error ? visProtoErr : String(visProtoErr),
+          }
+        );
         console.warn('[ytai-loader] CLIP visualizability anchors skipped:', visProtoErr);
       }
       onDiagnostic?.('info', 'model_vision_text_ready', `CLIP text encoder ready`, {
