@@ -56,6 +56,7 @@ import {
   type VideoCardInput,
   type WatchContext,
 } from '../shared/types';
+import { APP_VERSION } from '../shared/version';
 import { fallbackClassifyKeywordsVisual } from '../shared/visualizability';
 import {
   ensureYouTubeInnertubeHeaderRule,
@@ -2435,7 +2436,7 @@ chrome.runtime.onMessage.addListener(
             eventsNewestFirst: events,
             environment: {
               extensionName: manifest?.name ?? 'YoutubeOne',
-              extensionVersion: manifest?.version ?? '0.1.0',
+              extensionVersion: APP_VERSION,
               buildMode: __BUILD_MODE__,
               userAgent: clientEnv?.userAgent ?? navigator.userAgent ?? 'unknown',
               platform:

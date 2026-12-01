@@ -1,6 +1,7 @@
 import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import packageJson from '../../package.json';
 import type { UiSnapshotResponse } from '../../src/shared/messages';
 import { STORAGE_KEYS } from '../../src/shared/storage';
 import { DEFAULT_SETTINGS, type ExtensionSettings, type Rule } from '../../src/shared/types';
@@ -100,6 +101,9 @@ describe('Dashboard Right-Hand Guide & Tips Side Panel', () => {
     await act(async () => {
       await Promise.resolve();
     });
+
+    const sidebar = container.querySelector('.dash-sidebar')!;
+    expect(sidebar.textContent).toContain(`v${packageJson.version}`);
 
     const panel = container.querySelector('#dash-guide-panel')!;
     expect(panel).not.toBeNull();

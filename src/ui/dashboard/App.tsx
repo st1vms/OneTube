@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import type { UiSnapshotResponse } from '../../shared/messages';
 import { saveSettings } from '../../shared/storage';
+import { APP_VERSION } from '../../shared/version';
 import { fetchUiSnapshot } from '../shared/api';
 import { GuidePanel } from './GuidePanel';
 import type { DashboardTabKey } from './guide-content';
@@ -86,6 +87,13 @@ export function DashboardApp(): React.JSX.Element {
             />
             <span style={{ fontSize: 17, fontWeight: 800, letterSpacing: '-0.02em' }}>
               YoutubeOne
+            </span>
+            <span
+              className="badge badge-neutral"
+              style={{ marginLeft: 'auto', fontSize: 11 }}
+              title={`YoutubeOne v${APP_VERSION}`}
+            >
+              v{APP_VERSION}
             </span>
           </div>
           <div className="muted" style={{ fontSize: 12, marginTop: 3 }}>

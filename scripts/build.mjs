@@ -13,6 +13,13 @@ if (modeArg !== 'cws' && modeArg !== 'bundled') {
 const ROOT = path.resolve('.');
 const SRC = path.resolve('src');
 const OUT_DIR = path.resolve(modeArg === 'bundled' ? 'dist-bundled' : 'dist-cws');
+const PACKAGE_JSON = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
+const APP_VERSION = String(PACKAGE_JSON.version ?? '').trim();
+if (!APP_VERSION) {
+  console.error('[build] Missing "version" in package.json.');
+  process.exit(1);
+}
+const MANIFEST_VERSION = APP_VERSION.split('-')[0].split('+')[0];
 
 function copyDirRecursive(src, dest) {
   if (!fs.existsSync(src)) return;
@@ -86,7 +93,8 @@ function writeManifest(outDir, mode) {
     manifest_version: 3,
     name: 'YoutubeOne',
     short_name: 'YoutubeOne',
-    version: '0.1.1',
+    version: MANIFEST_VERSION,
+    ...(MANIFEST_VERSION !== APP_VERSION ? { version_name: APP_VERSION } : {}),
     description:
       'YoutubeOne — Privacy-first on-device AI that filters, highlights, and monitors YouTube feeds, Shorts, and playback 100% locally.',
     icons: {
@@ -296,6 +304,7 @@ async function runBuild() {
     path.join(OUT_DIR, 'build-meta.json'),
     JSON.stringify(
       {
+        version: APP_VERSION,
         mode: modeArg,
         builtAt: new Date().toISOString(),
         bundledModels,

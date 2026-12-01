@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import packageJson from '../../../package.json';
 import type { UiSnapshotResponse } from '../../shared/messages';
+import { APP_VERSION } from '../../shared/version';
 import {
   addRuleAtomic,
   createNewRule,
@@ -869,7 +869,7 @@ export function PopupApp(): React.JSX.Element {
           <span>Advanced mode</span>
         </label>
         <span className="muted" style={{ fontSize: 11 }}>
-          v{packageJson.version}
+          v{APP_VERSION}
         </span>
       </div>
     </div>

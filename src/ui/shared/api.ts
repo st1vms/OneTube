@@ -16,6 +16,7 @@ import type {
 } from '../../shared/messages';
 import { getModelPack } from '../../shared/model-catalog';
 import { getRules, getSettings } from '../../shared/storage';
+import { APP_VERSION } from '../../shared/version';
 import { fallbackClassifyKeywordsVisual } from '../../shared/visualizability';
 import type {
   DiagnosticCacheInventoryItem,
@@ -214,7 +215,7 @@ export async function requestExportDiagnostics(
     eventsNewestFirst: fallbackEvents,
     environment: {
       extensionName: manifest?.name ?? 'YoutubeOne',
-      extensionVersion: manifest?.version ?? '0.1.0',
+      extensionVersion: APP_VERSION,
       buildMode: snap?.modelStatus.buildMode ?? __BUILD_MODE__,
       userAgent: clientEnvironment?.userAgent ?? navigator.userAgent ?? 'unknown',
       platform: clientEnvironment?.platform ?? navigator.platform ?? 'unknown',

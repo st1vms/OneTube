@@ -1,4 +1,8 @@
-import { describe, expect, it } from 'vitest';
+import 'fake-indexeddb/auto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { describe, expect, it, vi } from 'vitest';
+import packageJson from '../../package.json';
 import {
   buildDiagnosticExportBundle,
   buildDiagnosticExportFilename,
@@ -9,8 +13,10 @@ import {
   sanitizeDiagnosticData,
   sanitizeUrlForLog,
 } from '../../src/shared/diagnostics';
-import { createNewRule } from '../../src/shared/storage';
+import { createNewRule, STORAGE_KEYS } from '../../src/shared/storage';
 import { DEFAULT_SETTINGS, type DiagnosticLogEntry } from '../../src/shared/types';
+import { APP_VERSION } from '../../src/shared/version';
+import { requestExportDiagnostics } from '../../src/ui/shared/api';
 
 describe('Diagnostic Logging, Sanitization & Privacy-Safe Export', () => {
   it('enables diagnostic logging by default in DEFAULT_SETTINGS', () => {
@@ -108,7 +114,7 @@ describe('Diagnostic Logging, Sanitization & Privacy-Safe Export', () => {
 
     const baseEnv = {
       extensionName: 'YoutubeOne',
-      extensionVersion: '0.1.0',
+      extensionVersion: APP_VERSION,
       buildMode: 'cws' as const,
       userAgent: 'Chrome/131',
       platform: 'Linux',
@@ -199,5 +205,39 @@ describe('Diagnostic Logging, Sanitization & Privacy-Safe Export', () => {
     expect(buildDiagnosticExportFilename('redacted')).toMatch(
       /^youtubeone-diagnostics-redacted-\d{8}-\d{6}\.json$/
     );
+  });
+
+  it('keeps APP_VERSION, exported diagnostic logs, and build manifest aligned with package.json', async () => {
+    expect(APP_VERSION).toBe(packageJson.version);
+
+    const buildScript = fs.readFileSync(path.resolve('scripts/build.mjs'), 'utf8');
+    expect(buildScript).toContain("path.join(ROOT, 'package.json')");
+    expect(buildScript).toContain('version: MANIFEST_VERSION');
+    expect(buildScript).not.toMatch(/version:\s*['"]\d+\.\d+\.\d+['"]/);
+
+    const prevChrome = (globalThis as unknown as { chrome?: unknown }).chrome;
+    try {
+      (globalThis as unknown as { chrome: unknown }).chrome = {
+        storage: {
+          local: {
+            get: vi.fn(async (key: string) => ({
+              [key]: key === STORAGE_KEYS.SETTINGS ? { ...DEFAULT_SETTINGS } : [],
+            })),
+            set: vi.fn(async () => {}),
+          },
+        },
+        runtime: {
+          getManifest: vi.fn(() => ({ name: 'YoutubeOne', version: '9.9.9-stale' })),
+          sendMessage: vi.fn(async () => {
+            throw new Error('SW unavailable in test');
+          }),
+        },
+      };
+
+      const exported = await requestExportDiagnostics('redacted');
+      expect(exported.bundle.environment.extensionVersion).toBe(packageJson.version);
+    } finally {
+      (globalThis as unknown as { chrome?: unknown }).chrome = prevChrome;
+    }
   });
 });
