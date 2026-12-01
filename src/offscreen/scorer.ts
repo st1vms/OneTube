@@ -1138,9 +1138,16 @@ export function evaluateRulesHybrid(params: ScoreVideoParams): VideoEvaluationRe
       structuredLabels.push(clean);
     }
   };
+  const isMixSignal = Boolean(isMix || videoId.startsWith('mix:'));
   pushStructured(category);
   if (isLive) pushStructured('Live');
-  if (isMix) pushStructured('Mix');
+  if (isMixSignal) {
+    pushStructured('Mix');
+    pushStructured('Music');
+  }
+  if (isOfficialMusicTrack) {
+    pushStructured('Music');
+  }
 
   const nonStructuredTags = (tags ?? []).filter(
     (t) => Boolean(t?.trim()) && !structuredKeys.has(t.trim().toLocaleLowerCase())

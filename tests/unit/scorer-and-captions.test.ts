@@ -3087,4 +3087,127 @@ describe('Descriptions & Tags Sanitization and Scoring', () => {
     expect(browseDetected.has('realSong456')).toBe(true);
     expect(browseDetected.has('gamingVid78')).toBe(false);
   });
+
+  it('matches YouTube Music Mixes and verified Music tracks (e.g. ckGTdMYV6Xg / RDsE2pYubPT8k) even when upload category is Film & Animation or missing', () => {
+    const musicFilter = createNewRule({
+      name: 'Music',
+      type: 'filter',
+      keywords: ['music'],
+      threshold: 0.65,
+      modalities: {
+        text: true,
+        category: true,
+        description: true,
+        visual: false,
+        captions: true,
+      },
+    });
+
+    // 1. Mix card whose seed video (ckGTdMYV6Xg) was uploaded under "Film & Animation"
+    const mixFilmEval = evaluateRulesHybrid({
+      videoId: 'mix:RDckGTdMYV6Xg',
+      surface: 'feed',
+      ruleSetHash: 'h-mix-ck',
+      combinedText: 'Mix - 【鬼滅の刃】「竈門炭治郎のうた」スペシャル動画',
+      titleText: 'Mix - 【鬼滅の刃】「竈門炭治郎のうた」スペシャル動画',
+      channelText: 'アニプレックス チャンネル',
+      descriptionLines: ['テレビアニメ「鬼滅の刃」スペシャル動画'],
+      tags: ['Mix', 'Film & Animation'],
+      category: 'Film & Animation',
+      isMix: true,
+      isOfficialMusicTrack: false,
+      rules: [musicFilter],
+      ruleEmbeddingsMap: new Map(),
+      inferenceMs: 1,
+      fromCache: false,
+    });
+    expect(mixFilmEval.topFilter?.matchSource).toBe('category');
+    expect(mixFilmEval.topFilter?.score).toBeGreaterThanOrEqual(0.9);
+
+    // 2. Mix card on Pass 1 before metadata resolves (category null, AMV title containing "vs")
+    const mixAmvPass1 = evaluateRulesHybrid({
+      videoId: 'mix:RDsE2pYubPT8k',
+      surface: 'feed',
+      ruleSetHash: 'h-mix-amv',
+      combinedText: 'Mix - Naruto & Sasuke vs Momoshiki (AMV) - Fearless',
+      titleText: 'Mix - Naruto & Sasuke vs Momoshiki (AMV) - Fearless',
+      channelText: '',
+      descriptionLines: [],
+      tags: ['Mix'],
+      category: undefined,
+      isMix: true,
+      isOfficialMusicTrack: false,
+      rules: [musicFilter],
+      ruleEmbeddingsMap: new Map(),
+      inferenceMs: 1,
+      fromCache: false,
+    });
+    expect(mixAmvPass1.topFilter?.matchSource).toBe('category');
+    expect(mixAmvPass1.topFilter?.score).toBeGreaterThanOrEqual(0.9);
+
+    // 3. Single-video music-radio track (list=RDckGTdMYV6Xg&start_radio=1) with uploader category "Film & Animation"
+    const singleTrackEval = evaluateRulesHybrid({
+      videoId: 'ckGTdMYV6Xg',
+      surface: 'feed',
+      ruleSetHash: 'h-single-ck',
+      combinedText: '【鬼滅の刃】「竈門炭治郎のうた」スペシャル動画 — アニプレックス チャンネル',
+      titleText: '【鬼滅の刃】「竈門炭治郎のうた」スペシャル動画',
+      channelText: 'アニプレックス チャンネル',
+      descriptionLines: ['テレビアニメ「鬼滅の刃」スペシャル動画'],
+      tags: ['Film & Animation'],
+      category: 'Film & Animation',
+      isMix: false,
+      isOfficialMusicTrack: true,
+      rules: [musicFilter],
+      ruleEmbeddingsMap: new Map(),
+      inferenceMs: 1,
+      fromCache: false,
+    });
+    expect(singleTrackEval.topFilter?.matchSource).toBe('category');
+    expect(singleTrackEval.topFilter?.score).toBeGreaterThanOrEqual(0.9);
+
+    // 4. Ordinary non-music "Film & Animation" video (not a mix, not a verified music track) still does NOT match "music"
+    const plainAnimeEval = evaluateRulesHybrid({
+      videoId: 'plainAnime1',
+      surface: 'feed',
+      ruleSetHash: 'h-plain-anime',
+      combinedText: 'Demon Slayer Episode 19 Breakdown — Anime Channel',
+      titleText: 'Demon Slayer Episode 19 Breakdown',
+      channelText: 'Anime Channel',
+      descriptionLines: ['Full scene breakdown and animation analysis'],
+      tags: ['Film & Animation'],
+      category: 'Film & Animation',
+      isMix: false,
+      isOfficialMusicTrack: false,
+      rules: [musicFilter],
+      ruleEmbeddingsMap: new Map(),
+      inferenceMs: 1,
+      fromCache: false,
+    });
+    expect(plainAnimeEval.topFilter).toBeNull();
+
+    // 5. Disabling the Category source checkbox still prevents the Mix from matching via Category
+    const noCatMusicFilter = {
+      ...musicFilter,
+      modalities: { ...musicFilter.modalities, category: false },
+    };
+    const noCatEval = evaluateRulesHybrid({
+      videoId: 'mix:RDckGTdMYV6Xg',
+      surface: 'feed',
+      ruleSetHash: 'h-mix-nocat',
+      combinedText: 'Mix - 【鬼滅の刃】「竈門炭治郎のうた」スペシャル動画',
+      titleText: 'Mix - 【鬼滅の刃】「竈門炭治郎のうた」スペシャル動画',
+      channelText: 'アニプレックス チャンネル',
+      descriptionLines: ['テレビアニメ「鬼滅の刃」スペシャル動画'],
+      tags: ['Mix', 'Film & Animation'],
+      category: 'Film & Animation',
+      isMix: true,
+      isOfficialMusicTrack: false,
+      rules: [noCatMusicFilter],
+      ruleEmbeddingsMap: new Map(),
+      inferenceMs: 1,
+      fromCache: false,
+    });
+    expect(noCatEval.topFilter).toBeNull();
+  });
 });

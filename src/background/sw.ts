@@ -877,6 +877,11 @@ function mergeCardMetadata(video: VideoCardInput, meta: CardVideoMetadata): Vide
       ? meta.channelName
       : video.channelName || meta.channelName;
 
+  // Preserve verified card-level Music identity (exact-ID data-ytai-music, visible Music-note
+  // badge, or single-track list=RD<videoId>&start_radio=1 URL) even when the uploader categorized
+  // an anime OP / AMV / game OST under "Film & Animation" or "Gaming".
+  const preservedOfficialMusic = Boolean(video.isOfficialMusicTrack || meta.isOfficialMusicTrack);
+
   return {
     ...video,
     channelName: resolvedChannelName,
@@ -884,9 +889,7 @@ function mergeCardMetadata(video: VideoCardInput, meta: CardVideoMetadata): Vide
     tags: mergedTags.length > 0 ? mergedTags : filteredCardTags.length > 0 ? filteredCardTags : undefined,
     category: meta.category || video.category || undefined,
     isLive: Boolean(video.isLive || meta.isLive) || undefined,
-    isOfficialMusicTrack: hasExplicitNonMusicMetaCategory
-      ? Boolean(meta.isOfficialMusicTrack) || undefined
-      : Boolean(video.isOfficialMusicTrack || meta.isOfficialMusicTrack) || undefined,
+    isOfficialMusicTrack: preservedOfficialMusic || undefined,
   };
 }
 
@@ -2659,6 +2662,20 @@ chrome.runtime.onMessage.addListener(
             sampleCategory = fetched.category;
             sampleIsLive = fetched.isLive;
             sampleIsOfficialMusicTrack = fetched.isOfficialMusicTrack;
+            if (!sampleIsOfficialMusicTrack && msg.sampleUrl) {
+              try {
+                const parsedSampleUrl = new URL(msg.sampleUrl);
+                const listParam = parsedSampleUrl.searchParams.get('list') ?? '';
+                if (
+                  listParam === `RD${fetched.videoId}` ||
+                  (parsedSampleUrl.searchParams.get('start_radio') === '1' && /^RD/.test(listParam))
+                ) {
+                  sampleIsOfficialMusicTrack = true;
+                }
+              } catch {
+                // Ignore malformed sampleUrl
+              }
+            }
             sampleText = [fetched.title, fetched.channelName].filter(Boolean).join(' — ');
             sampleImageBase64 = fetched.thumbnailBase64 ?? sampleImageBase64;
             sampleImagesBase64 = fetched.thumbnailFramesBase64;
