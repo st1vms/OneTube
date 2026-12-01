@@ -409,6 +409,12 @@ window.addEventListener('message', (event: MessageEvent) => {
     pendingVideoMetaByVideo.set(data.videoId, mergedMeta);
     shortsScanner.ingestVideoMeta(data.videoId, mergedMeta);
     watchMonitor.ingestVideoMeta(data.videoId, mergedMeta);
+  } else if (data.type === 'YT_INNERTUBE_CONFIG' && (data.apiKey || data.clientVersion)) {
+    postToSw({
+      type: 'YT_INNERTUBE_CONFIG',
+      apiKey: data.apiKey,
+      clientVersion: data.clientVersion,
+    });
   }
 });
 

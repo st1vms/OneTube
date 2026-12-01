@@ -19,6 +19,8 @@ export const YT_SELECTORS = {
     'ytd-radio-renderer',
     'ytd-playlist-renderer',
     'ytd-grid-video-renderer',
+    'ytd-grid-radio-renderer',
+    'ytd-grid-playlist-renderer',
     'ytd-playlist-video-renderer',
     'ytd-watch-card-compact-video-renderer',
     'yt-lockup-view-model',
@@ -48,12 +50,16 @@ export const YT_SELECTORS = {
   watchChannel: 'ytd-watch-metadata ytd-channel-name a, #owner ytd-channel-name a',
 } as const;
 
+const EXPLORE_OR_CHANNEL_PATH_RE =
+  /^\/(?:channel\/|@|c\/|user\/|gaming(?:\/|$)|podcasts(?:\/|$)|news(?:\/|$)|sports(?:\/|$)|fashion(?:\/|$)|learning(?:\/|$)|courses(?:\/|$)|explore(?:\/|$)|trending(?:\/|$))/i;
+
 export function classifyYouTubeRoute(pathname: string): PageRoute {
   if (
     pathname === '/' ||
     pathname.startsWith('/feed/') ||
     pathname === '/results' ||
-    pathname.startsWith('/results/')
+    pathname.startsWith('/results/') ||
+    EXPLORE_OR_CHANNEL_PATH_RE.test(pathname)
   ) {
     return 'feed';
   }
@@ -107,6 +113,46 @@ function getCleanText(el: Element | null | undefined): string {
   return (el?.textContent ?? '').replace(/\s+/g, ' ').trim();
 }
 
+function isHiddenWithinCard(node: Element, cardEl: Element): boolean {
+  let cur: Element | null = node;
+  while (cur && cur !== cardEl) {
+    if (cur.hasAttribute('hidden')) return true;
+    const styleAttr = cur.getAttribute('style');
+    if (styleAttr && /display\s*:\s*none/i.test(styleAttr)) return true;
+    cur = cur.parentElement;
+  }
+  return false;
+}
+
+function hasVisibleCardBadge(cardEl: HTMLElement, selector: string): boolean {
+  const matches = cardEl.querySelectorAll(selector);
+  for (const m of matches) {
+    if (!isHiddenWithinCard(m, cardEl)) return true;
+  }
+  return false;
+}
+
+function hasStampedMusicId(
+  cardEl: HTMLElement,
+  attrName: 'data-ytai-music' | 'data-ytai-music-mix',
+  expectedId: string | undefined,
+  checkDescendants: boolean
+): boolean {
+  if (!expectedId) return false;
+  if (cardEl.getAttribute(attrName) === expectedId) return true;
+  if (!checkDescendants) return false;
+  const nodes = cardEl.querySelectorAll(`[${attrName}]`);
+  for (const node of nodes) {
+    if (node.getAttribute(attrName) === expectedId && !isHiddenWithinCard(node, cardEl)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+const MUSIC_CARD_BADGE_SELECTOR =
+  'ytd-thumbnail-overlay-time-status-renderer[overlay-style="MUSIC"], [data-icon-name="MUSIC"], yt-icon[icon="music" i], ytd-badge-supported-renderer [aria-label*="Official Artist" i], [aria-label*="Official Artist Channel" i]';
+
 const AD_ELEMENT_SELECTOR = [
   'ytd-ad-slot-renderer',
   'ytd-in-feed-ad-layout-renderer',
@@ -128,9 +174,14 @@ const AD_ELEMENT_SELECTOR = [
 
 const MIX_OR_COLLECTION_CARD_SELECTOR = [
   'yt-collections-stack',
+  'yt-collections-stack-view-model',
   'yt-collection-thumbnail-view-model',
+  '[class*="CollectionThumbnailViewModel"]',
+  '[class*="CollectionsStack"]',
   'ytd-radio-renderer',
+  'ytd-grid-radio-renderer',
   'ytd-playlist-renderer',
+  'ytd-grid-playlist-renderer',
   'ytd-compact-radio-renderer',
   'ytd-compact-playlist-renderer',
 ].join(', ');
@@ -201,16 +252,26 @@ export function extractCardInput(
     extractPlaylistIdFromUrl(
       cardEl.querySelector<HTMLAnchorElement>('a[href*="list="]')?.getAttribute('href')
     );
+  const rdSeedMatch = listId ? /^RD([a-zA-Z0-9_-]{11})$/.exec(listId) : null;
+  const rdSeedVideoId = rdSeedMatch ? rdSeedMatch[1] : null;
+  const isRadioRenderer = Boolean(
+    cardEl.matches('ytd-radio-renderer, ytd-grid-radio-renderer, ytd-compact-radio-renderer') ||
+      cardEl.querySelector('ytd-radio-renderer, ytd-grid-radio-renderer, ytd-compact-radio-renderer')
+  );
   const isCollectionCard =
     cardEl.matches(MIX_OR_COLLECTION_CARD_SELECTOR) ||
     Boolean(cardEl.querySelector(MIX_OR_COLLECTION_CARD_SELECTOR)) ||
     href.includes('/playlist?list=');
+  // Only classify actual collection/radio cards as Mixes — single-video music cards frequently carry
+  // `&list=RD<videoId>&start_radio=1` links without being Mix collection cards!
   const isMixCard = Boolean(
-    (listId && /^RD/i.test(listId)) ||
-      /[?&]start_radio=1/i.test(href) ||
-      cardEl.matches('ytd-radio-renderer, ytd-compact-radio-renderer') ||
-      cardEl.querySelector('ytd-radio-renderer, ytd-compact-radio-renderer')
+    isRadioRenderer ||
+      (isCollectionCard && ((listId && /^RD/i.test(listId)) || /[?&]start_radio=1/i.test(href)))
   );
+
+  if (!rawVideoId && isMixCard && rdSeedVideoId) {
+    rawVideoId = rdSeedVideoId;
+  }
 
   // Use a dedicated collection key (`mix:<listId>` / `pl:<listId>`) for Mix & Playlist cards
   // so they never collide with a standalone video sharing the same seed track, while preserving
@@ -220,7 +281,8 @@ export function extractCardInput(
       ? `${isMixCard ? 'mix' : 'pl'}:${listId}`
       : rawVideoId ?? (listId ? `pl:${listId}` : null);
   if (!videoId) return null;
-  const seedVideoId = rawVideoId && videoId !== rawVideoId ? rawVideoId : undefined;
+  const canonicalSeedId = isMixCard && rdSeedVideoId ? rdSeedVideoId : rawVideoId;
+  const seedVideoId = canonicalSeedId && videoId !== canonicalSeedId ? canonicalSeedId : undefined;
 
   const titleEl = cardEl.querySelector(
     [
@@ -363,18 +425,21 @@ export function extractCardInput(
     cardTags.push('Mix');
   }
 
+  // Strictly verify stamped music attributes against THIS card's exact videoId / seedVideoId so
+  // recycled YouTube Polymer DOM nodes after Back/Forward navigation NEVER inherit a previous video's
+  // Music category! Also ignore hidden/recycled native badge overlays inside the card.
   let hasMusicCardBadge =
-    cardEl.getAttribute('data-ytai-music') === '1' ||
-    Boolean(
-      cardEl.querySelector(
-        'ytd-thumbnail-overlay-time-status-renderer[overlay-style="MUSIC"], [data-icon-name="MUSIC"], yt-icon[icon="music" i], ytd-badge-supported-renderer [aria-label*="Official Artist" i], [aria-label*="Official Artist Channel" i]'
-      )
-    );
+    (!isCollectionCard && hasStampedMusicId(cardEl, 'data-ytai-music', videoId, true)) ||
+    (isMixCard && hasStampedMusicId(cardEl, 'data-ytai-music-mix', seedVideoId, true)) ||
+    (!isCollectionCard && hasVisibleCardBadge(cardEl, MUSIC_CARD_BADGE_SELECTOR));
   if (!hasMusicCardBadge && !isMixCard && !seedVideoId) {
-    const musicLink = cardEl.querySelector<HTMLAnchorElement>('a[href*="/watch?v="][href*="list=RD"]');
-    if (musicLink) {
+    const candidateHref =
+      href && href.includes('list=RD')
+        ? href
+        : cardEl.querySelector<HTMLAnchorElement>('a[href*="/watch?v="][href*="list=RD"]')?.getAttribute('href');
+    if (candidateHref) {
       try {
-        const u = new URL(musicLink.href, 'https://www.youtube.com');
+        const u = new URL(candidateHref, 'https://www.youtube.com');
         const listParam = u.searchParams.get('list') ?? '';
         const vParam = u.searchParams.get('v') ?? '';
         if (
@@ -405,6 +470,7 @@ export function extractCardInput(
     category: hasMusicCardBadge ? 'Music' : undefined,
     isLive: isLiveCard || undefined,
     isMix: isMixCard || undefined,
+    isOfficialMusicTrack: hasMusicCardBadge || undefined,
     thumbnailUrl,
     videoUrl,
     durationText: durationText || (isLiveCard ? 'LIVE' : undefined),
@@ -889,11 +955,14 @@ export function findFeedShelfMountPoint(): ShelfMountPoint | null {
   }
 
   for (const sel of [
+    'ytd-browse[role="main"]:not([hidden]) ytd-rich-grid-renderer',
+    'ytd-browse[role="main"]:not([hidden]) ytd-section-list-renderer',
     'ytd-browse:not([hidden]) ytd-rich-grid-renderer',
     'ytd-browse:not([hidden]) ytd-section-list-renderer',
   ]) {
     const candidates = document.querySelectorAll<HTMLElement>(sel);
     for (const el of candidates) {
+      if (el.closest('#secondary')) continue;
       if (!isInsideHiddenYouTubePage(el)) {
         return { parent: el, insertBefore: el.firstElementChild };
       }

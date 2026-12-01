@@ -2481,20 +2481,27 @@ describe('Feed Card Masking, Multi-Filter Support & Hover Isolation', () => {
     expect(channelGridCard?.metaText).toBe('3,3 Mln 6 gg fa');
   });
 
-  it('persists revealed feed cards across stop()/start() navigation while still applying newly added rules', () => {
+  it('keeps revealed feed cards unmasked on the same view, applies new rules, and resets reveals on navigation or Home filter chip switch', () => {
     document.body.innerHTML = `
-      <div id="feed-root">
-        <ytd-rich-item-renderer id="persist-card">
-          <a id="video-title-link" href="/watch?v=persst12345" title="GTA 6 Trailer">GTA 6 Trailer</a>
-          <ytd-channel-name><a href="/@rockstar">Rockstar</a></ytd-channel-name>
-        </ytd-rich-item-renderer>
-      </div>
+      <ytd-browse role="main">
+        <ytd-feed-filter-chip-bar-renderer>
+          <yt-chip-cloud-chip-renderer id="chip-all" selected>All</yt-chip-cloud-chip-renderer>
+          <yt-chip-cloud-chip-renderer id="chip-music">Music</yt-chip-cloud-chip-renderer>
+        </ytd-feed-filter-chip-bar-renderer>
+        <div id="feed-root">
+          <ytd-rich-item-renderer id="persist-card">
+            <a id="video-title-link" href="/watch?v=persst12345" title="GTA 6 Trailer">GTA 6 Trailer</a>
+            <ytd-channel-name><a href="/@rockstar">Rockstar</a></ytd-channel-name>
+          </ytd-rich-item-renderer>
+        </div>
+      </ytd-browse>
     `;
 
     const requested: VideoCardInput[] = [];
     const scanner = new CardSurfaceScanner({
       surface: 'feed',
       cardSelector: 'ytd-rich-item-renderer',
+      scanRootResolver: findFeedScanRoot,
       mountResolver: () => document.getElementById('feed-root'),
       onRequestEvaluate: (batch) => requested.push(...batch),
     });
@@ -2524,9 +2531,7 @@ describe('Feed Card Masking, Multi-Filter Support & Hover Isolation', () => {
     revealBtn.click();
     expect(card.querySelector('.ytai-mask-overlay')).toBeNull();
 
-    // Navigate away and return (stop -> start) -> revealed card stays unmasked for the same rule!
-    scanner.stop();
-    scanner.start('hash-1', true);
+    // Staying on the same page/chip: re-evaluation for the same rule keeps it revealed
     scanner.applyEvaluationResult({
       videoId: 'persst12345',
       surface: 'feed',
@@ -2539,7 +2544,7 @@ describe('Feed Card Masking, Multi-Filter Support & Hover Isolation', () => {
     });
     expect(card.querySelector('.ytai-mask-overlay')).toBeNull();
 
-    // A brand-new filter rule still masks it cleanly
+    // A brand-new filter rule still masks it cleanly on the same view
     const filterTrailers = {
       ruleId: 'f-trailers',
       ruleName: 'Trailers',
@@ -2559,6 +2564,31 @@ describe('Feed Card Masking, Multi-Filter Support & Hover Isolation', () => {
       fromCache: false,
     });
     expect(card.querySelector('.ytai-mask-title')?.textContent).toContain('Trailers');
+
+    // Reveal both rules, then switch Home filter chip (All -> Music) -> reveal MUST reset and re-mask!
+    card.querySelector<HTMLButtonElement>('.ytai-mask-overlay .ytai-btn')!.click();
+    expect(card.querySelector('.ytai-mask-overlay')).toBeNull();
+    document.getElementById('chip-all')!.removeAttribute('selected');
+    document.getElementById('chip-music')!.setAttribute('selected', '');
+    scanner.scanNow();
+    expect(card.querySelector('.ytai-mask-overlay')).not.toBeNull();
+
+    // Reveal again, then navigate to another page/section (stop -> start) -> reveal MUST reset!
+    card.querySelector<HTMLButtonElement>('.ytai-mask-overlay .ytai-btn')!.click();
+    expect(card.querySelector('.ytai-mask-overlay')).toBeNull();
+    scanner.stop();
+    scanner.start('hash-2', true);
+    scanner.applyEvaluationResult({
+      videoId: 'persst12345',
+      surface: 'feed',
+      ruleSetHash: 'hash-2',
+      topFilter: filterGta,
+      topHighlighter: null,
+      allMatches: [filterGta],
+      inferenceMs: 1,
+      fromCache: false,
+    });
+    expect(card.querySelector('.ytai-mask-overlay')).not.toBeNull();
 
     scanner.stop();
   });
@@ -3498,7 +3528,7 @@ describe('Feed Card Masking, Multi-Filter Support & Hover Isolation', () => {
           <ytd-channel-name><a href="/@animelab">animelab</a></ytd-channel-name>
           <ytd-thumbnail-overlay-time-status-renderer overlay-style="MUSIC"><span id="text">1:31</span></ytd-thumbnail-overlay-time-status-renderer>
         </ytd-video-renderer>
-        <ytd-video-renderer id="card-stamped" data-ytai-music="1">
+        <ytd-video-renderer id="card-stamped" data-ytai-music="r6570POcTg0">
           <a id="video-title" href="/watch?v=r6570POcTg0">Uploaded Fan AMV Track</a>
           <ytd-channel-name><a href="/@uploader">Uploader</a></ytd-channel-name>
         </ytd-video-renderer>
@@ -3528,5 +3558,313 @@ describe('Feed Card Masking, Multi-Filter Support & Hover Isolation', () => {
     const c4 = extractCardInput(document.getElementById('card-regular')!, 'feed', 3)!;
     expect(c4.category).toBeUndefined();
     expect(c4.tags ?? []).not.toContain('Music');
+  });
+
+  it('distinguishes single-track RD music videos from Mix lockupViewModels, derives RD seedVideoId, and reads nested data-ytai-music', () => {
+    document.body.innerHTML = `
+      <div id="results">
+        <ytd-video-renderer id="single-rd-no-artist-badge">
+          <a id="video-title" href="/watch?v=W3_c4-4OMbM&list=RDW3_c4-4OMbM&start_radio=1&pp=ygUY">Six Days (Remix)</a>
+          <ytd-channel-name><a href="/@djshadow">djshadow</a></ytd-channel-name>
+        </ytd-video-renderer>
+        <yt-lockup-view-model id="mix-lockup-search">
+          <a class="yt-lockup-view-model__content-image" href="/watch?v=W3_c4-4OMbM&list=RDW3_c4-4OMbM&start_radio=1">
+            <yt-collection-thumbnail-view-model></yt-collection-thumbnail-view-model>
+          </a>
+          <h3><a class="yt-lockup-metadata-view-model__title" href="/watch?v=W3_c4-4OMbM&list=RDW3_c4-4OMbM&start_radio=1">Mix - Six Days (Remix)</a></h3>
+          <yt-content-metadata-view-model>
+            <div class="ytContentMetadataViewModelMetadataRow"><span>Linkin Park, Djo, TobyMac, and more</span></div>
+          </yt-content-metadata-view-model>
+        </yt-lockup-view-model>
+        <ytd-rich-item-renderer id="home-mix-stack">
+          <yt-lockup-view-model data-ytai-music-mix="W3_c4-4OMbM">
+            <yt-collections-stack-view-model></yt-collections-stack-view-model>
+            <h3><a href="/playlist?list=RDW3_c4-4OMbM">Mix - Six Days (Remix)</a></h3>
+          </yt-lockup-view-model>
+        </ytd-rich-item-renderer>
+        <ytd-rich-item-renderer id="home-nested-music">
+          <yt-lockup-view-model data-ytai-music="IvbabvLutxk">
+            <h3><a href="/watch?v=IvbabvLutxk">Your Woman</a></h3>
+            <yt-content-metadata-view-model>
+              <div class="ytContentMetadataViewModelMetadataRow"><span>White Town</span></div>
+            </yt-content-metadata-view-model>
+          </yt-lockup-view-model>
+        </ytd-rich-item-renderer>
+      </div>
+    `;
+
+    // Single-video card with list=RD<vid>&start_radio=1 is a single music track (NOT a Mix!)
+    const singleTrack = extractCardInput(document.getElementById('single-rd-no-artist-badge')!, 'feed', 0)!;
+    expect(singleTrack.videoId).toBe('W3_c4-4OMbM');
+    expect(singleTrack.isMix).toBeUndefined();
+    expect(singleTrack.category).toBe('Music');
+    expect(singleTrack.isOfficialMusicTrack).toBe(true);
+
+    // Search Mix lockupViewModel gets dedicated mix:RD... key and seedVideoId for Pass 2 enrichment
+    const mixLockup = extractCardInput(document.getElementById('mix-lockup-search')!, 'feed', 1)!;
+    expect(mixLockup.videoId).toBe('mix:RDW3_c4-4OMbM');
+    expect(mixLockup.seedVideoId).toBe('W3_c4-4OMbM');
+    expect(mixLockup.isMix).toBe(true);
+    expect(mixLockup.tags).toContain('Mix');
+
+    // Home yt-collections-stack-view-model Mix derives seedVideoId from RD<11-char> even on /playlist?list=
+    const homeMix = extractCardInput(document.getElementById('home-mix-stack')!, 'feed', 2)!;
+    expect(homeMix.videoId).toBe('mix:RDW3_c4-4OMbM');
+    expect(homeMix.seedVideoId).toBe('W3_c4-4OMbM');
+    expect(homeMix.isMix).toBe(true);
+    expect(homeMix.category).toBe('Music');
+
+    // Nested data-ytai-music="1" on inner yt-lockup-view-model propagates to outer ytd-rich-item-renderer
+    const nestedMusic = extractCardInput(document.getElementById('home-nested-music')!, 'feed', 3)!;
+    expect(nestedMusic.videoId).toBe('IvbabvLutxk');
+    expect(nestedMusic.category).toBe('Music');
+    expect(nestedMusic.isOfficialMusicTrack).toBe(true);
+  });
+
+  it('preserves Pass 2 category/description highlighter matches when a Pass 1 rescan returns empty under the same ruleSetHash', () => {
+    document.body.innerHTML = `
+      <ytd-browse role="main">
+        <ytd-rich-grid-renderer>
+          <ytd-rich-item-renderer id="yw-card">
+            <a id="video-title-link" href="/watch?v=IvbabvLutxk">Your Woman</a>
+            <ytd-channel-name><a href="/@whitetown">White Town</a></ytd-channel-name>
+          </ytd-rich-item-renderer>
+        </ytd-rich-grid-renderer>
+      </ytd-browse>
+    `;
+
+    const requested: VideoCardInput[][] = [];
+    const scanner = new CardSurfaceScanner({
+      surface: 'feed',
+      cardSelector: YT_SELECTORS.feedCards,
+      scanRootResolver: findFeedScanRoot,
+      mountResolver: findFeedShelfMountPoint,
+      onRequestEvaluate: (batch) => requested.push(batch),
+    });
+
+    try {
+      scanner.start('hash-music-1', true);
+      expect(requested.flat().map((v) => v.videoId)).toContain('IvbabvLutxk');
+
+      // Pass 2A resolves Category: Music highlighter match -> enters Highlighted Shelf
+      scanner.applyEvaluationResult({
+        videoId: 'IvbabvLutxk',
+        surface: 'feed',
+        ruleSetHash: 'hash-music-1',
+        topFilter: null,
+        topHighlighter: {
+          ruleId: 'r-music',
+          ruleName: 'Music',
+          ruleType: 'highlighter',
+          score: 0.92,
+          modality: 'description_tags',
+          matchSource: 'category',
+          matchedExcerpt: 'Music',
+          glowColor: '#38bdf8',
+        },
+        allMatches: [
+          {
+            ruleId: 'r-music',
+            ruleName: 'Music',
+            ruleType: 'highlighter',
+            score: 0.92,
+            modality: 'description_tags',
+            matchSource: 'category',
+            matchedExcerpt: 'Music',
+            glowColor: '#38bdf8',
+          },
+        ],
+        inferenceMs: 3,
+        fromCache: false,
+      });
+
+      expect(document.querySelector('#ytai-feed-highlight-shelf .ytai-shelf-card')).not.toBeNull();
+
+      // A later Pass 1 rescan (e.g. DOM hydration or SW cold wake) arrives empty under same hash ->
+      // Pass 2 highlighter match MUST remain intact in the shelf!
+      scanner.applyEvaluationResult({
+        videoId: 'IvbabvLutxk',
+        surface: 'feed',
+        ruleSetHash: 'hash-music-1',
+        topFilter: null,
+        topHighlighter: null,
+        allMatches: [],
+        inferenceMs: 1,
+        fromCache: false,
+      });
+
+      const shelfCard = document.querySelector('#ytai-feed-highlight-shelf .ytai-shelf-card');
+      expect(shelfCard).not.toBeNull();
+      expect(shelfCard?.getAttribute('data-ytai-video-id')).toBe('IvbabvLutxk');
+    } finally {
+      scanner.stop();
+    }
+  });
+
+  it('rejects stale data-ytai-music, legacy "1", and hidden MUSIC overlays on recycled Back/Forward cards', () => {
+    document.body.innerHTML = `
+      <div id="grid">
+        <ytd-rich-item-renderer id="recycled-stale-id" data-ytai-music="IvbabvLutxk">
+          <yt-lockup-view-model data-ytai-music="IvbabvLutxk">
+            <h3><a href="/watch?v=gameVid1234">Elden Ring Boss Guide</a></h3>
+            <yt-content-metadata-view-model>
+              <div class="ytContentMetadataViewModelMetadataRow"><span>Gaming Channel</span></div>
+            </yt-content-metadata-view-model>
+          </yt-lockup-view-model>
+        </ytd-rich-item-renderer>
+        <ytd-video-renderer id="recycled-legacy-flag" data-ytai-music="1">
+          <a id="video-title" href="/watch?v=cookVid1234">Homemade Pasta Recipe</a>
+          <ytd-channel-name><a href="/@chef">Chef</a></ytd-channel-name>
+        </ytd-video-renderer>
+        <ytd-video-renderer id="recycled-hidden-badge">
+          <a id="video-title" href="/watch?v=techVid1234">Linux Kernel 7.0 Explained</a>
+          <ytd-channel-name><a href="/@tech">Tech Talk</a></ytd-channel-name>
+          <ytd-thumbnail-overlay-time-status-renderer overlay-style="MUSIC" hidden><span id="text">3:20</span></ytd-thumbnail-overlay-time-status-renderer>
+        </ytd-video-renderer>
+        <ytd-rich-item-renderer id="recycled-stale-mix" data-ytai-music-mix="W3_c4-4OMbM">
+          <yt-lockup-view-model>
+            <yt-collection-thumbnail-view-model></yt-collection-thumbnail-view-model>
+            <h3><a href="/watch?v=podVid12345&list=RDpodVid12345&start_radio=1">Mix - Tech Podcasts</a></h3>
+          </yt-lockup-view-model>
+        </ytd-rich-item-renderer>
+      </div>
+    `;
+
+    const c1 = extractCardInput(document.getElementById('recycled-stale-id')!, 'feed', 0)!;
+    expect(c1.videoId).toBe('gameVid1234');
+    expect(c1.category).toBeUndefined();
+    expect(c1.isOfficialMusicTrack).toBeUndefined();
+    expect(c1.tags ?? []).not.toContain('Music');
+
+    const c2 = extractCardInput(document.getElementById('recycled-legacy-flag')!, 'feed', 1)!;
+    expect(c2.videoId).toBe('cookVid1234');
+    expect(c2.category).toBeUndefined();
+    expect(c2.isOfficialMusicTrack).toBeUndefined();
+
+    const c3 = extractCardInput(document.getElementById('recycled-hidden-badge')!, 'feed', 2)!;
+    expect(c3.videoId).toBe('techVid1234');
+    expect(c3.category).toBeUndefined();
+    expect(c3.isOfficialMusicTrack).toBeUndefined();
+
+    const c4 = extractCardInput(document.getElementById('recycled-stale-mix')!, 'feed', 3)!;
+    expect(c4.videoId).toBe('mix:RDpodVid12345');
+    expect(c4.category).toBeUndefined();
+    expect(c4.isOfficialMusicTrack).toBeUndefined();
+  });
+
+  it('clears stale match when a recycled card updates its title/category during Back/Forward hydration', () => {
+    document.body.innerHTML = `
+      <ytd-browse role="main">
+        <ytd-rich-grid-renderer>
+          <ytd-rich-item-renderer id="slot-1">
+            <a id="video-title-link" href="/watch?v=techVid9999">Old Music Title</a>
+            <ytd-channel-name><a href="/@band">Band</a></ytd-channel-name>
+          </ytd-rich-item-renderer>
+        </ytd-rich-grid-renderer>
+      </ytd-browse>
+    `;
+
+    const requested: VideoCardInput[][] = [];
+    const scanner = new CardSurfaceScanner({
+      surface: 'feed',
+      cardSelector: YT_SELECTORS.feedCards,
+      scanRootResolver: findFeedScanRoot,
+      mountResolver: findFeedShelfMountPoint,
+      onRequestEvaluate: (batch) => requested.push(batch),
+    });
+
+    try {
+      scanner.start('hash-m2', true);
+      // Suppose pre-hydration scan falsely matched Category: Music
+      scanner.applyEvaluationResult({
+        videoId: 'techVid9999',
+        surface: 'feed',
+        ruleSetHash: 'hash-m2',
+        topFilter: null,
+        topHighlighter: {
+          ruleId: 'r-music',
+          ruleName: 'Music',
+          ruleType: 'highlighter',
+          score: 0.92,
+          modality: 'description_tags',
+          matchSource: 'category',
+          matchedExcerpt: 'Music',
+        },
+        allMatches: [
+          {
+            ruleId: 'r-music',
+            ruleName: 'Music',
+            ruleType: 'highlighter',
+            score: 0.92,
+            modality: 'description_tags',
+            matchSource: 'category',
+            matchedExcerpt: 'Music',
+          },
+        ],
+        inferenceMs: 2,
+        fromCache: false,
+      });
+      expect(document.querySelector('#ytai-feed-highlight-shelf .ytai-shelf-card')).not.toBeNull();
+
+      // Polymer finishes binding the real non-music title on the same element -> metadataChanged!
+      const titleLink = document.querySelector('#slot-1 a#video-title-link')!;
+      titleLink.textContent = 'Building a Compiler in Rust';
+      scanner.scanNow();
+
+      // Clean re-evaluation arrives with empty matches -> MUST remove the stale false positive!
+      scanner.applyEvaluationResult({
+        videoId: 'techVid9999',
+        surface: 'feed',
+        ruleSetHash: 'hash-m2',
+        topFilter: null,
+        topHighlighter: null,
+        allMatches: [],
+        inferenceMs: 2,
+        fromCache: false,
+      });
+      expect(document.querySelector('#ytai-feed-highlight-shelf .ytai-shelf-card')).toBeNull();
+    } finally {
+      scanner.stop();
+    }
+  });
+
+  it('classifies Explore hubs (Music, Gaming, Podcasts) and creator channel pages as feed and extracts grid radio/playlist cards', () => {
+    expect(classifyYouTubeRoute('/channel/UC-9-kyTW8ZkZNDHQJ6FgpwQ')).toBe('feed');
+    expect(classifyYouTubeRoute('/gaming')).toBe('feed');
+    expect(classifyYouTubeRoute('/podcasts')).toBe('feed');
+    expect(classifyYouTubeRoute('/news')).toBe('feed');
+    expect(classifyYouTubeRoute('/sports')).toBe('feed');
+    expect(classifyYouTubeRoute('/@WhiteTown')).toBe('feed');
+    expect(classifyYouTubeRoute('/@WhiteTown/videos')).toBe('feed');
+    expect(classifyYouTubeRoute('/@WhiteTown/shorts')).toBe('feed');
+    expect(classifyYouTubeRoute('/c/SomeCreator')).toBe('feed');
+    expect(classifyYouTubeRoute('/user/ClassicChannel')).toBe('feed');
+    expect(classifyYouTubeRoute('/watch')).toBe('watch');
+    expect(classifyYouTubeRoute('/shorts/abc12345678')).toBe('shorts');
+    expect(classifyYouTubeRoute('/account')).toBe('other');
+
+    document.body.innerHTML = `
+      <ytd-browse role="main">
+        <ytd-section-list-renderer>
+          <ytd-grid-radio-renderer id="explore-mix">
+            <a id="video-title" href="/watch?v=w6LbRZTqkik&list=RDw6LbRZTqkik&start_radio=1">Mix - Music Hit</a>
+            <div id="byline-container"><yt-formatted-string>Artist A, Artist B</yt-formatted-string></div>
+          </ytd-grid-radio-renderer>
+          <ytd-grid-playlist-renderer id="explore-pl">
+            <a id="video-title" href="/playlist?list=PLmusicExplore2026">Top Hits</a>
+            <img id="img" src="https://i.ytimg.com/vi/w6LbRZTqkik/mqdefault.jpg" />
+          </ytd-grid-playlist-renderer>
+        </ytd-section-list-renderer>
+      </ytd-browse>
+    `;
+
+    const gridMix = extractCardInput(document.getElementById('explore-mix')!, 'feed', 2)!;
+    expect(gridMix.videoId).toBe('mix:RDw6LbRZTqkik');
+    expect(gridMix.seedVideoId).toBe('w6LbRZTqkik');
+    expect(gridMix.isMix).toBe(true);
+
+    const gridPl = extractCardInput(document.getElementById('explore-pl')!, 'feed', 2)!;
+    expect(gridPl.videoId).toBe('pl:PLmusicExplore2026');
+    expect(gridPl.seedVideoId).toBe('w6LbRZTqkik');
   });
 });

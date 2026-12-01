@@ -52,11 +52,11 @@ export const DASHBOARD_TAB_GUIDES: Record<DashboardTabKey, TabGuideSpec> = {
         items: [
           {
             label: 'Hide (Filter)',
-            text: 'Masks matching cards on Home, Subscriptions, Search, and Up Next with a placeholder overlay showing descriptive match tags and hover tooltips for every triggered rule (click "Reveal anyway" anytime), pre-masks preloaded Shorts before you scroll to them, and can pause & blur Watch playback.',
+            text: 'Masks matching cards on Home, Subscriptions, Search, Explore hubs (e.g. Music, Gaming, Podcasts), channel pages, and Up Next with a placeholder overlay showing descriptive match tags and hover tooltips for every triggered rule (click "Reveal anyway" anytime; reveals reset when you switch pages or Home filter chips), pre-masks preloaded Shorts before you scroll to them, and can pause & blur Watch playback.',
           },
           {
             label: 'Highlight & Pin',
-            text: 'Collects matching videos into a scrollable "Highlighted for you" grid at the top of Home, Subscriptions, and Search (plus "Highlighted Up Next" in the sidebar).',
+            text: 'Collects matching videos into a scrollable "Highlighted for you" grid at the top of Home, Subscriptions, Search, Explore hubs, and channel pages (plus "Highlighted Up Next" in the sidebar).',
           },
           {
             label: 'Multiple highlight rules',
@@ -105,12 +105,16 @@ export const DASHBOARD_TAB_GUIDES: Record<DashboardTabKey, TabGuideSpec> = {
             text: 'Primary signal across regular videos, Mix playlists, music videos, live streams, and Shorts. Channel AI matching requires strong topical identity so creator handles (like "*Tube" nicknames) do not misfire.',
           },
           {
+            label: 'YouTube Category',
+            text: 'Matches authoritative YouTube categories (e.g. Music, Gaming, Sports) plus Live and Mix playlist status independently of uploader descriptions and tags. When Thumbnails are off, Category + Descriptions & Tags still corroborate genuine music videos while ignoring incidental background-music flags.',
+          },
+          {
             label: 'Descriptions & Tags',
-            text: 'Scans YouTube categories (e.g. Music, Gaming), Live/Mix status, cleaned description lines (ignoring BGM/outro/auto-generated release boilerplate), and hashtags/tags. Isolated mentions and crowded SEO tag lists are weighted lower when Title & Channel are unrelated.',
+            text: 'Scans cleaned description lines (ignoring BGM/outro/auto-generated release boilerplate) and uploader hashtags/tags. Isolated mentions and crowded SEO tag lists are weighted lower when Title & Channel are unrelated.',
           },
           {
             label: 'Thumbnails & Video Frames',
-            text: 'Requires a Visual Smart AI pack. Scans both the cover thumbnail and mid-video keyframes on cards (plus live sampled frames on /watch) so ambiguous cover shots still match consistently (best with English/Latin keywords).',
+            text: 'Requires a Visual Smart AI pack. Scans the cover thumbnail and mid-video keyframes on cards (plus live sampled frames on /watch). When adding a new topic, the AI checks whether any keyword is visual and auto-toggles Thumbnails accordingly; during scoring, non-visual keywords (e.g. "music" inside "music, anime") are skipped visually while visual keywords ("anime") still match.',
           },
           {
             label: 'Watch Captions',
@@ -131,7 +135,7 @@ export const DASHBOARD_TAB_GUIDES: Record<DashboardTabKey, TabGuideSpec> = {
           },
           {
             label: 'Mix, Music & Live cards',
-            text: 'YouTube Mixes, music uploads flagged by YouTube (via category, the music-note duration badge, or Content-ID credits), and live streams are enriched automatically with Music & Live metadata.',
+            text: 'YouTube Mixes, music uploads flagged by YouTube (via category, the music-note duration badge, or Content-ID credits), and live streams are enriched automatically with Music & Live metadata. Generic "music" rules verify music identity or require multiple music references across sources so stray #music hashtags or background-music uploads do not false-positive.',
           },
         ],
       },
@@ -145,11 +149,11 @@ export const DASHBOARD_TAB_GUIDES: Record<DashboardTabKey, TabGuideSpec> = {
         items: [
           {
             label: 'Live Rule Sandbox',
-            text: 'Paste any YouTube /watch or /shorts URL to inspect exact per-source scores (Title, Channel, Description & Tags, Thumbnail, Captions) before saving. Captions run on "Hide videos about this" rules with Watch Playback enabled and report when a video has no CC tracks or blocked offline download.',
+            text: 'Paste any YouTube /watch or /shorts URL to inspect exact per-source scores (Title, Channel Name, YouTube Category, Description & Tags, Thumbnail, Captions) before saving. Toggling Match Modalities checkboxes or Active Sandbox Sources re-evaluates live immediately. Captions run on "Hide videos about this" rules with Watch Playback enabled.',
           },
           {
             label: 'Per-rule modalities & surfaces',
-            text: 'Uncheck "Descriptions & Tags" on a rule if you strictly want Title/Channel matching, or restrict a rule to specific YouTube surfaces.',
+            text: 'Toggle individual sources (Title, Category, Desc/Tags, Thumbnails, Captions) directly in the Popup or Dashboard before or after creating any rule, or restrict target YouTube surfaces here.',
           },
           {
             label: 'Exact threshold & backups',
@@ -260,7 +264,7 @@ export const DASHBOARD_TAB_GUIDES: Record<DashboardTabKey, TabGuideSpec> = {
         items: [
           {
             label: 'Too many unexpected matches?',
-            text: 'Raise that topic to Strict (80%)—or turn on Advanced mode to disable Descriptions & Tags or Thumbnails for that rule, and test the video URL in the Live Rule Sandbox.',
+            text: 'Raise that topic to Strict (80%), toggle off noisy sources (like Thumbnails or Desc/Tags) directly in the Popup or Dashboard, and test the video URL in the Live Rule Sandbox.',
           },
           {
             label: 'Missing videos you expected?',
@@ -293,7 +297,7 @@ export const DASHBOARD_TAB_GUIDES: Record<DashboardTabKey, TabGuideSpec> = {
 export const GLOBAL_QUICK_TIPS: GuideItem[] = [
   {
     label: 'Popup quick controls',
-    text: 'Click the YoutubeOne toolbar icon while on YouTube to pause filtering, toggle Hide Ads in Shorts, add a topic, or adjust sensitivity on the fly.',
+    text: 'Click the YoutubeOne toolbar icon while on YouTube to pause filtering, toggle Hide Ads in Shorts, add a topic, pick per-rule sources (Title, Category, Desc/Tags, Thumbnails, Captions) before or after creation (with automatic visual detection for Thumbnails), or adjust sensitivity on the fly.',
   },
   {
     label: 'Advanced mode',

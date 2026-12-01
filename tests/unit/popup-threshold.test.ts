@@ -6,6 +6,7 @@ import type { UiSnapshotResponse } from '../../src/shared/messages';
 import {
   createNewRule,
   STORAGE_KEYS,
+  updateRuleModalitiesAtomic,
   updateRuleThresholdAtomic,
 } from '../../src/shared/storage';
 import { DEFAULT_SETTINGS, type Rule } from '../../src/shared/types';
@@ -223,5 +224,202 @@ describe('Popup Rule Threshold Picker', () => {
     const footer = container.querySelector('.popup-footer');
     expect(footer?.textContent).toContain(`v${packageJson.version}`);
     expect(footer?.textContent).not.toContain('100% private & local');
+  });
+
+  it('supports configuring per-rule sources before and after creation in the popup', async () => {
+    const rFilter = createNewRule({
+      name: 'Music',
+      type: 'filter',
+      keywords: ['music'],
+      threshold: 0.65,
+    });
+    const rHighlight = createNewRule({
+      name: 'Anime',
+      type: 'highlighter',
+      keywords: ['anime'],
+      threshold: 0.65,
+    });
+    const { store } = createMockChrome([rFilter, rHighlight], false);
+
+    // 1. Atomic storage helper updates only the targeted rule's requested modality flags
+    const afterAtomic = await updateRuleModalitiesAtomic(rFilter.id, { visual: false });
+    expect(afterAtomic.find((r) => r.id === rFilter.id)?.modalities).toEqual({
+      text: true,
+      category: true,
+      description: true,
+      visual: false,
+      captions: true,
+    });
+    expect(afterAtomic.find((r) => r.id === rHighlight.id)?.modalities.visual).toBe(true);
+
+    // 2. Render popup and verify source chips for New topic + every saved rule
+    root = createRoot(container);
+    await act(async () => {
+      root!.render(React.createElement(PopupApp));
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    const newSourcesGroup = container.querySelector('[aria-label="New topic sources"]')!;
+    const musicSourcesGroup = container.querySelector('[aria-label="Music sources"]')!;
+    const animeSourcesGroup = container.querySelector('[aria-label="Anime sources"]')!;
+
+    // Filter rules show 5 sources (Title, Category, Desc/Tags, Thumbnails, Captions); highlighters show 4 (no Captions)
+    expect([...newSourcesGroup.querySelectorAll('button')].map((b) => b.textContent)).toEqual([
+      'Title',
+      'Category',
+      'Desc/Tags',
+      'Thumbnails',
+      'Captions',
+    ]);
+    expect([...musicSourcesGroup.querySelectorAll('button')].map((b) => b.textContent)).toEqual([
+      'Title',
+      'Category',
+      'Desc/Tags',
+      'Thumbnails',
+      'Captions',
+    ]);
+    expect([...animeSourcesGroup.querySelectorAll('button')].map((b) => b.textContent)).toEqual([
+      'Title',
+      'Category',
+      'Desc/Tags',
+      'Thumbnails',
+    ]);
+
+    // Saved Music rule reflects visual=false initially
+    const musicThumbBtn = [...musicSourcesGroup.querySelectorAll('button')].find(
+      (b) => b.textContent === 'Thumbnails'
+    )!;
+    expect(musicThumbBtn.getAttribute('aria-pressed')).toBe('false');
+
+    // 3. Toggle Category & Desc/Tags OFF on saved Anime rule -> persists without touching Music
+    const animeCategoryBtn = [...animeSourcesGroup.querySelectorAll('button')].find(
+      (b) => b.textContent === 'Category'
+    )!;
+    const animeDescBtn = [...animeSourcesGroup.querySelectorAll('button')].find(
+      (b) => b.textContent === 'Desc/Tags'
+    )!;
+    await act(async () => {
+      animeCategoryBtn.click();
+      animeDescBtn.click();
+      await Promise.resolve();
+    });
+    const rulesAfterEdit = store[STORAGE_KEYS.RULES] as Rule[];
+    expect(rulesAfterEdit.find((r) => r.id === rHighlight.id)?.modalities.category).toBe(false);
+    expect(rulesAfterEdit.find((r) => r.id === rHighlight.id)?.modalities.description).toBe(false);
+    expect(rulesAfterEdit.find((r) => r.id === rFilter.id)?.modalities.category).toBe(true);
+    expect(rulesAfterEdit.find((r) => r.id === rFilter.id)?.modalities.description).toBe(true);
+    expect(rulesAfterEdit.find((r) => r.id === rFilter.id)?.modalities.visual).toBe(false);
+
+    // 4. Configure sources BEFORE creation: switch to Highlight topic, turn off Thumbnails, and create "music"
+    const highlightTabBtn = [...container.querySelectorAll('form .segmented-btn')].find(
+      (b) => b.textContent === 'Highlight topic'
+    ) as HTMLButtonElement;
+    await act(async () => {
+      highlightTabBtn.click();
+    });
+    const newHighlightSources = container.querySelector('[aria-label="New topic sources"]')!;
+    expect([...newHighlightSources.querySelectorAll('button')].map((b) => b.textContent)).toEqual([
+      'Title',
+      'Category',
+      'Desc/Tags',
+      'Thumbnails',
+    ]);
+
+    const newThumbBtn = [...newHighlightSources.querySelectorAll('button')].find(
+      (b) => b.textContent === 'Thumbnails'
+    )!;
+    const kwInput = container.querySelector<HTMLInputElement>('form input[required]')!;
+    const form = container.querySelector<HTMLFormElement>('form')!;
+    await act(async () => {
+      newThumbBtn.click();
+      setInputValue(kwInput, 'music');
+    });
+    expect(newThumbBtn.getAttribute('aria-pressed')).toBe('false');
+
+    await act(async () => {
+      form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+      await Promise.resolve();
+    });
+
+    const rulesAfterAdd = store[STORAGE_KEYS.RULES] as Rule[];
+    const createdRule = rulesAfterAdd[0];
+    expect(createdRule.type).toBe('highlighter');
+    expect(createdRule.keywords).toEqual(['music']);
+    expect(createdRule.modalities).toEqual({
+      text: true,
+      category: true,
+      description: true,
+      visual: false,
+      captions: true,
+    });
+
+    // 5. Turning off all visible sources disables form submission cleanly
+    const resetButtons = [...container.querySelectorAll('[aria-label="New topic sources"] button')];
+    const submitBtn = container.querySelector<HTMLButtonElement>('form button[type="submit"]')!;
+    expect(submitBtn.disabled).toBe(false);
+    await act(async () => {
+      for (const btn of resetButtons) (btn as HTMLButtonElement).click();
+    });
+    expect(submitBtn.disabled).toBe(true);
+  });
+
+  it('auto-toggles Thumbnails on new rule keywords based on visualizability while respecting manual overrides', async () => {
+    vi.useFakeTimers();
+    try {
+      const { store } = createMockChrome([], false);
+      root = createRoot(container);
+      await act(async () => {
+        root!.render(React.createElement(PopupApp));
+      });
+      await act(async () => {
+        await Promise.resolve();
+      });
+
+      const kwInput = container.querySelector<HTMLInputElement>('form input[required]')!;
+      const getThumbBtn = () =>
+        [...container.querySelectorAll('[aria-label="New topic sources"] button')].find(
+          (b) => b.textContent === 'Thumbnails'
+        ) as HTMLButtonElement;
+
+      // 1. Typing non-visual "music" auto-disables Thumbnails
+      await act(async () => {
+        setInputValue(kwInput, 'music');
+      });
+      await act(async () => {
+        vi.advanceTimersByTime(220);
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(getThumbBtn().getAttribute('aria-pressed')).toBe('false');
+      expect(container.textContent).toContain('Thumbnails auto-off for non-visual topic');
+
+      // 2. Adding a visual keyword ("music, anime") auto-re-enables Thumbnails with partial-visual hint
+      await act(async () => {
+        setInputValue(kwInput, 'music, anime');
+      });
+      await act(async () => {
+        vi.advanceTimersByTime(220);
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(getThumbBtn().getAttribute('aria-pressed')).toBe('true');
+      expect(container.textContent).toContain('Thumbnails active for anime');
+
+      // 3. Submitting saves "music, anime" with visual: true and category: true
+      const form = container.querySelector<HTMLFormElement>('form')!;
+      await act(async () => {
+        form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      const saved = (store[STORAGE_KEYS.RULES] as Rule[])[0];
+      expect(saved.keywords).toEqual(['music', 'anime']);
+      expect(saved.modalities.visual).toBe(true);
+      expect(saved.modalities.category).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

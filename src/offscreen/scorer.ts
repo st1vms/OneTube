@@ -1,6 +1,7 @@
 import {
   matchRuleDeterministic,
   meetsThreshold,
+  normalizeMultilingualText,
   normalizeThreshold,
 } from '../shared/text-matcher';
 import type {
@@ -108,6 +109,7 @@ export interface TextAnchorMetrics {
   hubBaseline: number | null;
   debiasedCosine?: number | null;
   topCompetingTopic?: number | null;
+  homeTopicSim?: number | null;
   topicSiblingMax?: number | null;
   topicSiblingSecond?: number | null;
   geoSiblingMax: number | null;
@@ -188,20 +190,32 @@ export function calibrateTextWithContext(
     metrics.topicSiblingMax !== null &&
     metrics.topicSiblingMax >= 0.32
   ) {
-    // Competing content-topic guard (excluding geographic anchors so geo+topic titles like
-    // "Lahore Street Food" are never penalized, and preserving true dual-topic co-mentions
-    // like "Minecraft Piano Soundtrack" via the second-highest competing topic).
+    // Symmetric competing content-topic guard (excluding geographic anchors so geo+topic titles like
+    // "Lahore Street Food" are never penalized, and preserving true dual-topic co-mentions like
+    // "Minecraft Piano Soundtrack" via the second-highest competing topic).
+    // When the keyword maps strongly to a home topic anchor (e.g. "anime", "music", "food", "gaming"),
+    // compare apples-to-apples (`homeTopicSim` vs competing multi-word topic anchors) so bare-word
+    // hubness on foreign/live-action titles cannot beat a higher-scoring competing topic anchor.
+    const useHomeTopic =
+      metrics.homeTopicSim !== undefined && metrics.homeTopicSim !== null;
+    const topicLhs = useHomeTopic ? metrics.homeTopicSim! : rawCosine;
     const isDualTopic =
-      rawCosine >= 0.48 &&
+      topicLhs >= (useHomeTopic ? 0.34 : 0.48) &&
       metrics.topicSiblingSecond !== undefined &&
       metrics.topicSiblingSecond !== null &&
-      rawCosine - metrics.topicSiblingSecond >= 0.09 &&
-      rawCosine - metrics.topicSiblingMax >= -0.05;
+      topicLhs - metrics.topicSiblingSecond >= 0.09 &&
+      topicLhs - metrics.topicSiblingMax >= -0.06;
     const refTopic = isDualTopic ? metrics.topicSiblingSecond! : metrics.topicSiblingMax;
-    const topicMid = fieldKind === 'description' || fieldKind === 'tags' ? 0.05 : 0.025;
+    const topicMid = useHomeTopic
+      ? fieldKind === 'description' || fieldKind === 'tags'
+        ? 0.03
+        : 0.015
+      : fieldKind === 'description' || fieldKind === 'tags'
+        ? 0.05
+        : 0.025;
     const topicConf = Math.min(
       0.95,
-      1 / (1 + Math.exp(-(rawCosine - refTopic - topicMid) * 15))
+      1 / (1 + Math.exp(-(topicLhs - refTopic - topicMid) * 15))
     );
     conf = Math.min(conf, topicConf);
   }
@@ -337,6 +351,7 @@ function computeTextAnchorMetricsForKeyword(
   let hubBaseline: number | null = null;
   let debiasedCosine: number | null = null;
   let topCompetingTopic: number | null = null;
+  let homeTopicSim: number | null = null;
   let topicSiblingMax: number | null = null;
   let topicSiblingSecond: number | null = null;
 
@@ -386,13 +401,20 @@ function computeTextAnchorMetricsForKeyword(
 
   const topicVecs = ctx?.topicAnchorVectors;
   if (!isGeoKeyword && topicVecs && topicVecs.length > 0 && topicItemSims) {
+    let bestTopicIdx = -1;
+    let bestTopicKwSim = -Infinity;
     let t1 = -Infinity;
     let t2 = -Infinity;
     for (let t = 0; t < topicVecs.length; t++) {
       const tv = topicVecs[t];
       if (tv.length !== kwVec.length) continue;
+      const kwTopicSim = cosineSimilarity(kwVec, tv);
+      if (kwTopicSim > bestTopicKwSim) {
+        bestTopicKwSim = kwTopicSim;
+        bestTopicIdx = t;
+      }
       // Exclude home/adjacent topic anchors overlapping the keyword itself (e.g. drama <-> soap opera/movie, politics <-> news)
-      if (cosineSimilarity(kwVec, tv) >= 0.41) continue;
+      if (kwTopicSim >= 0.41) continue;
       const sim = topicItemSims[t];
       if (sim >= t1) {
         t2 = t1;
@@ -400,6 +422,9 @@ function computeTextAnchorMetricsForKeyword(
       } else if (sim > t2) {
         t2 = sim;
       }
+    }
+    if (bestTopicKwSim >= 0.56 && bestTopicIdx >= 0) {
+      homeTopicSim = topicItemSims[bestTopicIdx];
     }
     if (t1 > -Infinity) {
       topicSiblingMax = t1;
@@ -480,6 +505,7 @@ function computeTextAnchorMetricsForKeyword(
     hubBaseline,
     debiasedCosine,
     topCompetingTopic,
+    homeTopicSim,
     topicSiblingMax,
     topicSiblingSecond,
     geoSiblingMax,
@@ -713,6 +739,250 @@ export function scaleCategoryMatchScore(rawScore: number): number {
   return Math.min(0.92, rawScore * 0.94);
 }
 
+const GENERIC_MUSIC_KEYWORDS = new Set([
+  'music',
+  'musica',
+  'musique',
+  'musik',
+  'muzyka',
+  'muzik',
+  'μουσικη',
+  'музыка',
+  '音楽',
+  '音乐',
+  '音樂',
+  '음악',
+  'संगीत',
+  'موسيقى',
+  'เพลง',
+  'song',
+  'songs',
+  'canzone',
+  'canzoni',
+  'cancion',
+  'canciones',
+  'chanson',
+  'chansons',
+]);
+
+/**
+ * Returns true when a keyword is a broad generic "music" / "song" umbrella term
+ * (multilingual). Generic music keywords are uniquely noisy on YouTube because
+ * non-music vlogs, Shorts, gaming clips, and workouts routinely carry `#music`
+ * hashtags or incidental background-music category tags.
+ */
+export function isGenericMusicKeyword(keyword?: string | null): boolean {
+  if (!keyword) return false;
+  return GENERIC_MUSIC_KEYWORDS.has(normalizeMultilingualText(keyword));
+}
+
+const MUSIC_CHANNEL_CUE_RE =
+  /\b(?:vevo|records|recordings|music|musica|musik|musique|melody|melodies|beats|soundtrack|sounds|audio|symphony|orchestra|philharmonic|concert|concerts|quartet|choir|opera|acoustic|piano|guitar|dj|mtv|tiny\s+desk|colorsxstudios)\b|-\s*topic\s*$|音楽|음악|музык/iu;
+
+const MUSIC_CONTENT_CUE_RE =
+  /\b(?:official\s+(?:music\s+)?video|official\s+audio|official\s+mv|official\s+lyric|official\s+single|new\s+single|m\/v|music\s+video|lyrics?|lyric|testo|letras?|paroles|karaoke|feat\.?|ft\.?|remix|remixes|mashup|medley|(?:guitar|piano|violin|drum|vocal|acoustic|song|music|band|metal|rock|pop|full)\s+cover|cover\s+(?:by|song|version)|acoustic|unplugged|instrumental|soundtrack|ost|theme\s+song|opening\s+theme|ending\s+theme|album|mixtape|playlist|concert|live\s+(?:session|performance|concert|acoustic|unplugged)|spotify|apple\s+music|soundcloud|bandcamp|deezer|tidal|provided\s+to\s+youtube\s+by|auto-generated\s+by\s+youtube|composed\s+by|arranged\s+by|music\s+by|song|songs|canzone|cancion|chanson|lied|tracklist|bonus\s+track|title\s+track|art\s+track|backing\s+track|vocal|vocals|singer|chorus|lofi|lo-fi|(?:chill|lofi|lo-fi|trap|rap|hip[\s-]?hop|study|type)\s+beats|beats\s+to\s+(?:relax|study|sleep|chill)|hip\s*hop|hip-hop|rap\s+(?:song|music|battle|beat|album)|(?:hard|soft|classic|indie|alt(?:ernative)?|punk|prog(?:ressive)?|pop)\s+rock|rock\s+(?:band|song|music|concert|n\s*roll|anthem|ballad)|(?:heavy|death|black|thrash|nu|power|symphonic)\s+metal|metal\s+(?:band|song|music|cover|concert)|(?:deep|tech|french|progressive|electro|future)\s+house|house\s+music|(?:k-?pop|j-?pop|c-?pop|afro\s*pop|synth\s*pop|indie\s*pop)|pop\s+(?:song|music|hits?|stars?|ballad)|latin\s+(?:music|pop|hits?|jazz|beats?)|folk\s+(?:music|song|band|rock|singer)|country\s+(?:music|song|singer|hits?)|soul\s+(?:music|singer|jazz|r&b)|jazz|edm|techno|trance|dubstep|synthwave|reggaeton|afrobeats?|classical\s+music|blues\s+music|r&b|piano|guitar|violin|drums|cello|saxophone|trumpet|orchestra|symphony|choir|opera|dj\s+set|sped\s+up|slowed|reverb|nightcore|synth|electronic\s+music|record\s+label)\b|℗|\|\s*(?:op|ed)\s*\||\b(?:op|ed)\s*\d+\s*(?:full|hd|ver|version|\|)|\[\s*mv\s*\]|\(\s*mv\s*\)|歌詞|主題歌|歌ってみた|ミュージック|노래|뮤직/iu;
+
+const MUSIC_TAG_EXTRA_CUE_RE =
+  /\b(?:pop|rock|rap|hip\s*hop|hip-hop|electronic|indie|beats|latin|classical|blues|punk|metal|folk|r&b|soul|reggaeton|kpop|jpop|records|recordings|music\s+video|ost|lofi|lo-fi|mix)\b/i;
+
+const NON_MUSIC_TITLE_CUE_RE =
+  /\b(?:episode|ep\.?\s*\d+|part\s*\d+|tutorial|how\s+to|guide|review|unboxing|vlog|routine|workout|hiit|exercise|recipe|cooking|gameplay|walkthrough|playthrough|survival|highlights|goals|fails|compilation|prank|challenge|drama|serial|sitcom|comedy|podcast|interview|news|breaking|reaction|explained|tier\s+list|ranked|ranking|trailer|scene|clip|exhaust|engine|acceleration|supercar|test\s+drive|benchmark|vs\.?)\b/i;
+
+const ARTIST_DASH_TITLE_RE = /^[^|]{2,40}\s+[-–—]\s+[^|]{2,44}$/;
+
+interface MusicEvidenceAssessment {
+  isConfirmedMusicCategory: boolean;
+  canTrustTagMatch: boolean;
+  canTrustDescMatch: boolean;
+}
+
+function assessMusicVideoEvidence(params: {
+  videoId: string;
+  titleText?: string;
+  channelText?: string;
+  descriptionLines?: string[];
+  allTags?: string[];
+  nonStructuredTags: string[];
+  category?: string;
+  allowMusicCategoryEvidence?: boolean;
+  isMix?: boolean;
+  isOfficialMusicTrack?: boolean;
+  titleDetIsMusic: boolean;
+  channelDetIsMusic: boolean;
+  descDetLines: number;
+  titleSemScore: number;
+  channelSemScore: number;
+  rawDescSemScore: number;
+  rawTagsSemScore: number;
+  visualScore: number;
+  captionCorroboration?: number;
+  hasSemanticEmbeddings: boolean;
+  titleCompetingNonMusicTopic: number | null;
+}): MusicEvidenceAssessment {
+  const {
+    videoId,
+    titleText,
+    channelText,
+    descriptionLines,
+    allTags,
+    nonStructuredTags,
+    category,
+    allowMusicCategoryEvidence = true,
+    isMix,
+    isOfficialMusicTrack,
+    titleDetIsMusic,
+    channelDetIsMusic,
+    descDetLines,
+    titleSemScore,
+    channelSemScore,
+    rawDescSemScore,
+    rawTagsSemScore,
+    visualScore,
+    captionCorroboration,
+    hasSemanticEmbeddings,
+    titleCompetingNonMusicTopic,
+  } = params;
+
+  const trimmedTitle = titleText?.trim() ?? '';
+  const trimmedChannel = channelText?.trim() ?? '';
+  const descProse = (descriptionLines ?? []).join(' ');
+  const isMixSignal = Boolean(isMix || videoId.startsWith('mix:'));
+  const hasExplicitNonMusicCategory = Boolean(
+    category && category.trim() && category.trim().toLocaleLowerCase() !== 'music'
+  );
+
+  const titleHasNonMusicCue = Boolean(trimmedTitle && NON_MUSIC_TITLE_CUE_RE.test(trimmedTitle));
+  const titleLexCue = Boolean(trimmedTitle && MUSIC_CONTENT_CUE_RE.test(trimmedTitle));
+  const channelLexCue = Boolean(trimmedChannel && MUSIC_CHANNEL_CUE_RE.test(trimmedChannel));
+  const descLexCue = Boolean(descProse && MUSIC_CONTENT_CUE_RE.test(descProse));
+
+  // Check ALL tags (including category tag if duplicated into tags) before trusting `rawTagsSemScore`,
+  // because `tagsEmbedding` is encoded over the full sanitized tag list.
+  const hasAnyGenericMusicTag = (allTags ?? nonStructuredTags).some((t) =>
+    isGenericMusicKeyword(t)
+  );
+  const nonGenericTags = nonStructuredTags.filter((t) => !isGenericMusicKeyword(t));
+  const nonGenericTagLexCue = nonGenericTags.some(
+    (t) =>
+      !/world\s+records/i.test(t) &&
+      (MUSIC_CONTENT_CUE_RE.test(t) || MUSIC_TAG_EXTRA_CUE_RE.test(t))
+  );
+  const nonGenericTagSemCue = !hasAnyGenericMusicTag && rawTagsSemScore >= 0.35;
+
+  const hasStrongCompetingNonMusicTitle =
+    titleCompetingNonMusicTopic !== null &&
+    titleCompetingNonMusicTopic >= 0.3 &&
+    titleSemScore < 0.25;
+  const titleDashArtistFormat = Boolean(
+    trimmedTitle &&
+      trimmedTitle.length <= 52 &&
+      ARTIST_DASH_TITLE_RE.test(trimmedTitle) &&
+      !titleHasNonMusicCue &&
+      !hasStrongCompetingNonMusicTitle
+  );
+
+  const titleSemConfirmsCategory = titleHasNonMusicCue
+    ? titleSemScore >= 0.65
+    : titleSemScore >= 0.28;
+  const descSemConfirmsCategory =
+    titleHasNonMusicCue || hasStrongCompetingNonMusicTitle
+      ? rawDescSemScore >= 0.55
+      : rawDescSemScore >= 0.35;
+  const descTagPairConfirmsCategory = Boolean(
+    !titleHasNonMusicCue &&
+      !hasStrongCompetingNonMusicTitle &&
+      descDetLines >= 1 &&
+      (hasAnyGenericMusicTag || rawDescSemScore >= 0.25)
+  );
+
+  // Corroborators for YouTube's `category === "Music"` (prevents non-music videos flagged
+  // with Music category due to background music from unconditionally scoring 92%).
+  const hasAnyMetadataText = Boolean(
+    trimmedTitle || trimmedChannel || descProse || nonGenericTags.length > 0
+  );
+  const officialMusicTrackConfirmed = Boolean(
+    isOfficialMusicTrack && !titleHasNonMusicCue && !hasStrongCompetingNonMusicTitle
+  );
+  const isConfirmedMusicCategory = Boolean(
+    isMixSignal ||
+      officialMusicTrackConfirmed ||
+      !hasAnyMetadataText ||
+      titleDetIsMusic ||
+      titleSemConfirmsCategory ||
+      titleLexCue ||
+      titleDashArtistFormat ||
+      channelDetIsMusic ||
+      channelSemScore >= 0.55 ||
+      channelLexCue ||
+      descDetLines >= 2 ||
+      descSemConfirmsCategory ||
+      descTagPairConfirmsCategory ||
+      descLexCue ||
+      nonGenericTagLexCue ||
+      nonGenericTagSemCue ||
+      visualScore >= 0.45 ||
+      (captionCorroboration !== undefined && captionCorroboration >= 0.5)
+  );
+
+  // Independent source counts for non-category (tag / description) matches:
+  // a lone `#music` hashtag or isolated description mention on a non-music video never passes.
+  const titleSource =
+    titleDetIsMusic ||
+    titleLexCue ||
+    (titleHasNonMusicCue ? titleSemScore >= 0.65 : titleSemScore >= 0.42);
+  const channelSource = channelDetIsMusic || channelSemScore >= 0.55 || channelLexCue;
+  const descSource =
+    descDetLines >= 2 ||
+    rawDescSemScore >= 0.45 ||
+    descLexCue ||
+    (descDetLines === 1 && !hasExplicitNonMusicCategory && !hasStrongCompetingNonMusicTitle);
+  const nonGenericTagSource =
+    nonGenericTagLexCue || (!hasAnyGenericMusicTag && rawTagsSemScore >= 0.48);
+  const visualSource = visualScore >= 0.5;
+  const captionSource = captionCorroboration !== undefined && captionCorroboration >= 0.55;
+  const musicCategoryTrust =
+    allowMusicCategoryEvidence &&
+    category?.trim().toLocaleLowerCase() === 'music' &&
+    isConfirmedMusicCategory;
+
+  const canTrustTagMatch = Boolean(
+    musicCategoryTrust ||
+      officialMusicTrackConfirmed ||
+      isMixSignal ||
+      (hasExplicitNonMusicCategory
+        ? titleSource || channelSource || captionSource || (descSource && nonGenericTagSource)
+        : titleSource ||
+          channelSource ||
+          captionSource ||
+          visualSource ||
+          (descSource && (nonGenericTagSource || descLexCue || rawDescSemScore >= 0.45 || descDetLines >= 2)) ||
+          (!hasSemanticEmbeddings && nonGenericTagLexCue && descDetLines >= 1))
+  );
+
+  const canTrustDescMatch = Boolean(
+    musicCategoryTrust ||
+      officialMusicTrackConfirmed ||
+      isMixSignal ||
+      (hasExplicitNonMusicCategory
+        ? titleSource ||
+          channelSource ||
+          captionSource ||
+          (nonGenericTagSource && (rawDescSemScore >= 0.45 || descLexCue))
+        : titleSource ||
+          channelSource ||
+          nonGenericTagSource ||
+          visualSource ||
+          captionSource ||
+          (descDetLines >= 2 && (rawDescSemScore >= 0.45 || descLexCue)))
+  );
+
+  return {
+    isConfirmedMusicCategory,
+    canTrustTagMatch,
+    canTrustDescMatch,
+  };
+}
+
 export function scaleDescriptionMatchScore(
   rawScore: number,
   corroboration: number | null
@@ -795,8 +1065,16 @@ export interface ScoreVideoParams {
   isLive?: boolean;
   /** Structured YouTube Mix playlist status */
   isMix?: boolean;
+  /** True when YouTube explicitly classifies the video as an official music track / Art Track / ♪ card */
+  isOfficialMusicTrack?: boolean;
   /** Optional precomputed Title/Channel semantic corroboration (used by standalone Sandbox description probes) */
   corroborationScore?: number;
+  /** Optional precomputed Visual thumbnail corroboration (used by standalone Sandbox description probes) */
+  visualCorroboration?: number;
+  /** Optional precomputed Watch/Sandbox caption corroboration for cross-source verification */
+  captionCorroboration?: number;
+  /** Optional override for standalone Sandbox description probes so Category corroboration matches production */
+  allowMusicCategoryCorroboration?: boolean;
   rules: Rule[];
   textEmbedding?: Float32Array;
   channelEmbedding?: Float32Array;
@@ -827,7 +1105,11 @@ export function evaluateRulesHybrid(params: ScoreVideoParams): VideoEvaluationRe
     category,
     isLive,
     isMix,
+    isOfficialMusicTrack,
     corroborationScore,
+    visualCorroboration,
+    captionCorroboration,
+    allowMusicCategoryCorroboration,
     rules,
     textEmbedding,
     channelEmbedding,
@@ -872,25 +1154,33 @@ export function evaluateRulesHybrid(params: ScoreVideoParams): VideoEvaluationRe
     const threshold = normalizeThreshold(rule.threshold);
     const effectiveRule = threshold === rule.threshold ? rule : { ...rule, threshold };
     const probeRule: Rule = { ...effectiveRule, threshold: 0 };
+    const categoryEnabled = effectiveRule.modalities.category !== false;
     const descriptionEnabled = effectiveRule.modalities.description !== false;
+    const ruleHasGenericMusicKw = effectiveRule.keywords.some((kw) => isGenericMusicKeyword(kw));
     let bestRuleMatch: RuleMatch | null = null;
     let primaryDetScore = 0;
+    let titleDetIsMusic = false;
+    let channelDetIsMusic = false;
 
     // 1. Stage 0A: Deterministic multilingual exact/fuzzy/compound keyword match on Title & Channel
-    if (effectiveRule.modalities.text) {
-      if (titleText !== undefined || channelText !== undefined) {
-        if (titleText) {
-          const titleHit = matchRuleDeterministic(probeRule, titleText, 'exact_text');
-          if (titleHit) {
+    if (titleText !== undefined || channelText !== undefined) {
+      if (titleText) {
+        const titleHit = matchRuleDeterministic(probeRule, titleText, 'exact_text');
+        if (titleHit) {
+          if (isGenericMusicKeyword(titleHit.matchedExcerpt)) titleDetIsMusic = true;
+          if (effectiveRule.modalities.text) {
             primaryDetScore = Math.max(primaryDetScore, titleHit.score);
             if (meetsThreshold(titleHit.score, threshold)) {
               bestRuleMatch = { ...titleHit, matchSource: 'title' };
             }
           }
         }
-        if (channelText) {
-          const chanHit = matchRuleDeterministic(probeRule, channelText, 'exact_text');
-          if (chanHit) {
+      }
+      if (channelText) {
+        const chanHit = matchRuleDeterministic(probeRule, channelText, 'exact_text');
+        if (chanHit) {
+          if (isGenericMusicKeyword(chanHit.matchedExcerpt)) channelDetIsMusic = true;
+          if (effectiveRule.modalities.text) {
             primaryDetScore = Math.max(primaryDetScore, chanHit.score);
             if (
               meetsThreshold(chanHit.score, threshold) &&
@@ -900,13 +1190,14 @@ export function evaluateRulesHybrid(params: ScoreVideoParams): VideoEvaluationRe
             }
           }
         }
-      } else if (combinedText) {
-        const detMatch = matchRuleDeterministic(probeRule, combinedText, 'exact_text');
-        if (detMatch) {
-          primaryDetScore = Math.max(primaryDetScore, detMatch.score);
-          if (meetsThreshold(detMatch.score, threshold)) {
-            bestRuleMatch = { ...detMatch, matchSource: 'title' };
-          }
+      }
+    } else if (combinedText && effectiveRule.modalities.text) {
+      const detMatch = matchRuleDeterministic(probeRule, combinedText, 'exact_text');
+      if (detMatch) {
+        if (isGenericMusicKeyword(detMatch.matchedExcerpt)) titleDetIsMusic = true;
+        primaryDetScore = Math.max(primaryDetScore, detMatch.score);
+        if (meetsThreshold(detMatch.score, threshold)) {
+          bestRuleMatch = { ...detMatch, matchSource: 'title' };
         }
       }
     }
@@ -918,35 +1209,15 @@ export function evaluateRulesHybrid(params: ScoreVideoParams): VideoEvaluationRe
       continue;
     }
 
-    // 1B. Stage 0B: Authoritative YouTube Category / Live / Mix status (high signal, tiered below Title/Channel)
-    if (descriptionEnabled && structuredLabels.length > 0) {
-      for (const label of structuredLabels) {
-        const rawHit = matchRuleDeterministic(probeRule, label, 'description_tags');
-        if (!rawHit) continue;
-        const scaled = scaleCategoryMatchScore(rawHit.score);
-        if (
-          meetsThreshold(scaled, threshold) &&
-          (!bestRuleMatch || scaled > bestRuleMatch.score)
-        ) {
-          bestRuleMatch = {
-            ...rawHit,
-            score: scaled,
-            matchSource: 'category',
-            matchedExcerpt: label,
-          };
-        }
-      }
-    }
-
     const bundle = ruleEmbeddingsMap.get(effectiveRule.id);
 
     let semanticTextScore = 0;
     let semanticTextExcerpt: string | undefined;
-    let visualScore = 0;
+    let visualScore = visualCorroboration ?? 0;
     let visualExcerpt: string | undefined;
 
     // 2. Stage 1A: Multilingual semantic text embedding match on Title AND Channel name
-    //    (computed before uploader tag/description weighting so we know whether Title/Channel corroborate tags!)
+    //    (computed before category/tag/description weighting so we know whether Title/Channel corroborate!)
     let titleSemScore = 0;
     let titleSemIdx = -1;
     let channelSemScore = 0;
@@ -1031,196 +1302,8 @@ export function evaluateRulesHybrid(params: ScoreVideoParams): VideoEvaluationRe
           ? primaryDetScore
           : null;
 
-    // Precompute semantic Description & Tags scores so deterministic line weighting can also check
-    // whether the overall description summary is genuinely about the rule topic vs an incidental word.
-    let rawDescSemScore = 0;
-    let rawDescSemIdx = -1;
-    let rawTagsSemScore = 0;
-    let rawTagsSemIdx = -1;
-    if (descriptionEnabled && bundle && bundle.textVectors.length > 0) {
-      if (descriptionEmbedding && descriptionEmbedding.length > 0) {
-        const res = bestEmbeddingSimilarity(
-          descriptionEmbedding,
-          bundle.textVectors,
-          'text_text',
-          undefined,
-          textAnchorVectors,
-          undefined,
-          undefined,
-          textCalibrationContext,
-          'description'
-        );
-        if (res.bestIndex >= 0) {
-          rawDescSemScore = res.score;
-          rawDescSemIdx = res.bestIndex;
-        }
-      }
-
-      if (tagsEmbedding && tagsEmbedding.length > 0) {
-        const res = bestEmbeddingSimilarity(
-          tagsEmbedding,
-          bundle.textVectors,
-          'text_text',
-          undefined,
-          textAnchorVectors,
-          undefined,
-          undefined,
-          textCalibrationContext,
-          'tags'
-        );
-        if (res.bestIndex >= 0) {
-          rawTagsSemScore = res.score;
-          rawTagsSemIdx = res.bestIndex;
-        }
-      }
-    }
-
-    // 2A. Stage 0C: Tiered deterministic match on sanitized Description lines & uploader Video Tags
-    //     (weighted by tag/line density & Title/Channel corroboration to prevent incidental/SEO false positives)
-    if (descriptionEnabled) {
-      if (descriptionLines && descriptionLines.length > 0) {
-        let bestDescDet: RuleMatch | null = null;
-        let matchingDescLineCount = 0;
-        for (const line of descriptionLines) {
-          const lineHit = matchRuleDeterministic(probeRule, line, 'description_tags');
-          if (lineHit) {
-            if (lineHit.score >= 0.72) matchingDescLineCount++;
-            if (!bestDescDet || lineHit.score > bestDescDet.score) {
-              bestDescDet = lineHit;
-            }
-          }
-        }
-        if (bestDescDet) {
-          const isIsolatedUncorroboratedMention =
-            descriptionLines.length >= 2 &&
-            matchingDescLineCount <= 1 &&
-            titleChannelCorroboration !== null &&
-            titleChannelCorroboration < 0.3 &&
-            (!descriptionEmbedding ||
-              descriptionEmbedding.length === 0 ||
-              rawDescSemScore < 0.55);
-          const scaled = isIsolatedUncorroboratedMention
-            ? Math.min(0.62, bestDescDet.score * 0.63)
-            : scaleDescriptionMatchScore(bestDescDet.score, titleChannelCorroboration);
-          if (
-            meetsThreshold(scaled, threshold) &&
-            (!bestRuleMatch || scaled > bestRuleMatch.score)
-          ) {
-            bestRuleMatch = {
-              ...bestDescDet,
-              score: scaled,
-              matchSource: 'description',
-            };
-          }
-        }
-      }
-
-      if (nonStructuredTags.length > 0) {
-        let bestTagHit: { tag: string; hit: RuleMatch } | null = null;
-        let matchingTagCount = 0;
-        for (const tag of nonStructuredTags) {
-          const tagHit = matchRuleDeterministic(probeRule, tag, 'description_tags');
-          if (tagHit && tagHit.score >= 0.72) {
-            matchingTagCount++;
-            if (!bestTagHit || tagHit.score > bestTagHit.hit.score) {
-              bestTagHit = { tag, hit: tagHit };
-            }
-          }
-        }
-        if (bestTagHit) {
-          const scaled = scaleTagMatchScore(
-            bestTagHit.hit.score,
-            nonStructuredTags.length,
-            matchingTagCount,
-            titleChannelCorroboration
-          );
-          const matchDetail =
-            matchingTagCount >= 2
-              ? `${matchingTagCount} matching tags`
-              : nonStructuredTags.length >= 10
-                ? `1 of ${nonStructuredTags.length} tags`
-                : undefined;
-          if (
-            meetsThreshold(scaled, threshold) &&
-            (!bestRuleMatch || scaled > bestRuleMatch.score)
-          ) {
-            bestRuleMatch = {
-              ...bestTagHit.hit,
-              score: scaled,
-              matchSource: 'tag',
-              matchedExcerpt: bestTagHit.tag.startsWith('#')
-                ? bestTagHit.tag
-                : `#${bestTagHit.tag}`,
-              matchDetail,
-            };
-          }
-        }
-      }
-    }
-
-    // 2B. Stage 1A-desc: Multilingual semantic MiniLM match on sanitized Description & Tags
-    if (descriptionEnabled && bundle && bundle.textVectors.length > 0) {
-      let bestDescScore = 0;
-      let bestDescIdx = -1;
-      let bestDescSource: 'description_semantic' | 'tags_semantic' = 'description_semantic';
-
-      if (rawDescSemIdx >= 0) {
-        const descSemScore =
-          titleChannelCorroboration !== null && titleChannelCorroboration < 0.32
-            ? Math.min(0.62, rawDescSemScore * 0.74)
-            : titleChannelCorroboration !== null && titleChannelCorroboration < 0.48
-              ? Math.min(0.76, rawDescSemScore * 0.86)
-              : Math.min(0.85, rawDescSemScore);
-        if (descSemScore > bestDescScore) {
-          bestDescScore = descSemScore;
-          bestDescIdx = rawDescSemIdx;
-          bestDescSource = 'description_semantic';
-        }
-      }
-
-      if (rawTagsSemIdx >= 0) {
-        let tagSemScore = Math.min(0.84, rawTagsSemScore);
-        if (titleChannelCorroboration !== null && titleChannelCorroboration < 0.35) {
-          tagSemScore =
-            nonStructuredTags.length >= 10
-              ? Math.min(0.6, rawTagsSemScore * 0.72)
-              : Math.min(0.76, rawTagsSemScore * 0.86);
-        } else if (titleChannelCorroboration !== null && titleChannelCorroboration < 0.48) {
-          tagSemScore = Math.min(0.76, rawTagsSemScore * 0.86);
-        }
-        if (tagSemScore > bestDescScore) {
-          bestDescScore = tagSemScore;
-          bestDescIdx = rawTagsSemIdx;
-          bestDescSource = 'tags_semantic';
-        }
-      }
-
-      if (bestDescIdx >= 0) {
-        if (bestDescScore > semanticTextScore) {
-          semanticTextScore = bestDescScore;
-        }
-        const descExcerpt =
-          effectiveRule.keywords[bestDescIdx % effectiveRule.keywords.length] ??
-          effectiveRule.keywords[0];
-        if (
-          meetsThreshold(bestDescScore, threshold) &&
-          (!bestRuleMatch || bestDescScore > bestRuleMatch.score)
-        ) {
-          bestRuleMatch = {
-            ruleId: effectiveRule.id,
-            ruleName: effectiveRule.name,
-            ruleType: effectiveRule.type,
-            score: bestDescScore,
-            modality: 'description_tags',
-            matchSource: bestDescSource,
-            matchedExcerpt: descExcerpt,
-            glowColor: effectiveRule.type === 'highlighter' ? effectiveRule.glowColor : undefined,
-          };
-        }
-      }
-    }
-
-    // 3. Stage 1B: Visual thumbnail & keyframe embedding match (CLIP ViT-B/16 + symmetric competing-domain & geo guard)
+    // 3. Stage 1B: Visual thumbnail & keyframe embedding match (computed before generic-music
+    //    category/tag verification so visual concert/music frames can corroborate music identity)
     const candidateImageVecs =
       imageEmbeddings && imageEmbeddings.length > 0
         ? imageEmbeddings
@@ -1272,6 +1355,306 @@ export function evaluateRulesHybrid(params: ScoreVideoParams): VideoEvaluationRe
             matchSource: 'thumbnail',
             matchedExcerpt: visualExcerpt,
             matchDetail: bestFrameIdx > 0 ? 'Video keyframe' : undefined,
+            glowColor: effectiveRule.type === 'highlighter' ? effectiveRule.glowColor : undefined,
+          };
+        }
+      }
+    }
+
+    // Precompute semantic Description & Tags scores so deterministic line/category/tag weighting
+    // can also check whether the overall description summary & tags corroborate the rule topic.
+    const needDescContext = descriptionEnabled || (categoryEnabled && ruleHasGenericMusicKw);
+    let rawDescSemScore = 0;
+    let rawDescSemIdx = -1;
+    let rawTagsSemScore = 0;
+    let rawTagsSemIdx = -1;
+    if (needDescContext && bundle && bundle.textVectors.length > 0) {
+      if (descriptionEmbedding && descriptionEmbedding.length > 0) {
+        const res = bestEmbeddingSimilarity(
+          descriptionEmbedding,
+          bundle.textVectors,
+          'text_text',
+          undefined,
+          textAnchorVectors,
+          undefined,
+          undefined,
+          textCalibrationContext,
+          'description'
+        );
+        if (res.bestIndex >= 0) {
+          rawDescSemScore = res.score;
+          rawDescSemIdx = res.bestIndex;
+        }
+      }
+
+      if (tagsEmbedding && tagsEmbedding.length > 0) {
+        const res = bestEmbeddingSimilarity(
+          tagsEmbedding,
+          bundle.textVectors,
+          'text_text',
+          undefined,
+          textAnchorVectors,
+          undefined,
+          undefined,
+          textCalibrationContext,
+          'tags'
+        );
+        if (res.bestIndex >= 0) {
+          rawTagsSemScore = res.score;
+          rawTagsSemIdx = res.bestIndex;
+        }
+      }
+    }
+
+    // Pre-scan deterministic description lines once so music evidence assessment knows line counts
+    let bestDescDet: RuleMatch | null = null;
+    let matchingDescLineCount = 0;
+    if (needDescContext && descriptionLines && descriptionLines.length > 0) {
+      for (const line of descriptionLines) {
+        const lineHit = matchRuleDeterministic(probeRule, line, 'description_tags');
+        if (lineHit) {
+          if (lineHit.score >= 0.72) matchingDescLineCount++;
+          if (!bestDescDet || lineHit.score > bestDescDet.score) {
+            bestDescDet = lineHit;
+          }
+        }
+      }
+    }
+
+    // For generic "music" rules, evaluate cross-source corroboration to prevent stray `#music`
+    // hashtags and background-music category tags on non-music videos from false-positiving.
+    let musicEvidence: MusicEvidenceAssessment | null = null;
+    if (ruleHasGenericMusicKw && (descriptionEnabled || categoryEnabled)) {
+      let titleCompetingNonMusicTopic: number | null = null;
+      const topicVecs = textCalibrationContext?.topicAnchorVectors;
+      if (textEmbedding && textEmbedding.length > 0 && topicVecs && topicVecs.length > 0 && bundle?.textVectors.length) {
+        const genericKwIdx = effectiveRule.keywords.findIndex((kw) => isGenericMusicKeyword(kw));
+        const kwVec = genericKwIdx >= 0 ? bundle.textVectors[genericKwIdx] : bundle.textVectors[0];
+        if (kwVec && kwVec.length === textEmbedding.length) {
+          let bestComp = -Infinity;
+          for (let t = 0; t < topicVecs.length; t++) {
+            const tv = topicVecs[t];
+            if (tv.length !== textEmbedding.length) continue;
+            if (cosineSimilarity(kwVec, tv) >= 0.41) continue;
+            const sim = cosineSimilarity(textEmbedding, tv);
+            if (sim > bestComp) bestComp = sim;
+          }
+          if (bestComp > -Infinity) titleCompetingNonMusicTopic = bestComp;
+        }
+      }
+      musicEvidence = assessMusicVideoEvidence({
+        videoId,
+        titleText: titleText ?? (combinedText || undefined),
+        channelText,
+        descriptionLines,
+        allTags: tags,
+        nonStructuredTags,
+        category,
+        allowMusicCategoryEvidence: allowMusicCategoryCorroboration ?? categoryEnabled,
+        isMix,
+        isOfficialMusicTrack,
+        titleDetIsMusic,
+        channelDetIsMusic,
+        descDetLines:
+          bestDescDet && isGenericMusicKeyword(bestDescDet.matchedExcerpt)
+            ? matchingDescLineCount
+            : 0,
+        titleSemScore,
+        channelSemScore,
+        rawDescSemScore,
+        rawTagsSemScore,
+        visualScore,
+        captionCorroboration,
+        hasSemanticEmbeddings: Boolean(
+          hasPrimaryEmbeddings ||
+            (descriptionEmbedding && descriptionEmbedding.length > 0) ||
+            (tagsEmbedding && tagsEmbedding.length > 0)
+        ),
+        titleCompetingNonMusicTopic,
+      });
+    }
+
+    // 1B. Stage 0B: Authoritative YouTube Category / Live / Mix status (high signal, tiered below Title/Channel)
+    if (categoryEnabled && structuredLabels.length > 0) {
+      for (const label of structuredLabels) {
+        const rawHit = matchRuleDeterministic(probeRule, label, 'description_tags');
+        if (!rawHit) continue;
+        let scaled = scaleCategoryMatchScore(rawHit.score);
+        if (
+          musicEvidence &&
+          label.toLocaleLowerCase() === 'music' &&
+          isGenericMusicKeyword(rawHit.matchedExcerpt) &&
+          !musicEvidence.isConfirmedMusicCategory
+        ) {
+          // Discount uncorroborated `category: "Music"` (e.g. non-music uploads flagged due to background music)
+          scaled = Math.min(0.48, rawHit.score * 0.49);
+        }
+        if (
+          meetsThreshold(scaled, threshold) &&
+          (!bestRuleMatch || scaled > bestRuleMatch.score)
+        ) {
+          bestRuleMatch = {
+            ...rawHit,
+            score: scaled,
+            matchSource: 'category',
+            matchedExcerpt: label,
+          };
+        }
+      }
+    }
+
+    // 2A. Stage 0C: Tiered deterministic match on sanitized Description lines & uploader Video Tags
+    //     (weighted by tag/line density & Title/Channel corroboration to prevent incidental/SEO false positives)
+    if (descriptionEnabled) {
+      if (bestDescDet) {
+        const isIsolatedUncorroboratedMention =
+          (descriptionLines?.length ?? 0) >= 2 &&
+          matchingDescLineCount <= 1 &&
+          titleChannelCorroboration !== null &&
+          titleChannelCorroboration < 0.3 &&
+          (!descriptionEmbedding ||
+            descriptionEmbedding.length === 0 ||
+            rawDescSemScore < 0.55);
+        let scaled = isIsolatedUncorroboratedMention
+          ? Math.min(0.62, bestDescDet.score * 0.63)
+          : scaleDescriptionMatchScore(bestDescDet.score, titleChannelCorroboration);
+        if (
+          musicEvidence &&
+          isGenericMusicKeyword(bestDescDet.matchedExcerpt) &&
+          !musicEvidence.canTrustDescMatch
+        ) {
+          scaled = Math.min(0.48, scaled * 0.62);
+        }
+        if (
+          meetsThreshold(scaled, threshold) &&
+          (!bestRuleMatch || scaled > bestRuleMatch.score)
+        ) {
+          bestRuleMatch = {
+            ...bestDescDet,
+            score: scaled,
+            matchSource: 'description',
+          };
+        }
+      }
+
+      if (nonStructuredTags.length > 0) {
+        let bestTagHit: { tag: string; hit: RuleMatch } | null = null;
+        let matchingTagCount = 0;
+        for (const tag of nonStructuredTags) {
+          const tagHit = matchRuleDeterministic(probeRule, tag, 'description_tags');
+          if (tagHit && tagHit.score >= 0.72) {
+            matchingTagCount++;
+            if (!bestTagHit || tagHit.score > bestTagHit.hit.score) {
+              bestTagHit = { tag, hit: tagHit };
+            }
+          }
+        }
+        if (bestTagHit) {
+          let scaled = scaleTagMatchScore(
+            bestTagHit.hit.score,
+            nonStructuredTags.length,
+            matchingTagCount,
+            titleChannelCorroboration
+          );
+          if (
+            musicEvidence &&
+            isGenericMusicKeyword(bestTagHit.hit.matchedExcerpt) &&
+            !musicEvidence.canTrustTagMatch
+          ) {
+            scaled = Math.min(0.46, scaled * 0.55);
+          }
+          const matchDetail =
+            matchingTagCount >= 2
+              ? `${matchingTagCount} matching tags`
+              : nonStructuredTags.length >= 10
+                ? `1 of ${nonStructuredTags.length} tags`
+                : undefined;
+          if (
+            meetsThreshold(scaled, threshold) &&
+            (!bestRuleMatch || scaled > bestRuleMatch.score)
+          ) {
+            bestRuleMatch = {
+              ...bestTagHit.hit,
+              score: scaled,
+              matchSource: 'tag',
+              matchedExcerpt: bestTagHit.tag.startsWith('#')
+                ? bestTagHit.tag
+                : `#${bestTagHit.tag}`,
+              matchDetail,
+            };
+          }
+        }
+      }
+    }
+
+    // 2B. Stage 1A-desc: Multilingual semantic MiniLM match on sanitized Description & Tags
+    if (descriptionEnabled && bundle && bundle.textVectors.length > 0) {
+      let bestDescScore = 0;
+      let bestDescIdx = -1;
+      let bestDescSource: 'description_semantic' | 'tags_semantic' = 'description_semantic';
+
+      if (rawDescSemIdx >= 0) {
+        const descKw =
+          effectiveRule.keywords[rawDescSemIdx % effectiveRule.keywords.length] ??
+          effectiveRule.keywords[0];
+        let descSemScore =
+          titleChannelCorroboration !== null && titleChannelCorroboration < 0.32
+            ? Math.min(0.62, rawDescSemScore * 0.74)
+            : titleChannelCorroboration !== null && titleChannelCorroboration < 0.48
+              ? Math.min(0.76, rawDescSemScore * 0.86)
+              : Math.min(0.85, rawDescSemScore);
+        if (musicEvidence && isGenericMusicKeyword(descKw) && !musicEvidence.canTrustDescMatch) {
+          descSemScore = Math.min(0.48, descSemScore * 0.65);
+        }
+        if (descSemScore > bestDescScore) {
+          bestDescScore = descSemScore;
+          bestDescIdx = rawDescSemIdx;
+          bestDescSource = 'description_semantic';
+        }
+      }
+
+      if (rawTagsSemIdx >= 0) {
+        const tagKw =
+          effectiveRule.keywords[rawTagsSemIdx % effectiveRule.keywords.length] ??
+          effectiveRule.keywords[0];
+        let tagSemScore = Math.min(0.84, rawTagsSemScore);
+        if (titleChannelCorroboration !== null && titleChannelCorroboration < 0.35) {
+          tagSemScore =
+            nonStructuredTags.length >= 10
+              ? Math.min(0.6, rawTagsSemScore * 0.72)
+              : Math.min(0.76, rawTagsSemScore * 0.86);
+        } else if (titleChannelCorroboration !== null && titleChannelCorroboration < 0.48) {
+          tagSemScore = Math.min(0.76, rawTagsSemScore * 0.86);
+        }
+        if (musicEvidence && isGenericMusicKeyword(tagKw) && !musicEvidence.canTrustTagMatch) {
+          tagSemScore = Math.min(0.46, tagSemScore * 0.58);
+        }
+        if (tagSemScore > bestDescScore) {
+          bestDescScore = tagSemScore;
+          bestDescIdx = rawTagsSemIdx;
+          bestDescSource = 'tags_semantic';
+        }
+      }
+
+      if (bestDescIdx >= 0) {
+        if (bestDescScore > semanticTextScore) {
+          semanticTextScore = bestDescScore;
+        }
+        const descExcerpt =
+          effectiveRule.keywords[bestDescIdx % effectiveRule.keywords.length] ??
+          effectiveRule.keywords[0];
+        if (
+          meetsThreshold(bestDescScore, threshold) &&
+          (!bestRuleMatch || bestDescScore > bestRuleMatch.score)
+        ) {
+          bestRuleMatch = {
+            ruleId: effectiveRule.id,
+            ruleName: effectiveRule.name,
+            ruleType: effectiveRule.type,
+            score: bestDescScore,
+            modality: 'description_tags',
+            matchSource: bestDescSource,
+            matchedExcerpt: descExcerpt,
             glowColor: effectiveRule.type === 'highlighter' ? effectiveRule.glowColor : undefined,
           };
         }

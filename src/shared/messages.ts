@@ -60,6 +60,11 @@ export type ContentToSwMessage =
       channelName: string;
     }
   | {
+      type: 'YT_INNERTUBE_CONFIG';
+      apiKey?: string;
+      clientVersion?: string;
+    }
+  | {
       type: 'DIAGNOSTIC_LOG_BATCH';
       entries: Array<Omit<DiagnosticLogEntry, 'id'>>;
     };
@@ -103,6 +108,7 @@ export type SwToOffscreenMessage =
       video: VideoCardInput;
       thumbnailBase64?: string;
       thumbnailFramesBase64?: string[];
+      resetSettled?: boolean;
     }
   | {
       type: 'EVALUATE_VIDEO_VISUAL_JOB';
@@ -145,6 +151,7 @@ export type SwToOffscreenMessage =
       sampleTags?: string[];
       sampleCategory?: string;
       sampleIsLive?: boolean;
+      sampleIsOfficialMusicTrack?: boolean;
       sampleImageBase64?: string;
       sampleImagesBase64?: string[];
       rawCaptionPayload?: string;
@@ -156,7 +163,8 @@ export type SwToOffscreenMessage =
   | { type: 'CLEAR_MODEL_CACHE'; requestId?: string }
   | { type: 'CLEAR_EMBEDDING_CACHE' }
   | { type: 'GET_STATUS' }
-  | { type: 'WORKER_PING'; pingId: string };
+  | { type: 'WORKER_PING'; pingId: string }
+  | { type: 'CLASSIFY_KEYWORDS_VISUAL'; requestId: string; keywords: string[] };
 
 export interface TestVideoMeta {
   videoId: string;
@@ -181,6 +189,8 @@ export interface TestRuleResultPayload {
   titleModality?: string;
   channelScore: number | null;
   channelModality?: string;
+  categoryScore?: number | null;
+  categoryDetail?: string;
   descriptionScore?: number | null;
   descriptionModality?: string;
   descriptionDetail?: string;
@@ -229,6 +239,13 @@ export type OffscreenToSwMessage =
       type: 'DIAGNOSTIC_LOG_BATCH';
       entries: Array<Omit<DiagnosticLogEntry, 'id'>>;
     }
+  | {
+      type: 'KEYWORDS_VISUAL_CLASSIFIED';
+      requestId: string;
+      anyVisual: boolean;
+      perKeyword: Array<{ keyword: string; visual: boolean; score: number }>;
+      source: 'model' | 'fallback';
+    }
   | TestRuleResultPayload;
 
 // One-shot runtime messages from Popup / Dashboard -> Service Worker
@@ -261,7 +278,17 @@ export type UiRequestMessage =
       sampleUrl?: string;
       sampleText: string;
       sampleImageBase64?: string;
+    }
+  | {
+      type: 'UI_CLASSIFY_KEYWORDS_VISUAL';
+      keywords: string[];
     };
+
+export interface UiClassifyKeywordsVisualResponse {
+  anyVisual: boolean;
+  perKeyword: Array<{ keyword: string; visual: boolean; score: number }>;
+  source: 'model' | 'fallback';
+}
 
 export interface UiSnapshotResponse {
   rules: Rule[];
@@ -325,6 +352,12 @@ export type MainWorldBridgePayload =
       category?: string;
       isLive?: boolean;
       isAd?: boolean;
+    }
+  | {
+      channel: typeof MAIN_WORLD_CHANNEL;
+      type: 'YT_INNERTUBE_CONFIG';
+      apiKey?: string;
+      clientVersion?: string;
     };
 
 export type MainWorldRequestPayload =

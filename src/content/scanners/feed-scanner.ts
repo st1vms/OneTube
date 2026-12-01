@@ -42,11 +42,63 @@ interface CachedCardResult {
   result: VideoEvaluationResult;
   title: string;
   channelName: string;
+  category: string;
   evalCount: number;
+}
+
+function clearMismatchedStampedMusicAttrs(
+  cardEl: HTMLElement,
+  expectedVideoId: string,
+  expectedSeedId?: string
+): void {
+  const cleanNode = (node: Element) => {
+    const m = node.getAttribute('data-ytai-music');
+    if (m !== null && m !== expectedVideoId) {
+      node.removeAttribute('data-ytai-music');
+    }
+    const mm = node.getAttribute('data-ytai-music-mix');
+    if (mm !== null && (!expectedSeedId || mm !== expectedSeedId)) {
+      node.removeAttribute('data-ytai-music-mix');
+    }
+  };
+  cleanNode(cardEl);
+  for (const child of cardEl.querySelectorAll('[data-ytai-music], [data-ytai-music-mix]')) {
+    cleanNode(child);
+  }
 }
 
 const OWN_OVERLAY_SELECTOR =
   '.ytai-shelf, [data-ytai-role="mask-overlay"], [data-ytai-role="inline-pill"], [data-ytai-role="highlight-toast"], [data-ytai-role="tag-tooltip"]';
+
+const FILTER_CHIP_CONTAINER_SELECTOR =
+  'ytd-feed-filter-chip-bar-renderer, yt-chip-cloud-renderer, yt-tab-group-shape, tp-yt-paper-tabs';
+
+const SELECTED_FILTER_CHIP_SELECTOR = [
+  'ytd-feed-filter-chip-bar-renderer yt-chip-cloud-chip-renderer[selected]',
+  'ytd-feed-filter-chip-bar-renderer yt-chip-cloud-chip-renderer[aria-selected="true"]',
+  'yt-chip-cloud-renderer yt-chip-cloud-chip-renderer[selected]',
+  'yt-chip-cloud-renderer yt-chip-cloud-chip-renderer[aria-selected="true"]',
+  'yt-chip-cloud-renderer chip-shape[aria-selected="true"]',
+  'yt-chip-cloud-renderer button[aria-selected="true"]',
+  'yt-tab-group-shape [role="tab"][aria-selected="true"]',
+  'tp-yt-paper-tabs tp-yt-paper-tab[aria-selected="true"]',
+].join(', ');
+
+function readActiveFilterChipSignature(scanRoot: ParentNode): string {
+  const seen = new Set<Element>();
+  const labels: string[] = [];
+  const matches = scanRoot.querySelectorAll(SELECTED_FILTER_CHIP_SELECTOR);
+  for (const el of matches) {
+    if (seen.has(el) || isInsideHiddenYouTubePage(el)) continue;
+    seen.add(el);
+    const label = (el.getAttribute('aria-label') || el.textContent || '')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .toLocaleLowerCase();
+    if (label) labels.push(label);
+  }
+  return labels.join('|');
+}
 
 const ROOT_PENDING_RETRY_DELAYS_MS = [50, 100, 150, 250, 400, 700, 1200] as const;
 const UNEVALUATED_RETRY_DELAYS_MS = [2000, 4500] as const;
@@ -147,8 +199,16 @@ export class CardSurfaceScanner {
   private active = false;
   private ruleSetHash = '';
   private masterEnabled = true;
+  private lastActiveChipSignature: string | null = null;
   private readonly onScroll = () => {
     this.scheduleScan(200);
+  };
+  private readonly onFilterChipClick = (event: Event) => {
+    const target = event.target instanceof Element ? event.target : null;
+    if (!target) return;
+    if (target.closest(FILTER_CHIP_CONTAINER_SELECTOR)) {
+      this.scheduleScan(60);
+    }
   };
 
   constructor(options: {
@@ -215,6 +275,9 @@ export class CardSurfaceScanner {
     if (typeof window !== 'undefined') {
       window.addEventListener('scroll', this.onScroll, { capture: true, passive: true });
     }
+    if (typeof document !== 'undefined') {
+      document.addEventListener('click', this.onFilterChipClick, { capture: true, passive: true });
+    }
 
     this.mutationObserver = new MutationObserver((mutations) => {
       // Ignore mutations caused by our own mask overlays, inline pills, or Highlighted Shelf
@@ -246,7 +309,17 @@ export class CardSurfaceScanner {
       subtree: true,
       characterData: true,
       attributes: true,
-      attributeFilter: ['href', 'title', 'src', 'hidden', 'role', 'data-ytai-music'],
+      attributeFilter: [
+        'href',
+        'title',
+        'src',
+        'hidden',
+        'role',
+        'selected',
+        'aria-selected',
+        'data-ytai-music',
+        'data-ytai-music-mix',
+      ],
     });
     // Also observe inline `style` visibility toggles directly on YouTube top-level page shells
     // (`subtree: false` keeps zero noise from video players while catching display:none swaps at 0ms!)
@@ -374,6 +447,9 @@ export class CardSurfaceScanner {
     if (typeof window !== 'undefined') {
       window.removeEventListener('scroll', this.onScroll, { capture: true });
     }
+    if (typeof document !== 'undefined') {
+      document.removeEventListener('click', this.onFilterChipClick, { capture: true });
+    }
     this.mutationObserver?.disconnect();
     this.mutationObserver = null;
     this.intersectionObserver?.disconnect();
@@ -387,9 +463,33 @@ export class CardSurfaceScanner {
       }
     }
     this.trackedByVideoId.clear();
-    // Preserve `revealedFeedMasks` (keyed by videoId:ruleId) across SPA route changes so
-    // revealed videos stay revealed if the user navigates away and scrolls back to them.
+    // Reset manual "Reveal anyway" state whenever switching pages/routes
+    this.revealedFeedMasks.clear();
+    this.lastActiveChipSignature = null;
     this.shelf.clear();
+  }
+
+  private clearRevealedForVideo(videoId: string): void {
+    const prefix = `${videoId}:`;
+    for (const key of this.revealedFeedMasks) {
+      if (key.startsWith(prefix)) {
+        this.revealedFeedMasks.delete(key);
+      }
+    }
+  }
+
+  private resetAllRevealedMasks(): void {
+    if (this.revealedFeedMasks.size === 0) {
+      this.shelf.clearRevealed();
+      return;
+    }
+    this.revealedFeedMasks.clear();
+    this.shelf.clearRevealed();
+    for (const rec of this.trackedByVideoId.values()) {
+      if (rec.lastResult && rec.lastEvaluatedHash === this.ruleSetHash) {
+        this.applyEvaluationResult(rec.lastResult, true);
+      }
+    }
   }
 
   public onRulesOrSettingsUpdated(ruleSetHash: string, masterEnabled: boolean): void {
@@ -480,26 +580,46 @@ export class CardSurfaceScanner {
     }
 
     const prevResult = rec.lastResult;
+    const isPass2Modality = (mod?: string) =>
+      mod === 'visual_thumbnail' || mod === 'description_tags';
     const prevHadPass2Filter = Boolean(
       prevResult &&
         prevResult.ruleSetHash === result.ruleSetHash &&
         prevResult.topFilter &&
-        (prevResult.topFilter.modality === 'visual_thumbnail' ||
-          prevResult.topFilter.modality === 'description_tags')
+        isPass2Modality(prevResult.topFilter.modality)
+    );
+    const prevHadPass2Highlighter = Boolean(
+      prevResult &&
+        prevResult.ruleSetHash === result.ruleSetHash &&
+        prevResult.topHighlighter &&
+        isPass2Modality(prevResult.topHighlighter.modality)
     );
     let effectiveResult = result;
-    if (prevHadPass2Filter && prevResult?.topFilter && !result.topFilter) {
-      // Preserve an already-confirmed Pass 2 (description/tags or thumbnail) filter match when a
-      // Pass 1 re-evaluation arrives under the same ruleSetHash, preventing hidden cards from
-      // briefly flashing visible until Pass 2 re-runs.
-      const prevFilters = prevResult.allMatches.filter((m) => m.ruleType === 'filter');
+    if (
+      (prevHadPass2Filter && prevResult?.topFilter && !result.topFilter) ||
+      (prevHadPass2Highlighter && prevResult?.topHighlighter && !result.topHighlighter)
+    ) {
+      // Preserve already-confirmed Pass 2 (category, description/tags, or thumbnail) filter &
+      // highlighter matches when a Pass 1 re-evaluation arrives under the same ruleSetHash,
+      // preventing hidden cards from flashing visible and highlighted cards from dropping off the shelf.
+      const preservedMatches = [...result.allMatches];
+      const nextTopFilter =
+        result.topFilter ?? (prevHadPass2Filter ? prevResult!.topFilter : null);
+      const nextTopHighlighter =
+        result.topHighlighter ?? (prevHadPass2Highlighter ? prevResult!.topHighlighter : null);
+      if (prevHadPass2Filter && prevResult?.topFilter && !result.topFilter) {
+        const prevFilters = prevResult.allMatches.filter((m) => m.ruleType === 'filter');
+        preservedMatches.push(...(prevFilters.length > 0 ? prevFilters : [prevResult.topFilter]));
+      }
+      if (prevHadPass2Highlighter && prevResult?.topHighlighter && !result.topHighlighter) {
+        const prevHls = prevResult.allMatches.filter((m) => m.ruleType === 'highlighter');
+        preservedMatches.push(...(prevHls.length > 0 ? prevHls : [prevResult.topHighlighter]));
+      }
       effectiveResult = {
         ...result,
-        topFilter: prevResult.topFilter,
-        allMatches: [
-          ...result.allMatches,
-          ...(prevFilters.length > 0 ? prevFilters : [prevResult.topFilter]),
-        ],
+        topFilter: nextTopFilter,
+        topHighlighter: nextTopHighlighter,
+        allMatches: preservedMatches,
       };
     }
 
@@ -520,6 +640,7 @@ export class CardSurfaceScanner {
         result: effectiveResult,
         title: rec.input.title,
         channelName: rec.input.channelName,
+        category: rec.input.category ?? '',
         evalCount: (prevCached?.evalCount ?? 0) + 1,
       });
     }
@@ -658,6 +779,18 @@ export class CardSurfaceScanner {
     }
     this.lastScanMissingRootLogged = false;
 
+    // Detect in-place YouTube Home/Feed filter chip or channel tab switches (e.g. All -> Music)
+    // and reset "Reveal anyway" overrides so previously revealed cards re-mask cleanly in the new section.
+    const activeChipSig = readActiveFilterChipSignature(scanRoot);
+    if (activeChipSig) {
+      if (this.lastActiveChipSignature !== null && activeChipSig !== this.lastActiveChipSignature) {
+        this.lastActiveChipSignature = activeChipSig;
+        this.resetAllRevealedMasks();
+      } else if (this.lastActiveChipSignature === null) {
+        this.lastActiveChipSignature = activeChipSig;
+      }
+    }
+
     // Prune tracked cards detached or hidden by in-place YouTube filter chips (e.g. Video/Shorts)
     for (const [vid, rec] of [...this.trackedByVideoId]) {
       for (const prevEl of [...rec.elements]) {
@@ -667,6 +800,7 @@ export class CardSurfaceScanner {
       }
       if (rec.elements.size === 0) {
         this.shelf.removeVideo(vid);
+        this.clearRevealedForVideo(vid);
         this.trackedByVideoId.delete(vid);
       } else if (!rec.element.isConnected || isInsideHiddenYouTubePage(rec.element)) {
         rec.element = rec.elements.values().next().value!;
@@ -703,11 +837,13 @@ export class CardSurfaceScanner {
         removeMaskFromCard(el);
         removeInlineHighlight(el);
         el.removeAttribute('data-ytai-deduped');
+        clearMismatchedStampedMusicAttrs(el, input.videoId, input.seedVideoId);
         const prevRec = this.trackedByVideoId.get(prevIdOnElement);
         if (prevRec) {
           prevRec.elements.delete(el);
           if (prevRec.elements.size === 0) {
             this.shelf.removeVideo(prevIdOnElement);
+            this.clearRevealedForVideo(prevIdOnElement);
             this.trackedByVideoId.delete(prevIdOnElement);
           } else if (prevRec.element === el) {
             prevRec.element = prevRec.elements.values().next().value!;
@@ -735,14 +871,17 @@ export class CardSurfaceScanner {
           continue;
         }
 
-        const hydratedOrChanged =
+        const metadataChanged =
           existing.input.title !== input.title ||
           existing.input.channelName !== input.channelName ||
           existing.input.snippet !== input.snippet ||
           existing.input.seedVideoId !== input.seedVideoId ||
           (existing.input.category ?? '') !== (input.category ?? '') ||
-          (!existing.input.thumbnailUrl && Boolean(input.thumbnailUrl)) ||
+          Boolean(existing.input.isMix) !== Boolean(input.isMix) ||
+          Boolean(existing.input.isOfficialMusicTrack) !== Boolean(input.isOfficialMusicTrack) ||
           (existing.input.tags?.join('|') ?? '') !== (input.tags?.join('|') ?? '');
+        const hydratedOrChanged =
+          metadataChanged || (!existing.input.thumbnailUrl && Boolean(input.thumbnailUrl));
 
         const promotedToViewport = !existing.lastResult && input.priority < existing.input.priority;
 
@@ -753,6 +892,14 @@ export class CardSurfaceScanner {
           existing.lastEvaluatedHash = '';
           existing.inFlightHash = '';
           existing.inFlightAt = 0;
+          if (metadataChanged) {
+            // Card text/category genuinely changed (e.g. Polymer finished rebinding a recycled card
+            // after Back/Forward): discard stale pre-hydration matches so they are never preserved!
+            existing.lastResult = undefined;
+            if (this.ruleSetHash) {
+              this.recentResultsByKey.delete(`${this.ruleSetHash}:${input.videoId}`);
+            }
+          }
           newlyDiscoveredOrHydrated = true;
         } else if (existing.lastEvaluatedHash === this.ruleSetHash && existing.lastResult) {
           // Re-apply in case Polymer re-rendered the DOM element
@@ -780,18 +927,21 @@ export class CardSurfaceScanner {
         };
         this.trackedByVideoId.set(input.videoId, targetRec);
 
-        // Instant 0ms Back/Forward restoration: if we already evaluated this exact card under
+        // Instant 0ms Back/Forward restoration: if we already matched this exact card under
         // the current ruleSetHash, re-apply its masks & shelf entry synchronously right now!
+        // Never short-circuit empty results across SPA navigations so cards whose Pass 2
+        // metadata fetch was interrupted or pending always get a clean cache-backed recheck.
         if (this.ruleSetHash) {
           const cached = this.recentResultsByKey.get(`${this.ruleSetHash}:${input.videoId}`);
           if (
             cached &&
             cached.title === input.title &&
             cached.channelName === input.channelName &&
+            cached.category === (input.category ?? '') &&
             cached.result.ruleSetHash === this.ruleSetHash
           ) {
             this.applyEvaluationResult(cached.result, true);
-            if (cached.result.topFilter || cached.result.topHighlighter || cached.evalCount >= 2) {
+            if (cached.result.topFilter || cached.result.topHighlighter) {
               continue;
             }
           }

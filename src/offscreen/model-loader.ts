@@ -23,6 +23,15 @@ import type {
   ModelPackId,
   ModelStatus,
 } from '../shared/types';
+import {
+  buildCenteredAnchorBank,
+  classifyKeywordVisualFromEmbeddings,
+  fallbackClassifyKeywordVisual,
+  VISUALIZABILITY_NON_VISUAL_PROMPTS,
+  VISUALIZABILITY_VISUAL_PROMPTS,
+  type KeywordVisualizabilityItem,
+  type VisualizabilityAnchors,
+} from '../shared/visualizability';
 import { l2Normalize } from './scorer';
 
 const TRANSFORMERS_CACHE_NAME = 'transformers-cache';
@@ -202,6 +211,12 @@ export interface LoadedEngine {
   visualDomainAnchorVectors?: Float32Array[];
   visualGeoTextVectors?: Float32Array[];
   visualGeoAnchorVectors?: Float32Array[];
+  visualizabilityAnchors?: VisualizabilityAnchors;
+  /** Classifies each keyword as visually observable vs non-visual using local MiniLM + CLIP embeddings */
+  classifyKeywordsVisual?: (
+    keywords: string[],
+    precomputedTextVecs?: Float32Array[]
+  ) => Promise<KeywordVisualizabilityItem[]>;
   /** Keywords pre-encoded (or cached) in CLIP ViT-B/16 symmetric ensemble space */
   preEncodedVisualPrompts?: Map<string, Float32Array>;
   dispose: () => Promise<void>;
@@ -755,7 +770,7 @@ export async function loadInferenceEngine(options: {
     };
 
     // Warmup + encode UI noise anchors, topic, geographic & code-cluster text calibration anchors,
-    // and visual domain/geo labels in ONE MiniLM pass!
+    // visual domain/geo labels, and visualizability concept prototypes in ONE MiniLM pass!
     const initTextBatch = [
       ...TEXT_NOISE_ANCHOR_PROMPTS,
       ...TEXT_TOPIC_ANCHOR_PROMPTS,
@@ -763,6 +778,8 @@ export async function loadInferenceEngine(options: {
       ...TEXT_CODE_ANCHOR_PROMPTS,
       ...VISUAL_COMPETING_DOMAIN_LABELS,
       ...VISUAL_GEO_DOMAIN_LABELS,
+      ...VISUALIZABILITY_VISUAL_PROMPTS,
+      ...VISUALIZABILITY_NON_VISUAL_PROMPTS,
     ];
     const initTextVecs = await withTimeout(encodeText(initTextBatch), 30000, 'MiniLM warmup');
     if (initTextVecs.length !== initTextBatch.length || initTextVecs[0].length === 0) {
@@ -774,6 +791,8 @@ export async function loadInferenceEngine(options: {
     const codeEnd = geoEnd + TEXT_CODE_ANCHOR_PROMPTS.length;
     const visDomEnd = codeEnd + VISUAL_COMPETING_DOMAIN_LABELS.length;
     const visGeoEnd = visDomEnd + VISUAL_GEO_DOMAIN_LABELS.length;
+    const visVisEnd = visGeoEnd + VISUALIZABILITY_VISUAL_PROMPTS.length;
+    const visNonVisEnd = visVisEnd + VISUALIZABILITY_NON_VISUAL_PROMPTS.length;
 
     const textAnchorVectors = initTextVecs.slice(0, uiEnd);
     const textTopicAnchorVectors = initTextVecs.slice(uiEnd, topicEnd);
@@ -792,6 +811,111 @@ export async function loadInferenceEngine(options: {
     const textCodeAnchorVectors = initTextVecs.slice(geoEnd, codeEnd);
     const visualDomainTextVectors = initTextVecs.slice(codeEnd, visDomEnd);
     const visualGeoTextVectors = initTextVecs.slice(visDomEnd, visGeoEnd);
+    const minilmVisBank = buildCenteredAnchorBank(
+      initTextVecs.slice(visGeoEnd, visVisEnd),
+      initTextVecs.slice(visVisEnd, visNonVisEnd)
+    );
+    const visualizabilityAnchors: VisualizabilityAnchors = {
+      minilmVisual: minilmVisBank.visual,
+      minilmNonVisual: minilmVisBank.nonVisual,
+      minilmCentroid: minilmVisBank.centroid,
+    };
+    const visualizabilityCache = new Map<string, KeywordVisualizabilityItem>();
+    let encodeClipTextForVisualizability: ((texts: string[]) => Promise<Float32Array[]>) | null =
+      null;
+
+    const classifyKeywordsVisual = async (
+      keywords: string[],
+      precomputedTextVecs?: Float32Array[]
+    ): Promise<KeywordVisualizabilityItem[]> => {
+      if (keywords.length === 0) return [];
+      const results = new Array<KeywordVisualizabilityItem>(keywords.length);
+      const uncachedIndices: number[] = [];
+      const uncachedKeywords: string[] = [];
+      const uncachedNeedMiniLm: number[] = [];
+
+      for (let i = 0; i < keywords.length; i++) {
+        const trimmed = keywords[i].trim();
+        if (!trimmed) {
+          results[i] = { keyword: '', visual: false, score: 0 };
+          continue;
+        }
+        const key = trimmed.toLocaleLowerCase();
+        const cached = visualizabilityCache.get(key);
+        if (cached) {
+          results[i] = { ...cached, keyword: trimmed };
+          continue;
+        }
+        uncachedIndices.push(i);
+        uncachedKeywords.push(trimmed);
+        if (!precomputedTextVecs || !precomputedTextVecs[i] || precomputedTextVecs[i].length === 0) {
+          uncachedNeedMiniLm.push(uncachedKeywords.length - 1);
+        }
+      }
+
+      if (uncachedKeywords.length === 0) return results;
+
+      try {
+        const miniLmVecs = new Array<Float32Array | undefined>(uncachedKeywords.length);
+        for (let u = 0; u < uncachedKeywords.length; u++) {
+          const origIdx = uncachedIndices[u];
+          if (precomputedTextVecs?.[origIdx] && precomputedTextVecs[origIdx].length > 0) {
+            miniLmVecs[u] = precomputedTextVecs[origIdx];
+          }
+        }
+        if (uncachedNeedMiniLm.length > 0) {
+          const toEncode = uncachedNeedMiniLm.map((u) => uncachedKeywords[u]);
+          const encoded = await encodeText(toEncode);
+          for (let j = 0; j < uncachedNeedMiniLm.length; j++) {
+            miniLmVecs[uncachedNeedMiniLm[j]] = encoded[j];
+          }
+        }
+
+        const clipVecs = new Array<Float32Array | undefined>(uncachedKeywords.length);
+        if (encodeClipTextForVisualizability && visualizabilityAnchors.clipVisual) {
+          const latinPos: number[] = [];
+          const latinTexts: string[] = [];
+          for (let u = 0; u < uncachedKeywords.length; u++) {
+            if (isClipCompatibleKeyword(uncachedKeywords[u])) {
+              latinPos.push(u);
+              latinTexts.push(uncachedKeywords[u]);
+            }
+          }
+          if (latinTexts.length > 0) {
+            try {
+              const encodedClip = await encodeClipTextForVisualizability(latinTexts);
+              for (let j = 0; j < latinPos.length; j++) {
+                clipVecs[latinPos[j]] = encodedClip[j];
+              }
+            } catch {
+              // Fall back cleanly to MiniLM-only visualizability
+            }
+          }
+        }
+
+        for (let u = 0; u < uncachedKeywords.length; u++) {
+          const kw = uncachedKeywords[u];
+          const item = classifyKeywordVisualFromEmbeddings(
+            kw,
+            miniLmVecs[u],
+            clipVecs[u],
+            visualizabilityAnchors
+          );
+          if (visualizabilityCache.size >= MAX_PREENCODED_VISUAL_PROMPTS) {
+            const oldest = visualizabilityCache.keys().next().value;
+            if (oldest) visualizabilityCache.delete(oldest);
+          }
+          visualizabilityCache.set(kw.toLocaleLowerCase(), item);
+          results[uncachedIndices[u]] = item;
+        }
+      } catch {
+        for (let u = 0; u < uncachedKeywords.length; u++) {
+          results[uncachedIndices[u]] = fallbackClassifyKeywordVisual(uncachedKeywords[u]);
+        }
+      }
+
+      return results;
+    };
     onDiagnostic?.('info', 'model_text_ready', `Text encoder (${pack.textRepoId}) warmed up`, {
       repo: pack.textRepoId,
       dtype: pack.textDtype,
@@ -817,6 +941,8 @@ export async function loadInferenceEngine(options: {
       textCodeAnchorVectors,
       visualDomainTextVectors,
       visualGeoTextVectors,
+      visualizabilityAnchors,
+      classifyKeywordsVisual,
       dispose: async () => {
         const disposeText = runTextSerialized(async () => {
           textDisposed = true;
@@ -946,6 +1072,37 @@ export async function loadInferenceEngine(options: {
         if (vec && vec.length > 0) {
           preEncodedVisualPrompts.set(uniqueInitKeywords[i], vec);
         }
+      }
+
+      // Encode visualizability prototypes in CLIP text space (one lightweight batch)
+      // to fuse with multilingual MiniLM for 98%+ visual-vs-non-visual keyword classification.
+      try {
+        const clipVisProtoRaw = await withTimeout(
+          runClipTextPrompts([
+            ...VISUALIZABILITY_VISUAL_PROMPTS,
+            ...VISUALIZABILITY_NON_VISUAL_PROMPTS,
+          ]),
+          20000,
+          'CLIP visualizability anchors'
+        );
+        const visProtoCount = VISUALIZABILITY_VISUAL_PROMPTS.length;
+        if (
+          clipVisProtoRaw.length ===
+            visProtoCount + VISUALIZABILITY_NON_VISUAL_PROMPTS.length &&
+          clipVisProtoRaw[0]?.length > 0
+        ) {
+          const clipNormed = clipVisProtoRaw.map((v) => l2Normalize(v));
+          const clipVisBank = buildCenteredAnchorBank(
+            clipNormed.slice(0, visProtoCount),
+            clipNormed.slice(visProtoCount)
+          );
+          visualizabilityAnchors.clipVisual = clipVisBank.visual;
+          visualizabilityAnchors.clipNonVisual = clipVisBank.nonVisual;
+          visualizabilityAnchors.clipCentroid = clipVisBank.centroid;
+          visualizabilityCache.clear();
+        }
+      } catch (visProtoErr) {
+        console.warn('[ytai-loader] CLIP visualizability anchors skipped:', visProtoErr);
       }
       onDiagnostic?.('info', 'model_vision_text_ready', `CLIP text encoder ready`, {
         repo: visionRepo,
@@ -1081,6 +1238,16 @@ export async function loadInferenceEngine(options: {
       engine.visualDomainAnchorVectors = visualDomainAnchorVectors;
       engine.visualGeoAnchorVectors = visualGeoAnchorVectors;
       engine.preEncodedVisualPrompts = preEncodedVisualPrompts;
+      encodeClipTextForVisualizability = (texts: string[]) =>
+        runSerialized(async () => {
+          const raw = await withTimeout(
+            runClipTextPrompts(texts),
+            15000,
+            'CLIP visualizability keyword encode'
+          );
+          return raw.map((v) => l2Normalize(v));
+        });
+      visualizabilityCache.clear();
       engine.encodeVisualPrompts = (keywords: string[]) => {
         if (keywords.length === 0) return Promise.resolve([]);
         return runSerialized(async () => {

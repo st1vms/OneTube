@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { formatMatchReason } from '../../shared/match-reason';
 import type { TestRuleResultPayload } from '../../shared/messages';
 import {
@@ -16,7 +16,7 @@ import {
   type RuleType,
   type SurfaceType,
 } from '../../shared/types';
-import { requestTestRule } from '../shared/api';
+import { requestClassifyKeywordsVisual, requestTestRule } from '../shared/api';
 
 interface RulesViewProps {
   rules: Rule[];
@@ -34,7 +34,13 @@ interface DraftState {
   threshold: number;
   glowColor: string;
   surfaces: Record<SurfaceType, boolean>;
-  modalities: { text: boolean; description: boolean; visual: boolean; captions: boolean };
+  modalities: {
+    text: boolean;
+    category: boolean;
+    description: boolean;
+    visual: boolean;
+    captions: boolean;
+  };
 }
 
 const SENSITIVITY_PRESETS = [
@@ -65,6 +71,7 @@ function createEmptyDraft(type: RuleType = 'filter'): DraftState {
     },
     modalities: {
       text: true,
+      category: true,
       description: true,
       visual: true,
       captions: true,
@@ -88,13 +95,72 @@ export function RulesView({
   onRefresh,
 }: RulesViewProps): React.JSX.Element {
   const [draft, setDraft] = useState<DraftState>(() => createEmptyDraft('filter'));
+  const [visualAutoHint, setVisualAutoHint] = useState<string | null>(null);
+  const visualManualOverrideRef = useRef(false);
+  const classifySeqRef = useRef(0);
   const [testUrl, setTestUrl] = useState('');
   const [testText, setTestText] = useState('');
   const [testImageBase64, setTestImageBase64] = useState<string | undefined>(undefined);
   const [testResult, setTestResult] = useState<TestRuleResultPayload | null>(null);
   const [testing, setTesting] = useState(false);
+  const hasTestedRef = useRef(false);
+  const testSeqRef = useRef(0);
+
+  // Auto-enable/disable Thumbnails when creating a NEW topic based on whether any keyword is visual.
+  // Respects manual user overrides and never alters an existing saved rule loaded via Edit.
+  useEffect(() => {
+    if (draft.id !== null) return;
+    const keywords = draft.keywordsText
+      .split(/[,\n;]+/)
+      .map((k) => k.trim())
+      .filter(Boolean);
+    if (keywords.length === 0) {
+      classifySeqRef.current++;
+      visualManualOverrideRef.current = false;
+      setVisualAutoHint(null);
+      setDraft((prev) =>
+        prev.modalities.visual
+          ? prev
+          : { ...prev, modalities: { ...prev.modalities, visual: true } }
+      );
+      return;
+    }
+    if (visualManualOverrideRef.current) return;
+
+    const seq = ++classifySeqRef.current;
+    const timer = window.setTimeout(() => {
+      void requestClassifyKeywordsVisual(keywords).then((res) => {
+        if (seq !== classifySeqRef.current || visualManualOverrideRef.current) return;
+        setDraft((prev) => {
+          if (prev.id !== null || prev.modalities.visual === res.anyVisual) return prev;
+          return { ...prev, modalities: { ...prev.modalities, visual: res.anyVisual } };
+        });
+        if (!res.anyVisual) {
+          setVisualAutoHint(
+            'Thumbnails auto-disabled: these keywords are not visual (you can re-enable manually anytime).'
+          );
+        } else {
+          const vis = res.perKeyword.filter((p) => p.visual).map((p) => p.keyword);
+          const nonVis = res.perKeyword.filter((p) => !p.visual).map((p) => p.keyword);
+          if (vis.length > 0 && nonVis.length > 0) {
+            setVisualAutoHint(
+              `Thumbnails stay on for visual topic(s) (${vis.slice(0, 3).join(', ')}); non-visual (${nonVis.slice(0, 3).join(', ')}) are skipped automatically.`
+            );
+          } else {
+            setVisualAutoHint(null);
+          }
+        }
+      });
+    }, 180);
+    return () => window.clearTimeout(timer);
+  }, [draft.id, draft.keywordsText]);
 
   const loadIntoDraft = (rule: Rule) => {
+    visualManualOverrideRef.current = true;
+    classifySeqRef.current++;
+    setVisualAutoHint(null);
+    hasTestedRef.current = false;
+    testSeqRef.current++;
     setDraft({
       id: rule.id,
       name: rule.name,
@@ -105,6 +171,7 @@ export function RulesView({
       surfaces: { ...rule.surfaces },
       modalities: {
         text: rule.modalities.text,
+        category: rule.modalities.category ?? true,
         description: rule.modalities.description ?? true,
         visual: rule.modalities.visual,
         captions: rule.modalities.captions,
@@ -141,6 +208,11 @@ export function RulesView({
       };
       await updateRuleAtomic(updatedRule);
     } else {
+      const resolvedModalities = { ...draft.modalities };
+      if (!visualManualOverrideRef.current) {
+        const classified = await requestClassifyKeywordsVisual(keywords);
+        resolvedModalities.visual = classified.anyVisual;
+      }
       const created = createNewRule({
         name: resolvedName,
         type: draft.type,
@@ -148,10 +220,15 @@ export function RulesView({
         threshold: draft.threshold,
         glowColor: draft.glowColor,
         surfaces: draft.surfaces,
-        modalities: draft.modalities,
+        modalities: resolvedModalities,
       });
       await addRuleAtomic(created);
     }
+    visualManualOverrideRef.current = false;
+    classifySeqRef.current++;
+    setVisualAutoHint(null);
+    hasTestedRef.current = false;
+    testSeqRef.current++;
     setDraft(createEmptyDraft(draft.type));
     setTestResult(null);
     await onRefresh();
@@ -217,30 +294,66 @@ export function RulesView({
     reader.readAsDataURL(file);
   };
 
-  const handleRunTest = async () => {
-    const keywords = draft.keywordsText
-      .split(/[,\n;]+/)
-      .map((k) => k.trim())
-      .filter(Boolean);
-    if (keywords.length === 0) return;
+  const runSandboxEvaluation = useCallback(
+    async (currentDraft: DraftState, url: string, text: string, imgBase64?: string) => {
+      const keywords = currentDraft.keywordsText
+        .split(/[,\n;]+/)
+        .map((k) => k.trim())
+        .filter(Boolean);
+      if (keywords.length === 0) return;
+      if (!url.trim() && !text.trim() && !imgBase64) return;
 
-    setTesting(true);
-    try {
-      const previewRule = createNewRule({
-        name: draft.name.trim() || keywords[0],
-        type: draft.type,
-        keywords,
-        threshold: draft.threshold,
-        glowColor: draft.glowColor,
-        surfaces: draft.surfaces,
-        modalities: draft.modalities,
-      });
-      const res = await requestTestRule(previewRule, testText, testImageBase64, testUrl);
-      setTestResult(res);
-    } finally {
-      setTesting(false);
-    }
-  };
+      const seq = ++testSeqRef.current;
+      hasTestedRef.current = true;
+      setTesting(true);
+      try {
+        const previewRule = createNewRule({
+          name: currentDraft.name.trim() || keywords[0],
+          type: currentDraft.type,
+          keywords,
+          threshold: currentDraft.threshold,
+          glowColor: currentDraft.glowColor,
+          surfaces: currentDraft.surfaces,
+          modalities: currentDraft.modalities,
+        });
+        const res = await requestTestRule(previewRule, text, imgBase64, url);
+        if (seq === testSeqRef.current) {
+          setTestResult(res);
+        }
+      } finally {
+        if (seq === testSeqRef.current) {
+          setTesting(false);
+        }
+      }
+    },
+    []
+  );
+
+  const handleRunTest = useCallback(async () => {
+    await runSandboxEvaluation(draft, testUrl, testText, testImageBase64);
+  }, [draft, testUrl, testText, testImageBase64, runSandboxEvaluation]);
+
+  // Live-update Sandbox whenever Match Modalities, Watch surface, rule type, or threshold changes
+  // after a test has already been run (reuses SW's cached YouTube video bundle for fast updates!).
+  useEffect(() => {
+    if (!hasTestedRef.current) return;
+    if (!draft.keywordsText.trim()) return;
+    if (!testUrl.trim() && !testText.trim() && !testImageBase64) return;
+    const timer = window.setTimeout(() => {
+      void runSandboxEvaluation(draft, testUrl, testText, testImageBase64);
+    }, 120);
+    return () => window.clearTimeout(timer);
+  }, [
+    draft.modalities.text,
+    draft.modalities.category,
+    draft.modalities.description,
+    draft.modalities.visual,
+    draft.modalities.captions,
+    draft.surfaces.watch,
+    draft.type,
+    draft.threshold,
+    runSandboxEvaluation,
+  ]);
 
   const addStarterRule = async (preset: 'spoilers' | 'music') => {
     const rule =
@@ -250,6 +363,13 @@ export function RulesView({
             type: 'filter',
             keywords: ['spoiler', 'ending explained', 'leaked finale'],
             threshold: 0.65,
+            modalities: {
+              text: true,
+              category: true,
+              description: true,
+              visual: false,
+              captions: true,
+            },
           })
         : createNewRule({
             name: 'Music',
@@ -257,6 +377,13 @@ export function RulesView({
             keywords: ['music'],
             threshold: 0.65,
             glowColor: '#38bdf8',
+            modalities: {
+              text: true,
+              category: true,
+              description: true,
+              visual: false,
+              captions: true,
+            },
           });
     await addRuleAtomic(rule);
     await onRefresh();
@@ -321,7 +448,15 @@ export function RulesView({
               <button
                 type="button"
                 className="btn btn-sm btn-ghost"
-                onClick={() => setDraft(createEmptyDraft())}
+                onClick={() => {
+                  visualManualOverrideRef.current = false;
+                  classifySeqRef.current++;
+                  setVisualAutoHint(null);
+                  hasTestedRef.current = false;
+                  testSeqRef.current++;
+                  setTestResult(null);
+                  setDraft(createEmptyDraft());
+                }}
               >
                 Cancel
               </button>
@@ -372,10 +507,17 @@ export function RulesView({
                   : 'e.g. woodworking, coffee roasting, jazz piano'
               }
               value={draft.keywordsText}
-              onChange={(e) => setDraft({ ...draft, keywordsText: e.target.value })}
+              onChange={(e) =>
+                setDraft((prev) => ({ ...prev, keywordsText: e.target.value }))
+              }
               required
             />
             <span className="field-hint">Separate multiple words or phrases with commas.</span>
+            {!advancedMode && visualAutoHint && (
+              <span className="field-hint" style={{ color: 'var(--accent)' }}>
+                {visualAutoHint}
+              </span>
+            )}
           </div>
 
           {draft.type === 'highlighter' && (
@@ -531,10 +673,10 @@ export function RulesView({
                       type="checkbox"
                       checked={draft.modalities.text}
                       onChange={(e) =>
-                        setDraft({
-                          ...draft,
-                          modalities: { ...draft.modalities, text: e.target.checked },
-                        })
+                        setDraft((prev) => ({
+                          ...prev,
+                          modalities: { ...prev.modalities, text: e.target.checked },
+                        }))
                       }
                     />
                     Title &amp; Channel
@@ -542,12 +684,25 @@ export function RulesView({
                   <label className="checkbox-item">
                     <input
                       type="checkbox"
+                      checked={draft.modalities.category}
+                      onChange={(e) =>
+                        setDraft((prev) => ({
+                          ...prev,
+                          modalities: { ...prev.modalities, category: e.target.checked },
+                        }))
+                      }
+                    />
+                    YouTube Category
+                  </label>
+                  <label className="checkbox-item">
+                    <input
+                      type="checkbox"
                       checked={draft.modalities.description}
                       onChange={(e) =>
-                        setDraft({
-                          ...draft,
-                          modalities: { ...draft.modalities, description: e.target.checked },
-                        })
+                        setDraft((prev) => ({
+                          ...prev,
+                          modalities: { ...prev.modalities, description: e.target.checked },
+                        }))
                       }
                     />
                     Descriptions &amp; Tags
@@ -556,29 +711,46 @@ export function RulesView({
                     <input
                       type="checkbox"
                       checked={draft.modalities.visual}
-                      onChange={(e) =>
-                        setDraft({
-                          ...draft,
-                          modalities: { ...draft.modalities, visual: e.target.checked },
-                        })
-                      }
+                      onChange={(e) => {
+                        visualManualOverrideRef.current = true;
+                        setVisualAutoHint(null);
+                        const checked = e.target.checked;
+                        setDraft((prev) => ({
+                          ...prev,
+                          modalities: { ...prev.modalities, visual: checked },
+                        }));
+                      }}
                     />
                     Thumbnails &amp; Video Frames
                   </label>
-                  <label className="checkbox-item">
+                  <label
+                    className="checkbox-item"
+                    style={draft.type === 'highlighter' ? { opacity: 0.55 } : undefined}
+                    title={
+                      draft.type === 'highlighter'
+                        ? 'Watch Captions only apply to Hide rules on /watch'
+                        : undefined
+                    }
+                  >
                     <input
                       type="checkbox"
                       checked={draft.modalities.captions}
+                      disabled={draft.type === 'highlighter'}
                       onChange={(e) =>
-                        setDraft({
-                          ...draft,
-                          modalities: { ...draft.modalities, captions: e.target.checked },
-                        })
+                        setDraft((prev) => ({
+                          ...prev,
+                          modalities: { ...prev.modalities, captions: e.target.checked },
+                        }))
                       }
                     />
-                    Watch Captions
+                    Watch Captions{draft.type === 'highlighter' ? ' (Hide only)' : ''}
                   </label>
                 </div>
+                {visualAutoHint && (
+                  <span className="field-hint" style={{ color: 'var(--accent)' }}>
+                    {visualAutoHint}
+                  </span>
+                )}
               </div>
             </div>
           )}
@@ -603,8 +775,8 @@ export function RulesView({
             </div>
             <p className="muted" style={{ margin: 0, fontSize: 12 }}>
               Paste any YouTube video or Short URL to fetch and score its title, channel name,
-              description &amp; tags, thumbnail, and captions locally — or test manual text and
-              images below.
+              category, description &amp; tags, thumbnail, and captions locally — or test manual text
+              and images below.
             </p>
 
             <div className="field">
@@ -617,8 +789,8 @@ export function RulesView({
                 onChange={(e) => setTestUrl(e.target.value)}
               />
               <span className="field-hint">
-                Scores title, channel, description &amp; tags, thumbnail, and captions directly from
-                YouTube.
+                Scores title, channel, category, description &amp; tags, thumbnail, and captions
+                directly from YouTube.
               </span>
             </div>
 
@@ -644,6 +816,43 @@ export function RulesView({
                 onChange={handleSampleImageUpload}
                 disabled={Boolean(testUrl.trim())}
               />
+            </div>
+
+            <div className="field">
+              <label className="field-label">Active Sandbox Sources (synced with Match Modalities)</label>
+              <div className="source-chips" role="group" aria-label="Sandbox active sources">
+                {(
+                  [
+                    ['text', 'Title'],
+                    ['category', 'Category'],
+                    ['description', 'Desc/Tags'],
+                    ['visual', 'Thumbnails'],
+                    ...(draft.type === 'filter' ? ([['captions', 'Captions']] as const) : []),
+                  ] as const
+                ).map(([key, label]) => {
+                  const active = draft.modalities[key];
+                  return (
+                    <button
+                      key={key}
+                      type="button"
+                      className={`source-chip source-chip--sm ${active ? 'source-chip--active' : ''}`}
+                      aria-pressed={active}
+                      onClick={() => {
+                        if (key === 'visual') {
+                          visualManualOverrideRef.current = true;
+                          setVisualAutoHint(null);
+                        }
+                        setDraft((prev) => ({
+                          ...prev,
+                          modalities: { ...prev.modalities, [key]: !prev.modalities[key] },
+                        }));
+                      }}
+                    >
+                      {label}
+                    </button>
+                  );
+                })}
+              </div>
             </div>
 
             <button
@@ -754,13 +963,28 @@ export function RulesView({
                             label: 'Title',
                             score: testResult.titleScore,
                             detail: testResult.titleModality ?? 'No match',
-                            emptyLabel: 'Not provided',
+                            emptyLabel:
+                              testResult.titleModality === 'Title & Channel unchecked'
+                                ? 'Not active'
+                                : 'Not provided',
                           },
                           {
                             label: 'Channel Name',
                             score: testResult.channelScore,
                             detail: testResult.channelModality ?? 'No match',
-                            emptyLabel: 'Not provided',
+                            emptyLabel:
+                              testResult.channelModality === 'Title & Channel unchecked'
+                                ? 'Not active'
+                                : 'Not provided',
+                          },
+                          {
+                            label: 'YouTube Category',
+                            score: testResult.categoryScore ?? null,
+                            detail: testResult.categoryDetail ?? 'Not available',
+                            emptyLabel:
+                              testResult.categoryDetail === 'YouTube Category unchecked'
+                                ? 'Not active'
+                                : 'None',
                           },
                           {
                             label: 'Description & Tags',
@@ -782,7 +1006,12 @@ export function RulesView({
                               (testResult.imageScore !== null
                                 ? 'CLIP ViT-B/16 visual'
                                 : 'Vision AI inactive'),
-                            emptyLabel: 'Not available',
+                            emptyLabel:
+                              testResult.visionDetail === 'Thumbnails & Video Frames unchecked'
+                                ? 'Not active'
+                                : testResult.visionDetail?.startsWith('Skipped')
+                                  ? 'Skipped'
+                                  : 'Not available',
                           },
                           {
                             label: 'Captions',
@@ -928,7 +1157,7 @@ export function RulesView({
                   <div className="rule-row-keywords" style={{ whiteSpace: 'normal', marginTop: 4 }}>
                     {rule.keywords.join(', ')}
                   </div>
-                  {advancedMode && (
+                  {advancedMode ? (
                     <div className="muted" style={{ fontSize: 11, marginTop: 3 }}>
                       Surfaces:{' '}
                       {Object.entries(rule.surfaces)
@@ -941,6 +1170,28 @@ export function RulesView({
                         .map(([k]) => k)
                         .join(', ') || 'none'}
                     </div>
+                  ) : (
+                    (() => {
+                      const hasCustomSources =
+                        !rule.modalities.text ||
+                        rule.modalities.category === false ||
+                        rule.modalities.description === false ||
+                        !rule.modalities.visual ||
+                        (rule.type === 'filter' && !rule.modalities.captions);
+                      if (!hasCustomSources) return null;
+                      const activeLabels = [
+                        rule.modalities.text && 'Title',
+                        rule.modalities.category !== false && 'Category',
+                        rule.modalities.description !== false && 'Desc/Tags',
+                        rule.modalities.visual && 'Thumbnails',
+                        rule.type === 'filter' && rule.modalities.captions && 'Captions',
+                      ].filter(Boolean);
+                      return (
+                        <div className="muted" style={{ fontSize: 11, marginTop: 3 }}>
+                          Sources: {activeLabels.join(', ') || 'none'}
+                        </div>
+                      );
+                    })()
                   )}
                 </div>
 

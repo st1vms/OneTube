@@ -60,6 +60,7 @@ export function normalizeRules(raw: unknown): Rule[] {
     ...r,
     modalities: {
       text: r.modalities?.text ?? true,
+      category: r.modalities?.category ?? true,
       description: r.modalities?.description ?? true,
       visual: r.modalities?.visual ?? true,
       captions: r.modalities?.captions ?? true,
@@ -76,59 +77,108 @@ export async function saveRules(rules: Rule[]): Promise<void> {
   await chrome.storage.local.set({ [STORAGE_KEYS.RULES]: rules });
 }
 
-export async function addRuleAtomic(rule: Rule): Promise<Rule[]> {
-  const latest = await getRules();
-  const next = [rule, ...latest.filter((r) => r.id !== rule.id)];
-  await saveRules(next);
+let rulesWriteQueue: Promise<unknown> = Promise.resolve();
+
+function runRulesWriteSerialized<T>(fn: () => Promise<T>): Promise<T> {
+  const next = rulesWriteQueue.then(fn, fn);
+  rulesWriteQueue = next.then(
+    () => undefined,
+    () => undefined
+  );
   return next;
+}
+
+export async function addRuleAtomic(rule: Rule): Promise<Rule[]> {
+  return runRulesWriteSerialized(async () => {
+    const latest = await getRules();
+    const next = [rule, ...latest.filter((r) => r.id !== rule.id)];
+    await saveRules(next);
+    return next;
+  });
 }
 
 export async function updateRuleAtomic(updatedRule: Rule): Promise<Rule[]> {
-  const latest = await getRules();
-  const exists = latest.some((r) => r.id === updatedRule.id);
-  const next = exists
-    ? latest.map((r) => (r.id === updatedRule.id ? updatedRule : r))
-    : [updatedRule, ...latest];
-  await saveRules(next);
-  return next;
+  return runRulesWriteSerialized(async () => {
+    const latest = await getRules();
+    const exists = latest.some((r) => r.id === updatedRule.id);
+    const next = exists
+      ? latest.map((r) => (r.id === updatedRule.id ? updatedRule : r))
+      : [updatedRule, ...latest];
+    await saveRules(next);
+    return next;
+  });
 }
 
 export async function toggleRuleAtomic(ruleId: string, enabled: boolean): Promise<Rule[]> {
-  const latest = await getRules();
-  const next = latest.map((r) =>
-    r.id === ruleId ? { ...r, enabled, updatedAt: Date.now() } : r
-  );
-  await saveRules(next);
-  return next;
+  return runRulesWriteSerialized(async () => {
+    const latest = await getRules();
+    const next = latest.map((r) =>
+      r.id === ruleId ? { ...r, enabled, updatedAt: Date.now() } : r
+    );
+    await saveRules(next);
+    return next;
+  });
 }
 
 export async function updateRuleThresholdAtomic(
   ruleId: string,
   threshold: number
 ): Promise<Rule[]> {
-  const normalized = Number.isFinite(threshold)
-    ? Math.max(0.05, Math.min(0.99, threshold > 1 ? threshold / 100 : threshold))
-    : 0.65;
-  const latest = await getRules();
-  const next = latest.map((r) =>
-    r.id === ruleId ? { ...r, threshold: normalized, updatedAt: Date.now() } : r
-  );
-  await saveRules(next);
-  return next;
+  return runRulesWriteSerialized(async () => {
+    const normalized = Number.isFinite(threshold)
+      ? Math.max(0.05, Math.min(0.99, threshold > 1 ? threshold / 100 : threshold))
+      : 0.65;
+    const latest = await getRules();
+    const next = latest.map((r) =>
+      r.id === ruleId ? { ...r, threshold: normalized, updatedAt: Date.now() } : r
+    );
+    await saveRules(next);
+    return next;
+  });
+}
+
+export async function updateRuleModalitiesAtomic(
+  ruleId: string,
+  patch: Partial<Rule['modalities']>
+): Promise<Rule[]> {
+  return runRulesWriteSerialized(async () => {
+    const latest = await getRules();
+    const next = latest.map((r) =>
+      r.id === ruleId
+        ? {
+            ...r,
+            modalities: {
+              text: patch.text ?? r.modalities.text,
+              category: patch.category ?? (r.modalities.category ?? true),
+              description: patch.description ?? (r.modalities.description ?? true),
+              visual: patch.visual ?? r.modalities.visual,
+              captions: patch.captions ?? r.modalities.captions,
+            },
+            updatedAt: Date.now(),
+          }
+        : r
+    );
+    await saveRules(next);
+    return next;
+  });
 }
 
 export async function deleteRuleAtomic(ruleId: string): Promise<Rule[]> {
-  const latest = await getRules();
-  const next = latest.filter((r) => r.id !== ruleId);
-  await saveRules(next);
-  return next;
+  return runRulesWriteSerialized(async () => {
+    const latest = await getRules();
+    const next = latest.filter((r) => r.id !== ruleId);
+    await saveRules(next);
+    return next;
+  });
 }
 
 export async function appendRulesAtomic(newRules: Rule[]): Promise<Rule[]> {
-  const latest = await getRules();
-  const next = [...newRules, ...latest];
-  await saveRules(next);
-  return next;
+  return runRulesWriteSerialized(async () => {
+    const latest = await getRules();
+    const next = [...newRules, ...latest];
+    await saveRules(next);
+    return next;
+  });
 }
 
 export async function getSettings(): Promise<ExtensionSettings> {
@@ -187,6 +237,7 @@ export function createNewRule(partial: Partial<Rule> & Pick<Rule, 'name' | 'type
     },
     modalities: {
       text: partial.modalities?.text ?? true,
+      category: partial.modalities?.category ?? true,
       description: partial.modalities?.description ?? true,
       visual: partial.modalities?.visual ?? true,
       captions: partial.modalities?.captions ?? true,

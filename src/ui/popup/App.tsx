@@ -7,10 +7,103 @@ import {
   deleteRuleAtomic,
   saveSettings,
   toggleRuleAtomic,
+  updateRuleModalitiesAtomic,
   updateRuleThresholdAtomic,
 } from '../../shared/storage';
 import { DEFAULT_GLOW_PRESETS, type Rule, type RuleType } from '../../shared/types';
-import { fetchUiSnapshot, openDashboardTab } from '../shared/api';
+import { fetchUiSnapshot, openDashboardTab, requestClassifyKeywordsVisual } from '../shared/api';
+
+type ModalityKey = keyof Rule['modalities'];
+
+const DEFAULT_MODALITIES: Required<Rule['modalities']> = {
+  text: true,
+  category: true,
+  description: true,
+  visual: true,
+  captions: true,
+};
+
+const SOURCE_OPTIONS: ReadonlyArray<{
+  key: ModalityKey;
+  label: string;
+  title: string;
+  filterOnly?: boolean;
+}> = [
+  { key: 'text', label: 'Title', title: 'Title & Channel name' },
+  { key: 'category', label: 'Category', title: 'YouTube Category, Live & Mix status' },
+  { key: 'description', label: 'Desc/Tags', title: 'Video Descriptions & Uploader Tags' },
+  { key: 'visual', label: 'Thumbnails', title: 'Thumbnails & Video Frames (Visual Smart AI)' },
+  {
+    key: 'captions',
+    label: 'Captions',
+    title: 'Watch Captions (/watch playback)',
+    filterOnly: true,
+  },
+];
+
+interface SourcePickerProps {
+  modalities: Rule['modalities'];
+  ruleType: RuleType;
+  compact?: boolean;
+  ariaLabelPrefix: string;
+  hint?: string | null;
+  onToggle: (key: ModalityKey, nextValue: boolean) => void;
+}
+
+function SourcePicker({
+  modalities,
+  ruleType,
+  compact = false,
+  ariaLabelPrefix,
+  hint,
+  onToggle,
+}: SourcePickerProps): React.JSX.Element {
+  const visibleSources = SOURCE_OPTIONS.filter((s) => !s.filterOnly || ruleType === 'filter');
+  const isEnabled = (key: ModalityKey): boolean =>
+    key === 'description' || key === 'category'
+      ? modalities[key] !== false
+      : Boolean(modalities[key]);
+  const activeCount = visibleSources.filter((s) => isEnabled(s.key)).length;
+
+  return (
+    <div className="source-picker">
+      {!compact && (
+        <div className="source-picker-header">
+          <span>Sources</span>
+          <span>
+            {activeCount === 0
+              ? 'Select at least 1'
+              : `${activeCount} of ${visibleSources.length} active`}
+          </span>
+        </div>
+      )}
+      <div
+        className="source-chips"
+        role="group"
+        aria-label={`${ariaLabelPrefix} sources`}
+      >
+        {visibleSources.map((src) => {
+          const active = isEnabled(src.key);
+          return (
+            <button
+              key={src.key}
+              type="button"
+              className={`source-chip ${compact ? 'source-chip--sm' : ''} ${
+                active ? 'source-chip--active' : ''
+              }`}
+              aria-pressed={active}
+              title={`${src.title} (${active ? 'on' : 'off'})`}
+              onClick={() => onToggle(src.key, !active)}
+            >
+              {src.label}
+            </button>
+          );
+        })}
+      </div>
+      {hint && <div className="source-picker-hint">{hint}</div>}
+    </div>
+  );
+}
 
 const SENSITIVITY_PRESETS = [
   { key: 'strict', label: 'Strict', hint: 'Only very close matches', value: 0.8 },
@@ -149,6 +242,12 @@ export function PopupApp(): React.JSX.Element {
   const [quickName, setQuickName] = useState('');
   const [quickKeywords, setQuickKeywords] = useState('');
   const [quickThreshold, setQuickThreshold] = useState(0.65);
+  const [quickModalities, setQuickModalities] = useState<Required<Rule['modalities']>>({
+    ...DEFAULT_MODALITIES,
+  });
+  const [quickVisualHint, setQuickVisualHint] = useState<string | null>(null);
+  const quickVisualManualRef = useRef(false);
+  const quickClassifySeqRef = useRef(0);
   const [quickColor, setQuickColor] = useState(DEFAULT_GLOW_PRESETS[0]);
   const [draftThresholds, setDraftThresholds] = useState<Record<string, number>>({});
   const draftThresholdsRef = useRef<Record<string, number>>({});
@@ -178,6 +277,45 @@ export function PopupApp(): React.JSX.Element {
     };
   }, [refresh]);
 
+  useEffect(() => {
+    const keywords = quickKeywords
+      .split(/[,\n;]+/)
+      .map((k) => k.trim())
+      .filter(Boolean);
+    if (keywords.length === 0) {
+      quickClassifySeqRef.current++;
+      quickVisualManualRef.current = false;
+      setQuickVisualHint(null);
+      setQuickModalities((prev) => (prev.visual ? prev : { ...prev, visual: true }));
+      return;
+    }
+    if (quickVisualManualRef.current) return;
+
+    const seq = ++quickClassifySeqRef.current;
+    const timer = window.setTimeout(() => {
+      void requestClassifyKeywordsVisual(keywords).then((res) => {
+        if (seq !== quickClassifySeqRef.current || quickVisualManualRef.current) return;
+        setQuickModalities((prev) =>
+          prev.visual === res.anyVisual ? prev : { ...prev, visual: res.anyVisual }
+        );
+        if (!res.anyVisual) {
+          setQuickVisualHint('Thumbnails auto-off for non-visual topic');
+        } else {
+          const nonVis = res.perKeyword.filter((p) => !p.visual).map((p) => p.keyword);
+          const vis = res.perKeyword.filter((p) => p.visual).map((p) => p.keyword);
+          if (nonVis.length > 0 && vis.length > 0) {
+            setQuickVisualHint(
+              `Thumbnails active for ${vis.slice(0, 2).join(', ')} (skipping ${nonVis.slice(0, 2).join(', ')})`
+            );
+          } else {
+            setQuickVisualHint(null);
+          }
+        }
+      });
+    }, 180);
+    return () => window.clearTimeout(timer);
+  }, [quickKeywords]);
+
   const toggleMaster = async (enabled: boolean) => {
     await saveSettings({ masterEnabled: enabled });
     await refresh();
@@ -195,6 +333,37 @@ export function PopupApp(): React.JSX.Element {
 
   const toggleRule = async (ruleId: string, enabled: boolean) => {
     await toggleRuleAtomic(ruleId, enabled);
+    await refresh();
+  };
+
+  const handleRuleModalityToggle = async (
+    ruleId: string,
+    key: ModalityKey,
+    nextValue: boolean
+  ) => {
+    setSnapshot((prev) => {
+      if (!prev) return prev;
+      return {
+        ...prev,
+        rules: prev.rules.map((r) =>
+          r.id === ruleId
+            ? {
+                ...r,
+                modalities: {
+                  text: key === 'text' ? nextValue : r.modalities.text,
+                  category:
+                    key === 'category' ? nextValue : (r.modalities.category ?? true),
+                  description:
+                    key === 'description' ? nextValue : (r.modalities.description ?? true),
+                  visual: key === 'visual' ? nextValue : r.modalities.visual,
+                  captions: key === 'captions' ? nextValue : r.modalities.captions,
+                },
+              }
+            : r
+        ),
+      };
+    });
+    await updateRuleModalitiesAtomic(ruleId, { [key]: nextValue });
     await refresh();
   };
 
@@ -288,17 +457,33 @@ export function PopupApp(): React.JSX.Element {
       (snapshot?.settings.advancedMode && quickName.trim()) ||
       keywords[0].charAt(0).toUpperCase() + keywords[0].slice(1);
 
+    const resolvedModalities: Required<Rule['modalities']> = { ...quickModalities };
+    if (!quickVisualManualRef.current) {
+      const classified = await requestClassifyKeywordsVisual(keywords);
+      resolvedModalities.visual = classified.anyVisual;
+    }
+
+    const hasAnyVisibleQuickSource = SOURCE_OPTIONS.some(
+      (s) => (!s.filterOnly || quickType === 'filter') && resolvedModalities[s.key]
+    );
+    if (!hasAnyVisibleQuickSource) return;
+
     const rule: Rule = createNewRule({
       name: label,
       type: quickType,
       keywords,
       threshold: quickThreshold,
+      modalities: resolvedModalities,
       glowColor: quickColor,
     });
     await addRuleAtomic(rule);
+    quickVisualManualRef.current = false;
+    quickClassifySeqRef.current++;
+    setQuickVisualHint(null);
     setQuickName('');
     setQuickKeywords('');
     setQuickThreshold(0.65);
+    setQuickModalities({ ...DEFAULT_MODALITIES });
     await refresh();
   };
 
@@ -507,6 +692,20 @@ export function PopupApp(): React.JSX.Element {
           onChange={setQuickThreshold}
         />
 
+        <SourcePicker
+          modalities={quickModalities}
+          ruleType={quickType}
+          ariaLabelPrefix="New topic"
+          hint={quickVisualHint}
+          onToggle={(key, nextVal) => {
+            if (key === 'visual') {
+              quickVisualManualRef.current = true;
+              setQuickVisualHint(null);
+            }
+            setQuickModalities((prev) => ({ ...prev, [key]: nextVal }));
+          }}
+        />
+
         {quickType === 'highlighter' && (
           <div className="swatch-row">
             <span className="muted" style={{ fontSize: 11 }}>
@@ -549,6 +748,11 @@ export function PopupApp(): React.JSX.Element {
         <button
           type="submit"
           className={`btn btn-sm ${quickType === 'filter' ? 'btn-hide' : 'btn-primary'}`}
+          disabled={
+            !SOURCE_OPTIONS.some(
+              (s) => (!s.filterOnly || quickType === 'filter') && quickModalities[s.key]
+            )
+          }
         >
           {quickType === 'filter' ? 'Hide this topic' : 'Highlight this topic'}
         </button>
@@ -634,6 +838,15 @@ export function PopupApp(): React.JSX.Element {
                       ariaLabelPrefix={rule.name}
                       onChange={(val) => handleRuleThresholdInput(rule.id, val)}
                       onCommit={(val) => void commitRuleThreshold(rule.id, val)}
+                    />
+                    <SourcePicker
+                      compact
+                      modalities={rule.modalities}
+                      ruleType={rule.type}
+                      ariaLabelPrefix={rule.name}
+                      onToggle={(key, nextVal) =>
+                        void handleRuleModalityToggle(rule.id, key, nextVal)
+                      }
                     />
                   </div>
                 </div>

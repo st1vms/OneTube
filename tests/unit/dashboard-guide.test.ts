@@ -56,7 +56,7 @@ function createMockChrome(initialSettings: Partial<ExtensionSettings> = {}) {
       },
     },
     runtime: {
-      sendMessage: vi.fn(async (msg: { type: string }) => {
+      sendMessage: vi.fn(async (msg: Record<string, unknown>): Promise<unknown> => {
         if (msg.type === 'UI_GET_SNAPSHOT') return buildSnapshot();
         if (msg.type === 'UI_GET_LOGS') return { logs: [] };
         if (msg.type === 'UI_GET_DIAGNOSTIC_LOGS') return { logs: [], totalCount: 0 };
@@ -202,5 +202,176 @@ describe('Dashboard Right-Hand Guide & Tips Side Panel', () => {
     });
     expect(container.querySelector('#dash-guide-panel')).not.toBeNull();
     expect(window.localStorage.getItem('ytai_dash_guide_collapsed')).toBe('0');
+  });
+
+  it('syncs Match Modalities checkboxes (including YouTube Category) live with Sandbox evaluation and auto-toggles Thumbnails for non-visual keywords', async () => {
+    vi.useFakeTimers();
+    try {
+      const { chromeMock } = createMockChrome({ advancedMode: true });
+      const testCalls: Rule[] = [];
+      chromeMock.runtime.sendMessage.mockImplementation(async (msg: Record<string, unknown>) => {
+        if (msg.type === 'UI_GET_SNAPSHOT') {
+          return {
+            rules: [],
+            settings: { ...DEFAULT_SETTINGS, advancedMode: true },
+            stats: {
+              videosScanned: 0,
+              videosBlocked: 0,
+              videosHighlighted: 0,
+              watchPauses: 0,
+              avgInferenceMs: 0,
+              cacheHitRate: 0,
+              activeBackend: 'wasm',
+              modelState: 'ready',
+            },
+            pageStats: null,
+            modelStatus: {
+              state: 'ready',
+              buildMode: 'cws',
+              modelPack: 'multilingual-lite',
+              modelId: 'test',
+              activeBackend: 'wasm',
+              webgpuAvailable: false,
+              visionReady: true,
+              downloadProgress: 100,
+              bundledModels: [],
+            },
+            cacheStats: { cachedVideos: 0, cachedRules: 0, logEntries: 0, diagnosticLogEntries: 0 },
+            activeWatchContext: null,
+          };
+        }
+        if (msg.type === 'UI_CLASSIFY_KEYWORDS_VISUAL') {
+          const kws = (msg.keywords as string[]) ?? [];
+          const perKeyword = kws.map((k) => ({
+            keyword: k,
+            visual: k.toLowerCase() !== 'music',
+            score: k.toLowerCase() === 'music' ? -0.3 : 0.3,
+          }));
+          return {
+            anyVisual: perKeyword.some((p) => p.visual),
+            perKeyword,
+            source: 'model',
+          };
+        }
+        if (msg.type === 'UI_TEST_RULE') {
+          const rule = msg.rule as Rule;
+          testCalls.push(rule);
+          return {
+            type: 'TEST_RULE_RESULT',
+            requestId: 'req-1',
+            match: rule.modalities.category !== false
+              ? {
+                  ruleId: rule.id,
+                  ruleName: rule.name,
+                  ruleType: rule.type,
+                  score: 0.92,
+                  modality: 'description_tags',
+                  matchSource: 'category',
+                  matchedExcerpt: 'Music',
+                }
+              : null,
+            textScore: rule.modalities.category !== false ? 0.92 : 0,
+            titleScore: rule.modalities.text ? 0.1 : null,
+            titleModality: rule.modalities.text ? undefined : 'Title & Channel unchecked',
+            channelScore: rule.modalities.text ? 0.1 : null,
+            channelModality: rule.modalities.text ? undefined : 'Title & Channel unchecked',
+            categoryScore: rule.modalities.category !== false ? 0.92 : null,
+            categoryDetail:
+              rule.modalities.category !== false ? 'Category: Music' : 'YouTube Category unchecked',
+            descriptionScore: rule.modalities.description !== false ? 0.72 : null,
+            descriptionDetail:
+              rule.modalities.description !== false
+                ? 'music · 2 tags'
+                : 'Descriptions & Tags unchecked',
+            imageScore: null,
+            visionDetail: rule.modalities.visual
+              ? 'Skipped — non-visual topic ("music")'
+              : 'Thumbnails & Video Frames unchecked',
+            captionsScore: null,
+            captionsAvailable: false,
+            inferenceMs: 12,
+          };
+        }
+        return { ok: true };
+      });
+
+      root = createRoot(container);
+      await act(async () => {
+        root!.render(React.createElement(DashboardApp));
+      });
+      await act(async () => {
+        await Promise.resolve();
+      });
+
+      const kwTextarea = container.querySelector<HTMLTextAreaElement>('form textarea')!;
+      const nativeTextAreaSetter = Object.getOwnPropertyDescriptor(
+        window.HTMLTextAreaElement.prototype,
+        'value'
+      )?.set;
+      const nativeInputSetter = Object.getOwnPropertyDescriptor(
+        window.HTMLInputElement.prototype,
+        'value'
+      )?.set;
+
+      // Typing "music" auto-unchecks Thumbnails & Video Frames
+      await act(async () => {
+        nativeTextAreaSetter?.call(kwTextarea, 'music');
+        kwTextarea.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+      await act(async () => {
+        vi.advanceTimersByTime(220);
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      const findCheckbox = (labelText: string) =>
+        [...container.querySelectorAll<HTMLLabelElement>('label.checkbox-item')]
+          .find((l) => l.textContent?.includes(labelText))
+          ?.querySelector<HTMLInputElement>('input[type="checkbox"]');
+
+      const thumbCheckbox = findCheckbox('Thumbnails & Video Frames')!;
+      const categoryCheckbox = findCheckbox('YouTube Category')!;
+      expect(thumbCheckbox).not.toBeNull();
+      expect(categoryCheckbox).not.toBeNull();
+      expect(thumbCheckbox.checked).toBe(false);
+      expect(categoryCheckbox.checked).toBe(true);
+
+      // Run Sandbox test with a sample YouTube URL
+      const urlInput = container.querySelector<HTMLInputElement>('input[type="url"]')!;
+      await act(async () => {
+        nativeInputSetter?.call(urlInput, 'https://www.youtube.com/watch?v=pmanD_s7G3U');
+        urlInput.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+      const testBtn = [...container.querySelectorAll<HTMLButtonElement>('button')].find((b) =>
+        b.textContent?.includes('Test YouTube Video URL')
+      )!;
+      await act(async () => {
+        testBtn.click();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      expect(testCalls).toHaveLength(1);
+      expect(testCalls[0].modalities.visual).toBe(false);
+      expect(testCalls[0].modalities.category).toBe(true);
+      expect(container.textContent).toContain('YouTube Category');
+      expect(container.textContent).toContain('92%');
+
+      // Unchecking YouTube Category checkbox automatically re-evaluates Sandbox with category: false!
+      await act(async () => {
+        categoryCheckbox.click();
+      });
+      await act(async () => {
+        vi.advanceTimersByTime(150);
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      expect(testCalls).toHaveLength(2);
+      expect(testCalls[1].modalities.category).toBe(false);
+      expect(container.textContent).toContain('YouTube Category unchecked');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

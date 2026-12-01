@@ -21,6 +21,7 @@ import {
   type SwToOffscreenMessage,
   type TestRuleResultPayload,
   type TestVideoMeta,
+  type UiClassifyKeywordsVisualResponse,
   type UiClearModelCacheResponse,
   type UiDiagnosticLogsResponse,
   type UiExportDiagnosticsResponse,
@@ -55,6 +56,7 @@ import {
   type VideoCardInput,
   type WatchContext,
 } from '../shared/types';
+import { fallbackClassifyKeywordsVisual } from '../shared/visualizability';
 import {
   ensureYouTubeInnertubeHeaderRule,
   extractVideoIdFromInput,
@@ -66,6 +68,7 @@ import {
   fetchYouTubeVideoBundle,
   getCachedCardMetadata,
   setFetcherDiagnosticLogger,
+  setInnertubeClientConfig,
   type CardVideoMetadata,
 } from './fetcher';
 import {
@@ -96,6 +99,7 @@ const tabNavGeneration = new Map<number, number>();
 // CLIP fetches when all active surface rules already matched and prioritizes unmasked cards first.
 const settledCardRulesByKey = new Map<string, Set<string>>();
 const maskedCardKeys = new Set<string>();
+const cardInputSigByKey = new Map<string, string>();
 const MAX_SETTLED_CARD_TRACK = 2500;
 
 function makeSwCardKey(tabId: number, navGen: number, ruleSetHash: string, videoId: string): string {
@@ -138,6 +142,9 @@ function clearSwCardProgressForTab(tabId: number): void {
   }
   for (const key of maskedCardKeys) {
     if (key.startsWith(prefix)) maskedCardKeys.delete(key);
+  }
+  for (const key of cardInputSigByKey.keys()) {
+    if (key.startsWith(prefix)) cardInputSigByKey.delete(key);
   }
 }
 
@@ -257,7 +264,21 @@ const pendingRuleTestPayloads = new Map<
   string,
   Extract<SwToOffscreenMessage, { type: 'TEST_RULE_PREVIEW' }>
 >();
+const pendingVisualClassifications = new Map<
+  string,
+  (result: UiClassifyKeywordsVisualResponse) => void
+>();
 const pendingModelCacheClears = new Map<string, (result: UiClearModelCacheResponse) => void>();
+
+type SandboxBundleData = Exclude<Awaited<ReturnType<typeof fetchYouTubeVideoBundle>>, { error: string }>;
+interface CachedSandboxBundle {
+  bundle: SandboxBundleData;
+  includedCaptions: boolean;
+  cachedAt: number;
+}
+const sandboxVideoBundleCache = new Map<string, CachedSandboxBundle>();
+const SANDBOX_BUNDLE_CACHE_TTL_MS = 5 * 60 * 1000;
+const SANDBOX_BUNDLE_CACHE_MAX = 8;
 
 let stateLoadedPromise: Promise<void> | null = null;
 
@@ -805,14 +826,24 @@ function needsVisualForSurface(surface: VideoCardInput['surface']): boolean {
 
 function needsDescriptionForSurface(surface: VideoCardInput['surface']): boolean {
   return cachedRules.some(
-    (r) => r.enabled && r.surfaces[surface] && r.modalities.description !== false
+    (r) =>
+      r.enabled &&
+      r.surfaces[surface] &&
+      (r.modalities.description !== false || r.modalities.category !== false)
   );
 }
 
 function mergeCardMetadata(video: VideoCardInput, meta: CardVideoMetadata): VideoCardInput {
+  const hasExplicitNonMusicMetaCategory = Boolean(
+    meta.category && meta.category.trim().toLocaleLowerCase() !== 'music'
+  );
+  const filteredCardTags = hasExplicitNonMusicMetaCategory
+    ? (video.tags ?? []).filter((t) => t.trim().toLocaleLowerCase() !== 'music')
+    : (video.tags ?? []);
+
   const mergedTags: string[] = [];
   const seenTags = new Set<string>();
-  for (const tag of [...(video.tags ?? []), ...meta.tags]) {
+  for (const tag of [...filteredCardTags, ...meta.tags]) {
     const clean = tag.trim();
     if (!clean) continue;
     const key = clean.toLocaleLowerCase();
@@ -836,13 +867,25 @@ function mergeCardMetadata(video: VideoCardInput, meta: CardVideoMetadata): Vide
     descParts.push(video.description);
   }
 
+  // Preserve YouTube's authoritative "- Topic" suffix from Innertube/watch metadata when a Home/Search
+  // card DOM stripped it (e.g. "OctoSound" on card vs "OctoSound - Topic" in videoDetails.author).
+  const resolvedChannelName =
+    meta.channelName &&
+    /-\s*topic\s*$/i.test(meta.channelName) &&
+    !/-\s*topic\s*$/i.test(video.channelName)
+      ? meta.channelName
+      : video.channelName || meta.channelName;
+
   return {
     ...video,
-    channelName: video.channelName || meta.channelName,
+    channelName: resolvedChannelName,
     description: descParts.join('\n') || video.description,
-    tags: mergedTags.length > 0 ? mergedTags : video.tags,
+    tags: mergedTags.length > 0 ? mergedTags : filteredCardTags.length > 0 ? filteredCardTags : undefined,
     category: meta.category || video.category || undefined,
     isLive: Boolean(video.isLive || meta.isLive) || undefined,
+    isOfficialMusicTrack: hasExplicitNonMusicMetaCategory
+      ? Boolean(meta.isOfficialMusicTrack) || undefined
+      : Boolean(video.isOfficialMusicTrack || meta.isOfficialMusicTrack) || undefined,
   };
 }
 
@@ -928,24 +971,87 @@ interface QueuedPass2Item {
   needVisual: boolean;
   needDesc: boolean;
   needMusicAttr: boolean;
+  resolvedMeta?: CardVideoMetadata | null;
   enqueuedAt: number;
 }
 
-const PASS2_CONCURRENCY = 4;
-const MAX_PASS2_QUEUE_PER_TAB = 80;
-const pass2Queue: QueuedPass2Item[] = [];
-let activePass2Workers = 0;
+const PASS2_META_CONCURRENCY = 6;
+const PASS2_ATTR_CONCURRENCY = 2;
+const PASS2_VISUAL_CONCURRENCY = 3;
+const MAX_PASS2_META_PER_TAB = 160;
+const MAX_PASS2_ATTR_PER_TAB = 80;
+const MAX_PASS2_VISUAL_PER_TAB = 120;
+
+const pass2MetaQueue: QueuedPass2Item[] = [];
+const pass2AttrQueue: QueuedPass2Item[] = [];
+const pass2VisualQueue: QueuedPass2Item[] = [];
+let activePass2MetaWorkers = 0;
+let activePass2AttrWorkers = 0;
+let activePass2VisualWorkers = 0;
+
+function resolveCardFetchVideoId(video: VideoCardInput): string | null {
+  if (video.seedVideoId && /^[a-zA-Z0-9_-]{11}$/.test(video.seedVideoId)) {
+    return video.seedVideoId;
+  }
+  if (/^[a-zA-Z0-9_-]{11}$/.test(video.videoId)) {
+    return video.videoId;
+  }
+  const mixSeed = /^mix:RD([a-zA-Z0-9_-]{11})$/.exec(video.videoId);
+  return mixSeed ? mixSeed[1] : null;
+}
+
+function mergeVideoCardInputs(prev: VideoCardInput, next: VideoCardInput): VideoCardInput {
+  const mergedTags: string[] = [];
+  const seen = new Set<string>();
+  for (const t of [...(prev.tags ?? []), ...(next.tags ?? [])]) {
+    const clean = t.trim();
+    if (!clean) continue;
+    const k = clean.toLocaleLowerCase();
+    if (!seen.has(k)) {
+      seen.add(k);
+      mergedTags.push(clean);
+    }
+  }
+  const channelName =
+    /-\s*topic\s*$/i.test(next.channelName) && !/-\s*topic\s*$/i.test(prev.channelName)
+      ? next.channelName
+      : /-\s*topic\s*$/i.test(prev.channelName)
+        ? prev.channelName
+        : next.channelName || prev.channelName;
+  return {
+    ...prev,
+    ...next,
+    seedVideoId: next.seedVideoId ?? prev.seedVideoId,
+    title: next.title || prev.title,
+    channelName,
+    description:
+      (next.description?.length ?? 0) >= (prev.description?.length ?? 0)
+        ? next.description
+        : prev.description,
+    tags: mergedTags.length > 0 ? mergedTags : undefined,
+    category: next.category ?? prev.category,
+    isLive: Boolean(prev.isLive || next.isLive) || undefined,
+    isMix: Boolean(prev.isMix || next.isMix) || undefined,
+    isOfficialMusicTrack:
+      Boolean(prev.isOfficialMusicTrack || next.isOfficialMusicTrack) || undefined,
+    priority: Math.min(prev.priority, next.priority),
+  };
+}
 
 function clearPass2QueueForTab(tabId: number): void {
-  for (let i = pass2Queue.length - 1; i >= 0; i--) {
-    if (pass2Queue[i].tabId === tabId) {
-      pass2Queue.splice(i, 1);
+  for (const queue of [pass2MetaQueue, pass2AttrQueue, pass2VisualQueue]) {
+    for (let i = queue.length - 1; i >= 0; i--) {
+      if (queue[i].tabId === tabId) {
+        queue.splice(i, 1);
+      }
     }
   }
 }
 
 function clearAllPass2Queue(): void {
-  pass2Queue.length = 0;
+  pass2MetaQueue.length = 0;
+  pass2AttrQueue.length = 0;
+  pass2VisualQueue.length = 0;
 }
 
 function isPass2ItemStale(item: QueuedPass2Item): boolean {
@@ -957,15 +1063,15 @@ function isPass2ItemStale(item: QueuedPass2Item): boolean {
   );
 }
 
-function popNextPass2Item(): QueuedPass2Item | null {
+function popBestPass2Item(queue: QueuedPass2Item[]): QueuedPass2Item | null {
   let bestIdx = -1;
   let bestMasked = true;
   let bestPriority = Infinity;
   let bestBatch = -Infinity;
   let bestEnqueuedAt = Infinity;
 
-  for (let i = pass2Queue.length - 1; i >= 0; i--) {
-    const cand = pass2Queue[i];
+  for (let i = queue.length - 1; i >= 0; i--) {
+    const cand = queue[i];
     if (
       isPass2ItemStale(cand) ||
       isSwCardFullySatisfied(
@@ -976,12 +1082,12 @@ function popNextPass2Item(): QueuedPass2Item | null {
         cand.video.surface
       )
     ) {
-      pass2Queue.splice(i, 1);
+      queue.splice(i, 1);
     }
   }
 
-  for (let i = 0; i < pass2Queue.length; i++) {
-    const cand = pass2Queue[i];
+  for (let i = 0; i < queue.length; i++) {
+    const cand = queue[i];
     const cardKey = makeSwCardKey(cand.tabId, cand.navGen, cand.jobHash, cand.video.videoId);
     const isMasked = maskedCardKeys.has(cardKey);
     const batchBucket = Math.floor(cand.enqueuedAt / 120);
@@ -1005,106 +1111,96 @@ function popNextPass2Item(): QueuedPass2Item | null {
   }
 
   if (bestIdx === -1) return null;
-  return pass2Queue.splice(bestIdx, 1)[0] ?? null;
+  return queue.splice(bestIdx, 1)[0] ?? null;
 }
 
-async function processSinglePass2Item(item: QueuedPass2Item): Promise<void> {
-  if (isPass2ItemStale(item)) return;
+function upsertQueueItems(
+  queue: QueuedPass2Item[],
+  items: QueuedPass2Item[],
+  maxPerTab: number
+): void {
+  if (items.length === 0) return;
+  for (const incoming of items) {
+    let merged = false;
+    for (let i = 0; i < queue.length; i++) {
+      const existing = queue[i];
+      if (
+        existing.tabId === incoming.tabId &&
+        existing.jobHash === incoming.jobHash &&
+        existing.video.videoId === incoming.video.videoId
+      ) {
+        existing.video = mergeVideoCardInputs(existing.video, incoming.video);
+        existing.fetchVid = existing.fetchVid || incoming.fetchVid;
+        existing.needVisual = existing.needVisual || incoming.needVisual;
+        existing.needDesc = existing.needDesc || incoming.needDesc;
+        existing.needMusicAttr = existing.needMusicAttr || incoming.needMusicAttr;
+        existing.resolvedMeta = incoming.resolvedMeta ?? existing.resolvedMeta;
+        existing.enqueuedAt = incoming.enqueuedAt;
+        merged = true;
+        break;
+      }
+    }
+    if (!merged) {
+      queue.push(incoming);
+    }
+  }
+
+  // Bound per-tab pending items, evicting oldest scrolled-past off-screen entries first
+  const tabId = items[0].tabId;
+  const tabIndices: number[] = [];
+  for (let i = 0; i < queue.length; i++) {
+    if (queue[i].tabId === tabId) tabIndices.push(i);
+  }
+  if (tabIndices.length > maxPerTab) {
+    const excess = tabIndices.length - maxPerTab;
+    const sortedToEvict = [...tabIndices]
+      .sort(
+        (idxA, idxB) =>
+          queue[idxB].video.priority - queue[idxA].video.priority ||
+          queue[idxA].enqueuedAt - queue[idxB].enqueuedAt
+      )
+      .slice(0, excess)
+      .sort((a, b) => b - a);
+    for (const removeIdx of sortedToEvict) {
+      queue.splice(removeIdx, 1);
+    }
+  }
+}
+
+async function processPass2MetaItem(item: QueuedPass2Item): Promise<void> {
+  if (isPass2ItemStale(item) || !item.fetchVid) return;
   const { tabId, navGen, jobHash } = item;
   if (isSwCardFullySatisfied(tabId, navGen, jobHash, item.video.videoId, item.video.surface)) {
     return;
   }
 
   let latestVideo = item.video;
-  let resolvedMeta: CardVideoMetadata | null =
-    !item.needDesc && item.fetchVid ? (getCachedCardMetadata(item.fetchVid) ?? null) : null;
-
-  const thumbFramesPromise = item.needVisual
-    ? fetchVideoThumbnailsAsBase64(item.video.thumbnailUrl, item.fetchVid ?? undefined)
-    : Promise.resolve([] as string[]);
-
-  const metaPromise =
-    item.needDesc && item.fetchVid
-      ? fetchVideoMetadataForCard(item.fetchVid).then((meta) => {
-          resolvedMeta = meta;
-          if (isPass2ItemStale(item) || !meta) return;
-          if (!meta.description && meta.tags.length === 0 && !meta.title && !meta.category) {
-            return;
-          }
-          const enriched = mergeCardMetadata(item.video, meta);
-          latestVideo = enriched;
-          if (!isSwCardFullySatisfied(tabId, navGen, jobHash, enriched.videoId, enriched.surface)) {
-            const alreadyMasked = maskedCardKeys.has(
-              makeSwCardKey(tabId, navGen, jobHash, enriched.videoId)
-            );
-            // Fast Pass 2A: evaluate description/tags/category immediately without waiting for thumbnail
-            sendToOffscreen({
-              type: 'EVALUATE_VIDEO_JOB',
-              tabId,
-              ruleSetHash: jobHash,
-              video: {
-                ...enriched,
-                priority: item.video.priority + (alreadyMasked ? 8 : 4),
-              },
-            });
-          }
-        })
-      : Promise.resolve();
-
-  const thumbFrames = await thumbFramesPromise;
-  const thumb = thumbFrames[0];
-  if (isPass2ItemStale(item)) return;
-  if (
-    thumb &&
-    !isSwCardFullySatisfied(tabId, navGen, jobHash, item.video.videoId, item.video.surface)
-  ) {
-    const alreadyMasked = maskedCardKeys.has(
-      makeSwCardKey(tabId, navGen, jobHash, item.video.videoId)
-    );
-    sendToOffscreen({
-      type: 'EVALUATE_VIDEO_VISUAL_JOB',
-      tabId,
-      ruleSetHash: jobHash,
-      video: alreadyMasked
-        ? { ...latestVideo, priority: item.video.priority + 8 }
-        : latestVideo,
-      thumbnailBase64: thumb,
-      thumbnailFramesBase64: thumbFrames,
-    });
-  }
-
-  await metaPromise;
+  const meta = await fetchVideoMetadataForCard(item.fetchVid);
   if (isPass2ItemStale(item)) return;
 
-  // Sandbox parity for generic-category ("People & Blogs" / "Entertainment") music uploads:
-  // if Pass 1 + Pass 2A still haven't matched and category was null, check Content-ID Music shelf once.
-  const shouldCheckMusicAttr = Boolean(
-    item.fetchVid &&
-      (item.needDesc || item.needMusicAttr) &&
-      !latestVideo.category &&
-      (!resolvedMeta || (!resolvedMeta.category && !resolvedMeta.musicAttributionChecked)) &&
-      needsDescriptionForSurface(latestVideo.surface) &&
-      !isSwCardFullySatisfied(tabId, navGen, jobHash, latestVideo.videoId, latestVideo.surface)
+  swDiag.log(
+    'network',
+    'debug',
+    'pass2_card_meta_resolved',
+    `Pass 2A metadata ${meta ? 'resolved' : 'empty'} for ${item.video.videoId}`,
+    {
+      videoId: item.video.videoId,
+      fetchVid: item.fetchVid,
+      hasMeta: Boolean(meta),
+      category: meta?.category ?? null,
+      isOfficialMusicTrack: Boolean(meta?.isOfficialMusicTrack),
+      tagsCount: meta?.tags.length ?? 0,
+      descLen: meta?.description.length ?? 0,
+    }
   );
-  if (shouldCheckMusicAttr && item.fetchVid) {
-    const musicCategory = await fetchCardMusicAttribution(item.fetchVid, resolvedMeta);
-    if (
-      musicCategory &&
-      !isPass2ItemStale(item) &&
-      !isSwCardFullySatisfied(tabId, navGen, jobHash, latestVideo.videoId, latestVideo.surface)
-    ) {
-      const updatedTags = latestVideo.tags ? [...latestVideo.tags] : [];
-      if (!updatedTags.some((t) => t.toLocaleLowerCase() === musicCategory.toLocaleLowerCase())) {
-        updatedTags.push(musicCategory);
-      }
-      latestVideo = {
-        ...latestVideo,
-        category: musicCategory,
-        tags: updatedTags,
-      };
+
+  if (meta && (meta.description || meta.tags.length > 0 || meta.title || meta.category)) {
+    latestVideo = mergeCardMetadata(item.video, meta);
+    if (!isSwCardFullySatisfied(tabId, navGen, jobHash, latestVideo.videoId, latestVideo.surface)) {
       const alreadyMasked = maskedCardKeys.has(
         makeSwCardKey(tabId, navGen, jobHash, latestVideo.videoId)
       );
+      // Fast Pass 2A: evaluate description/tags/category immediately without waiting for thumbnails or /next
       sendToOffscreen({
         type: 'EVALUATE_VIDEO_JOB',
         tabId,
@@ -1116,17 +1212,180 @@ async function processSinglePass2Item(item: QueuedPass2Item): Promise<void> {
       });
     }
   }
+
+  if (isPass2ItemStale(item)) return;
+  if (isSwCardFullySatisfied(tabId, navGen, jobHash, latestVideo.videoId, latestVideo.surface)) {
+    return;
+  }
+
+  // Queue background Content-ID / Search Music attribution in its own decoupled pool
+  // so generic "People & Blogs" / "Entertainment" cards never starve Pass 2A metadata slots!
+  const shouldCheckMusicAttr = Boolean(
+    item.fetchVid &&
+      !latestVideo.category &&
+      (!meta || (!meta.category && !meta.musicAttributionChecked)) &&
+      needsDescriptionForSurface(latestVideo.surface)
+  );
+  if (shouldCheckMusicAttr) {
+    upsertQueueItems(
+      pass2AttrQueue,
+      [
+        {
+          ...item,
+          video: latestVideo,
+          needDesc: false,
+          needMusicAttr: true,
+          resolvedMeta: meta,
+          enqueuedAt: Date.now(),
+        },
+      ],
+      MAX_PASS2_ATTR_PER_TAB
+    );
+    drainPass2AttrQueue();
+  }
+
+  // Queue Pass 2B visual thumbnail fetch AFTER Pass 2A metadata resolved so visual jobs always
+  // carry the enriched Category/Description/Tags metadata and never overwrite Pass 2A matches.
+  if (item.needVisual) {
+    upsertQueueItems(
+      pass2VisualQueue,
+      [
+        {
+          ...item,
+          video: latestVideo,
+          needDesc: false,
+          needMusicAttr: false,
+          needVisual: true,
+          resolvedMeta: meta,
+          enqueuedAt: Date.now(),
+        },
+      ],
+      MAX_PASS2_VISUAL_PER_TAB
+    );
+    drainPass2VisualQueue();
+  }
 }
 
-function drainPass2Queue(): void {
-  while (activePass2Workers < PASS2_CONCURRENCY && pass2Queue.length > 0) {
-    const next = popNextPass2Item();
+async function processPass2AttrItem(item: QueuedPass2Item): Promise<void> {
+  if (isPass2ItemStale(item) || !item.fetchVid) return;
+  const { tabId, navGen, jobHash } = item;
+  if (isSwCardFullySatisfied(tabId, navGen, jobHash, item.video.videoId, item.video.surface)) {
+    return;
+  }
+  if (item.video.category) return;
+
+  const baseMeta = item.resolvedMeta ?? getCachedCardMetadata(item.fetchVid) ?? null;
+  const musicCategory = await fetchCardMusicAttribution(item.fetchVid, baseMeta);
+  if (
+    !musicCategory ||
+    isPass2ItemStale(item) ||
+    isSwCardFullySatisfied(tabId, navGen, jobHash, item.video.videoId, item.video.surface)
+  ) {
+    return;
+  }
+
+  const updatedTags = item.video.tags ? [...item.video.tags] : [];
+  if (!updatedTags.some((t) => t.toLocaleLowerCase() === musicCategory.toLocaleLowerCase())) {
+    updatedTags.push(musicCategory);
+  }
+  const enrichedVideo: VideoCardInput = {
+    ...item.video,
+    category: musicCategory,
+    tags: updatedTags,
+    isOfficialMusicTrack:
+      Boolean(item.video.isOfficialMusicTrack || musicCategory === 'Music') || undefined,
+  };
+  const alreadyMasked = maskedCardKeys.has(
+    makeSwCardKey(tabId, navGen, jobHash, enrichedVideo.videoId)
+  );
+  sendToOffscreen({
+    type: 'EVALUATE_VIDEO_JOB',
+    tabId,
+    ruleSetHash: jobHash,
+    video: {
+      ...enrichedVideo,
+      priority: item.video.priority + (alreadyMasked ? 8 : 4),
+    },
+  });
+}
+
+async function processPass2VisualItem(item: QueuedPass2Item): Promise<void> {
+  if (isPass2ItemStale(item)) return;
+  const { tabId, navGen, jobHash } = item;
+  if (isSwCardFullySatisfied(tabId, navGen, jobHash, item.video.videoId, item.video.surface)) {
+    return;
+  }
+
+  const thumbFrames = await fetchVideoThumbnailsAsBase64(
+    item.video.thumbnailUrl,
+    item.fetchVid ?? undefined
+  );
+  const thumb = thumbFrames[0];
+  if (!thumb || isPass2ItemStale(item)) return;
+  if (isSwCardFullySatisfied(tabId, navGen, jobHash, item.video.videoId, item.video.surface)) {
+    return;
+  }
+
+  // Merge any freshly promoted cached metadata (e.g. Music attribution) right before dispatching visual job
+  const cachedMeta = item.fetchVid ? getCachedCardMetadata(item.fetchVid) : undefined;
+  const latestVideo =
+    cachedMeta &&
+    (cachedMeta.description || cachedMeta.tags.length > 0 || cachedMeta.title || cachedMeta.category)
+      ? mergeCardMetadata(item.video, cachedMeta)
+      : item.video;
+
+  const alreadyMasked = maskedCardKeys.has(
+    makeSwCardKey(tabId, navGen, jobHash, latestVideo.videoId)
+  );
+  sendToOffscreen({
+    type: 'EVALUATE_VIDEO_VISUAL_JOB',
+    tabId,
+    ruleSetHash: jobHash,
+    video: alreadyMasked
+      ? { ...latestVideo, priority: item.video.priority + 8 }
+      : latestVideo,
+    thumbnailBase64: thumb,
+    thumbnailFramesBase64: thumbFrames,
+  });
+}
+
+function drainPass2MetaQueue(): void {
+  while (activePass2MetaWorkers < PASS2_META_CONCURRENCY && pass2MetaQueue.length > 0) {
+    const next = popBestPass2Item(pass2MetaQueue);
     if (!next) break;
-    activePass2Workers++;
-    void processSinglePass2Item(next).finally(() => {
-      activePass2Workers--;
-      if (pass2Queue.length > 0) {
-        drainPass2Queue();
+    activePass2MetaWorkers++;
+    void processPass2MetaItem(next).finally(() => {
+      activePass2MetaWorkers--;
+      if (pass2MetaQueue.length > 0) {
+        drainPass2MetaQueue();
+      }
+    });
+  }
+}
+
+function drainPass2AttrQueue(): void {
+  while (activePass2AttrWorkers < PASS2_ATTR_CONCURRENCY && pass2AttrQueue.length > 0) {
+    const next = popBestPass2Item(pass2AttrQueue);
+    if (!next) break;
+    activePass2AttrWorkers++;
+    void processPass2AttrItem(next).finally(() => {
+      activePass2AttrWorkers--;
+      if (pass2AttrQueue.length > 0) {
+        drainPass2AttrQueue();
+      }
+    });
+  }
+}
+
+function drainPass2VisualQueue(): void {
+  while (activePass2VisualWorkers < PASS2_VISUAL_CONCURRENCY && pass2VisualQueue.length > 0) {
+    const next = popBestPass2Item(pass2VisualQueue);
+    if (!next) break;
+    activePass2VisualWorkers++;
+    void processPass2VisualItem(next).finally(() => {
+      activePass2VisualWorkers--;
+      if (pass2VisualQueue.length > 0) {
+        drainPass2VisualQueue();
       }
     });
   }
@@ -1134,55 +1393,35 @@ function drainPass2Queue(): void {
 
 function enqueuePass2Items(items: QueuedPass2Item[]): void {
   if (items.length === 0) return;
-  for (const incoming of items) {
-    let merged = false;
-    for (let i = 0; i < pass2Queue.length; i++) {
-      const existing = pass2Queue[i];
-      if (
-        existing.tabId === incoming.tabId &&
-        existing.jobHash === incoming.jobHash &&
-        existing.video.videoId === incoming.video.videoId
-      ) {
-        existing.video = {
-          ...existing.video,
-          ...incoming.video,
-          priority: Math.min(existing.video.priority, incoming.video.priority),
-        };
-        existing.needVisual = existing.needVisual || incoming.needVisual;
-        existing.needDesc = existing.needDesc || incoming.needDesc;
-        existing.needMusicAttr = existing.needMusicAttr || incoming.needMusicAttr;
-        existing.enqueuedAt = incoming.enqueuedAt;
-        merged = true;
-        break;
+  const metaItems: QueuedPass2Item[] = [];
+  const attrItems: QueuedPass2Item[] = [];
+  const visualItems: QueuedPass2Item[] = [];
+
+  for (const item of items) {
+    if (item.needDesc && item.fetchVid) {
+      metaItems.push(item);
+    } else {
+      if (item.needMusicAttr && item.fetchVid) {
+        attrItems.push(item);
+      }
+      if (item.needVisual) {
+        visualItems.push(item);
       }
     }
-    if (!merged) {
-      pass2Queue.push(incoming);
-    }
   }
 
-  // Bound per-tab pending Pass-2 items, evicting oldest scrolled-past off-screen entries first
-  const tabId = items[0].tabId;
-  const tabIndices: number[] = [];
-  for (let i = 0; i < pass2Queue.length; i++) {
-    if (pass2Queue[i].tabId === tabId) tabIndices.push(i);
+  if (metaItems.length > 0) {
+    upsertQueueItems(pass2MetaQueue, metaItems, MAX_PASS2_META_PER_TAB);
+    drainPass2MetaQueue();
   }
-  if (tabIndices.length > MAX_PASS2_QUEUE_PER_TAB) {
-    const excess = tabIndices.length - MAX_PASS2_QUEUE_PER_TAB;
-    const sortedToEvict = [...tabIndices]
-      .sort(
-        (idxA, idxB) =>
-          pass2Queue[idxB].video.priority - pass2Queue[idxA].video.priority ||
-          pass2Queue[idxA].enqueuedAt - pass2Queue[idxB].enqueuedAt
-      )
-      .slice(0, excess)
-      .sort((a, b) => b - a);
-    for (const removeIdx of sortedToEvict) {
-      pass2Queue.splice(removeIdx, 1);
-    }
+  if (attrItems.length > 0) {
+    upsertQueueItems(pass2AttrQueue, attrItems, MAX_PASS2_ATTR_PER_TAB);
+    drainPass2AttrQueue();
   }
-
-  drainPass2Queue();
+  if (visualItems.length > 0) {
+    upsertQueueItems(pass2VisualQueue, visualItems, MAX_PASS2_VISUAL_PER_TAB);
+    drainPass2VisualQueue();
+  }
 }
 
 async function handleContentMessage(tabId: number, msg: ContentToSwMessage): Promise<void> {
@@ -1276,8 +1515,7 @@ async function handleContentMessage(tabId: number, msg: ContentToSwMessage): Pro
           channelName: video.channelName,
         });
 
-        const fetchVid =
-          video.seedVideoId || (/^[a-zA-Z0-9_-]{11}$/.test(video.videoId) ? video.videoId : null);
+        const fetchVid = resolveCardFetchVideoId(video);
         const needVisual = needsVisualForSurface(video.surface);
         const hasAuthoritativeMeta =
           (video.surface === 'watch' || video.surface === 'shorts') &&
@@ -1292,6 +1530,20 @@ async function handleContentMessage(tabId: number, msg: ContentToSwMessage): Pro
           fetchVid && needsDescriptionForSurface(video.surface) && !hasAuthoritativeMeta
         );
 
+        const cardKey = makeSwCardKey(tabId, navGen, jobHash, video.videoId);
+        const inputSig = `${video.title}\u0000${video.channelName}\u0000${video.category ?? ''}`;
+        const prevInputSig = cardInputSigByKey.get(cardKey);
+        const inputMetadataChanged = prevInputSig !== undefined && prevInputSig !== inputSig;
+        if (cardInputSigByKey.size >= MAX_SETTLED_CARD_TRACK && !cardInputSigByKey.has(cardKey)) {
+          const oldest = cardInputSigByKey.keys().next().value;
+          if (oldest) cardInputSigByKey.delete(oldest);
+        }
+        cardInputSigByKey.set(cardKey, inputSig);
+        if (inputMetadataChanged) {
+          settledCardRulesByKey.delete(cardKey);
+          maskedCardKeys.delete(cardKey);
+        }
+
         const cachedMeta = wantsDesc && fetchVid ? getCachedCardMetadata(fetchVid) : undefined;
         const pass1Video =
           cachedMeta &&
@@ -1304,6 +1556,7 @@ async function handleContentMessage(tabId: number, msg: ContentToSwMessage): Pro
           tabId,
           ruleSetHash: jobHash,
           video: pass1Video,
+          resetSettled: inputMetadataChanged || undefined,
         });
 
         const needDesc = wantsDesc && cachedMeta === undefined;
@@ -1473,6 +1726,14 @@ async function handleContentMessage(tabId: number, msg: ContentToSwMessage): Pro
       if (loggedSessionEvents.size > 4000) {
         loggedSessionEvents.clear();
       }
+      break;
+    }
+
+    case 'YT_INNERTUBE_CONFIG': {
+      setInnertubeClientConfig({
+        apiKey: msg.apiKey,
+        clientVersion: msg.clientVersion,
+      });
       break;
     }
 
@@ -1792,6 +2053,20 @@ function handleOffscreenMessage(msg: OffscreenToSwMessage): void {
       break;
     }
 
+    case 'KEYWORDS_VISUAL_CLASSIFIED': {
+      noteWorkerActivity(true);
+      const resolver = pendingVisualClassifications.get(msg.requestId);
+      if (resolver) {
+        pendingVisualClassifications.delete(msg.requestId);
+        resolver({
+          anyVisual: msg.anyVisual,
+          perKeyword: msg.perKeyword,
+          source: msg.source,
+        });
+      }
+      break;
+    }
+
     case 'MODEL_CACHE_CLEARED': {
       if (msg.requestId) {
         const resolver = pendingModelCacheClears.get(msg.requestId);
@@ -1961,6 +2236,7 @@ chrome.storage.onChanged.addListener((changes, areaName) => {
         resetAllTabStats();
         settledCardRulesByKey.clear();
         maskedCardKeys.clear();
+        cardInputSigByKey.clear();
         clearAllPass2Queue();
       }
       // Always sync Offscreen worker BEFORE telling tabs to re-evaluate!
@@ -2312,6 +2588,7 @@ chrome.runtime.onMessage.addListener(
           let sampleTags: string[] | undefined;
           let sampleCategory: string | undefined;
           let sampleIsLive: boolean | undefined;
+          let sampleIsOfficialMusicTrack: boolean | undefined;
           let sampleImageBase64 = msg.sampleImageBase64;
           let sampleImagesBase64: string[] | undefined;
           let rawCaptionPayload: string | undefined;
@@ -2325,14 +2602,36 @@ chrome.runtime.onMessage.addListener(
               msg.rule.surfaces.watch &&
               msg.rule.modalities.captions;
             const parsedSampleId = extractVideoIdFromInput(msg.sampleUrl.trim());
-            const preCaptured =
-              includeCaptions && parsedSampleId
-                ? watchCaptionsCache.get(parsedSampleId)
-                : undefined;
-            const fetched = await fetchYouTubeVideoBundle(msg.sampleUrl.trim(), {
-              includeCaptions,
-              preCapturedCaptions: preCaptured,
-            });
+            const cachedEntry = parsedSampleId ? sandboxVideoBundleCache.get(parsedSampleId) : undefined;
+            const cacheValid = Boolean(
+              cachedEntry &&
+                Date.now() - cachedEntry.cachedAt < SANDBOX_BUNDLE_CACHE_TTL_MS &&
+                (!includeCaptions || cachedEntry.includedCaptions)
+            );
+            let fetched: Awaited<ReturnType<typeof fetchYouTubeVideoBundle>>;
+            if (cacheValid && cachedEntry) {
+              fetched = cachedEntry.bundle;
+            } else {
+              const preCaptured =
+                includeCaptions && parsedSampleId
+                  ? watchCaptionsCache.get(parsedSampleId)
+                  : undefined;
+              fetched = await fetchYouTubeVideoBundle(msg.sampleUrl.trim(), {
+                includeCaptions,
+                preCapturedCaptions: preCaptured,
+              });
+              if (!('error' in fetched)) {
+                if (sandboxVideoBundleCache.size >= SANDBOX_BUNDLE_CACHE_MAX) {
+                  const oldestKey = sandboxVideoBundleCache.keys().next().value;
+                  if (oldestKey) sandboxVideoBundleCache.delete(oldestKey);
+                }
+                sandboxVideoBundleCache.set(fetched.videoId, {
+                  bundle: fetched,
+                  includedCaptions: includeCaptions,
+                  cachedAt: Date.now(),
+                });
+              }
+            }
             if ('error' in fetched) {
               const errResp: TestRuleResultPayload = {
                 type: 'TEST_RULE_RESULT',
@@ -2341,6 +2640,7 @@ chrome.runtime.onMessage.addListener(
                 textScore: 0,
                 titleScore: null,
                 channelScore: null,
+                categoryScore: null,
                 descriptionScore: null,
                 imageScore: null,
                 captionsScore: null,
@@ -2357,20 +2657,21 @@ chrome.runtime.onMessage.addListener(
             sampleTags = fetched.tags;
             sampleCategory = fetched.category;
             sampleIsLive = fetched.isLive;
+            sampleIsOfficialMusicTrack = fetched.isOfficialMusicTrack;
             sampleText = [fetched.title, fetched.channelName].filter(Boolean).join(' — ');
             sampleImageBase64 = fetched.thumbnailBase64 ?? sampleImageBase64;
             sampleImagesBase64 = fetched.thumbnailFramesBase64;
-            rawCaptionPayload = fetched.rawCaptionPayload;
-            captionFormat = fetched.captionFormat;
-            captionCues = fetched.captionCues;
+            rawCaptionPayload = includeCaptions ? fetched.rawCaptionPayload : undefined;
+            captionFormat = includeCaptions ? fetched.captionFormat : undefined;
+            captionCues = includeCaptions ? fetched.captionCues : undefined;
             videoMeta = {
               videoId: fetched.videoId,
               title: fetched.title,
               channelName: fetched.channelName,
               thumbnailUrl: fetched.thumbnailUrl,
-              captionLanguage: fetched.captionLanguage,
-              captionsStatus: fetched.captionsStatus,
-              availableCaptionLangs: fetched.availableCaptionLangs,
+              captionLanguage: includeCaptions ? fetched.captionLanguage : undefined,
+              captionsStatus: includeCaptions ? fetched.captionsStatus : undefined,
+              availableCaptionLangs: includeCaptions ? fetched.availableCaptionLangs : undefined,
               descriptionPreview: fetched.description
                 ? fetched.description.replace(/\s+/g, ' ').slice(0, 140)
                 : undefined,
@@ -2391,6 +2692,7 @@ chrome.runtime.onMessage.addListener(
             sampleTags,
             sampleCategory,
             sampleIsLive,
+            sampleIsOfficialMusicTrack,
             sampleImageBase64,
             sampleImagesBase64,
             rawCaptionPayload,
@@ -2429,6 +2731,7 @@ chrome.runtime.onMessage.addListener(
                   textScore: 0,
                   titleScore: null,
                   channelScore: null,
+                  categoryScore: null,
                   descriptionScore: null,
                   imageScore: null,
                   captionsScore: null,
@@ -2442,6 +2745,37 @@ chrome.runtime.onMessage.addListener(
           sendToOffscreen(previewMsg);
           const result = await resultPromise;
           sendResponse(result);
+          break;
+        }
+
+        case 'UI_CLASSIFY_KEYWORDS_VISUAL': {
+          const cleaned = (msg.keywords ?? []).map((k) => k.trim()).filter(Boolean);
+          if (cleaned.length === 0) {
+            sendResponse({ anyVisual: true, perKeyword: [], source: 'fallback' } satisfies UiClassifyKeywordsVisualResponse);
+            break;
+          }
+          if (!cachedSettings.aiEnabled || currentModelStatus.state === 'not_downloaded') {
+            sendResponse(fallbackClassifyKeywordsVisual(cleaned));
+            break;
+          }
+          await ensureOffscreenDocument();
+          const requestId = crypto.randomUUID();
+          const resultPromise = new Promise<UiClassifyKeywordsVisualResponse>((resolve) => {
+            pendingVisualClassifications.set(requestId, resolve);
+            setTimeout(() => {
+              if (pendingVisualClassifications.has(requestId)) {
+                pendingVisualClassifications.delete(requestId);
+                resolve(fallbackClassifyKeywordsVisual(cleaned));
+              }
+            }, 3500);
+          });
+          sendToOffscreen({
+            type: 'CLASSIFY_KEYWORDS_VISUAL',
+            requestId,
+            keywords: cleaned,
+          });
+          const classified = await resultPromise;
+          sendResponse(classified);
           break;
         }
 

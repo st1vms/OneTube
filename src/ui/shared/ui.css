@@ -302,6 +302,79 @@ textarea {
   color: var(--text);
 }
 
+/* Source Modality Chips (Popup) */
+.source-picker {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.source-picker-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.source-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.source-chip {
+  flex: 1 1 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 4px 7px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text-muted);
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.2;
+  cursor: pointer;
+  white-space: nowrap;
+  transition:
+    background 0.14s ease,
+    border-color 0.14s ease,
+    color 0.14s ease;
+}
+
+.source-chip:hover {
+  color: var(--text);
+  border-color: var(--border-hover);
+}
+
+.source-chip--active {
+  background: rgba(56, 189, 248, 0.16);
+  border-color: rgba(56, 189, 248, 0.48);
+  color: #e0f2fe;
+}
+
+.source-chip--active:hover {
+  background: rgba(56, 189, 248, 0.24);
+  border-color: rgba(56, 189, 248, 0.65);
+  color: #ffffff;
+}
+
+.source-chip--sm {
+  padding: 3px 6px;
+  font-size: 10.5px;
+  border-radius: 6px;
+}
+
+.source-picker-hint {
+  font-size: 10.5px;
+  line-height: 1.35;
+  color: var(--text-muted);
+}
+
 /* Toggle Switch */
 .switch {
   position: relative;
@@ -481,7 +554,7 @@ textarea {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  max-height: 250px;
+  max-height: 300px;
   overflow-y: auto;
 }
 
@@ -510,6 +583,9 @@ textarea {
 }
 
 .rule-row-threshold {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
   padding-top: 6px;
   border-top: 1px solid var(--border);
 }

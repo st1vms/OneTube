@@ -248,9 +248,39 @@ function extractWatchNextBasicMeta(initialData: unknown): {
 const MAX_TRACKED_MUSIC_IDS = 2000;
 const trackedMusicVideoIds = new Set<string>();
 let cardMusicSyncTimer: number | null = null;
+let lastBridgedInnertubeSig = '';
 
 const FEED_CARD_MUSIC_SELECTOR =
-  'ytd-video-renderer, ytd-compact-video-renderer, yt-lockup-view-model, ytd-rich-item-renderer, ytd-grid-video-renderer, ytd-playlist-video-renderer';
+  'ytd-video-renderer, ytd-compact-video-renderer, yt-lockup-view-model, ytd-rich-item-renderer, ytd-grid-video-renderer, ytd-playlist-video-renderer, ytd-radio-renderer, ytd-grid-radio-renderer, ytd-compact-radio-renderer';
+
+const COLLECTION_THUMB_SELECTOR =
+  'yt-collection-thumbnail-view-model, yt-collections-stack, yt-collections-stack-view-model, [class*="CollectionThumbnailViewModel"], [class*="CollectionsStack"]';
+
+function bridgeInnertubeConfig(): void {
+  const ytcfg = (
+    window as unknown as {
+      ytcfg?: { get?: (key: string) => unknown };
+    }
+  ).ytcfg;
+  if (!ytcfg || typeof ytcfg.get !== 'function') return;
+  const rawKey = ytcfg.get('INNERTUBE_API_KEY');
+  const rawCtx = ytcfg.get('INNERTUBE_CONTEXT') as { client?: { clientVersion?: unknown } } | undefined;
+  const apiKey = typeof rawKey === 'string' && rawKey.trim() ? rawKey.trim() : undefined;
+  const clientVersion =
+    typeof rawCtx?.client?.clientVersion === 'string' && rawCtx.client.clientVersion.trim()
+      ? rawCtx.client.clientVersion.trim()
+      : undefined;
+  if (!apiKey && !clientVersion) return;
+  const sig = `${apiKey ?? ''}|${clientVersion ?? ''}`;
+  if (sig === lastBridgedInnertubeSig) return;
+  lastBridgedInnertubeSig = sig;
+  postToIsolated({
+    channel: MAIN_WORLD_CHANNEL,
+    type: 'YT_INNERTUBE_CONFIG',
+    apiKey,
+    clientVersion,
+  });
+}
 
 function rememberMusicVideoIds(ids: Set<string>): number {
   let added = 0;
@@ -266,9 +296,62 @@ function rememberMusicVideoIds(ids: Set<string>): number {
   return added;
 }
 
+function isCollectionMixCardEl(cardEl: HTMLElement): boolean {
+  return (
+    cardEl.matches('ytd-radio-renderer, ytd-grid-radio-renderer, ytd-compact-radio-renderer') ||
+    Boolean(cardEl.querySelector(COLLECTION_THUMB_SELECTOR))
+  );
+}
+
+function resolveDomMixSeedVideoId(cardEl: HTMLElement): string | null {
+  const anyEl = cardEl as HTMLElement & {
+    data?: { contentId?: unknown; playlistId?: unknown };
+    __data?: {
+      data?: { contentId?: unknown; playlistId?: unknown };
+      contentId?: unknown;
+      playlistId?: unknown;
+    };
+  };
+  for (const d of [anyEl.data, anyEl.__data?.data, anyEl.__data]) {
+    if (!d || typeof d !== 'object') continue;
+    for (const candidate of [d.contentId, d.playlistId]) {
+      if (typeof candidate === 'string') {
+        const rdMatch = /^RD([a-zA-Z0-9_-]{11})$/.exec(candidate);
+        if (rdMatch) return rdMatch[1];
+      }
+    }
+  }
+  const link = cardEl.querySelector<HTMLAnchorElement>('a[href*="/watch?v="]');
+  if (link) {
+    try {
+      const u = new URL(link.href, 'https://www.youtube.com');
+      const list = u.searchParams.get('list') ?? '';
+      const rdMatch = /^RD([a-zA-Z0-9_-]{11})$/.exec(list);
+      if (rdMatch) return rdMatch[1];
+      const v = u.searchParams.get('v');
+      if (v && VALID_YT_VIDEO_ID_RE.test(v)) return v;
+    } catch {
+      // Ignore malformed href
+    }
+  }
+  return null;
+}
+
 function resolveDomCardVideoId(cardEl: HTMLElement): string | null {
-  if (cardEl.querySelector('yt-collection-thumbnail-view-model, yt-collections-stack-view-model')) {
+  if (isCollectionMixCardEl(cardEl)) {
     return null;
+  }
+  // Prefer the live DOM anchor href FIRST (exact match with extractCardInput) so recycled Polymer
+  // elements whose `anyEl.data` lags a frame behind DOM binding never stamp a previous video's ID.
+  const link = cardEl.querySelector<HTMLAnchorElement>('a[href*="/watch?v="]');
+  if (link) {
+    try {
+      const u = new URL(link.href, 'https://www.youtube.com');
+      const v = u.searchParams.get('v');
+      if (v && VALID_YT_VIDEO_ID_RE.test(v)) return v;
+    } catch {
+      // Ignore malformed href
+    }
   }
   const anyEl = cardEl as HTMLElement & {
     data?: { videoId?: unknown; contentId?: unknown };
@@ -284,42 +367,75 @@ function resolveDomCardVideoId(cardEl: HTMLElement): string | null {
     if (typeof d.videoId === 'string' && VALID_YT_VIDEO_ID_RE.test(d.videoId)) return d.videoId;
     if (typeof d.contentId === 'string' && VALID_YT_VIDEO_ID_RE.test(d.contentId)) return d.contentId;
   }
-  const link = cardEl.querySelector<HTMLAnchorElement>('a[href*="/watch?v="]');
-  if (link) {
-    try {
-      const u = new URL(link.href, 'https://www.youtube.com');
-      const v = u.searchParams.get('v');
-      if (v && VALID_YT_VIDEO_ID_RE.test(v)) return v;
-    } catch {
-      // Ignore malformed href
+  return null;
+}
+
+function setOrClearMusicAttr(
+  card: HTMLElement,
+  attrName: 'data-ytai-music' | 'data-ytai-music-mix',
+  verifiedId: string | null
+): void {
+  if (verifiedId) {
+    if (card.getAttribute(attrName) !== verifiedId) {
+      card.setAttribute(attrName, verifiedId);
+    }
+    const parentRichItem = card.parentElement?.closest<HTMLElement>('ytd-rich-item-renderer');
+    if (parentRichItem && parentRichItem.getAttribute(attrName) !== verifiedId) {
+      if (attrName === 'data-ytai-music-mix' || !isCollectionMixCardEl(parentRichItem)) {
+        parentRichItem.setAttribute(attrName, verifiedId);
+      }
+    }
+  } else {
+    if (card.hasAttribute(attrName)) {
+      card.removeAttribute(attrName);
     }
   }
-  return null;
 }
 
 function syncCardMusicAttributes(): void {
   if (window.location.pathname.startsWith('/shorts')) return;
   const cards = document.querySelectorAll<HTMLElement>(FEED_CARD_MUSIC_SELECTOR);
   for (const card of cards) {
-    if (card.getAttribute('data-ytai-music') === '1') continue;
-    const vid = resolveDomCardVideoId(card);
-    if (!vid) continue;
-    if (trackedMusicVideoIds.has(vid)) {
-      card.setAttribute('data-ytai-music', '1');
+    if (isCollectionMixCardEl(card)) {
+      // Clear any leftover single-video music attribute from a recycled non-Mix card
+      if (card.hasAttribute('data-ytai-music')) {
+        card.removeAttribute('data-ytai-music');
+      }
+      const seedVid = resolveDomMixSeedVideoId(card);
+      const verifiedMixSeed = seedVid && trackedMusicVideoIds.has(seedVid) ? seedVid : null;
+      setOrClearMusicAttr(card, 'data-ytai-music-mix', verifiedMixSeed);
       continue;
     }
-    const anyEl = card as HTMLElement & {
-      data?: unknown;
-      __data?: { data?: unknown };
-    };
-    const polymerData = anyEl.data ?? anyEl.__data?.data ?? anyEl.__data;
-    if (polymerData) {
-      const found = extractMusicVideoIdsFromYouTubeData(polymerData, vid);
-      if (found.has(vid)) {
-        rememberMusicVideoIds(found);
-        card.setAttribute('data-ytai-music', '1');
+
+    // Clear any leftover Mix music attribute from a recycled Mix card
+    if (card.hasAttribute('data-ytai-music-mix')) {
+      card.removeAttribute('data-ytai-music-mix');
+    }
+    const vid = resolveDomCardVideoId(card);
+    if (!vid) {
+      if (card.hasAttribute('data-ytai-music')) {
+        card.removeAttribute('data-ytai-music');
+      }
+      continue;
+    }
+
+    let isVerifiedMusic = trackedMusicVideoIds.has(vid);
+    if (!isVerifiedMusic) {
+      const anyEl = card as HTMLElement & {
+        data?: unknown;
+        __data?: { data?: unknown };
+      };
+      const polymerData = anyEl.data ?? anyEl.__data?.data ?? anyEl.__data;
+      if (polymerData) {
+        const found = extractMusicVideoIdsFromYouTubeData(polymerData, vid);
+        if (found.has(vid)) {
+          rememberMusicVideoIds(found);
+          isVerifiedMusic = true;
+        }
       }
     }
+
+    setOrClearMusicAttr(card, 'data-ytai-music', isVerifiedMusic ? vid : null);
   }
 }
 
@@ -1075,6 +1191,7 @@ function controlShortsPlayer(action: 'pause' | 'play'): void {
 }
 
 function probeGlobalPlayer(): void {
+  bridgeInnertubeConfig();
   const win = window as unknown as {
     ytInitialPlayerResponse?: unknown;
     ytInitialData?: unknown;
@@ -1231,6 +1348,15 @@ document.addEventListener('DOMContentLoaded', () => {
   probeGlobalPlayer();
   syncShortsReelAttributes();
 });
+window.addEventListener('yt-navigate-start', () => {
+  scheduleCardMusicSync();
+});
+window.addEventListener('popstate', () => {
+  syncCardMusicAttributes();
+  setTimeout(() => {
+    syncCardMusicAttributes();
+  }, 150);
+});
 window.addEventListener('yt-navigate-finish', () => {
   probeGlobalPlayer();
   syncShortsReelAttributes();
@@ -1263,7 +1389,7 @@ if (typeof MutationObserver !== 'undefined') {
       childList: true,
       subtree: true,
       attributes: true,
-      attributeFilter: ['is-active', 'is-ad'],
+      attributeFilter: ['is-active', 'is-ad', 'href'],
     });
   };
   if (document.body) {

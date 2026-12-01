@@ -6,6 +6,7 @@ import {
 import { getActivityLogs, getCacheStats, getDiagnosticLogs } from '../../shared/idb';
 import type {
   TestRuleResultPayload,
+  UiClassifyKeywordsVisualResponse,
   UiClearModelCacheResponse,
   UiDiagnosticLogsResponse,
   UiExportDiagnosticsResponse,
@@ -15,6 +16,7 @@ import type {
 } from '../../shared/messages';
 import { getModelPack } from '../../shared/model-catalog';
 import { getRules, getSettings } from '../../shared/storage';
+import { fallbackClassifyKeywordsVisual } from '../../shared/visualizability';
 import type {
   DiagnosticCacheInventoryItem,
   DiagnosticRedactionMode,
@@ -274,6 +276,27 @@ export function requestTestRule(
     sampleText,
     sampleImageBase64,
   });
+}
+
+export async function requestClassifyKeywordsVisual(
+  keywords: string[]
+): Promise<UiClassifyKeywordsVisualResponse> {
+  const cleaned = keywords.map((k) => k.trim()).filter(Boolean);
+  if (cleaned.length === 0) {
+    return { anyVisual: true, perKeyword: [], source: 'fallback' };
+  }
+  try {
+    const res = await sendUiMessage<UiClassifyKeywordsVisualResponse | undefined>({
+      type: 'UI_CLASSIFY_KEYWORDS_VISUAL',
+      keywords: cleaned,
+    });
+    if (res && typeof res.anyVisual === 'boolean' && Array.isArray(res.perKeyword)) {
+      return res;
+    }
+  } catch {
+    // Fall back cleanly if service worker is waking up or unavailable in unit tests
+  }
+  return fallbackClassifyKeywordsVisual(cleaned);
 }
 
 export function openDashboardTab(): void {

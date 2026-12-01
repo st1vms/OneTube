@@ -41,6 +41,8 @@ export interface Rule {
   surfaces: Record<SurfaceType, boolean>;
   modalities: {
     text: boolean;
+    /** Match against authoritative YouTube category, Live, and Mix labels (defaults to true when omitted) */
+    category?: boolean;
     /** Match against video/Short description and YouTube tags/hashtags (defaults to true when omitted) */
     description?: boolean;
     visual: boolean;
@@ -67,6 +69,8 @@ export interface VideoCardInput {
   isLive?: boolean;
   /** True when the card is a YouTube Mix/Radio playlist */
   isMix?: boolean;
+  /** True when YouTube explicitly classifies the video as an official music track/Art Track (e.g. MUSIC_VIDEO_TYPE_*, Art Track description, - Topic channel, Verified Artist, or ♪ card badge) */
+  isOfficialMusicTrack?: boolean;
   thumbnailUrl: string;
   videoUrl: string;
   durationText?: string;
@@ -259,7 +263,13 @@ export interface DiagnosticEnvironmentSnapshot {
     keywordCount: number;
     keywords?: string[];
     surfaces: Record<SurfaceType, boolean>;
-    modalities: { text: boolean; description?: boolean; visual: boolean; captions: boolean };
+    modalities: {
+      text: boolean;
+      category?: boolean;
+      description?: boolean;
+      visual: boolean;
+      captions: boolean;
+    };
   }>;
 }
 

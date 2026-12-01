@@ -264,6 +264,21 @@ export class HighlightShelfController {
     }
   }
 
+  public clearRevealed(): void {
+    if (this.revealedIds.size === 0) return;
+    this.revealedIds.clear();
+    let hasConflictItem = false;
+    for (const entry of this.items.values()) {
+      if (entry.result.topFilter) {
+        hasConflictItem = true;
+        break;
+      }
+    }
+    if (hasConflictItem) {
+      this.render();
+    }
+  }
+
   public removeVideo(videoId: string): void {
     const existing = this.items.get(videoId);
     if (!existing) return;
@@ -271,6 +286,7 @@ export class HighlightShelfController {
       setDedupedState(el, false);
     }
     this.items.delete(videoId);
+    this.revealedIds.delete(videoId);
     this.unseenOffscreenIds.delete(videoId);
     this.render();
     if (this.items.size === 0 || this.unseenOffscreenIds.size === 0) {
@@ -288,7 +304,7 @@ export class HighlightShelfController {
       }
     }
     this.items.clear();
-    // Preserve `revealedIds` across SPA route changes so revealed conflict cards stay revealed on return
+    this.revealedIds.clear();
     this.renderedCards.clear();
     hideTagTooltip();
     this.teardownToast();
