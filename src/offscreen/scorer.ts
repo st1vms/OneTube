@@ -1,15 +1,17 @@
+import { matchNsfwExplicitMarker } from '../shared/builtin-rules';
 import {
   matchRuleDeterministic,
   meetsThreshold,
   normalizeMultilingualText,
   normalizeThreshold,
 } from '../shared/text-matcher';
-import type {
-  MatchModality,
-  Rule,
-  RuleMatch,
-  SurfaceType,
-  VideoEvaluationResult,
+import {
+  NSFW_RULE_ID,
+  type MatchModality,
+  type Rule,
+  type RuleMatch,
+  type SurfaceType,
+  type VideoEvaluationResult,
 } from '../shared/types';
 
 export interface RuleEmbeddingBundle {
@@ -17,6 +19,8 @@ export interface RuleEmbeddingBundle {
   textVectors: Float32Array[];
   /** Visual-language text prompt vectors (CLIP ViT-B/16, 512-d) for image-to-text matching */
   visualVectors: Float32Array[];
+  /** Optional human-readable labels aligned with `visualVectors` (used by curated built-in rules) */
+  visualPromptLabels?: string[];
 }
 
 export function l2Normalize(vec: Float32Array): Float32Array {
@@ -1108,6 +1112,8 @@ export interface ScoreVideoParams {
   isMix?: boolean;
   /** True when YouTube explicitly classifies the video as an official music track / Art Track / ♪ card */
   isOfficialMusicTrack?: boolean;
+  /** True when YouTube flags the video as age-restricted / not family-safe (18+) */
+  isAgeRestricted?: boolean;
   /** Optional precomputed Title/Channel semantic corroboration (used by standalone Sandbox description probes) */
   corroborationScore?: number;
   /** Optional precomputed Visual thumbnail corroboration (used by standalone Sandbox description probes) */
@@ -1147,6 +1153,7 @@ export function evaluateRulesHybrid(params: ScoreVideoParams): VideoEvaluationRe
     isLive,
     isMix,
     isOfficialMusicTrack,
+    isAgeRestricted,
     corroborationScore,
     visualCorroboration,
     captionCorroboration,
@@ -1199,6 +1206,20 @@ export function evaluateRulesHybrid(params: ScoreVideoParams): VideoEvaluationRe
   for (const rule of rules) {
     if (!rule.enabled || !rule.surfaces[surface] || rule.keywords.length === 0) continue;
 
+    const isNsfwBuiltIn = rule.id === NSFW_RULE_ID;
+    if (isNsfwBuiltIn && isAgeRestricted) {
+      allMatches.push({
+        ruleId: rule.id,
+        ruleName: rule.name,
+        ruleType: rule.type,
+        score: 0.98,
+        modality: 'nsfw_flag',
+        matchSource: 'age_restricted',
+        matchedExcerpt: 'Age-restricted (18+)',
+      });
+      continue;
+    }
+
     const threshold = normalizeThreshold(rule.threshold);
     const effectiveRule = threshold === rule.threshold ? rule : { ...rule, threshold };
     const probeRule: Rule = { ...effectiveRule, threshold: 0 };
@@ -1223,6 +1244,21 @@ export function evaluateRulesHybrid(params: ScoreVideoParams): VideoEvaluationRe
             }
           }
         }
+        if (isNsfwBuiltIn && effectiveRule.modalities.text && (!bestRuleMatch || bestRuleMatch.score < 0.98)) {
+          const explicitMarker = matchNsfwExplicitMarker(titleText);
+          if (explicitMarker) {
+            primaryDetScore = Math.max(primaryDetScore, 0.98);
+            bestRuleMatch = {
+              ruleId: effectiveRule.id,
+              ruleName: effectiveRule.name,
+              ruleType: effectiveRule.type,
+              score: 0.98,
+              modality: 'exact_text',
+              matchSource: 'title',
+              matchedExcerpt: explicitMarker,
+            };
+          }
+        }
       }
       if (channelText) {
         const chanHit = matchRuleDeterministic(probeRule, channelText, 'exact_text');
@@ -1238,6 +1274,21 @@ export function evaluateRulesHybrid(params: ScoreVideoParams): VideoEvaluationRe
             }
           }
         }
+        if (isNsfwBuiltIn && effectiveRule.modalities.text && (!bestRuleMatch || bestRuleMatch.score < 0.98)) {
+          const explicitMarker = matchNsfwExplicitMarker(channelText);
+          if (explicitMarker) {
+            primaryDetScore = Math.max(primaryDetScore, 0.98);
+            bestRuleMatch = {
+              ruleId: effectiveRule.id,
+              ruleName: effectiveRule.name,
+              ruleType: effectiveRule.type,
+              score: 0.98,
+              modality: 'exact_text',
+              matchSource: 'channel',
+              matchedExcerpt: explicitMarker,
+            };
+          }
+        }
       }
     } else if (combinedText && effectiveRule.modalities.text) {
       const detMatch = matchRuleDeterministic(probeRule, combinedText, 'exact_text');
@@ -1246,6 +1297,21 @@ export function evaluateRulesHybrid(params: ScoreVideoParams): VideoEvaluationRe
         primaryDetScore = Math.max(primaryDetScore, detMatch.score);
         if (meetsThreshold(detMatch.score, threshold)) {
           bestRuleMatch = { ...detMatch, matchSource: 'title' };
+        }
+      }
+      if (isNsfwBuiltIn && (!bestRuleMatch || bestRuleMatch.score < 0.98)) {
+        const explicitMarker = matchNsfwExplicitMarker(combinedText);
+        if (explicitMarker) {
+          primaryDetScore = Math.max(primaryDetScore, 0.98);
+          bestRuleMatch = {
+            ruleId: effectiveRule.id,
+            ruleName: effectiveRule.name,
+            ruleType: effectiveRule.type,
+            score: 0.98,
+            modality: 'exact_text',
+            matchSource: 'title',
+            matchedExcerpt: explicitMarker,
+          };
         }
       }
     }
@@ -1390,6 +1456,7 @@ export function evaluateRulesHybrid(params: ScoreVideoParams): VideoEvaluationRe
         visualScore = bestVisScore;
         hasVisualCorroborationSignal = true;
         visualExcerpt =
+          bundle.visualPromptLabels?.[bestVisIdx] ??
           effectiveRule.keywords[bestVisIdx % effectiveRule.keywords.length] ??
           effectiveRule.keywords[0];
         if (
@@ -1461,7 +1528,20 @@ export function evaluateRulesHybrid(params: ScoreVideoParams): VideoEvaluationRe
     let matchingDescLineCount = 0;
     if (needDescContext && descriptionLines && descriptionLines.length > 0) {
       for (const line of descriptionLines) {
-        const lineHit = matchRuleDeterministic(probeRule, line, 'description_tags');
+        let lineHit = matchRuleDeterministic(probeRule, line, 'description_tags');
+        if (isNsfwBuiltIn && (!lineHit || lineHit.score < 0.98)) {
+          const explicitMarker = matchNsfwExplicitMarker(line);
+          if (explicitMarker) {
+            lineHit = {
+              ruleId: effectiveRule.id,
+              ruleName: effectiveRule.name,
+              ruleType: effectiveRule.type,
+              score: 0.98,
+              modality: 'description_tags',
+              matchedExcerpt: explicitMarker,
+            };
+          }
+        }
         if (lineHit) {
           if (lineHit.score >= 0.72) matchingDescLineCount++;
           if (!bestDescDet || lineHit.score > bestDescDet.score) {
@@ -1626,7 +1706,20 @@ export function evaluateRulesHybrid(params: ScoreVideoParams): VideoEvaluationRe
         let bestTagHit: { tag: string; hit: RuleMatch } | null = null;
         let matchingTagCount = 0;
         for (const tag of nonStructuredTags) {
-          const tagHit = matchRuleDeterministic(probeRule, tag, 'description_tags');
+          let tagHit = matchRuleDeterministic(probeRule, tag, 'description_tags');
+          if (isNsfwBuiltIn && (!tagHit || tagHit.score < 0.98)) {
+            const explicitMarker = matchNsfwExplicitMarker(tag);
+            if (explicitMarker) {
+              tagHit = {
+                ruleId: effectiveRule.id,
+                ruleName: effectiveRule.name,
+                ruleType: effectiveRule.type,
+                score: 0.98,
+                modality: 'description_tags',
+                matchedExcerpt: explicitMarker,
+              };
+            }
+          }
           if (tagHit && tagHit.score >= 0.72) {
             matchingTagCount++;
             if (!bestTagHit || tagHit.score > bestTagHit.hit.score) {
@@ -1814,6 +1907,21 @@ export function evaluateSingleModality(
         best = { ...det, matchSource: 'caption' };
         if (det.score >= 0.97) continue;
       }
+      if (effectiveRule.id === NSFW_RULE_ID) {
+        const explicitMarker = matchNsfwExplicitMarker(rawText);
+        if (explicitMarker && meetsThreshold(0.96, threshold) && (!best || 0.96 > best.score)) {
+          best = {
+            ruleId: effectiveRule.id,
+            ruleName: effectiveRule.name,
+            ruleType: effectiveRule.type,
+            score: 0.96,
+            modality: 'caption',
+            matchSource: 'caption',
+            matchedExcerpt: explicitMarker,
+          };
+          continue;
+        }
+      }
     }
 
     const bundle = ruleEmbeddingsMap.get(effectiveRule.id);
@@ -1847,6 +1955,7 @@ export function evaluateSingleModality(
                 ? 'video_frame'
                 : undefined,
           matchedExcerpt:
+            (modality === 'video_frame' ? bundle?.visualPromptLabels?.[bestIndex] : undefined) ??
             effectiveRule.keywords[bestIndex % effectiveRule.keywords.length] ??
             effectiveRule.keywords[0],
         };

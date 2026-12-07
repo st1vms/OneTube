@@ -1,8 +1,14 @@
 import React, { useCallback, useEffect, useState } from 'react';
+import {
+  BUILT_IN_RULES,
+  countEnabledBuiltInRules,
+  type BuiltInRuleSettingKey,
+} from '../../shared/builtin-rules';
 import type { UiSnapshotResponse } from '../../shared/messages';
 import { saveSettings } from '../../shared/storage';
 import { APP_VERSION } from '../../shared/version';
 import { fetchUiSnapshot } from '../shared/api';
+import { BuiltInRulesView } from './BuiltInRulesView';
 import { GuidePanel } from './GuidePanel';
 import type { DashboardTabKey } from './guide-content';
 import { LogsView } from './LogsView';
@@ -68,14 +74,14 @@ export function DashboardApp(): React.JSX.Element {
     await refresh();
   };
 
-  const toggleHideShortsAds = async (enabled: boolean) => {
-    await saveSettings({ hideShortsAds: enabled });
+  const toggleBuiltInRule = async (settingKey: BuiltInRuleSettingKey, enabled: boolean) => {
+    await saveSettings({ [settingKey]: enabled });
     await refresh();
   };
 
   const advancedMode = snapshot?.settings.advancedMode ?? false;
   const masterEnabled = snapshot?.settings.masterEnabled ?? true;
-  const hideShortsAds = snapshot?.settings.hideShortsAds ?? false;
+  const enabledBuiltInCount = snapshot ? countEnabledBuiltInRules(snapshot.settings) : 0;
 
   return (
     <div className={`dash-shell ${guideCollapsed ? 'dash-shell--guide-collapsed' : ''}`}>
@@ -130,6 +136,14 @@ export function DashboardApp(): React.JSX.Element {
             onClick={() => setTab('rules')}
           >
             My Topics {snapshot && snapshot.rules.length > 0 ? `(${snapshot.rules.length})` : ''}
+          </button>
+          <button
+            type="button"
+            className={`dash-nav-btn ${tab === 'builtin' ? 'dash-nav-btn--active' : ''}`}
+            onClick={() => setTab('builtin')}
+          >
+            Built-in Rules
+            {enabledBuiltInCount > 0 ? ` (${enabledBuiltInCount}/${BUILT_IN_RULES.length})` : ''}
           </button>
           <button
             type="button"
@@ -234,10 +248,15 @@ export function DashboardApp(): React.JSX.Element {
         ) : tab === 'rules' ? (
           <RulesView
             rules={snapshot.rules}
-            hideShortsAds={hideShortsAds}
-            onToggleHideShortsAds={toggleHideShortsAds}
             advancedMode={advancedMode}
             onRefresh={refresh}
+          />
+        ) : tab === 'builtin' ? (
+          <BuiltInRulesView
+            settings={snapshot.settings}
+            modelStatus={snapshot.modelStatus}
+            onToggleBuiltInRule={toggleBuiltInRule}
+            onOpenSmartAi={() => setTab('models')}
           />
         ) : tab === 'models' ? (
           <ModelsView

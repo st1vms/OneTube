@@ -617,6 +617,136 @@ textarea {
   margin-top: 2px;
 }
 
+/* Built-in Rules Selector (Popup & Dashboard) */
+.builtin-panel {
+  border-radius: 12px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  overflow: hidden;
+  transition: border-color 0.15s ease;
+}
+
+.builtin-panel:hover {
+  border-color: var(--border-hover);
+}
+
+.builtin-panel-header {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 9px 11px;
+  border: none;
+  background: transparent;
+  color: var(--text);
+  cursor: pointer;
+  font-weight: 600;
+  font-size: 13px;
+  text-align: left;
+  transition: background 0.14s ease;
+}
+
+.builtin-panel-header:hover {
+  background: rgba(148, 163, 184, 0.06);
+}
+
+.builtin-panel-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.builtin-panel-chevron {
+  font-size: 11px;
+  color: var(--text-muted);
+  transition: transform 0.16s ease, color 0.16s ease;
+  display: inline-block;
+  flex-shrink: 0;
+}
+
+.builtin-panel-chevron--open {
+  transform: rotate(90deg);
+  color: var(--accent);
+}
+
+.builtin-panel-body {
+  display: flex;
+  flex-direction: column;
+  border-top: 1px solid var(--border);
+  background: var(--surface-soft);
+}
+
+.builtin-item {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 9px 11px;
+}
+
+.builtin-item + .builtin-item {
+  border-top: 1px solid var(--border);
+}
+
+.builtin-item-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.builtin-ai-note {
+  font-size: 11px;
+  line-height: 1.4;
+  color: #bae6fd;
+  background: rgba(56, 189, 248, 0.09);
+  border: 1px solid rgba(56, 189, 248, 0.22);
+  border-radius: 8px;
+  padding: 6px 8px;
+}
+
+.builtin-filter-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px 14px;
+}
+
+.builtin-category-tabs {
+  flex-shrink: 0;
+  min-width: 220px;
+}
+
+.builtin-catalog-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.builtin-catalog-row {
+  padding: 14px 16px;
+}
+
+.builtin-surface-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.builtin-surface-badge {
+  font-size: 10px;
+  padding: 1px 7px;
+}
+
+.builtin-vision-banner {
+  padding: 10px 12px;
+  margin-top: 2px;
+}
+
 .color-dot {
   width: 11px;
   height: 11px;

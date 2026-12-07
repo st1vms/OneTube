@@ -1,4 +1,8 @@
 import {
+  computeEffectiveRuleSetHash,
+  getEffectiveRules,
+} from '../shared/builtin-rules';
+import {
   buildDiagnosticExportBundle,
   buildDiagnosticExportFilename,
   classifyYouTubePageType,
@@ -32,7 +36,6 @@ import {
 } from '../shared/messages';
 import { detectCachedPacksFromUrls, getModelPack } from '../shared/model-catalog';
 import {
-  computeRuleSetHash,
   getPersistedTotals,
   getRules,
   getSettings,
@@ -223,6 +226,10 @@ function clearAllSwCardProgress(): void {
   inFlightVisualJobs.clear();
 }
 
+function getEffectiveActiveRules(): Rule[] {
+  return getEffectiveRules(cachedRules, cachedSettings);
+}
+
 function isSwCardFullySatisfied(
   tabId: number,
   navGen: number,
@@ -233,7 +240,7 @@ function isSwCardFullySatisfied(
   const key = makeSwCardKey(tabId, navGen, ruleSetHash, videoId);
   const settled = settledCardRulesByKey.get(key);
   if (!settled || settled.size === 0) return false;
-  const surfaceRules = cachedRules.filter((r) => r.enabled && r.surfaces[surface]);
+  const surfaceRules = getEffectiveActiveRules().filter((r) => r.enabled && r.surfaces[surface]);
   return surfaceRules.length > 0 && surfaceRules.every((r) => settled.has(r.id));
 }
 
@@ -540,7 +547,7 @@ async function loadInitialState(): Promise<void> {
       cachedRules = rules;
       cachedSettings = settings;
       swDiag.setEnabled(cachedSettings.diagnosticLoggingEnabled ?? true);
-      currentRuleSetHash = computeRuleSetHash(rules);
+      currentRuleSetHash = computeEffectiveRuleSetHash(rules, settings);
       sessionCounters.videosScanned = totals.videosScanned;
       sessionCounters.videosBlocked = totals.videosBlocked;
       sessionCounters.videosHighlighted = totals.videosHighlighted;
@@ -554,6 +561,7 @@ async function loadInitialState(): Promise<void> {
         aiEnabled: settings.aiEnabled,
         masterEnabled: settings.masterEnabled,
         hideShortsAds: settings.hideShortsAds,
+        hideNsfwContent: settings.hideNsfwContent,
         watchSampleFps: settings.watchSampleFps,
         advancedMode: settings.advancedMode,
         buildMode: __BUILD_MODE__,
@@ -743,7 +751,7 @@ async function bootOffscreen(downloadIfMissing: boolean): Promise<void> {
       offscreenPort.postMessage({
         type: 'INIT_ENGINE',
         settings: cachedSettings,
-        rules: cachedRules,
+        rules: getEffectiveActiveRules(),
         downloadIfMissing: true,
       } satisfies SwToOffscreenMessage);
     }
@@ -772,7 +780,7 @@ async function bootOffscreen(downloadIfMissing: boolean): Promise<void> {
       offscreenPort.postMessage({
         type: 'INIT_ENGINE',
         settings: cachedSettings,
-        rules: cachedRules,
+        rules: getEffectiveActiveRules(),
         downloadIfMissing: true,
       } satisfies SwToOffscreenMessage);
     }
@@ -901,11 +909,13 @@ function needsVisualForSurface(surface: VideoCardInput['surface']): boolean {
   }
   const pack = getModelPack(cachedSettings.modelPack);
   if (!pack.supportsVision) return false;
-  return cachedRules.some((r) => r.enabled && r.surfaces[surface] && r.modalities.visual);
+  return getEffectiveActiveRules().some(
+    (r) => r.enabled && r.surfaces[surface] && r.modalities.visual
+  );
 }
 
 function needsDescriptionForSurface(surface: VideoCardInput['surface']): boolean {
-  return cachedRules.some(
+  return getEffectiveActiveRules().some(
     (r) =>
       r.enabled &&
       r.surfaces[surface] &&
@@ -969,12 +979,13 @@ function mergeCardMetadata(video: VideoCardInput, meta: CardVideoMetadata): Vide
     category: meta.category || video.category || undefined,
     isLive: Boolean(video.isLive || meta.isLive) || undefined,
     isOfficialMusicTrack: preservedOfficialMusic || undefined,
+    isAgeRestricted: Boolean(video.isAgeRestricted || meta.isAgeRestricted) || undefined,
   };
 }
 
 async function dispatchCachedWatchCaptions(tabId: number, videoId: string): Promise<void> {
   if (!cachedSettings.masterEnabled) return;
-  const hasWatchCaptionRule = cachedRules.some(
+  const hasWatchCaptionRule = getEffectiveActiveRules().some(
     (r) => r.enabled && r.type === 'filter' && r.surfaces.watch && r.modalities.captions
   );
   if (!hasWatchCaptionRule) return;
@@ -1030,7 +1041,7 @@ async function dispatchCachedWatchCaptions(tabId: number, videoId: string): Prom
     lastOffscreenRuleSetHash = currentRuleSetHash;
     sendToOffscreen({
       type: 'UPDATE_RULES',
-      rules: cachedRules,
+      rules: getEffectiveActiveRules(),
       ruleSetHash: currentRuleSetHash,
     });
   }
@@ -1642,7 +1653,8 @@ async function handleContentMessage(tabId: number, msg: ContentToSwMessage): Pro
 
     case 'EVALUATE_VIDEOS': {
       if (!cachedSettings.masterEnabled) return;
-      const activeRules = cachedRules.filter((r) => r.enabled);
+      const effectiveRules = getEffectiveActiveRules();
+      const activeRules = effectiveRules.filter((r) => r.enabled);
       if (activeRules.length === 0) {
         const tabStat = getOrCreateTabStats(tabId);
         for (const video of msg.videos) {
@@ -1683,7 +1695,7 @@ async function handleContentMessage(tabId: number, msg: ContentToSwMessage): Pro
         lastOffscreenRuleSetHash = jobHash;
         sendToOffscreen({
           type: 'UPDATE_RULES',
-          rules: cachedRules,
+          rules: getEffectiveActiveRules(),
           ruleSetHash: jobHash,
         });
       }
@@ -1822,7 +1834,7 @@ async function handleContentMessage(tabId: number, msg: ContentToSwMessage): Pro
 
     case 'WATCH_LIVE_CAPTION': {
       if (!cachedSettings.masterEnabled) return;
-      const hasWatchCaptionRule = cachedRules.some(
+      const hasWatchCaptionRule = getEffectiveActiveRules().some(
         (r) => r.enabled && r.type === 'filter' && r.surfaces.watch && r.modalities.captions
       );
       if (!hasWatchCaptionRule) return;
@@ -1834,7 +1846,7 @@ async function handleContentMessage(tabId: number, msg: ContentToSwMessage): Pro
         lastOffscreenRuleSetHash = currentRuleSetHash;
         sendToOffscreen({
           type: 'UPDATE_RULES',
-          rules: cachedRules,
+          rules: getEffectiveActiveRules(),
           ruleSetHash: currentRuleSetHash,
         });
       }
@@ -1850,7 +1862,7 @@ async function handleContentMessage(tabId: number, msg: ContentToSwMessage): Pro
 
     case 'WATCH_FRAME': {
       if (!cachedSettings.masterEnabled || !cachedSettings.aiEnabled) return;
-      const hasWatchVisualRule = cachedRules.some(
+      const hasWatchVisualRule = getEffectiveActiveRules().some(
         (r) => r.enabled && r.type === 'filter' && r.surfaces.watch && r.modalities.visual
       );
       if (!hasWatchVisualRule) return;
@@ -1869,7 +1881,7 @@ async function handleContentMessage(tabId: number, msg: ContentToSwMessage): Pro
         lastOffscreenRuleSetHash = currentRuleSetHash;
         sendToOffscreen({
           type: 'UPDATE_RULES',
-          rules: cachedRules,
+          rules: getEffectiveActiveRules(),
           ruleSetHash: currentRuleSetHash,
         });
       }
@@ -2003,7 +2015,7 @@ function handleOffscreenMessage(msg: OffscreenToSwMessage): void {
           offscreenPort.postMessage({
             type: 'INIT_ENGINE',
             settings: cachedSettings,
-            rules: cachedRules,
+            rules: getEffectiveActiveRules(),
             downloadIfMissing: hasQueuedDownload,
           } satisfies SwToOffscreenMessage);
         } catch {
@@ -2025,7 +2037,7 @@ function handleOffscreenMessage(msg: OffscreenToSwMessage): void {
             clearAllPass2Queue();
             broadcastToAllTabs({
               type: 'RULES_OR_SETTINGS_UPDATED',
-              rules: cachedRules,
+              rules: getEffectiveActiveRules(),
               settings: cachedSettings,
               ruleSetHash: currentRuleSetHash,
               reason: 'recovery',
@@ -2136,7 +2148,7 @@ function handleOffscreenMessage(msg: OffscreenToSwMessage): void {
         clearAllPass2Queue();
         broadcastToAllTabs({
           type: 'RULES_OR_SETTINGS_UPDATED',
-          rules: cachedRules,
+          rules: getEffectiveActiveRules(),
           settings: cachedSettings,
           ruleSetHash: currentRuleSetHash,
           reason: 'ai_ready',
@@ -2414,7 +2426,7 @@ chrome.runtime.onConnect.addListener((port) => {
       try {
         port.postMessage({
           type: 'RULES_OR_SETTINGS_UPDATED',
-          rules: cachedRules,
+          rules: getEffectiveActiveRules(),
           settings: cachedSettings,
           ruleSetHash: currentRuleSetHash,
           reason: 'init',
@@ -2471,7 +2483,7 @@ chrome.storage.onChanged.addListener((changes, areaName) => {
 
     if (changes[STORAGE_KEYS.RULES]) {
       cachedRules = normalizeRules(changes[STORAGE_KEYS.RULES].newValue);
-      currentRuleSetHash = computeRuleSetHash(cachedRules);
+      currentRuleSetHash = computeEffectiveRuleSetHash(cachedRules, cachedSettings);
       rulesChanged = true;
       swDiag.log('settings', 'info', 'rules_updated', 'Active ruleset updated', {
         ruleCount: cachedRules.length,
@@ -2487,6 +2499,7 @@ chrome.storage.onChanged.addListener((changes, areaName) => {
       const prevAi = cachedSettings.aiEnabled;
       const prevMaster = cachedSettings.masterEnabled;
       const prevHideShortsAds = cachedSettings.hideShortsAds;
+      const prevHideNsfwContent = cachedSettings.hideNsfwContent;
       const prevDiag = cachedSettings.diagnosticLoggingEnabled;
       cachedSettings = {
         ...DEFAULT_SETTINGS,
@@ -2494,9 +2507,15 @@ chrome.storage.onChanged.addListener((changes, areaName) => {
       };
       swDiag.setEnabled(cachedSettings.diagnosticLoggingEnabled ?? true);
       anySettingsChanged = true;
+      const builtInEngineToggled = cachedSettings.hideNsfwContent !== prevHideNsfwContent;
+      if (builtInEngineToggled) {
+        currentRuleSetHash = computeEffectiveRuleSetHash(cachedRules, cachedSettings);
+        rulesChanged = true;
+      }
       masterToggled =
         cachedSettings.masterEnabled !== prevMaster ||
-        cachedSettings.hideShortsAds !== prevHideShortsAds;
+        cachedSettings.hideShortsAds !== prevHideShortsAds ||
+        builtInEngineToggled;
       modelSettingsChanged =
         cachedSettings.modelPack !== prevPack ||
         cachedSettings.backendPreference !== prevBackend ||
@@ -2505,6 +2524,7 @@ chrome.storage.onChanged.addListener((changes, areaName) => {
       swDiag.log('settings', 'info', 'settings_updated', 'Extension settings updated', {
         masterEnabled: cachedSettings.masterEnabled,
         hideShortsAds: cachedSettings.hideShortsAds,
+        hideNsfwContent: cachedSettings.hideNsfwContent,
         aiEnabled: cachedSettings.aiEnabled,
         modelPack: cachedSettings.modelPack,
         backendPreference: cachedSettings.backendPreference,
@@ -2515,6 +2535,7 @@ chrome.storage.onChanged.addListener((changes, areaName) => {
     }
 
     if (rulesChanged || anySettingsChanged) {
+      const effectiveRules = getEffectiveActiveRules();
       // Reset per-tab counters when rules or masterEnabled change so counts recount cleanly
       if (rulesChanged || masterToggled) {
         resetAllTabStats();
@@ -2528,7 +2549,7 @@ chrome.storage.onChanged.addListener((changes, areaName) => {
           sendToOffscreen({ type: 'CANCEL_ALL_VIDEO_JOBS' });
           sendToOffscreen({
             type: 'UPDATE_RULES',
-            rules: cachedRules,
+            rules: effectiveRules,
             ruleSetHash: currentRuleSetHash,
           });
         } else {
@@ -2545,7 +2566,7 @@ chrome.storage.onChanged.addListener((changes, areaName) => {
             }
           }
           lastOffscreenRuleSetHash = '';
-          if (cachedRules.some((r) => r.enabled)) {
+          if (effectiveRules.some((r) => r.enabled)) {
             void bootOffscreen(false);
           }
         }
@@ -2558,7 +2579,7 @@ chrome.storage.onChanged.addListener((changes, areaName) => {
       }
       broadcastToAllTabs({
         type: 'RULES_OR_SETTINGS_UPDATED',
-        rules: cachedRules,
+        rules: effectiveRules,
         settings: cachedSettings,
         ruleSetHash: currentRuleSetHash,
         reason: rulesChanged ? 'rules_changed' : 'settings_changed',
@@ -2606,7 +2627,7 @@ chrome.runtime.onMessage.addListener(
             ]);
           cachedRules = freshRules;
           cachedSettings = freshSettings;
-          currentRuleSetHash = computeRuleSetHash(freshRules);
+          currentRuleSetHash = computeEffectiveRuleSetHash(freshRules, freshSettings);
 
           const activeWatchContext = await getActiveTabWatchContext(activeTabId);
           const pageStats = activeTabId !== null ? buildTabStatsSnapshot(activeTabId) : null;

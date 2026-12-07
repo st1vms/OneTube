@@ -275,7 +275,10 @@ export class PreloadedShortsScanner {
       channelName: meta.channelName || prev?.channelName,
       description: meta.description || prev?.description,
       tags: mergedTags,
+      category: meta.category || prev?.category,
+      isLive: Boolean(meta.isLive || prev?.isLive) || undefined,
       isAd: Boolean(meta.isAd || prev?.isAd),
+      isAgeRestricted: Boolean(meta.isAgeRestricted || prev?.isAgeRestricted) || undefined,
     };
     if (this.metaByVideoId.size >= MAX_CACHED_META && !this.metaByVideoId.has(videoId)) {
       const oldest = this.metaByVideoId.keys().next().value;

@@ -7,7 +7,7 @@
  * the instructions and tips stay accurate.
  */
 
-export type DashboardTabKey = 'rules' | 'models' | 'logs';
+export type DashboardTabKey = 'rules' | 'builtin' | 'models' | 'logs';
 
 export interface GuideItem {
   label?: string;
@@ -38,7 +38,7 @@ export interface TabGuideSpec {
 export const DASHBOARD_TAB_GUIDES: Record<DashboardTabKey, TabGuideSpec> = {
   rules: {
     tab: 'rules',
-    shortLabel: 'My Topics',
+    shortLabel: 'Topics',
     heading: 'Managing Topics & Rules',
     intro:
       'Create Hide or Highlight topics in any language. Updates apply live to open YouTube tabs with no reload needed.',
@@ -130,8 +130,8 @@ export const DASHBOARD_TAB_GUIDES: Record<DashboardTabKey, TabGuideSpec> = {
         defaultOpen: false,
         items: [
           {
-            label: 'Hide Ads in Shorts',
-            text: 'Toggle this built-in rule (here or in the popup) to automatically block sponsored YouTube Shorts with zero AI overhead.',
+            label: 'Built-in Rules selector',
+            text: 'Open the dedicated Built-in Rules tab in the left sidebar (or expand the collapsible Built-in Rules panel in the toolbar popup) to toggle maintained presets like Hide Ads in Shorts and Hide NSFW Content without cluttering My Topics.',
           },
           {
             label: 'Mix, Music & Live cards',
@@ -158,6 +158,74 @@ export const DASHBOARD_TAB_GUIDES: Record<DashboardTabKey, TabGuideSpec> = {
           {
             label: 'Exact threshold & backups',
             text: 'Dial confidence from 35% to 98% (96%+ enforces exact title/channel matching) and use Export/Import JSON to back up or share your rules.',
+          },
+        ],
+      },
+    ],
+  },
+  builtin: {
+    tab: 'builtin',
+    shortLabel: 'Built-in',
+    heading: 'Using Built-in Rules',
+    intro:
+      'Built-in Rules are ready-to-use filters maintained by YoutubeOne. Toggle them here or from the collapsible Built-in Rules selector in the toolbar popup—updates apply live to open YouTube tabs.',
+    sections: [
+      {
+        id: 'builtin-overview',
+        title: 'Built-in Rules vs. My Topics',
+        badge: 'Core',
+        badgeTone: 'highlight',
+        defaultOpen: true,
+        items: [
+          {
+            label: 'Kept cleanly separate',
+            text: 'Built-in rules live in their own selector so they never clutter your Saved Topics list or custom JSON rule exports.',
+          },
+          {
+            label: 'Filter by category',
+            text: 'Use the All, Ads & Clutter, and Safety tabs inside the Built-in Rule Selector to quickly browse available presets.',
+          },
+          {
+            label: 'Instant override anytime',
+            text: 'Like custom Hide rules, any card or Short masked by a built-in rule includes a "Reveal anyway" button (and Watch pauses include a per-video Continue option).',
+          },
+        ],
+      },
+      {
+        id: 'builtin-hide-shorts-ads',
+        title: 'Hide Ads in Shorts',
+        badge: 'Zero AI',
+        badgeTone: 'success',
+        defaultOpen: true,
+        items: [
+          {
+            label: 'Structural blocking',
+            text: 'Detects Sponsored / Ad reels on /shorts directly from YouTube page structure with zero AI overhead.',
+          },
+          {
+            label: 'Mute & pause',
+            text: 'Automatically hides, mutes, and pauses sponsored Shorts as you scroll, and cleans up immediately if YouTube recycles the DOM slot into an organic Short.',
+          },
+        ],
+      },
+      {
+        id: 'builtin-hide-nsfw',
+        title: 'Hide NSFW Content',
+        badge: 'Safety',
+        badgeTone: 'hide',
+        defaultOpen: true,
+        items: [
+          {
+            label: 'YouTube 18+ age-restricted flags',
+            text: 'Immediately masks videos flagged by YouTube as age-restricted / not family-safe across Feed & Search, Up Next, Shorts, and Watch—even in Basic Mode with AI off.',
+          },
+          {
+            label: 'Explicit text, tags & captions',
+            text: 'Screens titles, channel names, descriptions, tags, and /watch spoken captions for explicit NSFW terms and 18+ / 🔞 markers (while avoiding benign numbers like "iOS 18" or "18+ FPS"), plus 100+ language semantic matches when Smart AI is ready.',
+          },
+          {
+            label: 'Visual thumbnail & Watch frame screening',
+            text: 'When Smart AI is active with a Visual pack (Recommended or High Visual Precision), also scans thumbnails, mid-video keyframes, and live /watch frames for explicit or suggestive imagery.',
           },
         ],
       },
@@ -251,7 +319,7 @@ export const DASHBOARD_TAB_GUIDES: Record<DashboardTabKey, TabGuideSpec> = {
           },
           {
             label: 'Detailed match reasons',
-            text: 'Each row explains the exact trigger—Title, Channel name, YouTube Category / Live / Mix, Video Tags (with matched tag count), Description, Thumbnail / Text + Thumbnail AI, Captions, Video Frame, or Shorts Ad—plus multi-topic match badges.',
+            text: 'Each row explains the exact trigger—Title, Channel name, YouTube Category / Live / Mix, Video Tags (with matched tag count), Description, Thumbnail / Text + Thumbnail AI, Captions, Video Frame, Shorts Ad, or Age-Restricted (18+) flag—plus multi-topic match badges.',
           },
           {
             label: 'Automated checks',
@@ -305,7 +373,7 @@ export const DASHBOARD_TAB_GUIDES: Record<DashboardTabKey, TabGuideSpec> = {
 export const GLOBAL_QUICK_TIPS: GuideItem[] = [
   {
     label: 'Popup quick controls',
-    text: 'Click the YoutubeOne toolbar icon while on YouTube to pause filtering, toggle Hide Ads in Shorts, add a topic, pick per-rule sources (Title, Category, Desc/Tags, Thumbnails, Captions) before or after creation (with automatic visual detection for Thumbnails), or adjust sensitivity on the fly.',
+    text: 'Click the YoutubeOne toolbar icon while on YouTube to pause filtering, expand the Built-in Rules selector (Hide Ads in Shorts, Hide NSFW Content), add a topic, pick per-rule sources (Title, Category, Desc/Tags, Thumbnails, Captions) before or after creation (with automatic visual detection for Thumbnails), or adjust sensitivity on the fly.',
   },
   {
     label: 'Advanced mode',

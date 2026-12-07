@@ -20,6 +20,8 @@ export function formatModalityLabel(modality: MatchModality): string {
       return 'AI video frame match';
     case 'shorts_ad':
       return 'Sponsored Short / Ad';
+    case 'nsfw_flag':
+      return 'Age-restricted / 18+ flag';
   }
 }
 

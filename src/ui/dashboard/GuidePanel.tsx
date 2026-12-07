@@ -14,7 +14,7 @@ interface GuidePanelProps {
   onEnableAdvancedMode?: () => Promise<void>;
 }
 
-const GUIDE_TAB_ORDER: DashboardTabKey[] = ['rules', 'models', 'logs'];
+const GUIDE_TAB_ORDER: DashboardTabKey[] = ['rules', 'builtin', 'models', 'logs'];
 
 function badgeToneClass(tone: GuideSection['badgeTone']): string {
   switch (tone) {

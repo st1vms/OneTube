@@ -44,6 +44,7 @@ export interface CardVideoMetadata {
   category: string | null;
   isLive: boolean;
   isOfficialMusicTrack?: boolean;
+  isAgeRestricted?: boolean;
   musicAttributionChecked?: boolean;
   resolvedVia?:
     | 'web_player'
@@ -51,6 +52,41 @@ export interface CardVideoMetadata {
     | 'web_plus_watch_html'
     | 'watch_next'
     | 'android_player';
+}
+
+const AGE_RESTRICTED_PLAYABILITY_REASON_RE =
+  /confirm\s+your\s+age|age[- ]?restricted|inappropriate\s+for\s+some\s+users/i;
+
+function isAgeRestrictedFromPlayerResponse(data?: {
+  playabilityStatus?: {
+    status?: string;
+    reason?: string;
+    desktopLegacyAgeGateReason?: unknown;
+  };
+  microformat?: {
+    playerMicroformatRenderer?: {
+      isFamilySafe?: boolean;
+    };
+  };
+} | null): boolean {
+  if (!data) return false;
+  if (data.microformat?.playerMicroformatRenderer?.isFamilySafe === false) {
+    return true;
+  }
+  const status = data.playabilityStatus?.status;
+  if (status === 'AGE_CHECK_REQUIRED' || status === 'CONTENT_CHECK_REQUIRED') {
+    return true;
+  }
+  if (data.playabilityStatus?.desktopLegacyAgeGateReason) {
+    return true;
+  }
+  if (
+    typeof data.playabilityStatus?.reason === 'string' &&
+    AGE_RESTRICTED_PLAYABILITY_REASON_RE.test(data.playabilityStatus.reason)
+  ) {
+    return true;
+  }
+  return false;
 }
 
 const MAX_CARD_META_CACHE = 600;
@@ -140,6 +176,8 @@ function upsertCardMetaCache(videoId: string, incoming: CardVideoMetadata): Card
     isLive: Boolean(prev?.isLive || incoming.isLive),
     isOfficialMusicTrack:
       Boolean(prev?.isOfficialMusicTrack || incoming.isOfficialMusicTrack) || undefined,
+    isAgeRestricted:
+      Boolean(prev?.isAgeRestricted || incoming.isAgeRestricted) || undefined,
     musicAttributionChecked:
       Boolean(prev?.musicAttributionChecked || incoming.musicAttributionChecked) || undefined,
     resolvedVia: incoming.resolvedVia ?? prev?.resolvedVia,
@@ -435,6 +473,7 @@ export interface ParsedWatchHtml {
   category: string | null;
   isLive: boolean;
   isOfficialMusicTrack: boolean;
+  isAgeRestricted: boolean;
   captionTracks: CaptionTrackInfo[];
   transcriptParams: string | null;
   innertubeApiKey: string | null;
@@ -573,6 +612,11 @@ export function parseYouTubeWatchHtml(
     extractJsonObjectAfterMarker(html, 'var ytInitialPlayerResponse=') ??
     extractJsonObjectAfterMarker(html, 'ytInitialPlayerResponse =') ??
     extractJsonObjectAfterMarker(html, 'ytInitialPlayerResponse=')) as {
+    playabilityStatus?: {
+      status?: string;
+      reason?: string;
+      desktopLegacyAgeGateReason?: unknown;
+    };
     videoDetails?: {
       title?: string;
       author?: string;
@@ -586,6 +630,7 @@ export function parseYouTubeWatchHtml(
       playerMicroformatRenderer?: {
         description?: { simpleText?: string; runs?: Array<{ text?: string }> };
         category?: string;
+        isFamilySafe?: boolean;
       };
     };
     captions?: {
@@ -693,6 +738,10 @@ export function parseYouTubeWatchHtml(
   if (isLive && !tags.some((t) => t.toLocaleLowerCase() === 'live')) {
     tags.push('Live');
   }
+  const metaFamilyFriendly = extractMetaItemprop(html, 'isFamilyFriendly').toLowerCase();
+  const isAgeRestricted = Boolean(
+    isAgeRestrictedFromPlayerResponse(playerResp) || metaFamilyFriendly === 'false'
+  );
 
   const rawTracks = playerResp?.captions?.playerCaptionsTracklistRenderer?.captionTracks ?? [];
   const captionTracks: CaptionTrackInfo[] = [];
@@ -734,6 +783,7 @@ export function parseYouTubeWatchHtml(
     category: categoryTag,
     isLive,
     isOfficialMusicTrack,
+    isAgeRestricted,
     captionTracks,
     transcriptParams,
     innertubeApiKey,
@@ -811,7 +861,11 @@ export async function fetchVideoMetadataForCard(
       }
 
       const data = (await res.json()) as {
-        playabilityStatus?: { status?: string; reason?: string };
+        playabilityStatus?: {
+          status?: string;
+          reason?: string;
+          desktopLegacyAgeGateReason?: unknown;
+        };
         videoDetails?: {
           title?: string;
           author?: string;
@@ -825,6 +879,7 @@ export async function fetchVideoMetadataForCard(
           playerMicroformatRenderer?: {
             description?: { simpleText?: string; runs?: Array<{ text?: string }> };
             category?: string;
+            isFamilySafe?: boolean;
             liveBroadcastDetails?: { isLiveNow?: boolean };
           };
         };
@@ -877,7 +932,9 @@ export async function fetchVideoMetadataForCard(
         tags.push('Live');
       }
 
-      if (!description && tags.length === 0 && !title && !channelName) {
+      const isAgeRestricted = isAgeRestrictedFromPlayerResponse(data);
+
+      if (!description && tags.length === 0 && !title && !channelName && !isAgeRestricted) {
         const botBlocked = data.playabilityStatus?.status === 'LOGIN_REQUIRED';
         return { meta: null, botBlocked, hasRawCategory: false };
       }
@@ -891,6 +948,7 @@ export async function fetchVideoMetadataForCard(
           category,
           isLive,
           isOfficialMusicTrack: isOfficialMusicTrack || undefined,
+          isAgeRestricted: isAgeRestricted || undefined,
         },
         botBlocked: false,
         hasRawCategory,
@@ -910,7 +968,13 @@ export async function fetchVideoMetadataForCard(
       if (!res.ok) return null;
       const html = await res.text();
       const parsed = parseYouTubeWatchHtml(html, { skipInitialDataWhenComplete: true });
-      if (!parsed.description && parsed.tags.length === 0 && !parsed.title && !parsed.category) {
+      if (
+        !parsed.description &&
+        parsed.tags.length === 0 &&
+        !parsed.title &&
+        !parsed.category &&
+        !parsed.isAgeRestricted
+      ) {
         return null;
       }
       return {
@@ -921,6 +985,7 @@ export async function fetchVideoMetadataForCard(
         category: parsed.category,
         isLive: parsed.isLive,
         isOfficialMusicTrack: parsed.isOfficialMusicTrack || undefined,
+        isAgeRestricted: parsed.isAgeRestricted || undefined,
         musicAttributionChecked: true,
       };
     } catch {
@@ -948,6 +1013,8 @@ export async function fetchVideoMetadataForCard(
       isLive: base.isLive || incoming.isLive,
       isOfficialMusicTrack:
         Boolean(base.isOfficialMusicTrack || incoming.isOfficialMusicTrack) || undefined,
+      isAgeRestricted:
+        Boolean(base.isAgeRestricted || incoming.isAgeRestricted) || undefined,
       musicAttributionChecked:
         Boolean(base.musicAttributionChecked || incoming.musicAttributionChecked) || undefined,
     };
@@ -1811,6 +1878,7 @@ export interface FetchedYouTubeVideoBundle {
   category?: string;
   isLive?: boolean;
   isOfficialMusicTrack?: boolean;
+  isAgeRestricted?: boolean;
   thumbnailUrl: string;
   thumbnailBase64?: string;
   thumbnailFramesBase64?: string[];
@@ -1878,6 +1946,7 @@ export async function fetchYouTubeVideoBundle(
   let category: string | null = null;
   let isLive = false;
   let isOfficialMusicTrack = false;
+  let isAgeRestricted = false;
   let rawCaptionPayload: string | undefined;
   let captionFormat: 'json3' | 'xml' | undefined;
   let captionCues: CaptionCue[] | undefined;
@@ -1923,6 +1992,7 @@ export async function fetchYouTubeVideoBundle(
     category = cardMeta.category;
     isLive = cardMeta.isLive;
     isOfficialMusicTrack = Boolean(cardMeta.isOfficialMusicTrack);
+    isAgeRestricted = Boolean(cardMeta.isAgeRestricted);
   }
 
   // 2. Fetch watch HTML only when captions are requested or metadata fields are still missing
@@ -1941,6 +2011,7 @@ export async function fetchYouTubeVideoBundle(
         applyCategoryTag(parsedWatch.category);
         if (!isLive && parsedWatch.isLive) isLive = true;
         if (parsedWatch.isOfficialMusicTrack) isOfficialMusicTrack = true;
+        if (parsedWatch.isAgeRestricted) isAgeRestricted = true;
 
         if (includeCaptions && !rawCaptionPayload && !captionCues && parsedWatch.captionTracks.length > 0) {
           const fetched = await fetchCaptionsPayload(parsedWatch.captionTracks, 'include');
@@ -2114,6 +2185,7 @@ export async function fetchYouTubeVideoBundle(
       category,
       isLive,
       isOfficialMusicTrack: resolvedOfficialMusic,
+      isAgeRestricted: isAgeRestricted || undefined,
       musicAttributionChecked: true,
     });
   }
@@ -2127,6 +2199,7 @@ export async function fetchYouTubeVideoBundle(
     category: category ?? undefined,
     isLive: isLive || undefined,
     isOfficialMusicTrack: resolvedOfficialMusic,
+    isAgeRestricted: isAgeRestricted || undefined,
     thumbnailUrl,
     thumbnailBase64,
     thumbnailFramesBase64: thumbnailFramesBase64.length > 0 ? thumbnailFramesBase64 : undefined,

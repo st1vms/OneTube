@@ -1,3 +1,4 @@
+import { computeEffectiveRuleSetHash } from '../shared/builtin-rules';
 import { classifyYouTubePageType, DiagnosticBuffer } from '../shared/diagnostics';
 import {
   MAIN_WORLD_CHANNEL,
@@ -8,12 +9,13 @@ import {
   type RulesUpdateReason,
   type SwToContentMessage,
 } from '../shared/messages';
-import { computeRuleSetHash, normalizeRules, STORAGE_KEYS } from '../shared/storage';
+import { normalizeRules, STORAGE_KEYS } from '../shared/storage';
 import {
   DEFAULT_SETTINGS,
   type CaptionCue,
   type CaptionTrackInfo,
   type ExtensionSettings,
+  type Rule,
   type VideoCardInput,
 } from '../shared/types';
 import { CardSurfaceScanner } from './scanners/feed-scanner';
@@ -34,6 +36,7 @@ let port: chrome.runtime.Port | null = null;
 let currentRoute: PageRoute = 'other';
 let currentHref = '';
 let currentRuleSetHash = '';
+let currentUserRules: Rule[] = [];
 let hasReceivedInitialRules = false;
 let currentSettings: ExtensionSettings = { ...DEFAULT_SETTINGS };
 
@@ -54,6 +57,7 @@ const pendingVideoMetaByVideo = new Map<
     category?: string;
     isLive?: boolean;
     isAd?: boolean;
+    isAgeRestricted?: boolean;
   }
 >();
 
@@ -217,6 +221,7 @@ function applyRulesOrSettingsUpdate(
     nextRuleSetHash === prevRuleSetHash &&
     nextSettings.masterEnabled === prevSettings.masterEnabled &&
     nextSettings.hideShortsAds === prevSettings.hideShortsAds &&
+    nextSettings.hideNsfwContent === prevSettings.hideNsfwContent &&
     nextSettings.aiEnabled === prevSettings.aiEnabled &&
     nextSettings.modelPack === prevSettings.modelPack &&
     nextSettings.backendPreference === prevSettings.backendPreference &&
@@ -248,6 +253,7 @@ function applyRulesOrSettingsUpdate(
 function handleSwMessage(msg: SwToContentMessage): void {
   switch (msg.type) {
     case 'RULES_OR_SETTINGS_UPDATED': {
+      currentUserRules = msg.rules.filter((r) => !r.id.startsWith('builtin:'));
       applyRulesOrSettingsUpdate(msg.ruleSetHash, msg.settings, msg.reason);
       break;
     }
@@ -411,6 +417,7 @@ window.addEventListener('message', (event: MessageEvent) => {
       category: data.category || prev?.category,
       isLive: Boolean(data.isLive || prev?.isLive) || undefined,
       isAd: Boolean(data.isAd || prev?.isAd),
+      isAgeRestricted: Boolean(data.isAgeRestricted || prev?.isAgeRestricted) || undefined,
     };
     if (pendingVideoMetaByVideo.size >= 250 && !pendingVideoMetaByVideo.has(data.videoId)) {
       const oldest = pendingVideoMetaByVideo.keys().next().value;
@@ -503,15 +510,23 @@ if (typeof chrome !== 'undefined' && chrome.storage?.onChanged) {
     const settingsChange = changes[STORAGE_KEYS.SETTINGS];
     if (!rulesChange && !settingsChange) return;
 
-    const nextHash = rulesChange
-      ? computeRuleSetHash(normalizeRules(rulesChange.newValue))
-      : currentRuleSetHash;
+    const nextUserRules = rulesChange
+      ? normalizeRules(rulesChange.newValue)
+      : currentUserRules;
+    if (rulesChange) {
+      currentUserRules = nextUserRules;
+    }
     const nextSettings: ExtensionSettings = settingsChange
       ? {
           ...DEFAULT_SETTINGS,
           ...((settingsChange.newValue as Partial<ExtensionSettings>) ?? {}),
         }
       : currentSettings;
+    const nextHash =
+      rulesChange ||
+      (settingsChange && nextSettings.hideNsfwContent !== currentSettings.hideNsfwContent)
+        ? computeEffectiveRuleSetHash(nextUserRules, nextSettings)
+        : currentRuleSetHash;
 
     if (!port) {
       connectPort();
@@ -524,6 +539,7 @@ if (typeof chrome !== 'undefined' && chrome.storage?.onChanged) {
       const settingsDiffer =
         nextSettings.masterEnabled !== currentSettings.masterEnabled ||
         nextSettings.hideShortsAds !== currentSettings.hideShortsAds ||
+        nextSettings.hideNsfwContent !== currentSettings.hideNsfwContent ||
         nextSettings.aiEnabled !== currentSettings.aiEnabled ||
         nextSettings.watchSampleFps !== currentSettings.watchSampleFps;
       if (hashDiffers || settingsDiffer) {

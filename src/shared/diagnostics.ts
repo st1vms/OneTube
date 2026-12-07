@@ -1,21 +1,25 @@
 import {
-  SHORTS_AD_RULE_ID,
-  SHORTS_AD_RULE_NAME,
-  type ActivityLogEntry,
-  type DiagnosticCategory,
-  type DiagnosticEnvironmentSnapshot,
-  type DiagnosticExportBundle,
-  type DiagnosticExportSummary,
-  type DiagnosticLevel,
-  type DiagnosticLogEntry,
-  type DiagnosticRedactionMode,
-  type DiagnosticRuntimeState,
-  type DiagnosticSource,
-  type ExtensionSettings,
-  type MatchModality,
-  type MatchSource,
-  type ModelStatus,
-  type Rule,
+  buildActiveBuiltInEngineRules,
+  hasAnyEnabledBuiltInRule,
+  isBuiltInRuleId,
+  isBuiltInRuleName,
+} from './builtin-rules';
+import type {
+  ActivityLogEntry,
+  DiagnosticCategory,
+  DiagnosticEnvironmentSnapshot,
+  DiagnosticExportBundle,
+  DiagnosticExportSummary,
+  DiagnosticLevel,
+  DiagnosticLogEntry,
+  DiagnosticRedactionMode,
+  DiagnosticRuntimeState,
+  DiagnosticSource,
+  ExtensionSettings,
+  MatchModality,
+  MatchSource,
+  ModelStatus,
+  Rule,
 } from './types';
 import { fallbackClassifyKeywordVisual } from './visualizability';
 
@@ -374,7 +378,7 @@ class ExportRedactor {
   constructor(salt: string, rules: Rule[]) {
     this.salt = salt;
     for (const r of rules) {
-      if (r.id === SHORTS_AD_RULE_ID) continue;
+      if (isBuiltInRuleId(r.id)) continue;
       const label = `rule_${this.nextRuleIndex++}`;
       this.ruleLabelByIdOrName.set(r.id, label);
       if (r.name && r.name.trim()) {
@@ -424,7 +428,7 @@ class ExportRedactor {
   public redactRuleName(nameOrId: string): string {
     const clean = nameOrId.trim();
     if (!clean) return '';
-    if (clean === SHORTS_AD_RULE_ID || clean === SHORTS_AD_RULE_NAME) return clean;
+    if (isBuiltInRuleId(clean) || isBuiltInRuleName(clean)) return clean;
     const existing =
       this.ruleLabelByIdOrName.get(clean) ?? this.ruleLabelByIdOrName.get(clean.toLowerCase());
     if (existing) return existing;
@@ -617,6 +621,9 @@ export function computeDiagnosticHints(params: {
   } = params;
   const hints: string[] = [];
   const enabledRules = rules.filter((r) => r.enabled);
+  const builtInEngineRules = buildActiveBuiltInEngineRules(settings);
+  const effectiveEnabledRules = [...enabledRules, ...builtInEngineRules];
+  const anyBuiltInEnabled = hasAnyEnabledBuiltInRule(settings);
 
   if (!settings.masterEnabled) {
     hints.push(
@@ -624,14 +631,14 @@ export function computeDiagnosticHints(params: {
     );
   }
 
-  if (enabledRules.length === 0 && !settings.hideShortsAds) {
+  if (enabledRules.length === 0 && !anyBuiltInEnabled) {
     hints.push(
-      'No active topics or built-in Shorts Ad rules are enabled yet. Add or enable a topic in My Topics to start filtering or highlighting.'
+      'No active topics or built-in rules are enabled yet. Add or enable a topic in My Topics, or turn on a filter in Built-in Rules.'
     );
   }
 
-  const anySemanticRule = enabledRules.some((r) => r.threshold < 0.96);
-  const anyVisualRule = enabledRules.some((r) => r.modalities.visual && r.threshold < 0.95);
+  const anySemanticRule = effectiveEnabledRules.some((r) => r.threshold < 0.96);
+  const anyVisualRule = effectiveEnabledRules.some((r) => r.modalities.visual && r.threshold < 0.95);
 
   if (settings.aiEnabled && modelStatus.state === 'not_downloaded' && (anySemanticRule || anyVisualRule)) {
     hints.push(
@@ -670,7 +677,7 @@ export function computeDiagnosticHints(params: {
   if (
     runtimeState &&
     settings.masterEnabled &&
-    (enabledRules.length > 0 || settings.hideShortsAds) &&
+    (enabledRules.length > 0 || anyBuiltInEnabled) &&
     runtimeState.connectedYouTubeTabs === 0
   ) {
     hints.push(

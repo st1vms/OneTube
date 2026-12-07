@@ -21,6 +21,11 @@ interface RawCaptionTrack {
 }
 
 interface RawPlayerResponse {
+  playabilityStatus?: {
+    status?: string;
+    reason?: string;
+    desktopLegacyAgeGateReason?: unknown;
+  };
   videoDetails?: {
     videoId?: string;
     title?: string;
@@ -35,6 +40,7 @@ interface RawPlayerResponse {
     playerMicroformatRenderer?: {
       description?: { simpleText?: string; runs?: Array<{ text?: string }> };
       category?: string;
+      isFamilySafe?: boolean;
     };
   };
   captions?: {
@@ -625,6 +631,7 @@ function extractDescriptionAndTagsFromPlayerResponse(pr?: RawPlayerResponse): {
   tags: string[];
   category?: string;
   isLive?: boolean;
+  isAgeRestricted?: boolean;
 } {
   if (!pr) return { description: '', tags: [] };
   const microDesc =
@@ -655,11 +662,23 @@ function extractDescriptionAndTagsFromPlayerResponse(pr?: RawPlayerResponse): {
   if (isLive && !tags.some((t) => t.toLocaleLowerCase() === 'live')) {
     tags.push('Live');
   }
+  const playStatus = pr.playabilityStatus?.status;
+  const isAgeRestricted = Boolean(
+    pr.microformat?.playerMicroformatRenderer?.isFamilySafe === false ||
+      playStatus === 'AGE_CHECK_REQUIRED' ||
+      playStatus === 'CONTENT_CHECK_REQUIRED' ||
+      pr.playabilityStatus?.desktopLegacyAgeGateReason ||
+      (typeof pr.playabilityStatus?.reason === 'string' &&
+        /confirm\s+your\s+age|age[- ]?restricted|inappropriate\s+for\s+some\s+users/i.test(
+          pr.playabilityStatus.reason
+        ))
+  );
   return {
     description,
     tags,
     category: categoryTag ?? undefined,
     isLive: isLive || undefined,
+    isAgeRestricted: isAgeRestricted || undefined,
   };
 }
 
@@ -671,12 +690,18 @@ function emitShortsVideoMeta(
   description?: string,
   tags?: string[],
   category?: string,
-  isLive?: boolean
+  isLive?: boolean,
+  isAgeRestricted?: boolean
 ): void {
   const cleanDesc = (description ?? '').trim();
   const cleanTags = Array.isArray(tags) ? tags.filter(Boolean) : [];
-  if (!videoId || (!title && !channelName && !isAd && !cleanDesc && cleanTags.length === 0)) return;
-  const sig = `${title}|${channelName}|${isAd ? '1' : '0'}|${cleanDesc.slice(0, 120)}|${cleanTags.join(',')}|${category ?? ''}|${isLive ? '1' : '0'}`;
+  if (
+    !videoId ||
+    (!title && !channelName && !isAd && !isAgeRestricted && !cleanDesc && cleanTags.length === 0)
+  ) {
+    return;
+  }
+  const sig = `${title}|${channelName}|${isAd ? '1' : '0'}|${cleanDesc.slice(0, 120)}|${cleanTags.join(',')}|${category ?? ''}|${isLive ? '1' : '0'}|${isAgeRestricted ? '1' : '0'}`;
   if (postedMetaSignatures.get(videoId) === sig) return;
   if (postedMetaSignatures.size > 400) {
     const oldest = postedMetaSignatures.keys().next().value;
@@ -694,6 +719,7 @@ function emitShortsVideoMeta(
     category,
     isLive,
     isAd,
+    isAgeRestricted: isAgeRestricted || undefined,
   });
 }
 
@@ -803,8 +829,19 @@ function inspectReelItemWatchResponse(resp: unknown): void {
     '';
   const title = (pr?.videoDetails?.title || overlayTitle).trim();
   const channelName = (pr?.videoDetails?.author || overlayChan).trim();
-  const { description, tags, category, isLive } = extractDescriptionAndTagsFromPlayerResponse(pr);
-  emitShortsVideoMeta(videoId, title, channelName, isAd, description, tags, category, isLive);
+  const { description, tags, category, isLive, isAgeRestricted } =
+    extractDescriptionAndTagsFromPlayerResponse(pr);
+  emitShortsVideoMeta(
+    videoId,
+    title,
+    channelName,
+    isAd,
+    description,
+    tags,
+    category,
+    isLive,
+    isAgeRestricted
+  );
   scheduleShortsReelSync();
 }
 
@@ -812,10 +849,15 @@ function inspectPlayerResponse(resp: unknown): void {
   if (!resp || typeof resp !== 'object') return;
   const pr = resp as RawPlayerResponse;
   const videoId = pr.videoDetails?.videoId;
-  const { description, tags, category, isLive } = extractDescriptionAndTagsFromPlayerResponse(pr);
+  const { description, tags, category, isLive, isAgeRestricted } =
+    extractDescriptionAndTagsFromPlayerResponse(pr);
   if (
     videoId &&
-    (pr.videoDetails?.title || pr.videoDetails?.author || description || tags.length > 0)
+    (pr.videoDetails?.title ||
+      pr.videoDetails?.author ||
+      description ||
+      tags.length > 0 ||
+      isAgeRestricted)
   ) {
     emitShortsVideoMeta(
       videoId,
@@ -825,7 +867,8 @@ function inspectPlayerResponse(resp: unknown): void {
       description,
       tags,
       category,
-      isLive
+      isLive,
+      isAgeRestricted
     );
   }
   const rawTracks = pr.captions?.playerCaptionsTracklistRenderer?.captionTracks;

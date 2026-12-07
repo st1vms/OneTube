@@ -7,7 +7,8 @@ export type MatchModality =
   | 'visual_thumbnail'
   | 'caption'
   | 'video_frame'
-  | 'shorts_ad';
+  | 'shorts_ad'
+  | 'nsfw_flag';
 
 export type MatchSource =
   | 'title'
@@ -23,10 +24,13 @@ export type MatchSource =
   | 'cross_modal'
   | 'caption'
   | 'video_frame'
-  | 'shorts_ad';
+  | 'shorts_ad'
+  | 'age_restricted';
 
 export const SHORTS_AD_RULE_ID = 'builtin:hide-shorts-ads';
 export const SHORTS_AD_RULE_NAME = 'Hide Ads in Shorts';
+export const NSFW_RULE_ID = 'builtin:hide-nsfw';
+export const NSFW_RULE_NAME = 'Hide NSFW Content';
 export type HardwareBackend = 'auto' | 'webgpu' | 'wasm';
 export type ActiveBackend = 'webgpu' | 'wasm' | 'keyword-only';
 export type ModelPackId = 'multilingual-lite' | 'multilingual-balanced' | 'text-only-lite';
@@ -87,6 +91,8 @@ export interface VideoCardInput {
   isMix?: boolean;
   /** True when YouTube explicitly classifies the video as an official music track/Art Track (e.g. MUSIC_VIDEO_TYPE_*, Art Track description, - Topic channel, Verified Artist, or ♪ card badge) */
   isOfficialMusicTrack?: boolean;
+  /** True when YouTube flags the video as age-restricted / not family-safe (18+) */
+  isAgeRestricted?: boolean;
   thumbnailUrl: string;
   videoUrl: string;
   durationText?: string;
@@ -156,6 +162,7 @@ export interface WatchContext {
 export interface ExtensionSettings {
   masterEnabled: boolean;
   hideShortsAds: boolean;
+  hideNsfwContent: boolean;
   advancedMode: boolean;
   backendPreference: HardwareBackend;
   watchSampleFps: number; // 0.25 - 2.0
@@ -396,6 +403,7 @@ export const DEFAULT_GLOW_PRESETS: readonly string[] = [
 export const DEFAULT_SETTINGS: ExtensionSettings = {
   masterEnabled: true,
   hideShortsAds: false,
+  hideNsfwContent: false,
   advancedMode: false,
   backendPreference: 'auto',
   watchSampleFps: 0.5,

@@ -26,6 +26,8 @@ function inferMatchSource(match: RuleMatch): MatchSource {
       return 'video_frame';
     case 'shorts_ad':
       return 'shorts_ad';
+    case 'nsfw_flag':
+      return 'age_restricted';
     default:
       return 'title';
   }
@@ -105,6 +107,10 @@ export function formatMatchReason(match: RuleMatch): FormattedMatchReason {
     case 'shorts_ad':
       heading = 'Detected as Shorts Ad';
       detail = 'Sponsored Short';
+      break;
+    case 'age_restricted':
+      heading = 'Flagged as Age-Restricted (18+)';
+      detail = 'YouTube not family-safe';
       break;
   }
 

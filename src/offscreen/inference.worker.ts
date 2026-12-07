@@ -1,3 +1,4 @@
+import { NSFW_VISUAL_PROMPTS } from '../shared/builtin-rules';
 import {
   buildTagsSemanticText,
   computeDescriptionCacheHash,
@@ -21,6 +22,7 @@ import { computeKeywordsHash, computeRuleSetHash } from '../shared/storage';
 import { meetsThreshold } from '../shared/text-matcher';
 import {
   DEFAULT_SETTINGS,
+  NSFW_RULE_ID,
   type ExtensionSettings,
   type ModelPackId,
   type ModelStatus,
@@ -253,26 +255,41 @@ async function ensureRuleEmbeddings(): Promise<void> {
       rule: Rule;
       cacheKey: string;
       textVectors: Float32Array[];
+      visualPrompts: string[];
       visualMask: boolean[];
+      visualPromptLabels?: string[];
     }> = [];
 
     for (const rule of rulesSnapshot) {
       if (!rule.enabled || rule.keywords.length === 0) continue;
       activeIds.add(rule.id);
 
+      const isNsfwBuiltIn = rule.id === NSFW_RULE_ID;
+      const curatedVisualPrompts = isNsfwBuiltIn
+        ? NSFW_VISUAL_PROMPTS.map((p) => p.prompt)
+        : null;
+      const curatedVisualLabels = isNsfwBuiltIn
+        ? NSFW_VISUAL_PROMPTS.map((p) => p.label)
+        : undefined;
+      const expectedVisualCount = curatedVisualPrompts
+        ? curatedVisualPrompts.length
+        : rule.keywords.length;
+
       const kwHash = computeKeywordsHash(rule.keywords);
-      const cacheKey = `${rule.id}:${kwHash}:${modelId}:vis-v1`;
+      const cacheKey = isNsfwBuiltIn
+        ? `${rule.id}:${kwHash}:${modelId}:nsfw-v1`
+        : `${rule.id}:${kwHash}:${modelId}:vis-v1`;
       const expectsVisual = Boolean(activeEngine.encodeVisualPrompts);
 
       const inMem = ruleEmbeddingsByCacheKey.get(cacheKey);
-      if (inMem && (!expectsVisual || inMem.visualVectors.length === rule.keywords.length)) {
+      if (inMem && (!expectsVisual || inMem.visualVectors.length === expectedVisualCount)) {
         ruleEmbeddingsMemory.set(rule.id, inMem);
         continue;
       }
 
       const cached = await safeIdb(getRuleEmbedding(cacheKey), null);
       const cachedHasVisual = Boolean(
-        cached?.visualVectors && cached.visualVectors.length === rule.keywords.length
+        cached?.visualVectors && cached.visualVectors.length === expectedVisualCount
       );
       if (
         cached &&
@@ -282,6 +299,7 @@ async function ensureRuleEmbeddings(): Promise<void> {
         const bundle: RuleEmbeddingBundle = {
           textVectors: cached.vectors,
           visualVectors: cached.visualVectors ?? [],
+          visualPromptLabels: curatedVisualLabels,
         };
         ruleEmbeddingsByCacheKey.set(cacheKey, bundle);
         ruleEmbeddingsMemory.set(rule.id, bundle);
@@ -296,37 +314,53 @@ async function ensureRuleEmbeddings(): Promise<void> {
             : await activeEngine.encodeText(rule.keywords));
 
         // Immediately publish MiniLM text vectors so Pass 1 text semantic matching works right away
-        const provisionalBundle: RuleEmbeddingBundle = { textVectors, visualVectors: [] };
+        const provisionalBundle: RuleEmbeddingBundle = {
+          textVectors,
+          visualVectors: [],
+          visualPromptLabels: curatedVisualLabels,
+        };
         ruleEmbeddingsByCacheKey.set(cacheKey, provisionalBundle);
         ruleEmbeddingsMemory.set(rule.id, provisionalBundle);
 
         if (expectsVisual) {
-          // Classify each keyword's visualizability so non-visual keywords (e.g. "music" inside
-          // "music, anime") get empty Float32Array(0) slots and never trigger thumbnail false positives.
-          const visItems: KeywordVisualizabilityItem[] = activeEngine.classifyKeywordsVisual
-            ? await activeEngine.classifyKeywordsVisual(rule.keywords, textVectors)
-            : fallbackClassifyKeywordsVisual(rule.keywords).perKeyword;
-          const visualMask = rule.keywords.map(
-            (kw, idx) => Boolean(visItems[idx]?.visual) && isClipCompatibleKeyword(kw)
-          );
+          let visualPrompts: string[];
+          let visualMask: boolean[];
+          if (curatedVisualPrompts) {
+            visualPrompts = curatedVisualPrompts;
+            visualMask = curatedVisualPrompts.map((p) => isClipCompatibleKeyword(p));
+          } else {
+            // Classify each keyword's visualizability so non-visual keywords (e.g. "music" inside
+            // "music, anime") get empty Float32Array(0) slots and never trigger thumbnail false positives.
+            const visItems: KeywordVisualizabilityItem[] = activeEngine.classifyKeywordsVisual
+              ? await activeEngine.classifyKeywordsVisual(rule.keywords, textVectors)
+              : fallbackClassifyKeywordsVisual(rule.keywords).perKeyword;
+            visualPrompts = rule.keywords;
+            visualMask = rule.keywords.map(
+              (kw, idx) => Boolean(visItems[idx]?.visual) && isClipCompatibleKeyword(kw)
+            );
+          }
 
           // Check if Step 2 already pre-encoded every visually-active keyword for this rule!
           const preMap = activeEngine.preEncodedVisualPrompts;
           const allPreEncoded =
             preMap &&
-            rule.keywords.every((k, idx) => {
+            visualPrompts.every((k, idx) => {
               if (!visualMask[idx]) return true;
               const norm = k.trim().toLowerCase();
               return !norm || preMap.has(norm);
             });
 
           if (allPreEncoded && preMap) {
-            const visualVectors = rule.keywords.map((kw, idx) => {
+            const visualVectors = visualPrompts.map((kw, idx) => {
               if (!visualMask[idx]) return new Float32Array(0);
               const norm = kw.trim().toLowerCase();
               return norm ? (preMap.get(norm) ?? new Float32Array(0)) : new Float32Array(0);
             });
-            const bundle: RuleEmbeddingBundle = { textVectors, visualVectors };
+            const bundle: RuleEmbeddingBundle = {
+              textVectors,
+              visualVectors,
+              visualPromptLabels: curatedVisualLabels,
+            };
             ruleEmbeddingsByCacheKey.set(cacheKey, bundle);
             ruleEmbeddingsMemory.set(rule.id, bundle);
             await safeIdb(
@@ -341,7 +375,14 @@ async function ensureRuleEmbeddings(): Promise<void> {
               undefined
             );
           } else {
-            needVisualRules.push({ rule, cacheKey, textVectors, visualMask });
+            needVisualRules.push({
+              rule,
+              cacheKey,
+              textVectors,
+              visualPrompts,
+              visualMask,
+              visualPromptLabels: curatedVisualLabels,
+            });
           }
         } else {
           await safeIdb(
@@ -375,9 +416,9 @@ async function ensureRuleEmbeddings(): Promise<void> {
         const slotCounts: number[] = [];
         for (const item of needVisualRules) {
           let activeCount = 0;
-          for (let j = 0; j < item.rule.keywords.length; j++) {
+          for (let j = 0; j < item.visualPrompts.length; j++) {
             if (item.visualMask[j]) {
-              flatVisualKeywords.push(item.rule.keywords[j]);
+              flatVisualKeywords.push(item.visualPrompts[j]);
               activeCount++;
             }
           }
@@ -390,7 +431,7 @@ async function ensureRuleEmbeddings(): Promise<void> {
         let offset = 0;
         for (let i = 0; i < needVisualRules.length; i++) {
           const item = needVisualRules[i];
-          const visualVectors = item.rule.keywords.map((_, j) => {
+          const visualVectors = item.visualPrompts.map((_, j) => {
             if (!item.visualMask[j]) return new Float32Array(0);
             return encodedVisualVecs[offset++] ?? new Float32Array(0);
           });
@@ -398,6 +439,7 @@ async function ensureRuleEmbeddings(): Promise<void> {
           const bundle: RuleEmbeddingBundle = {
             textVectors: item.textVectors,
             visualVectors,
+            visualPromptLabels: item.visualPromptLabels,
           };
           ruleEmbeddingsByCacheKey.set(item.cacheKey, bundle);
           ruleEmbeddingsMemory.set(item.rule.id, bundle);
@@ -578,6 +620,8 @@ function mergeQueuedVideoInputs(prev: VideoCardInput, next: VideoCardInput): Vid
     isMix: Boolean(prev.isMix || next.isMix) || undefined,
     isOfficialMusicTrack:
       Boolean(prev.isOfficialMusicTrack || next.isOfficialMusicTrack) || undefined,
+    isAgeRestricted:
+      Boolean(prev.isAgeRestricted || next.isAgeRestricted) || undefined,
     priority: Math.min(prev.priority, next.priority),
   };
 }
@@ -920,6 +964,7 @@ async function processVideoJobBatch(
       isLive: video.isLive,
       isMix: video.isMix,
       isOfficialMusicTrack,
+      isAgeRestricted: video.isAgeRestricted,
       rules: surfaceRules,
       ruleEmbeddingsMap: emptyRuleEmbeddings,
       inferenceMs: Math.max(0, Math.round(performance.now() - start)),
@@ -936,7 +981,8 @@ async function processVideoJobBatch(
         if (
           m.matchSource === 'title' ||
           m.matchSource === 'channel' ||
-          m.matchSource === 'category'
+          m.matchSource === 'category' ||
+          m.matchSource === 'age_restricted'
         ) {
           return true;
         }
@@ -1258,6 +1304,7 @@ async function processVideoJobBatch(
         message.video.isOfficialMusicTrack ||
           isAutoGeneratedArtTrackDescription(message.video.description)
       ),
+      isAgeRestricted: message.video.isAgeRestricted,
       rules: currentRules,
       textEmbedding: item.textVec,
       channelEmbedding: item.channelVec,
@@ -1483,6 +1530,7 @@ async function processJob(job: QueuedJob): Promise<void> {
         isOfficialMusicTrack: Boolean(
           video.isOfficialMusicTrack || isAutoGeneratedArtTrackDescription(video.description)
         ),
+        isAgeRestricted: video.isAgeRestricted,
         rules: currentRules,
         textEmbedding: textVec,
         channelEmbedding: channelVec,

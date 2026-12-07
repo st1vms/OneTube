@@ -409,4 +409,95 @@ describe('Dashboard Right-Hand Guide & Tips Side Panel', () => {
     expect(guideText).toContain('same multilingual text encoder as Recommended');
     expect(guideText).not.toContain('Extra visual and language accuracy');
   });
+
+  it('organizes built-in rules into a dedicated Built-in Rules Dashboard tab and syncs the 4-tab Guide panel', async () => {
+    const { store } = createMockChrome({
+      advancedMode: false,
+      hideShortsAds: false,
+      hideNsfwContent: false,
+    });
+
+    root = createRoot(container);
+    await act(async () => {
+      root!.render(React.createElement(DashboardApp));
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    // My Topics no longer renders the inline Hide Ads in Shorts card
+    const mainOnTopics = container.querySelector('.dash-main')!.textContent ?? '';
+    expect(mainOnTopics).toContain('My Topics');
+    expect(mainOnTopics).not.toContain('Hide Ads in Shorts');
+
+    // Guide panel offers all 4 tabs: Topics, Built-in, Smart AI, Activity
+    const guideTabLabels = [
+      ...container.querySelectorAll<HTMLButtonElement>('#dash-guide-panel [role="tab"]'),
+    ].map((b) => b.textContent);
+    expect(guideTabLabels).toEqual(['Topics', 'Built-in', 'Smart AI', 'Activity']);
+
+    // Switch Dashboard sidebar to Built-in Rules tab
+    const navButtons = [...container.querySelectorAll<HTMLButtonElement>('.dash-nav-btn')];
+    const builtInNavBtn = navButtons.find((b) => b.textContent?.includes('Built-in Rules'))!;
+    expect(builtInNavBtn).toBeDefined();
+
+    await act(async () => {
+      builtInNavBtn.click();
+      await Promise.resolve();
+    });
+
+    // Main view renders the Built-in Rule Selector with Hide Ads in Shorts + Hide NSFW Content
+    const mainBuiltIn = container.querySelector('.dash-main')!;
+    expect(mainBuiltIn.querySelector('.section-title')?.textContent).toBe('Built-in Rules');
+    expect(mainBuiltIn.textContent).toContain('0 of 2 enabled');
+    expect(mainBuiltIn.textContent).toContain('Hide Ads in Shorts');
+    expect(mainBuiltIn.textContent).toContain('Hide NSFW Content');
+
+    // Guide panel automatically follows to Using Built-in Rules
+    const guideBuiltIn = container.querySelector('#dash-guide-panel')!.textContent ?? '';
+    expect(guideBuiltIn).toContain('Using Built-in Rules');
+    expect(guideBuiltIn).toContain('Hide Ads in Shorts');
+    expect(guideBuiltIn).toContain('Hide NSFW Content');
+
+    // Category filter tabs narrow the catalog cleanly
+    const safetyTab = [
+      ...mainBuiltIn.querySelectorAll<HTMLButtonElement>('.builtin-category-tabs [role="tab"]'),
+    ].find((b) => b.textContent === 'Safety')!;
+    await act(async () => {
+      safetyTab.click();
+    });
+    expect(mainBuiltIn.textContent).toContain('Hide NSFW Content');
+    expect(mainBuiltIn.textContent).not.toContain('Hide Ads in Shorts');
+
+    const allTab = [
+      ...mainBuiltIn.querySelectorAll<HTMLButtonElement>('.builtin-category-tabs [role="tab"]'),
+    ].find((b) => b.textContent === 'All')!;
+    await act(async () => {
+      allTab.click();
+    });
+
+    // Toggling both rules persists settings and updates sidebar + header counts
+    const shortsToggle = mainBuiltIn.querySelector<HTMLInputElement>(
+      'input[aria-label="Hide Ads in Shorts"]'
+    )!;
+    const nsfwToggle = mainBuiltIn.querySelector<HTMLInputElement>(
+      'input[aria-label="Hide NSFW Content"]'
+    )!;
+    await act(async () => {
+      shortsToggle.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect((store[STORAGE_KEYS.SETTINGS] as ExtensionSettings).hideShortsAds).toBe(true);
+    expect(builtInNavBtn.textContent).toContain('Built-in Rules (1/2)');
+
+    await act(async () => {
+      nsfwToggle.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect((store[STORAGE_KEYS.SETTINGS] as ExtensionSettings).hideNsfwContent).toBe(true);
+    expect(builtInNavBtn.textContent).toContain('Built-in Rules (2/2)');
+    expect(mainBuiltIn.textContent).toContain('2 of 2 enabled');
+  });
 });

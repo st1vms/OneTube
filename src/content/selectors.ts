@@ -695,6 +695,7 @@ export interface ShortMetaFallback {
   category?: string;
   isLive?: boolean;
   isAd?: boolean;
+  isAgeRestricted?: boolean;
 }
 
 function extractYouTubeThumbVideoId(urlOrStyle: string | null | undefined): string | null {
@@ -904,6 +905,7 @@ export function extractPreloadedShortInput(
     tags: combinedTags.length > 0 ? combinedTags : undefined,
     category: metaFallback?.category,
     isLive: metaFallback?.isLive,
+    isAgeRestricted: metaFallback?.isAgeRestricted,
     thumbnailUrl,
     videoUrl: `https://www.youtube.com/shorts/${videoId}`,
     priority: 1,

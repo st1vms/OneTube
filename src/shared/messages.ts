@@ -361,6 +361,7 @@ export type MainWorldBridgePayload =
       category?: string;
       isLive?: boolean;
       isAd?: boolean;
+      isAgeRestricted?: boolean;
     }
   | {
       channel: typeof MAIN_WORLD_CHANNEL;

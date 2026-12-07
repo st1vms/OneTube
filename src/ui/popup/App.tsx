@@ -1,5 +1,12 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  BUILT_IN_RULES,
+  countEnabledBuiltInRules,
+  isBuiltInRuleEnabled,
+  type BuiltInRuleSettingKey,
+} from '../../shared/builtin-rules';
 import type { UiSnapshotResponse } from '../../shared/messages';
+import { getModelPack } from '../../shared/model-catalog';
 import { APP_VERSION } from '../../shared/version';
 import {
   addRuleAtomic,
@@ -13,6 +20,7 @@ import {
 import {
   DEFAULT_GLOW_PRESETS,
   DEFAULT_RULE_THRESHOLD,
+  DEFAULT_SETTINGS,
   getSensitivityPresetKey,
   SENSITIVITY_PRESETS,
   type Rule,
@@ -233,6 +241,7 @@ function ThresholdPicker({
 
 export function PopupApp(): React.JSX.Element {
   const [snapshot, setSnapshot] = useState<UiSnapshotResponse | null>(null);
+  const [builtInOpen, setBuiltInOpen] = useState(false);
   const [quickType, setQuickType] = useState<RuleType>('filter');
   const [quickName, setQuickName] = useState('');
   const [quickKeywords, setQuickKeywords] = useState('');
@@ -321,8 +330,8 @@ export function PopupApp(): React.JSX.Element {
     await refresh();
   };
 
-  const toggleHideShortsAds = async (enabled: boolean) => {
-    await saveSettings({ hideShortsAds: enabled });
+  const toggleBuiltInRule = async (settingKey: BuiltInRuleSettingKey, enabled: boolean) => {
+    await saveSettings({ [settingKey]: enabled });
     await refresh();
   };
 
@@ -484,9 +493,17 @@ export function PopupApp(): React.JSX.Element {
 
   const stats = snapshot?.pageStats ?? snapshot?.stats;
   const modelStatus = snapshot?.modelStatus;
-  const masterEnabled = snapshot?.settings.masterEnabled ?? true;
-  const hideShortsAds = snapshot?.settings.hideShortsAds ?? false;
-  const advancedMode = snapshot?.settings.advancedMode ?? false;
+  const settings = snapshot?.settings ?? DEFAULT_SETTINGS;
+  const masterEnabled = settings.masterEnabled;
+  const advancedMode = settings.advancedMode;
+  const enabledBuiltInCount = countEnabledBuiltInRules(settings);
+  const selectedPack = getModelPack(settings.modelPack);
+  const visionActive =
+    settings.aiEnabled &&
+    selectedPack.supportsVision &&
+    (modelStatus?.state === 'ready'
+      ? Boolean(modelStatus.visionReady)
+      : modelStatus?.state === 'downloading' || modelStatus?.state === 'loading');
 
   return (
     <div className="popup-root">
@@ -599,25 +616,78 @@ export function PopupApp(): React.JSX.Element {
         )}
       </div>
 
-      <div className="rule-row" style={{ padding: '9px 11px' }}>
-        <div className="rule-row-info">
-          <div className="rule-row-title">
-            <span className="badge badge-hide">Hide</span>
-            <span>Hide Ads in Shorts</span>
-          </div>
-          <div className="rule-row-keywords">Mute &amp; hide Sponsored Shorts</div>
-        </div>
-        <label
-          className="switch"
-          title={hideShortsAds ? 'Disable Hide Ads in Shorts' : 'Enable Hide Ads in Shorts'}
+      <div className="builtin-panel">
+        <button
+          type="button"
+          className="builtin-panel-header"
+          aria-expanded={builtInOpen}
+          aria-controls="popup-builtin-rules"
+          onClick={() => setBuiltInOpen((prev) => !prev)}
         >
-          <input
-            type="checkbox"
-            checked={hideShortsAds}
-            onChange={(e) => void toggleHideShortsAds(e.target.checked)}
-          />
-          <span className="switch-track" />
-        </label>
+          <span className="builtin-panel-title">
+            <span
+              className={`builtin-panel-chevron ${builtInOpen ? 'builtin-panel-chevron--open' : ''}`}
+              aria-hidden="true"
+            >
+              ▸
+            </span>
+            <span>Built-in Rules</span>
+          </span>
+          <span
+            className={`badge ${enabledBuiltInCount > 0 ? 'badge-highlight' : 'badge-neutral'}`}
+          >
+            {enabledBuiltInCount}/{BUILT_IN_RULES.length} active
+          </span>
+        </button>
+
+        {builtInOpen && (
+          <div id="popup-builtin-rules" className="builtin-panel-body">
+            {BUILT_IN_RULES.map((def) => {
+              const enabled = isBuiltInRuleEnabled(def, settings);
+              const showVisionNote = def.engineKind === 'hybrid' && enabled && !visionActive;
+              return (
+                <div key={def.id} className="builtin-item">
+                  <div className="builtin-item-top">
+                    <div className="rule-row-info">
+                      <div className="rule-row-title">
+                        <span
+                          className={`badge ${
+                            def.type === 'filter' ? 'badge-hide' : 'badge-highlight'
+                          }`}
+                        >
+                          {def.type === 'filter' ? 'Hide' : 'Highlight'}
+                        </span>
+                        <span>{def.name}</span>
+                        <span className="badge badge-neutral builtin-surface-badge">
+                          {def.popupSurfaceLabel}
+                        </span>
+                      </div>
+                      <div className="rule-row-keywords">{def.shortDescription}</div>
+                    </div>
+                    <label
+                      className="switch"
+                      title={enabled ? `Disable ${def.name}` : `Enable ${def.name}`}
+                    >
+                      <input
+                        type="checkbox"
+                        aria-label={def.name}
+                        checked={enabled}
+                        onChange={(e) => void toggleBuiltInRule(def.settingKey, e.target.checked)}
+                      />
+                      <span className="switch-track" />
+                    </label>
+                  </div>
+                  {showVisionNote && (
+                    <div className="builtin-ai-note">
+                      18+ flags &amp; text active now — enable Visual Smart AI in Dashboard to also
+                      screen thumbnails &amp; Watch frames.
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
       </div>
 
       <form

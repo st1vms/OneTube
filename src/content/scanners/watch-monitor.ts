@@ -47,6 +47,7 @@ export class WatchPageMonitor {
   private tags: string[] = [];
   private category: string | undefined;
   private isLive = false;
+  private isAgeRestricted = false;
   private settings: ExtensionSettings | null = null;
   private ruleSetHash = '';
   private captionMatches: WatchCaptionMatch[] = [];
@@ -185,6 +186,7 @@ export class WatchPageMonitor {
     this.videoId = null;
     this.category = undefined;
     this.isLive = false;
+    this.isAgeRestricted = false;
     this.captionMatches = [];
     this.captionsReceivedForVideo = false;
     this.metadataEvaluatedForVideo = false;
@@ -255,6 +257,7 @@ export class WatchPageMonitor {
       tags?: string[];
       category?: string;
       isLive?: boolean;
+      isAgeRestricted?: boolean;
     }
   ): void {
     if (!this.active || !this.videoId || videoId !== this.videoId) return;
@@ -293,6 +296,10 @@ export class WatchPageMonitor {
     }
     if (meta.isLive && !this.isLive) {
       this.isLive = true;
+      changed = true;
+    }
+    if (meta.isAgeRestricted && !this.isAgeRestricted) {
+      this.isAgeRestricted = true;
       changed = true;
     }
     if (changed) {
@@ -456,6 +463,7 @@ export class WatchPageMonitor {
       tags: this.tags.length > 0 ? this.tags : undefined,
       category: this.category,
       isLive: this.isLive || undefined,
+      isAgeRestricted: this.isAgeRestricted || undefined,
       thumbnailUrl: buildFallbackThumbnailUrl(this.videoId),
       videoUrl: window.location.href,
       priority: 0,

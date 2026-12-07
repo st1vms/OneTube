@@ -22,9 +22,12 @@ import {
 import { createNewRule, STORAGE_KEYS } from '../../src/shared/storage';
 import {
   DEFAULT_SETTINGS,
+  NSFW_RULE_ID,
+  NSFW_RULE_NAME,
   SHORTS_AD_RULE_ID,
   SHORTS_AD_RULE_NAME,
   type ActivityLogEntry,
+  type DiagnosticEnvironmentSnapshot,
   type DiagnosticLogEntry,
 } from '../../src/shared/types';
 import { APP_VERSION } from '../../src/shared/version';
@@ -600,5 +603,77 @@ describe('Diagnostic Logging, Sanitization & Privacy-Safe Export', () => {
     } finally {
       (globalThis as unknown as { chrome?: unknown }).chrome = prevChrome;
     }
+  });
+
+  it('preserves Hide NSFW Content built-in metadata safely in redacted exports and factors it into diagnostic hints', () => {
+    const baseEnv: DiagnosticEnvironmentSnapshot = {
+      extensionName: 'YoutubeOne',
+      extensionVersion: APP_VERSION,
+      buildMode: 'cws',
+      userAgent: 'Chrome/134',
+      platform: 'Linux',
+      language: 'en-US',
+      hardwareConcurrency: 8,
+      deviceMemoryGb: 16,
+      crossOriginIsolated: false,
+      webgpu: { available: false },
+      modelStatus: {
+        state: 'not_downloaded',
+        buildMode: 'cws',
+        modelPack: 'multilingual-lite',
+        modelId: 'test',
+        activeBackend: 'keyword-only',
+        webgpuAvailable: false,
+        downloadProgress: 0,
+        bundledModels: [],
+      },
+      settings: { ...DEFAULT_SETTINGS, hideNsfwContent: true },
+      cacheStats: { cachedVideos: 1, cachedRules: 1, logEntries: 1, diagnosticLogEntries: 1 },
+      transformersCache: { fileCount: 0, totalBytes: 0, files: [] },
+      rules: [],
+    };
+
+    const redacted = buildDiagnosticExportBundle({
+      redactionMode: 'redacted',
+      environment: baseEnv,
+      rules: [],
+      recentActivity: [
+        {
+          id: 1,
+          timestamp: 1000,
+          videoId: 'dQw4w9WgXcQ',
+          title: 'Private Mature Video Title',
+          channelName: 'Private Channel',
+          surface: 'feed',
+          action: 'blocked',
+          ruleId: NSFW_RULE_ID,
+          ruleName: NSFW_RULE_NAME,
+          modality: 'nsfw_flag',
+          matchSource: 'age_restricted',
+          matchedExcerpt: 'Age-restricted (18+)',
+          score: 0.98,
+        },
+      ],
+      eventsNewestFirst: [],
+      saltForTests: 'nsfw-test-salt',
+    });
+
+    const serialized = JSON.stringify(redacted);
+    expect(serialized).not.toContain('dQw4w9WgXcQ');
+    expect(serialized).not.toContain('Private Mature Video Title');
+    expect(serialized).not.toContain('Private Channel');
+    expect(redacted.recentActivity[0].ruleId).toBe(NSFW_RULE_ID);
+    expect(redacted.recentActivity[0].ruleName).toBe(NSFW_RULE_NAME);
+    expect(redacted.recentActivity[0].matchSource).toBe('age_restricted');
+    expect(redacted.summary.activityCounts.byModality.nsfw_flag).toBe(1);
+    expect(redacted.summary.activityCounts.byMatchSource.age_restricted).toBe(1);
+
+    // Enabling Hide NSFW Content suppresses the "no active topics" hint and surfaces Smart AI download guidance
+    expect(
+      redacted.summary.diagnosticHints.some((h) => h.includes('No active topics or built-in rules'))
+    ).toBe(false);
+    expect(
+      redacted.summary.diagnosticHints.some((h) => h.includes('not been downloaded yet'))
+    ).toBe(true);
   });
 });
