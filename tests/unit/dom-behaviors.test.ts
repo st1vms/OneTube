@@ -2859,6 +2859,126 @@ describe('Feed Card Masking, Multi-Filter Support & Hover Isolation', () => {
     }
   });
 
+  it('shows the same off-screen highlight toast on Watch sidebar ("Highlighted Up Next") when scrolled away or below viewport', () => {
+    vi.useFakeTimers();
+    try {
+      Object.defineProperty(window, 'innerHeight', { value: 900, configurable: true });
+      Object.defineProperty(window, 'innerWidth', { value: 1280, configurable: true });
+      document.body.innerHTML = `
+        <ytd-watch-flexy>
+          <div id="secondary">
+            <div id="related">
+              <ytd-watch-next-secondary-results-renderer>
+                <div id="items">
+                  <div id="side-a"></div>
+                  <div id="side-b"></div>
+                  <div id="side-c"></div>
+                  <div id="side-d"></div>
+                </div>
+              </ytd-watch-next-secondary-results-renderer>
+            </div>
+          </div>
+        </ytd-watch-flexy>
+      `;
+
+      const itemsHost = document.querySelector<HTMLElement>('#related #items')!;
+      let shelfRect = new DOMRect(860, 80, 400, 260); // visible beside the player initially
+
+      const shelf = new HighlightShelfController({
+        orientation: 'vertical',
+        mountResolver: () => itemsHost,
+        deduplicateOriginal: () => true,
+      });
+
+      const makeSidebarResult = (videoId: string, score = 0.91): VideoEvaluationResult => ({
+        videoId,
+        surface: 'sidebar',
+        ruleSetHash: 'hash-watch-toast',
+        topFilter: null,
+        topHighlighter: {
+          ruleId: 'hl-side',
+          ruleName: 'GTA',
+          ruleType: 'highlighter',
+          score,
+          modality: 'exact_text',
+          glowColor: '#38bdf8',
+        },
+        allMatches: [],
+        inferenceMs: 1,
+        fromCache: false,
+      });
+
+      // 1. First highlight while sidebar shelf is visible beside player -> NO toast
+      shelf.upsertHighlighted(
+        makeCard('watchSide01', 'Visible Sidebar Highlight'),
+        makeSidebarResult('watchSide01'),
+        document.getElementById('side-a')!
+      );
+      const shelfEl = document.getElementById('ytai-sidebar-highlight-shelf')!;
+      expect(shelfEl).not.toBeNull();
+      vi.spyOn(shelfEl, 'getBoundingClientRect').mockImplementation(() => shelfRect);
+      expect(document.getElementById('ytai-highlight-toast')).toBeNull();
+
+      // 2. Theater mode / narrow Watch layout places the sidebar shelf below the viewport ->
+      //    new result shows the toast with arrow-down and "Jump to Highlighted Up Next"!
+      shelfRect = new DOMRect(860, 1080, 400, 260);
+      shelf.upsertHighlighted(
+        makeCard('watchSide02', 'Below-Fold Sidebar Highlight'),
+        makeSidebarResult('watchSide02'),
+        document.getElementById('side-b')!
+      );
+      const toastEl = document.getElementById('ytai-highlight-toast')!;
+      expect(toastEl).not.toBeNull();
+      expect(toastEl.textContent).toContain('1 new highlighted result');
+      expect(toastEl.querySelector<HTMLButtonElement>('.ytai-highlight-toast-main')?.title).toBe(
+        'Jump to Highlighted Up Next'
+      );
+      expect(
+        toastEl.querySelector('.ytai-highlight-toast-main svg[data-ytai-icon="arrow-down"]')
+      ).not.toBeNull();
+
+      // 3. Scrolling down past the shelf (e.g. reading Watch comments, shelf now above viewport) ->
+      //    flips arrow to arrow-up and live-updates count when another side highlight arrives!
+      shelfRect = new DOMRect(860, -640, 400, 260);
+      window.dispatchEvent(new Event('scroll'));
+      expect(
+        toastEl.querySelector('.ytai-highlight-toast-main svg[data-ytai-icon="arrow-up"]')
+      ).not.toBeNull();
+      shelf.upsertHighlighted(
+        makeCard('watchSide03', 'Second Offscreen Sidebar Highlight'),
+        makeSidebarResult('watchSide03'),
+        document.getElementById('side-c')!
+      );
+      expect(document.getElementById('ytai-highlight-toast')).toBe(toastEl);
+      expect(toastEl.textContent).toContain('2 new highlighted results');
+
+      // 4. Clicking View expands a collapsed sidebar shelf, scrolls it into view, and hides toast
+      shelfEl.querySelector<HTMLButtonElement>('.ytai-shelf-header .ytai-btn')!.click();
+      expect(shelfEl.querySelector<HTMLElement>('.ytai-shelf-list')?.style.display).toBe('none');
+      const scrollIntoViewSpy = vi.fn();
+      shelfEl.scrollIntoView = scrollIntoViewSpy;
+      toastEl.querySelector<HTMLButtonElement>('.ytai-highlight-toast-main')!.click();
+      expect(scrollIntoViewSpy).toHaveBeenCalledWith({ behavior: 'smooth', block: 'start' });
+      expect(shelfEl.querySelector<HTMLElement>('.ytai-shelf-list')?.style.display).toBe('');
+      expect(document.getElementById('ytai-highlight-toast')).toBeNull();
+
+      // 5. Resizing back into view (e.g. exiting Theater mode) hides an open toast automatically
+      shelf.upsertHighlighted(
+        makeCard('watchSide04', 'Third Offscreen Sidebar Highlight'),
+        makeSidebarResult('watchSide04'),
+        document.getElementById('side-d')!
+      );
+      expect(document.getElementById('ytai-highlight-toast')).not.toBeNull();
+      shelfRect = new DOMRect(860, 80, 400, 260);
+      window.dispatchEvent(new Event('resize'));
+      expect(document.getElementById('ytai-highlight-toast')).toBeNull();
+
+      shelf.clear();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('renders descriptive per-rule match tags and floating tooltips on hidden Feed, Shorts, and Shelf conflict cards', () => {
     document.body.innerHTML = `
       <div id="feed-root">

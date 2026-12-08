@@ -1110,8 +1110,19 @@ export function findFeedShelfMountPoint(): ShelfMountPoint | null {
 }
 
 export function findSidebarShelfMountTarget(): HTMLElement | null {
-  const el = document.querySelector<HTMLElement>(YT_SELECTORS.sidebarItemsRoot);
-  if (el && !isInsideHiddenYouTubePage(el)) return el;
-  const fallback = document.querySelector<HTMLElement>(YT_SELECTORS.sidebarContainer);
-  return fallback && !isInsideHiddenYouTubePage(fallback) ? fallback : null;
+  for (const sel of [
+    'ytd-watch-flexy:not([hidden]) #related #items',
+    '#related #items',
+    'ytd-watch-next-secondary-results-renderer #items',
+    'ytd-watch-flexy:not([hidden]) #related ytd-watch-next-secondary-results-renderer',
+    '#related ytd-watch-next-secondary-results-renderer',
+    'ytd-watch-flexy:not([hidden]) #related',
+    '#related',
+  ]) {
+    const candidates = document.querySelectorAll<HTMLElement>(sel);
+    for (const el of candidates) {
+      if (!isInsideHiddenYouTubePage(el)) return el;
+    }
+  }
+  return null;
 }

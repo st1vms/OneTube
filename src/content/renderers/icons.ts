@@ -6,6 +6,7 @@
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
 export type ContentIconName =
+  | 'arrow-down'
   | 'arrow-up'
   | 'check'
   | 'chevron-down'
@@ -21,6 +22,10 @@ export type ContentIconName =
 type SvgElementSpec = [tag: string, attrs: Record<string, string>];
 
 const ICON_SPECS: Record<ContentIconName, ReadonlyArray<SvgElementSpec>> = {
+  'arrow-down': [
+    ['path', { d: 'm5 12 7 7 7-7' }],
+    ['path', { d: 'M12 5v14' }],
+  ],
   'arrow-up': [
     ['path', { d: 'm5 12 7-7 7 7' }],
     ['path', { d: 'M12 19V5' }],

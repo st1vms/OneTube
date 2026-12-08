@@ -161,11 +161,13 @@ export class HighlightShelfController {
   private collapsed = false;
   private nextOrder = 0;
 
-  // Off-screen "new highlighted results" toast state (horizontal feed/results shelf)
+  // Off-screen "new highlighted results" toast state (feed/results shelf & Watch Up Next sidebar shelf)
   private readonly unseenOffscreenIds = new Set<string>();
   private toastEl: HTMLDivElement | null = null;
   private toastLabelEl: HTMLSpanElement | null = null;
   private toastDotEl: HTMLSpanElement | null = null;
+  private toastActionEl: HTMLSpanElement | null = null;
+  private toastArrowDirection: 'up' | 'down' | null = null;
   private toastVisible = false;
   private dismissCount = 0;
   private cooldownUntil = 0;
@@ -177,8 +179,24 @@ export class HighlightShelfController {
 
   private readonly handleViewportCheck = (): void => {
     if (!this.shelfEl || !this.shelfEl.isConnected) return;
+    if (this.isFullscreenActive()) {
+      if (this.toastVisible) {
+        this.hideToastDom();
+      }
+      return;
+    }
     if (!this.isShelfOffscreen()) {
       this.resetToastState();
+      return;
+    }
+    if (this.toastVisible) {
+      this.syncToastContent();
+    } else if (
+      this.unseenOffscreenIds.size > 0 &&
+      this.reappearTimer === null &&
+      Date.now() >= this.cooldownUntil
+    ) {
+      this.showToast();
     }
   };
 
@@ -261,7 +279,7 @@ export class HighlightShelfController {
     });
     this.render();
 
-    if (this.orientation === 'horizontal' && isBrandNewItem) {
+    if (isBrandNewItem) {
       if (result.topHighlighter?.glowColor) {
         this.lastAccentColor = result.topHighlighter.glowColor;
       }
@@ -490,22 +508,32 @@ export class HighlightShelfController {
     return this.shelfEl;
   }
 
-  private isShelfOffscreen(): boolean {
-    if (!this.shelfEl || !this.shelfEl.isConnected) return false;
-    if (isInsideHiddenYouTubePage(this.shelfEl)) return false;
+  private isFullscreenActive(): boolean {
+    return typeof document !== 'undefined' && Boolean(document.fullscreenElement);
+  }
+
+  private getShelfOffscreenDirection(): 'above' | 'below' | null {
+    if (!this.shelfEl || !this.shelfEl.isConnected) return null;
+    if (isInsideHiddenYouTubePage(this.shelfEl)) return null;
     const rect = this.shelfEl.getBoundingClientRect();
     const vh = window.innerHeight || document.documentElement.clientHeight || 0;
+    const vw = window.innerWidth || document.documentElement.clientWidth || 0;
     // If layout geometry isn't measurable (0x0 in unmocked jsdom), fall back to scrollY
     if (rect.width === 0 && rect.height === 0) {
-      return window.scrollY > 400;
+      return window.scrollY > 400 ? 'above' : null;
     }
-    if (rect.bottom <= HEADER_SAFE_OFFSET_PX + 8) return true;
-    if (vh > 0 && rect.top >= vh - 8) return true;
-    return false;
+    if (rect.bottom <= HEADER_SAFE_OFFSET_PX + 8) return 'above';
+    if (vh > 0 && rect.top >= vh - 8) return 'below';
+    if (vw > 0 && (rect.right <= 8 || rect.left >= vw - 8)) return 'above';
+    return null;
+  }
+
+  private isShelfOffscreen(): boolean {
+    return this.getShelfOffscreenDirection() !== null;
   }
 
   private observeShelfVisibility(el: HTMLDivElement): void {
-    if (this.orientation !== 'horizontal' || typeof IntersectionObserver === 'undefined') return;
+    if (typeof IntersectionObserver === 'undefined') return;
     if (this.observedShelfEl === el && this.shelfVisibilityObserver) return;
     this.shelfVisibilityObserver?.disconnect();
     this.observedShelfEl = el;
@@ -525,12 +553,16 @@ export class HighlightShelfController {
   private attachScrollWatcher(): void {
     if (this.scrollListenerAttached || typeof window === 'undefined') return;
     window.addEventListener('scroll', this.handleViewportCheck, { passive: true });
+    window.addEventListener('resize', this.handleViewportCheck, { passive: true });
+    document.addEventListener('fullscreenchange', this.handleViewportCheck);
     this.scrollListenerAttached = true;
   }
 
   private detachScrollWatcher(): void {
     if (!this.scrollListenerAttached || typeof window === 'undefined') return;
     window.removeEventListener('scroll', this.handleViewportCheck);
+    window.removeEventListener('resize', this.handleViewportCheck);
+    document.removeEventListener('fullscreenchange', this.handleViewportCheck);
     this.scrollListenerAttached = false;
   }
 
@@ -603,7 +635,10 @@ export class HighlightShelfController {
     const jumpBtn = document.createElement('button');
     jumpBtn.type = 'button';
     jumpBtn.className = 'ytai-highlight-toast-main';
-    jumpBtn.title = 'Jump to Highlighted for you';
+    jumpBtn.title =
+      this.orientation === 'vertical'
+        ? 'Jump to Highlighted Up Next'
+        : 'Jump to Highlighted for you';
     jumpBtn.addEventListener('click', (e) => {
       e.preventDefault();
       e.stopPropagation();
@@ -643,6 +678,8 @@ export class HighlightShelfController {
     this.toastEl = toast;
     this.toastLabelEl = label;
     this.toastDotEl = dot;
+    this.toastActionEl = action;
+    this.toastArrowDirection = 'up';
     return toast;
   }
 
@@ -657,10 +694,27 @@ export class HighlightShelfController {
     if (this.toastDotEl) {
       this.toastDotEl.style.setProperty('--ytai-glow-color', this.lastAccentColor);
     }
+    if (this.toastActionEl) {
+      const nextDir: 'up' | 'down' =
+        this.getShelfOffscreenDirection() === 'below' ? 'down' : 'up';
+      if (this.toastArrowDirection !== nextDir) {
+        this.toastArrowDirection = nextDir;
+        const actionLabel = document.createElement('span');
+        actionLabel.textContent = 'View';
+        this.toastActionEl.replaceChildren(
+          actionLabel,
+          createContentIcon(nextDir === 'down' ? 'arrow-down' : 'arrow-up', 12)
+        );
+      }
+    }
   }
 
   private showToast(): void {
     if (this.unseenOffscreenIds.size === 0 || !this.isShelfOffscreen()) return;
+    if (this.isFullscreenActive()) {
+      this.attachScrollWatcher();
+      return;
+    }
     this.clearReappearTimer();
     this.ensureToastElement();
     this.toastVisible = true;
@@ -675,6 +729,8 @@ export class HighlightShelfController {
       this.toastEl = null;
       this.toastLabelEl = null;
       this.toastDotEl = null;
+      this.toastActionEl = null;
+      this.toastArrowDirection = null;
     }
   }
 
