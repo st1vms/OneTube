@@ -286,7 +286,7 @@ describe('Popup Rule Threshold Picker', () => {
     const musicSourcesGroup = container.querySelector('[aria-label="Music sources"]')!;
     const animeSourcesGroup = container.querySelector('[aria-label="Anime sources"]')!;
 
-    // Filter rules show 5 sources (Title, Category, Desc/Tags, Thumbnails, Captions); highlighters show 4 (no Captions)
+    // Both Hide and Highlight rules show all 5 sources (Title, Category, Desc/Tags, Thumbnails, Captions)
     expect([...newSourcesGroup.querySelectorAll('button')].map((b) => b.textContent)).toEqual([
       'Title',
       'Category',
@@ -306,7 +306,15 @@ describe('Popup Rule Threshold Picker', () => {
       'Category',
       'Desc/Tags',
       'Thumbnails',
+      'Captions',
     ]);
+    // Creator and saved rule source buttons must use identical chip classes so their 3+2 layout stays identical
+    expect(
+      [...newSourcesGroup.querySelectorAll('button')].map((b) => b.classList.contains('source-chip--sm'))
+    ).toEqual([false, false, false, false, false]);
+    expect(
+      [...animeSourcesGroup.querySelectorAll('button')].map((b) => b.classList.contains('source-chip--sm'))
+    ).toEqual([false, false, false, false, false]);
 
     // Saved Music rule reflects visual=false initially
     const musicThumbBtn = [...musicSourcesGroup.querySelectorAll('button')].find(
@@ -346,6 +354,7 @@ describe('Popup Rule Threshold Picker', () => {
       'Category',
       'Desc/Tags',
       'Thumbnails',
+      'Captions',
     ]);
 
     const newThumbBtn = [...newHighlightSources.querySelectorAll('button')].find(

@@ -74,7 +74,6 @@ const SOURCE_OPTIONS: ReadonlyArray<{
   label: string;
   title: string;
   icon: UiIconName;
-  filterOnly?: boolean;
 }> = [
   { key: 'text', label: 'Title', title: 'Title & Channel name', icon: 'type' },
   {
@@ -98,9 +97,8 @@ const SOURCE_OPTIONS: ReadonlyArray<{
   {
     key: 'captions',
     label: 'Captions',
-    title: 'Watch Captions (/watch playback)',
+    title: 'Video Captions & Spoken Transcript (cards + /watch)',
     icon: 'captions',
-    filterOnly: true,
   },
 ];
 
@@ -112,7 +110,6 @@ const SENSITIVITY_ICONS: Record<(typeof SENSITIVITY_PRESETS)[number]['key'], UiI
 
 interface SourcePickerProps {
   modalities: Rule['modalities'];
-  ruleType: RuleType;
   compact?: boolean;
   ariaLabelPrefix: string;
   hint?: string | null;
@@ -121,13 +118,12 @@ interface SourcePickerProps {
 
 function SourcePicker({
   modalities,
-  ruleType,
   compact = false,
   ariaLabelPrefix,
   hint,
   onToggle,
 }: SourcePickerProps): React.JSX.Element {
-  const visibleSources = SOURCE_OPTIONS.filter((s) => !s.filterOnly || ruleType === 'filter');
+  const visibleSources = SOURCE_OPTIONS;
   const isEnabled = (key: ModalityKey): boolean =>
     key === 'description' || key === 'category'
       ? modalities[key] !== false
@@ -157,9 +153,7 @@ function SourcePicker({
             <button
               key={src.key}
               type="button"
-              className={`source-chip ${compact ? 'source-chip--sm' : ''} ${
-                active ? 'source-chip--active' : ''
-              }`}
+              className={`source-chip ${active ? 'source-chip--active' : ''}`}
               aria-pressed={active}
               title={`${src.title} (${active ? 'on' : 'off'})`}
               onClick={() => onToggle(src.key, !active)}
@@ -523,9 +517,7 @@ export function PopupApp(): React.JSX.Element {
       resolvedModalities.visual = classified.anyVisual;
     }
 
-    const hasAnyVisibleQuickSource = SOURCE_OPTIONS.some(
-      (s) => (!s.filterOnly || quickType === 'filter') && resolvedModalities[s.key]
-    );
+    const hasAnyVisibleQuickSource = SOURCE_OPTIONS.some((s) => resolvedModalities[s.key]);
     if (!hasAnyVisibleQuickSource) return;
 
     const rule: Rule = createNewRule({
@@ -840,7 +832,6 @@ export function PopupApp(): React.JSX.Element {
 
         <SourcePicker
           modalities={quickModalities}
-          ruleType={quickType}
           ariaLabelPrefix="New topic"
           hint={quickVisualHint}
           onToggle={(key, nextVal) => {
@@ -901,11 +892,7 @@ export function PopupApp(): React.JSX.Element {
         <button
           type="submit"
           className={`btn btn-sm ${quickType === 'filter' ? 'btn-hide' : 'btn-primary'}`}
-          disabled={
-            !SOURCE_OPTIONS.some(
-              (s) => (!s.filterOnly || quickType === 'filter') && quickModalities[s.key]
-            )
-          }
+          disabled={!SOURCE_OPTIONS.some((s) => quickModalities[s.key])}
         >
           <UiIcon name={quickType === 'filter' ? 'eye-off' : 'sparkles'} size={13} />
           <span>{quickType === 'filter' ? 'Hide this topic' : 'Highlight this topic'}</span>
@@ -997,7 +984,6 @@ export function PopupApp(): React.JSX.Element {
                     <SourcePicker
                       compact
                       modalities={rule.modalities}
-                      ruleType={rule.type}
                       ariaLabelPrefix={rule.name}
                       onToggle={(key, nextVal) =>
                         void handleRuleModalityToggle(rule.id, key, nextVal)

@@ -1,5 +1,5 @@
 import { stripCaptionStageCues } from '../shared/description-utils';
-import type { CaptionCue, CaptionWindow } from '../shared/types';
+import type { CaptionCue, CaptionWindow, CardCaptionSegment } from '../shared/types';
 
 export { stripCaptionStageCues };
 
@@ -170,4 +170,125 @@ export function buildCaptionWindows(
   }
 
   return windows;
+}
+
+/**
+ * Groups spoken caption cues into non-overlapping fixed-duration segments (~25s)
+ * for fast, accurate card-level Hide & Highlight scoring without double-counting
+ * a single spoken sentence across overlapping sliding windows.
+ */
+export function buildCardCaptionSegments(
+  cues: CaptionCue[],
+  segmentSec = 25,
+  maxSegments = 90
+): CardCaptionSegment[] {
+  const sanitizedCues: CaptionCue[] = [];
+  for (const cue of cues) {
+    const cleanText = stripCaptionStageCues(cue.text);
+    if (cleanText) {
+      sanitizedCues.push(cleanText === cue.text ? cue : { ...cue, text: cleanText });
+    }
+  }
+  if (sanitizedCues.length === 0) return [];
+
+  const sorted = [...sanitizedCues].sort((a, b) => a.startSec - b.startSec);
+  const safeSegmentSec = Math.max(5, segmentSec);
+  const buckets = new Map<number, { startSec: number; parts: string[]; lastPart: string }>();
+
+  for (const cue of sorted) {
+    const startSec = Math.max(0, Number.isFinite(cue.startSec) ? cue.startSec : 0);
+    const bucketIdx = Math.floor(startSec / safeSegmentSec);
+    let bucket = buckets.get(bucketIdx);
+    if (!bucket) {
+      bucket = { startSec, parts: [], lastPart: '' };
+      buckets.set(bucketIdx, bucket);
+    }
+    if (cue.text !== bucket.lastPart) {
+      bucket.parts.push(cue.text);
+      bucket.lastPart = cue.text;
+    }
+  }
+
+  const orderedIndices = [...buckets.keys()].sort((a, b) => a - b);
+  const allSegments: CardCaptionSegment[] = [];
+  for (const idx of orderedIndices) {
+    const bucket = buckets.get(idx)!;
+    const text = bucket.parts.join(' ').replace(/\s+/g, ' ').trim();
+    if (!text) continue;
+    allSegments.push({ startSec: Math.round(bucket.startSec), text });
+  }
+
+  if (allSegments.length <= maxSegments || maxSegments < 2) {
+    return allSegments;
+  }
+
+  // Evenly subsample ultra-long transcripts while always preserving the opening hook (index 0)
+  const sampled: CardCaptionSegment[] = [allSegments[0]];
+  const step = (allSegments.length - 1) / (maxSegments - 1);
+  let lastPicked = 0;
+  for (let i = 1; i < maxSegments; i++) {
+    const idx = Math.min(allSegments.length - 1, Math.round(i * step));
+    if (idx > lastPicked) {
+      sampled.push(allSegments[idx]);
+      lastPicked = idx;
+    }
+  }
+  return sampled;
+}
+
+function trimChunkText(text: string, maxChars: number): string {
+  const clean = text.replace(/\s+/g, ' ').trim();
+  if (clean.length <= maxChars) return clean;
+  const slice = clean.slice(0, maxChars);
+  const lastSpace = slice.lastIndexOf(' ');
+  return lastSpace >= Math.floor(maxChars * 0.6) ? slice.slice(0, lastSpace) : slice;
+}
+
+/**
+ * Selects a compact, evenly distributed set of representative transcript chunks
+ * (always including the opening intro segment) for fast batched MiniLM encoding & IDB caching.
+ */
+export function selectCaptionSemanticChunks(
+  segments: CardCaptionSegment[],
+  maxChunks = 6,
+  maxCharsPerChunk = 420
+): CardCaptionSegment[] {
+  if (segments.length === 0 || maxChunks <= 0) return [];
+  if (segments.length <= maxChunks) {
+    return segments.map((s) => ({
+      startSec: s.startSec,
+      text: trimChunkText(s.text, maxCharsPerChunk),
+    }));
+  }
+  const picked: CardCaptionSegment[] = [];
+  const step = (segments.length - 1) / (maxChunks - 1);
+  let lastIdx = -1;
+  for (let i = 0; i < maxChunks; i++) {
+    const idx = i === maxChunks - 1 ? segments.length - 1 : Math.round(i * step);
+    if (idx > lastIdx && segments[idx]) {
+      picked.push({
+        startSec: segments[idx].startSec,
+        text: trimChunkText(segments[idx].text, maxCharsPerChunk),
+      });
+      lastIdx = idx;
+    }
+  }
+  return picked;
+}
+
+/**
+ * Fast FNV-1a hash of the representative caption semantic chunks for IndexedDB cache validation.
+ */
+export function computeCaptionSegmentsHash(chunks: CardCaptionSegment[]): string {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < chunks.length; i++) {
+    const str = chunks[i].text;
+    for (let j = 0; j < str.length; j++) {
+      h ^= str.charCodeAt(j);
+      h = Math.imul(h, 0x01000193);
+    }
+    h ^= 0x1f;
+    h = Math.imul(h, 0x01000193);
+  }
+  return `${chunks.length}:${(h >>> 0).toString(16).padStart(8, '0')}`;
 }

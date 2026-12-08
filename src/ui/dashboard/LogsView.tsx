@@ -159,6 +159,7 @@ export function LogsView({
     let workerCrashes = 0;
     const networkHealth: DiagnosticExportSummary['networkHealth'] = {
       timedtextBlocks: 0,
+      cardCaptionCooldowns: 0,
       playerHttpErrors: 0,
       playerBotCooldowns: 0,
       emptyCardMetaLookups: 0,
@@ -170,6 +171,8 @@ export function LogsView({
         workerCrashes++;
       } else if (ev.event === 'caption_timedtext_http_blocked') {
         networkHealth.timedtextBlocks++;
+      } else if (ev.event === 'card_caption_timedtext_cooldown') {
+        networkHealth.cardCaptionCooldowns = (networkHealth.cardCaptionCooldowns ?? 0) + 1;
       } else if (ev.event === 'caption_android_player_http_error') {
         networkHealth.playerHttpErrors++;
       } else if (ev.event === 'innertube_player_bot_cooldown') {

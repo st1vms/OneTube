@@ -100,6 +100,10 @@ export function formatMatchReason(match: RuleMatch): FormattedMatchReason {
       heading = 'Matched in Captions';
       if (excerpt) detail = `"${excerpt}"`;
       break;
+    case 'caption_semantic':
+      heading = 'Matched in Captions (AI)';
+      if (excerpt) detail = `Related to "${excerpt}"`;
+      break;
     case 'video_frame':
       heading = 'Matched in Video Frame (Visual AI)';
       if (excerpt) detail = `Visual match: "${excerpt}"`;

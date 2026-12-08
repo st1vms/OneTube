@@ -747,19 +747,10 @@ export function RulesView({
                     />
                     Thumbnails &amp; Video Frames
                   </label>
-                  <label
-                    className="checkbox-item"
-                    style={draft.type === 'highlighter' ? { opacity: 0.55 } : undefined}
-                    title={
-                      draft.type === 'highlighter'
-                        ? 'Watch Captions only apply to Hide rules on /watch'
-                        : undefined
-                    }
-                  >
+                  <label className="checkbox-item">
                     <input
                       type="checkbox"
                       checked={draft.modalities.captions}
-                      disabled={draft.type === 'highlighter'}
                       onChange={(e) =>
                         setDraft((prev) => ({
                           ...prev,
@@ -767,7 +758,7 @@ export function RulesView({
                         }))
                       }
                     />
-                    Watch Captions{draft.type === 'highlighter' ? ' (Hide only)' : ''}
+                    Captions &amp; Transcript
                   </label>
                 </div>
                 {visualAutoHint && (
@@ -848,7 +839,7 @@ export function RulesView({
               />
             </div>
 
-            <div className="field">
+            <div className="field source-chips-host">
               <label className="field-label">Active Sandbox Sources (synced with Match Modalities)</label>
               <div className="source-chips" role="group" aria-label="Sandbox active sources">
                 {(
@@ -857,7 +848,7 @@ export function RulesView({
                     ['category', 'Category'],
                     ['description', 'Desc/Tags'],
                     ['visual', 'Thumbnails'],
-                    ...(draft.type === 'filter' ? ([['captions', 'Captions']] as const) : []),
+                    ['captions', 'Captions'],
                   ] as const
                 ).map(([key, label]) => {
                   const active = draft.modalities[key];
@@ -865,7 +856,7 @@ export function RulesView({
                     <button
                       key={key}
                       type="button"
-                      className={`source-chip source-chip--sm ${active ? 'source-chip--active' : ''}`}
+                      className={`source-chip ${active ? 'source-chip--active' : ''}`}
                       aria-pressed={active}
                       onClick={() => {
                         if (key === 'visual') {
@@ -1178,14 +1169,14 @@ export function RulesView({
                         rule.modalities.category === false ||
                         rule.modalities.description === false ||
                         !rule.modalities.visual ||
-                        (rule.type === 'filter' && !rule.modalities.captions);
+                        !rule.modalities.captions;
                       if (!hasCustomSources) return null;
                       const activeLabels = [
                         rule.modalities.text && 'Title',
                         rule.modalities.category !== false && 'Category',
                         rule.modalities.description !== false && 'Desc/Tags',
                         rule.modalities.visual && 'Thumbnails',
-                        rule.type === 'filter' && rule.modalities.captions && 'Captions',
+                        rule.modalities.captions && 'Captions',
                       ].filter(Boolean);
                       return (
                         <div className="muted" style={{ fontSize: 11, marginTop: 3 }}>

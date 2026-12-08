@@ -117,8 +117,8 @@ export const DASHBOARD_TAB_GUIDES: Record<DashboardTabKey, TabGuideSpec> = {
             text: 'Requires a Visual Smart AI pack. Scans the cover thumbnail and mid-video keyframes on cards (plus live sampled frames on /watch). When adding a new topic, the AI checks whether any keyword is visual and auto-toggles Thumbnails accordingly; during scoring, non-visual keywords (e.g. "music" inside "music, anime") are skipped visually while visual keywords ("anime") still match.',
           },
           {
-            label: 'Watch Captions',
-            text: 'For Hide rules on /watch, scans spoken subtitles and live captions (ignoring non-speech cues like [Music] or [Applause]) to pause & blur before unwanted segments play.',
+            label: 'Captions & Transcript',
+            text: 'Scores spoken subtitles and transcripts (ignoring non-speech cues like [Music] or [Applause]) for both Hide and Highlight rules across cards in a fast background pass, plus live /watch playback pauses for Hide rules. On cards, repeated or corroborated transcript mentions score full strength while isolated single passing mentions in long videos are scaled down so sponsor reads and side remarks do not misfire Balanced/Strict; on /watch, Hide rules still pause & blur immediately on any single spoken cue.',
           },
         ],
       },
@@ -149,7 +149,7 @@ export const DASHBOARD_TAB_GUIDES: Record<DashboardTabKey, TabGuideSpec> = {
         items: [
           {
             label: 'Live Rule Sandbox',
-            text: 'Paste any YouTube /watch or /shorts URL to inspect exact per-source scores (Title, Channel Name, YouTube Category, Description & Tags, Thumbnail, Captions) before saving. Toggling Match Modalities checkboxes or Active Sandbox Sources re-evaluates live immediately. Captions run on "Hide videos about this" rules with Watch Playback enabled.',
+            text: 'Paste any YouTube /watch or /shorts URL to inspect exact per-source scores (Title, Channel Name, YouTube Category, Description & Tags, Thumbnail, Captions) before saving. Toggling Match Modalities checkboxes or Active Sandbox Sources re-evaluates live immediately. Captions evaluate for both Hide and Highlight rules using the same sustained-topic card scoring (plus /watch single-cue pause checks for Hide rules with Watch Playback enabled).',
           },
           {
             label: 'Per-rule modalities & surfaces',

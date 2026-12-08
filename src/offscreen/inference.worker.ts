@@ -34,7 +34,13 @@ import {
   fallbackClassifyKeywordsVisual,
   type KeywordVisualizabilityItem,
 } from '../shared/visualizability';
-import { buildCaptionWindows, parseCaptions } from './caption-parser';
+import {
+  buildCaptionWindows,
+  buildCardCaptionSegments,
+  computeCaptionSegmentsHash,
+  parseCaptions,
+  selectCaptionSemanticChunks,
+} from './caption-parser';
 import {
   clearTransformersBrowserCache,
   inspectCachedModelPacks,
@@ -68,6 +74,7 @@ interface QueuedJob {
   message:
     | Extract<SwToOffscreenMessage, { type: 'EVALUATE_VIDEO_JOB' }>
     | Extract<SwToOffscreenMessage, { type: 'EVALUATE_VIDEO_VISUAL_JOB' }>
+    | Extract<SwToOffscreenMessage, { type: 'EVALUATE_VIDEO_CAPTIONS_JOB' }>
     | Extract<SwToOffscreenMessage, { type: 'EVALUATE_CAPTIONS_JOB' }>
     | Extract<SwToOffscreenMessage, { type: 'EVALUATE_LIVE_CAPTION_JOB' }>
     | Extract<SwToOffscreenMessage, { type: 'EVALUATE_FRAME_JOB' }>
@@ -700,22 +707,52 @@ function enqueueJob(job: QueuedJob): void {
         return;
       }
     }
+  } else if (job.message.type === 'EVALUATE_VIDEO_CAPTIONS_JOB') {
+    const incoming = job.message;
+    for (let i = 0; i < jobQueue.length; i++) {
+      const existingJob = jobQueue[i];
+      const existing = existingJob.message;
+      if (
+        existing.type === 'EVALUATE_VIDEO_CAPTIONS_JOB' &&
+        existing.tabId === incoming.tabId &&
+        existing.video.videoId === incoming.video.videoId &&
+        existing.ruleSetHash === incoming.ruleSetHash
+      ) {
+        existingJob.message = {
+          ...incoming,
+          video: mergeQueuedVideoInputs(existing.video, incoming.video),
+          captionSegments:
+            incoming.captionSegments.length >= existing.captionSegments.length
+              ? incoming.captionSegments
+              : existing.captionSegments,
+        };
+        existingJob.priority = Math.min(existingJob.priority, job.priority);
+        existingJob.enqueuedAt = job.enqueuedAt;
+        sortJobQueue();
+        void drainQueue();
+        return;
+      }
+    }
   }
 
   jobQueue.push(job);
   sortJobQueue();
 
-  // Bound per-tab queued CLIP visual jobs so scrolling past hundreds of results never builds up
-  // a multi-minute off-screen ViT backlog behind the user's current viewport.
-  if (job.message.type === 'EVALUATE_VIDEO_VISUAL_JOB') {
-    let tabVisualCount = 0;
+  // Bound per-tab queued CLIP visual jobs and card caption jobs so scrolling past hundreds of
+  // results never builds up a multi-minute off-screen backlog behind the user's current viewport.
+  if (
+    job.message.type === 'EVALUATE_VIDEO_VISUAL_JOB' ||
+    job.message.type === 'EVALUATE_VIDEO_CAPTIONS_JOB'
+  ) {
+    const targetType = job.message.type;
+    let tabTypeCount = 0;
     for (let i = 0; i < jobQueue.length; i++) {
       if (
         jobQueue[i].tabId === job.tabId &&
-        jobQueue[i].message.type === 'EVALUATE_VIDEO_VISUAL_JOB'
+        jobQueue[i].message.type === targetType
       ) {
-        tabVisualCount++;
-        if (tabVisualCount > MAX_VISUAL_QUEUE_PER_TAB) {
+        tabTypeCount++;
+        if (tabTypeCount > MAX_VISUAL_QUEUE_PER_TAB) {
           jobQueue.splice(i, 1);
           i--;
         }
@@ -1278,6 +1315,8 @@ async function processVideoJobBatch(
               descriptionHash: item.descHash || item.cached?.descriptionHash,
               imageVec: item.imageVec ?? item.cached?.imageVec,
               imageVecs: item.imageVecs ?? item.cached?.imageVecs,
+              captionVecs: item.cached?.captionVecs,
+              captionHash: item.cached?.captionHash,
               updatedAt: Date.now(),
             },
             currentSettings.maxCachedVideos
@@ -1482,6 +1521,8 @@ async function processJob(job: QueuedJob): Promise<void> {
                   descriptionHash: cached?.descriptionHash,
                   imageVec,
                   imageVecs,
+                  captionVecs: cached?.captionVecs,
+                  captionHash: cached?.captionHash,
                   updatedAt: Date.now(),
                 },
                 currentSettings.maxCachedVideos
@@ -1581,6 +1622,208 @@ async function processJob(job: QueuedJob): Promise<void> {
         videoId: message.video.videoId,
         ruleSetHash: doneRuleSetHash,
         evaluated: didCompleteVisualEval,
+      });
+    }
+    return;
+  }
+
+  if (message.type === 'EVALUATE_VIDEO_CAPTIONS_JOB') {
+    const doneRuleSetHash = message.ruleSetHash || currentRuleSetHash;
+    let didCompleteCaptionEval = false;
+    try {
+      if (message.ruleSetHash && currentRuleSetHash && message.ruleSetHash !== currentRuleSetHash) {
+        return;
+      }
+
+      const start = performance.now();
+      const { video, captionSegments, tabId } = message;
+      const startTabGen = tabJobGeneration.get(tabId) ?? 0;
+      const surfaceCaptionRules = currentRules.filter(
+        (r) => r.enabled && r.surfaces[video.surface] && Boolean(r.modalities.captions)
+      );
+      if (surfaceCaptionRules.length === 0 || captionSegments.length === 0) {
+        didCompleteCaptionEval = true;
+        return;
+      }
+
+      const cardKey = makeCardMatchKey(tabId, startTabGen, currentRuleSetHash, video.videoId);
+      const settledIds = settledRuleIdsByCard.get(cardKey);
+      if (settledIds && surfaceCaptionRules.every((r) => settledIds.has(r.id))) {
+        didCompleteCaptionEval = true;
+        return;
+      }
+
+      const activeEngine = currentSettings.aiEnabled ? engine : null;
+      if (activeEngine) {
+        await ensureRuleEmbeddings();
+      }
+
+      const sanitizedDesc = sanitizeVideoDescription(video.description);
+      const cleanTags = sanitizeVideoTags(video.tags, video.description);
+      const isOfficialMusicTrack = Boolean(
+        video.isOfficialMusicTrack || isAutoGeneratedArtTrackDescription(video.description)
+      );
+      const nonStructuredTags = filterNonStructuredTags(cleanTags, {
+        category: video.category,
+        isLive: video.isLive,
+        isMix: video.isMix,
+        isOfficialMusicTrack,
+        videoId: video.videoId,
+      });
+
+      let textVec: Float32Array | undefined;
+      let channelVec: Float32Array | undefined;
+      let descVec: Float32Array | undefined;
+      let tagsVec: Float32Array | undefined;
+      let imageVec: Float32Array | undefined;
+      let imageVecs: Float32Array[] | undefined;
+      let captionVecs: Float32Array[] | undefined;
+      let fromCache = false;
+
+      if (activeEngine) {
+        const modelId = activeEngine.cacheModelId;
+        const cached = await safeIdb(getVideoEmbedding(video.videoId, modelId), null);
+        textVec = cached?.textVec;
+        imageVec = cached?.imageVec;
+        imageVecs = cached?.imageVecs;
+        const descHash = computeDescriptionCacheHash(
+          sanitizedDesc.summaryText,
+          buildTagsSemanticText(nonStructuredTags)
+        );
+        descVec = descHash && cached?.descriptionHash === descHash ? cached.descriptionVec : undefined;
+        tagsVec = descHash && cached?.descriptionHash === descHash ? cached.tagsVec : undefined;
+        const trimmedChannel = video.channelName.trim();
+        channelVec = trimmedChannel
+          ? channelEmbeddingsMemory.get(`${trimmedChannel.toLowerCase()}:${modelId}`)
+          : undefined;
+
+        const semanticChunks = selectCaptionSemanticChunks(captionSegments);
+        const captionHash = computeCaptionSegmentsHash(semanticChunks);
+        const hasSemanticCaptionRule = surfaceCaptionRules.some(
+          (r) => r.threshold < 0.96 && !settledIds?.has(r.id)
+        );
+
+        if (
+          cached?.captionHash === captionHash &&
+          cached.captionVecs &&
+          cached.captionVecs.length > 0
+        ) {
+          captionVecs = cached.captionVecs;
+          fromCache = true;
+        } else if (hasSemanticCaptionRule && semanticChunks.length > 0) {
+          try {
+            const encoded = await activeEngine.encodeText(semanticChunks.map((c) => c.text));
+            const valid = encoded.filter((v) => v && v.length > 0);
+            if (valid.length > 0) {
+              captionVecs = valid;
+              await safeIdb(
+                putVideoEmbedding(
+                  {
+                    videoId: video.videoId,
+                    modelId,
+                    textVec: cached?.textVec,
+                    descriptionVec: cached?.descriptionVec,
+                    tagsVec: cached?.tagsVec,
+                    descriptionHash: cached?.descriptionHash,
+                    imageVec: cached?.imageVec,
+                    imageVecs: cached?.imageVecs,
+                    captionVecs: valid,
+                    captionHash,
+                    updatedAt: Date.now(),
+                  },
+                  currentSettings.maxCachedVideos
+                ),
+                undefined
+              );
+            }
+          } catch (err) {
+            workerDiag.log('eval', 'warn', 'caption_pass2_encode_error', 'Pass 2C caption encode error', {
+              videoId: video.videoId,
+              surface: video.surface,
+              chunkCount: semanticChunks.length,
+              error: err instanceof Error ? err : String(err),
+            });
+          }
+        }
+      }
+
+      if (
+        (message.ruleSetHash && currentRuleSetHash && message.ruleSetHash !== currentRuleSetHash) ||
+        (tabJobGeneration.get(tabId) ?? 0) !== startTabGen
+      ) {
+        return;
+      }
+
+      const titleOnly = video.title.trim();
+      const combinedText = [titleOnly, video.channelName].filter(Boolean).join(' — ');
+      const inferenceMs = Math.max(0, Math.round(performance.now() - start));
+      const result = evaluateRulesHybrid({
+        videoId: video.videoId,
+        surface: video.surface,
+        ruleSetHash: currentRuleSetHash,
+        combinedText,
+        titleText: titleOnly,
+        channelText: video.channelName,
+        descriptionLines: sanitizedDesc.lines,
+        tags: cleanTags,
+        category: video.category,
+        isLive: video.isLive,
+        isMix: video.isMix,
+        isOfficialMusicTrack,
+        isAgeRestricted: video.isAgeRestricted,
+        captionSegments,
+        captionEmbeddings: captionVecs,
+        rules: currentRules,
+        textEmbedding: textVec,
+        channelEmbedding: channelVec,
+        descriptionEmbedding: descVec,
+        tagsEmbedding: tagsVec,
+        imageEmbedding: imageVec,
+        imageEmbeddings: imageVecs,
+        textAnchorVectors: activeEngine?.textAnchorVectors,
+        textCalibrationContext: activeEngine ? getTextCalibrationContext() : undefined,
+        visualDomainContext: activeEngine ? getVisualDomainContext() : undefined,
+        ruleEmbeddingsMap: ruleEmbeddingsMemory,
+        inferenceMs,
+        fromCache,
+      });
+      didCompleteCaptionEval = true;
+
+      const emittedUpdate = Boolean(result.topFilter || result.topHighlighter);
+      if (emittedUpdate) {
+        if (result.allMatches.length > 0) {
+          recordSettledRuleMatches(cardKey, result.allMatches);
+        }
+        emit({ type: 'VIDEO_RESULT', tabId, result });
+      }
+      workerDiag.log(
+        'eval',
+        'debug',
+        'video_pass2_captions_evaluated',
+        `Pass 2C captions evaluated (${inferenceMs}ms)`,
+        {
+          videoId: video.videoId,
+          seedVideoId: video.seedVideoId ?? null,
+          surface: video.surface,
+          ruleSetHash: result.ruleSetHash,
+          fromCache,
+          inferenceMs,
+          segmentCount: captionSegments.length,
+          chunkVecCount: captionVecs?.length ?? 0,
+          languageCode: message.captionLanguage ?? null,
+          emittedUpdate,
+          matchCount: result.allMatches.length,
+          topFilter: formatDiagnosticRuleMatch(result.topFilter),
+          topHighlighter: formatDiagnosticRuleMatch(result.topHighlighter),
+        }
+      );
+    } finally {
+      emit({
+        type: 'CAPTIONS_JOB_DONE',
+        tabId: message.tabId,
+        videoId: message.video.videoId,
+        ruleSetHash: doneRuleSetHash,
+        evaluated: didCompleteCaptionEval,
       });
     }
     return;
@@ -1959,8 +2202,9 @@ async function runRuleTestInternal(
   const descriptionEnabled = msg.rule.modalities.description !== false;
   const visualEnabled = msg.rule.modalities.visual;
   const combinedText = [titleInput, channelInput].filter(Boolean).join(' — ');
-  const captionsApplyToRule =
-    msg.rule.type === 'filter' && msg.rule.surfaces.watch && msg.rule.modalities.captions;
+  const captionsApplyToRule = Boolean(msg.rule.modalities.captions);
+  const watchCaptionPauseApplies =
+    msg.rule.type === 'filter' && msg.rule.surfaces.watch && Boolean(msg.rule.modalities.captions);
 
   let titleVec: Float32Array | undefined;
   let channelVec: Float32Array | undefined;
@@ -2205,7 +2449,8 @@ async function runRuleTestInternal(
       : null;
   const imageBest = imageEval?.allMatches[0] ?? null;
 
-  // 4. Captions score (only runs heavy MiniLM semantic scan when rule actually scans watch captions)
+  // 4. Captions score (runs identical card sustained-topic scoring for both Hide & Highlight,
+  //    plus fast Stage 0 /watch pause check when Hide + Watch Playback are enabled)
   const rawCues =
     msg.captionCues && msg.captionCues.length > 0
       ? msg.captionCues
@@ -2213,21 +2458,23 @@ async function runRuleTestInternal(
         ? parseCaptions(msg.rawCaptionPayload, msg.captionFormat)
         : [];
   const allWindows = buildCaptionWindows(rawCues, 8, 4);
-  const captionsAvailable = allWindows.length > 0;
+  const cardCaptionSegments = buildCardCaptionSegments(rawCues);
+  const captionSemanticChunks = selectCaptionSemanticChunks(cardCaptionSegments);
+  const captionsAvailable = cardCaptionSegments.length > 0 || allWindows.length > 0;
+  let captionChunkVecs: Float32Array[] | undefined;
   let captionsScore: number | null = null;
   let captionsDetail: string | undefined;
   let captionExcerpt: string | undefined;
   let captionTimestampSec: number | null = null;
-  let bestCaptionMatch: ReturnType<typeof evaluateSingleModality> = null;
+  let bestWatchCaptionMatch: ReturnType<typeof evaluateSingleModality> = null;
+
+  const sandboxCorroboration =
+    titleVec || channelVec
+      ? Math.max(titleBest?.score ?? 0, channelBest?.score ?? 0)
+      : undefined;
 
   if (!captionsApplyToRule) {
-    if (!msg.rule.modalities.captions) {
-      captionsDetail = 'Watch Captions unchecked';
-    } else if (msg.rule.type === 'highlighter') {
-      captionsDetail = 'Not used for Highlighters (filters /watch only)';
-    } else {
-      captionsDetail = 'Watch Playback (/watch) unchecked';
-    }
+    captionsDetail = 'Captions unchecked';
   } else if (!captionsAvailable) {
     const status = msg.videoMeta?.captionsStatus;
     const langs = msg.videoMeta?.availableCaptionLangs;
@@ -2236,104 +2483,145 @@ async function runRuleTestInternal(
     } else if (status === 'no_tracks') {
       captionsDetail = 'Video has no YouTube caption tracks (burnt-in screen text is not CC)';
     }
-  } else if (captionsAvailable) {
-    const probeCaptionRule: Rule = {
-      ...tempRule,
-      threshold: 0,
-      modalities: {
-        text: false,
-        category: false,
-        description: false,
-        visual: false,
-        captions: true,
-      },
-    };
-
-    let bestScore = 0;
-    // Fast Stage 0 exact/fuzzy scan over 100% of caption windows (<1ms)
-    for (const win of allWindows) {
-      const detHit = evaluateSingleModality(
-        [probeCaptionRule],
-        'watch',
-        'caption',
-        undefined,
-        win.text,
-        tempMap,
-        false
-      );
-      if (detHit && detHit.score > bestScore) {
-        bestScore = detHit.score;
-        captionExcerpt = win.text.slice(0, 120);
-        captionTimestampSec = Math.round(win.startSec);
-        if (meetsThreshold(detHit.score, tempRule.threshold)) {
-          bestCaptionMatch = {
-            ...detHit,
-            matchedExcerpt: win.text.slice(0, 80),
-          };
+  } else {
+    if (
+      engine &&
+      currentSettings.aiEnabled &&
+      tempRule.threshold < 0.96 &&
+      captionSemanticChunks.length > 0
+    ) {
+      try {
+        const encoded = await engine.encodeText(captionSemanticChunks.map((c) => c.text));
+        const valid = encoded.filter((v) => v && v.length > 0);
+        if (valid.length > 0) {
+          captionChunkVecs = valid;
         }
+      } catch (err) {
+        workerDiag.log('eval', 'warn', 'sandbox_caption_encode_error', 'Sandbox caption batch encode error', {
+          videoId: msg.videoMeta?.videoId ?? '__manual__',
+          error: err instanceof Error ? err : String(err),
+        });
+        console.warn('[ytai-worker] Test caption batch encode error:', err);
       }
     }
 
-    // Run semantic MiniLM caption scan only if Stage 0 didn't already find an exact hit
-    if (bestScore < 0.97 && engine && currentSettings.aiEnabled && tempRule.threshold < 0.96) {
-      const MAX_TEST_WINDOWS = 48;
-      const windows =
-        allWindows.length <= MAX_TEST_WINDOWS
-          ? allWindows
-          : Array.from({ length: MAX_TEST_WINDOWS }, (_, idx) => {
-              const pos = Math.floor((idx / MAX_TEST_WINDOWS) * allWindows.length);
-              return allWindows[pos];
-            });
+    const cardCaptionEval = evaluateRulesHybrid({
+      videoId: msg.videoMeta?.videoId ?? '__preview__',
+      surface: 'feed',
+      ruleSetHash: 'preview',
+      combinedText: '',
+      titleText: titleInput || undefined,
+      channelText: channelInput || undefined,
+      descriptionLines: sanitizedDesc.lines,
+      tags: cleanTags,
+      category: msg.sampleCategory,
+      isLive: msg.sampleIsLive,
+      isOfficialMusicTrack: sampleIsOfficialMusicTrack,
+      corroborationScore: sandboxCorroboration,
+      visualCorroboration: imageBest?.score,
+      captionSegments: cardCaptionSegments,
+      captionEmbeddings: captionChunkVecs,
+      rules: [
+        {
+          ...tempRule,
+          threshold: 0,
+          modalities: {
+            text: false,
+            category: false,
+            description: false,
+            visual: false,
+            captions: true,
+          },
+        },
+      ],
+      textEmbedding: titleVec,
+      channelEmbedding: channelVec,
+      descriptionEmbedding: descVec,
+      tagsEmbedding: tagsVec,
+      textAnchorVectors: engine?.textAnchorVectors,
+      textCalibrationContext,
+      ruleEmbeddingsMap: tempMap,
+      inferenceMs: 0,
+      fromCache: false,
+    });
+    const cardCapBest = cardCaptionEval.allMatches[0] ?? null;
+    captionsScore = cardCapBest ? cardCapBest.score : 0;
 
-      const batchSize = 16;
-      for (let i = 0; i < windows.length; i += batchSize) {
-        const slice = windows.slice(i, i + batchSize);
-        let vectors: Float32Array[] = [];
-        try {
-          vectors = await engine.encodeText(slice.map((w) => w.text));
-        } catch (err) {
-          workerDiag.log('eval', 'warn', 'sandbox_caption_encode_error', 'Sandbox caption batch encode error', {
-            videoId: msg.videoMeta?.videoId ?? '__manual__',
-            error: err instanceof Error ? err : String(err),
-          });
-          console.warn('[ytai-worker] Test caption batch encode error:', err);
-        }
-        for (let j = 0; j < slice.length; j++) {
-          const win = slice[j];
-          const hit = evaluateSingleModality(
-            [probeCaptionRule],
+    if (cardCapBest) {
+      captionExcerpt = cardCapBest.matchedExcerpt;
+      const firstHitSeg = cardCaptionSegments.find((seg) =>
+        Boolean(
+          evaluateSingleModality(
+            [{ ...tempRule, threshold: 0.7 }],
             'watch',
             'caption',
-            vectors[j],
-            win.text,
+            undefined,
+            seg.text,
             tempMap,
-            false,
-            undefined,
-            engine.textAnchorVectors,
-            undefined,
-            textCalibrationContext
-          );
-          if (hit && hit.score > bestScore) {
-            bestScore = hit.score;
-            captionExcerpt = win.text.slice(0, 120);
-            captionTimestampSec = Math.round(win.startSec);
-            if (meetsThreshold(hit.score, tempRule.threshold)) {
-              bestCaptionMatch = {
-                ...hit,
-                matchedExcerpt: win.text.slice(0, 80),
-              };
+            false
+          )
+        )
+      );
+      if (firstHitSeg) {
+        captionTimestampSec = firstHitSeg.startSec;
+      }
+      captionsDetail = cardCapBest.matchDetail
+        ? `${cardCapBest.matchedExcerpt ?? 'Caption match'} · ${cardCapBest.matchDetail}`
+        : cardCapBest.matchedExcerpt
+          ? `Matched "${cardCapBest.matchedExcerpt}" in captions`
+          : `Scanned ${cardCaptionSegments.length} caption segments`;
+    } else {
+      captionsDetail = `Scanned ${cardCaptionSegments.length} caption segment${cardCaptionSegments.length === 1 ? '' : 's'}`;
+    }
+
+    // For Hide rules with Watch Playback enabled, also check single-cue /watch pause triggers
+    if (watchCaptionPauseApplies && allWindows.length > 0) {
+      const probeWatchRule: Rule = {
+        ...tempRule,
+        threshold: 0,
+        modalities: {
+          text: false,
+          category: false,
+          description: false,
+          visual: false,
+          captions: true,
+        },
+      };
+      for (const win of allWindows) {
+        const detHit = evaluateSingleModality(
+          [probeWatchRule],
+          'watch',
+          'caption',
+          undefined,
+          win.text,
+          tempMap,
+          true
+        );
+        if (detHit && (!bestWatchCaptionMatch || detHit.score > bestWatchCaptionMatch.score)) {
+          if (meetsThreshold(detHit.score, tempRule.threshold)) {
+            bestWatchCaptionMatch = {
+              ...detHit,
+              matchedExcerpt: win.text.slice(0, 80),
+              matchDetail: `Watch pause @ ${Math.floor(win.startSec / 60)}:${String(Math.floor(win.startSec % 60)).padStart(2, '0')}`,
+            };
+            if (captionTimestampSec === null) {
+              captionTimestampSec = Math.round(win.startSec);
+            }
+            if (!captionExcerpt) {
+              captionExcerpt = win.text.slice(0, 120);
             }
           }
+          if (detHit.score >= 0.98) break;
         }
       }
+      if (bestWatchCaptionMatch && bestWatchCaptionMatch.score > (captionsScore ?? 0)) {
+        captionsScore = bestWatchCaptionMatch.score;
+        captionsDetail = `${bestWatchCaptionMatch.matchDetail}${
+          cardCapBest?.matchDetail ? ` · Card: ${cardCapBest.matchDetail}` : ''
+        }`;
+      }
     }
-    captionsScore = bestScore;
   }
-
-  const sandboxCorroboration =
-    titleVec || channelVec
-      ? Math.max(titleBest?.score ?? 0, channelBest?.score ?? 0)
-      : undefined;
 
   // 4A. Individual YouTube Category / Live / Mix score (independent of Description & Tags)
   const categoryEval =
@@ -2471,6 +2759,8 @@ async function runRuleTestInternal(
     isLive: msg.sampleIsLive,
     isOfficialMusicTrack: sampleIsOfficialMusicTrack,
     captionCorroboration: captionsScore ?? undefined,
+    captionSegments: captionsApplyToRule ? cardCaptionSegments : undefined,
+    captionEmbeddings: captionsApplyToRule ? captionChunkVecs : undefined,
     rules: [tempRule],
     textEmbedding: titleVec,
     channelEmbedding: channelVec,
@@ -2487,8 +2777,8 @@ async function runRuleTestInternal(
   });
 
   let bestMatch = evalRes.allMatches[0] ?? null;
-  if (bestCaptionMatch && (!bestMatch || bestCaptionMatch.score > bestMatch.score)) {
-    bestMatch = bestCaptionMatch;
+  if (bestWatchCaptionMatch && (!bestMatch || bestWatchCaptionMatch.score > bestMatch.score)) {
+    bestMatch = bestWatchCaptionMatch;
   }
 
   const titleScoreVal = !textEnabled ? null : titleBest ? titleBest.score : titleInput ? 0 : null;
@@ -2649,7 +2939,9 @@ self.onmessage = (event: MessageEvent<WorkerInbound>) => {
       for (let i = jobQueue.length - 1; i >= 0; i--) {
         const queued = jobQueue[i].message;
         if (
-          ((queued.type === 'EVALUATE_VIDEO_JOB' || queued.type === 'EVALUATE_VIDEO_VISUAL_JOB') &&
+          ((queued.type === 'EVALUATE_VIDEO_JOB' ||
+            queued.type === 'EVALUATE_VIDEO_VISUAL_JOB' ||
+            queued.type === 'EVALUATE_VIDEO_CAPTIONS_JOB') &&
             queued.ruleSetHash !== currentRuleSetHash) ||
           queued.type === 'EVALUATE_FRAME_JOB' ||
           queued.type === 'EVALUATE_CAPTIONS_JOB' ||
@@ -2835,6 +3127,7 @@ self.onmessage = (event: MessageEvent<WorkerInbound>) => {
         if (
           t === 'EVALUATE_VIDEO_JOB' ||
           t === 'EVALUATE_VIDEO_VISUAL_JOB' ||
+          t === 'EVALUATE_VIDEO_CAPTIONS_JOB' ||
           t === 'EVALUATE_FRAME_JOB' ||
           t === 'EVALUATE_CAPTIONS_JOB' ||
           t === 'EVALUATE_LIVE_CAPTION_JOB'
@@ -2873,6 +3166,18 @@ self.onmessage = (event: MessageEvent<WorkerInbound>) => {
       const visualPriority = msg.video.priority <= 2 ? 6 : msg.video.priority + 10;
       enqueueJob({
         priority: visualPriority,
+        tabId: msg.tabId,
+        enqueuedAt: Date.now(),
+        message: msg,
+      });
+      break;
+    }
+
+    case 'EVALUATE_VIDEO_CAPTIONS_JOB': {
+      // Viewport cards evaluate captions at priority 6 (alongside Pass 2B visual); off-screen at priority + 10
+      const captionPriority = msg.video.priority <= 2 ? 6 : msg.video.priority + 10;
+      enqueueJob({
+        priority: captionPriority,
         tabId: msg.tabId,
         enqueuedAt: Date.now(),
         message: msg,

@@ -3,6 +3,7 @@ import type {
   CacheStats,
   CaptionCue,
   CaptionTrackInfo,
+  CardCaptionSegment,
   DiagnosticExportBundle,
   DiagnosticLogEntry,
   DiagnosticRedactionMode,
@@ -126,6 +127,14 @@ export type SwToOffscreenMessage =
       thumbnailFramesBase64?: string[];
     }
   | {
+      type: 'EVALUATE_VIDEO_CAPTIONS_JOB';
+      tabId: number;
+      ruleSetHash: string;
+      video: VideoCardInput;
+      captionSegments: CardCaptionSegment[];
+      captionLanguage?: string;
+    }
+  | {
       type: 'EVALUATE_CAPTIONS_JOB';
       tabId: number;
       videoId: string;
@@ -228,6 +237,13 @@ export type OffscreenToSwMessage =
   | { type: 'VIDEO_RESULT'; tabId: number; result: VideoEvaluationResult }
   | {
       type: 'VISUAL_JOB_DONE';
+      tabId: number;
+      videoId: string;
+      ruleSetHash: string;
+      evaluated: boolean;
+    }
+  | {
+      type: 'CAPTIONS_JOB_DONE';
       tabId: number;
       videoId: string;
       ruleSetHash: string;

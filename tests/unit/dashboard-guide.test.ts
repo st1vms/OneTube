@@ -375,6 +375,22 @@ describe('Dashboard Right-Hand Guide & Tips Side Panel', () => {
       expect(testCalls).toHaveLength(2);
       expect(testCalls[1].modalities.category).toBe(false);
       expect(container.textContent).toContain('YouTube Category unchecked');
+      // Switch to Highlight rule -> Captions & Transcript checkbox and Sandbox Captions chip remain enabled!
+      const highlightModeBtn = [...container.querySelectorAll<HTMLButtonElement>('.segmented-btn')].find(
+        (b) => b.textContent?.includes('Highlight & pin to top')
+      )!;
+      await act(async () => {
+        highlightModeBtn.click();
+      });
+      const captionsCheckbox = findCheckbox('Captions & Transcript')!;
+      expect(captionsCheckbox).not.toBeNull();
+      expect(captionsCheckbox.disabled).toBe(false);
+      expect(captionsCheckbox.checked).toBe(true);
+      const sandboxSourceLabels = [
+        ...container.querySelectorAll<HTMLButtonElement>('[aria-label="Sandbox active sources"] button'),
+      ].map((b) => b.textContent);
+      expect(sandboxSourceLabels).toContain('Captions');
+      expect(container.querySelector('#dash-guide-panel')?.textContent).toContain('Captions & Transcript');
     } finally {
       vi.useRealTimers();
     }

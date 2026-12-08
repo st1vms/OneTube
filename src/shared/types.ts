@@ -23,6 +23,7 @@ export type MatchSource =
   | 'thumbnail'
   | 'cross_modal'
   | 'caption'
+  | 'caption_semantic'
   | 'video_frame'
   | 'shorts_ad'
   | 'age_restricted';
@@ -143,6 +144,11 @@ export interface CaptionCue {
 export interface CaptionWindow {
   startSec: number;
   endSec: number;
+  text: string;
+}
+
+export interface CardCaptionSegment {
+  startSec: number;
   text: string;
 }
 
@@ -288,10 +294,13 @@ export interface DiagnosticRuntimeState {
   dnrHeaderRulesRegistered?: boolean;
   pendingOffscreenQueueDepth: number;
   inFlightVisualJobs: number;
+  inFlightCaptionJobs?: number;
+  timedtextCooldownActive?: boolean;
   pass2Queues: {
     meta: number;
     attr: number;
     visual: number;
+    captions?: number;
   };
   activeTabs?: Array<{
     tabIndex: number;
@@ -380,6 +389,7 @@ export interface DiagnosticExportSummary {
   };
   networkHealth: {
     timedtextBlocks: number;
+    cardCaptionCooldowns?: number;
     playerHttpErrors: number;
     playerBotCooldowns: number;
     emptyCardMetaLookups: number;

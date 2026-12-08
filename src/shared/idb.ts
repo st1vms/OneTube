@@ -19,6 +19,8 @@ export interface VideoEmbeddingRecord {
   descriptionHash?: string;
   imageVec?: Float32Array;
   imageVecs?: Float32Array[];
+  captionVecs?: Float32Array[];
+  captionHash?: string;
   updatedAt: number;
 }
 

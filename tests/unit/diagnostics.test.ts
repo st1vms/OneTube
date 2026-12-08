@@ -676,4 +676,78 @@ describe('Diagnostic Logging, Sanitization & Privacy-Safe Export', () => {
       redacted.summary.diagnosticHints.some((h) => h.includes('not been downloaded yet'))
     ).toBe(true);
   });
+
+  it('omits captionTracks/captionSegments at capture time, tracks cardCaptionCooldowns, and formats caption_semantic cleanly', () => {
+    const entry = createDiagnosticEntry('sw', 'network', 'warn', 'card_caption_timedtext_cooldown', 'Timedtext cooldown', {
+      videoId: 'capLeak1234',
+      captionTracks: [{ baseUrl: 'https://www.youtube.com/api/timedtext?v=capLeak1234&pot=SECRET_POT&sig=SECRET_SIG' }],
+      captionSegments: [{ startSec: 0, text: 'Private spoken transcript line' }],
+    });
+    const entryStr = JSON.stringify(entry);
+    expect(entryStr).not.toContain('SECRET_POT');
+    expect(entryStr).not.toContain('SECRET_SIG');
+    expect(entryStr).not.toContain('Private spoken transcript line');
+    expect(entry.data?.captionTracks).toBe('[omitted]');
+    expect(entry.data?.captionSegments).toBe('[omitted]');
+
+    const baseEnv = {
+      extensionName: 'YoutubeOne',
+      extensionVersion: '0.2.0',
+      buildMode: 'cws' as const,
+      userAgent: 'TestBrowser',
+      platform: 'Linux',
+      language: 'en-US',
+      hardwareConcurrency: 8,
+      deviceMemoryGb: 8,
+      crossOriginIsolated: false,
+      webgpu: { available: false },
+      modelStatus: {
+        state: 'ready' as const,
+        buildMode: 'cws' as const,
+        modelPack: 'multilingual-lite' as const,
+        modelId: 'minilm',
+        activeBackend: 'wasm' as const,
+        webgpuAvailable: false,
+        visionReady: true,
+        downloadProgress: 100,
+        bundledModels: [],
+      },
+      settings: { ...DEFAULT_SETTINGS },
+      cacheStats: { cachedVideos: 1, cachedRules: 1, logEntries: 1, diagnosticLogEntries: 1 },
+      transformersCache: { fileCount: 0, totalBytes: 0, files: [] },
+    };
+
+    const bundle = buildDiagnosticExportBundle({
+      redactionMode: 'redacted',
+      environment: baseEnv,
+      rules: [],
+      recentActivity: [
+        {
+          id: 2,
+          timestamp: 2000,
+          videoId: 'capLeak1234',
+          title: 'Secret Video Title',
+          channelName: 'Secret Channel',
+          surface: 'feed',
+          action: 'highlighted',
+          ruleId: 'r-wood',
+          ruleName: 'Woodworking',
+          modality: 'caption',
+          matchSource: 'caption_semantic',
+          matchedExcerpt: 'woodworking',
+          matchDetail: '3 caption sections',
+          score: 0.84,
+        },
+      ],
+      eventsNewestFirst: [{ ...entry, id: 1 }],
+      saltForTests: 'cap-diag-salt',
+    });
+
+    expect(bundle.summary.networkHealth.cardCaptionCooldowns).toBe(1);
+    expect(bundle.summary.activityCounts.byMatchSource.caption_semantic).toBe(1);
+    expect(
+      bundle.summary.diagnosticHints.some((h) => h.includes('backed off card caption fetches'))
+    ).toBe(true);
+    expect(JSON.stringify(bundle)).not.toContain('Secret Video Title');
+  });
 });

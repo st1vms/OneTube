@@ -7,6 +7,7 @@ import {
 } from '../shared/text-matcher';
 import {
   NSFW_RULE_ID,
+  type CardCaptionSegment,
   type MatchModality,
   type Rule,
   type RuleMatch,
@@ -1093,6 +1094,64 @@ export function scaleTagMatchScore(
   return Math.min(0.7, rawScore * 0.71);
 }
 
+/**
+ * Scales deterministic card-level caption match confidence using sustained-topic weighting:
+ * repeated mentions across distinct ~25s segments, short-video/Short coverage, or cross-source
+ * corroboration score full strength (clearing Balanced 70% and Strict 85%), whereas a single
+ * isolated passing mention in a long video is scaled down (~60% uncorroborated) so sponsor reads
+ * and side comments don't misfire Balanced/Strict.
+ */
+export function scaleCardCaptionMatchScore(
+  rawScore: number,
+  totalSegments: number,
+  matchingSegmentCount: number,
+  corroboration: number | null
+): number {
+  const safeTotal = Math.max(1, totalSegments);
+  const safeMatches = Math.max(1, matchingSegmentCount);
+  const matchRatio = safeMatches / safeTotal;
+
+  // Short videos / Shorts (<= 3 segments, ~<= 75s): 1-2 mentions cover a large share of the video
+  if (safeTotal <= 3) {
+    if (safeMatches >= 2) {
+      if (corroboration !== null && corroboration >= 0.35) {
+        return Math.min(0.94, rawScore * 0.96);
+      }
+      return Math.min(0.92, rawScore * 0.95);
+    }
+    if (corroboration !== null && corroboration >= 0.35) {
+      return Math.min(0.88, rawScore * 0.9);
+    }
+    return Math.min(0.82, rawScore * 0.84);
+  }
+
+  // Standard / long videos (4+ segments):
+  // 1. Sustained coverage (3+ distinct segments, or 2+ segments covering >= 20% of the video)
+  if (safeMatches >= 3 || (safeMatches >= 2 && matchRatio >= 0.2)) {
+    if (corroboration !== null && corroboration >= 0.35) {
+      return Math.min(0.94, rawScore * 0.96);
+    }
+    return Math.min(0.92, rawScore * 0.95);
+  }
+
+  // 2. Moderate coverage (2 distinct segments in a longer video)
+  if (safeMatches === 2) {
+    if (corroboration !== null && corroboration >= 0.35) {
+      return Math.min(0.88, rawScore * 0.9);
+    }
+    return Math.min(0.82, rawScore * 0.84);
+  }
+
+  // 3. Single isolated mention in a 4+ segment video (sponsor read / offhand remark guard)
+  if (corroboration !== null && corroboration >= 0.4) {
+    return Math.min(0.82, rawScore * 0.84);
+  }
+  if (corroboration !== null && corroboration >= 0.3) {
+    return Math.min(0.72, rawScore * 0.74);
+  }
+  return Math.min(0.6, rawScore * 0.62);
+}
+
 export interface ScoreVideoParams {
   videoId: string;
   surface: SurfaceType;
@@ -1120,6 +1179,10 @@ export interface ScoreVideoParams {
   visualCorroboration?: number;
   /** Optional precomputed Watch/Sandbox caption corroboration for cross-source verification */
   captionCorroboration?: number;
+  /** Optional non-overlapping ~25s spoken caption segments for card-level Hide & Highlight scoring */
+  captionSegments?: CardCaptionSegment[];
+  /** Optional MiniLM embeddings for representative caption chunks (up to 6 chunks, cached in IDB) */
+  captionEmbeddings?: Float32Array[];
   /** Optional override for standalone Sandbox description probes so Category corroboration matches production */
   allowMusicCategoryCorroboration?: boolean;
   rules: Rule[];
@@ -1157,6 +1220,8 @@ export function evaluateRulesHybrid(params: ScoreVideoParams): VideoEvaluationRe
     corroborationScore,
     visualCorroboration,
     captionCorroboration,
+    captionSegments,
+    captionEmbeddings,
     allowMusicCategoryCorroboration,
     rules,
     textEmbedding,
@@ -1551,10 +1616,105 @@ export function evaluateRulesHybrid(params: ScoreVideoParams): VideoEvaluationRe
       }
     }
 
+    // Pre-scan card caption segments & representative caption chunk embeddings when enabled
+    // so caption signals can both score the card directly (Hide + Highlight) and corroborate metadata.
+    const captionsEnabled = Boolean(effectiveRule.modalities.captions);
+    const hasCardCaptionSegments = Boolean(captionSegments && captionSegments.length > 0);
+    const hasCardCaptionEmbeddings = Boolean(captionEmbeddings && captionEmbeddings.length > 0);
+    let bestCaptionDet: RuleMatch | null = null;
+    let matchingCaptionSegmentCount = 0;
+    let rawCaptionSemScore = 0;
+    let rawCaptionSemIdx = -1;
+    let supportingCaptionChunkCount = 0;
+
+    if (captionsEnabled && hasCardCaptionSegments && captionSegments) {
+      for (const seg of captionSegments) {
+        let segHit = matchRuleDeterministic(probeRule, seg.text, 'caption');
+        if (isNsfwBuiltIn && (!segHit || segHit.score < 0.96)) {
+          const explicitMarker = matchNsfwExplicitMarker(seg.text);
+          if (explicitMarker) {
+            segHit = {
+              ruleId: effectiveRule.id,
+              ruleName: effectiveRule.name,
+              ruleType: effectiveRule.type,
+              score: 0.96,
+              modality: 'caption',
+              matchSource: 'caption',
+              matchedExcerpt: explicitMarker,
+            };
+          }
+        }
+        if (segHit && segHit.score >= 0.72) {
+          matchingCaptionSegmentCount++;
+          if (!bestCaptionDet || segHit.score > bestCaptionDet.score) {
+            bestCaptionDet = segHit;
+          }
+        }
+      }
+    }
+
+    if (
+      captionsEnabled &&
+      hasCardCaptionEmbeddings &&
+      captionEmbeddings &&
+      bundle &&
+      bundle.textVectors.length > 0
+    ) {
+      const supportFloor = captionEmbeddings.length <= 2 ? 0.5 : 0.55;
+      for (let c = 0; c < captionEmbeddings.length; c++) {
+        const chunkVec = captionEmbeddings[c];
+        if (!chunkVec || chunkVec.length === 0) continue;
+        const res = bestEmbeddingSimilarity(
+          chunkVec,
+          bundle.textVectors,
+          'text_text',
+          undefined,
+          textAnchorVectors,
+          undefined,
+          undefined,
+          textCalibrationContext,
+          'caption'
+        );
+        if (res.bestIndex >= 0) {
+          if (res.score >= supportFloor) {
+            supportingCaptionChunkCount++;
+          }
+          if (res.score > rawCaptionSemScore) {
+            rawCaptionSemScore = res.score;
+            rawCaptionSemIdx = res.bestIndex;
+          }
+        }
+      }
+    }
+
+    // Derive sustained caption corroboration for cross-source verification (only sustained or short-video
+    // hits corroborate generic "music" rules so a lone casual mention in a vlog never misfires).
+    let derivedCaptionCorroboration: number | undefined = captionCorroboration;
+    if (captionsEnabled && (bestCaptionDet || rawCaptionSemIdx >= 0)) {
+      const totalSegs = captionSegments?.length ?? 0;
+      const sustainedCaptionDet =
+        bestCaptionDet &&
+        (matchingCaptionSegmentCount >= 2 || (totalSegs > 0 && totalSegs <= 3))
+          ? scaleCardCaptionMatchScore(bestCaptionDet.score, totalSegs || 1, matchingCaptionSegmentCount, null)
+          : 0;
+      const sustainedCaptionSem =
+        rawCaptionSemIdx >= 0 &&
+        (supportingCaptionChunkCount >= 2 || (captionEmbeddings?.length ?? 0) <= 2)
+          ? Math.min(0.88, rawCaptionSemScore * 0.96)
+          : 0;
+      const candidateCapCorr = Math.max(sustainedCaptionDet, sustainedCaptionSem);
+      if (candidateCapCorr > 0) {
+        derivedCaptionCorroboration =
+          derivedCaptionCorroboration !== undefined
+            ? Math.max(derivedCaptionCorroboration, candidateCapCorr)
+            : candidateCapCorr;
+      }
+    }
+
     // For generic "music" rules, evaluate cross-source corroboration to prevent stray `#music`
     // hashtags and background-music category tags on non-music videos from false-positiving.
     let musicEvidence: MusicEvidenceAssessment | null = null;
-    if (ruleHasGenericMusicKw && (descriptionEnabled || categoryEnabled)) {
+    if (ruleHasGenericMusicKw && (descriptionEnabled || categoryEnabled || captionsEnabled)) {
       let titleCompetingNonMusicTopic: number | null = null;
       const topicVecs = textCalibrationContext?.topicAnchorVectors;
       if (textEmbedding && textEmbedding.length > 0 && topicVecs && topicVecs.length > 0 && bundle?.textVectors.length) {
@@ -1594,11 +1754,12 @@ export function evaluateRulesHybrid(params: ScoreVideoParams): VideoEvaluationRe
         rawDescSemScore,
         rawTagsSemScore,
         visualScore,
-        captionCorroboration,
+        captionCorroboration: derivedCaptionCorroboration,
         hasSemanticEmbeddings: Boolean(
           hasPrimaryEmbeddings ||
             (descriptionEmbedding && descriptionEmbedding.length > 0) ||
-            (tagsEmbedding && tagsEmbedding.length > 0)
+            (tagsEmbedding && tagsEmbedding.length > 0) ||
+            hasCardCaptionEmbeddings
         ),
         titleCompetingNonMusicTopic,
       });
@@ -1638,12 +1799,12 @@ export function evaluateRulesHybrid(params: ScoreVideoParams): VideoEvaluationRe
     const hasDescExternalCorroboration =
       titleChannelCorroboration !== null ||
       hasVisualCorroborationSignal ||
-      captionCorroboration !== undefined;
+      derivedCaptionCorroboration !== undefined;
     const descExternalCorroboration: number | null = hasDescExternalCorroboration
       ? Math.max(
           titleChannelCorroboration ?? 0,
           hasVisualCorroborationSignal ? visualScore : 0,
-          captionCorroboration ?? 0
+          derivedCaptionCorroboration ?? 0
         )
       : null;
 
@@ -1835,6 +1996,118 @@ export function evaluateRulesHybrid(params: ScoreVideoParams): VideoEvaluationRe
             modality: 'description_tags',
             matchSource: bestDescSource,
             matchedExcerpt: descExcerpt,
+            glowColor: effectiveRule.type === 'highlighter' ? effectiveRule.glowColor : undefined,
+          };
+        }
+      }
+    }
+
+    // 2C. Card Captions & Transcript scoring (both Hide & Highlight rules) with sustained-topic weighting
+    if (captionsEnabled && (bestCaptionDet || rawCaptionSemIdx >= 0)) {
+      const hasCaptionExtCorr =
+        titleChannelCorroboration !== null ||
+        hasVisualCorroborationSignal ||
+        descProseCorroboration > 0;
+      const captionExternalCorroboration: number | null = hasCaptionExtCorr
+        ? Math.max(
+            titleChannelCorroboration ?? 0,
+            hasVisualCorroborationSignal ? visualScore : 0,
+            descProseCorroboration
+          )
+        : null;
+
+      if (bestCaptionDet && captionSegments && captionSegments.length > 0) {
+        const totalSegs = captionSegments.length;
+        let scaled =
+          isNsfwBuiltIn && bestCaptionDet.score >= 0.92
+            ? Math.min(0.95, bestCaptionDet.score)
+            : scaleCardCaptionMatchScore(
+                bestCaptionDet.score,
+                totalSegs,
+                matchingCaptionSegmentCount,
+                captionExternalCorroboration
+              );
+        if (
+          musicEvidence &&
+          isGenericMusicKeyword(bestCaptionDet.matchedExcerpt) &&
+          !musicEvidence.canTrustDescMatch &&
+          matchingCaptionSegmentCount < 3
+        ) {
+          scaled = Math.min(0.48, scaled * 0.65);
+        }
+        const matchDetail =
+          matchingCaptionSegmentCount >= 2
+            ? `${matchingCaptionSegmentCount} caption segments`
+            : totalSegs >= 4
+              ? `1 of ${totalSegs} segments`
+              : undefined;
+        if (
+          meetsThreshold(scaled, threshold) &&
+          (!bestRuleMatch || scaled > bestRuleMatch.score)
+        ) {
+          bestRuleMatch = {
+            ...bestCaptionDet,
+            score: scaled,
+            modality: 'caption',
+            matchSource: 'caption',
+            matchDetail,
+            glowColor: effectiveRule.type === 'highlighter' ? effectiveRule.glowColor : undefined,
+          };
+        }
+      }
+
+      if (rawCaptionSemIdx >= 0 && captionEmbeddings && captionEmbeddings.length > 0) {
+        const totalChunks = captionEmbeddings.length;
+        const captionKw =
+          effectiveRule.keywords[rawCaptionSemIdx % effectiveRule.keywords.length] ??
+          effectiveRule.keywords[0];
+        let capSemScore: number;
+        if (
+          supportingCaptionChunkCount >= 2 ||
+          totalChunks <= 2 ||
+          (captionExternalCorroboration !== null && captionExternalCorroboration >= 0.4)
+        ) {
+          capSemScore = Math.min(0.88, rawCaptionSemScore * 0.96);
+        } else if (
+          captionExternalCorroboration !== null &&
+          captionExternalCorroboration >= 0.3
+        ) {
+          capSemScore = Math.min(0.76, rawCaptionSemScore * 0.88);
+        } else {
+          capSemScore = Math.min(0.64, rawCaptionSemScore * 0.8);
+        }
+
+        if (
+          musicEvidence &&
+          isGenericMusicKeyword(captionKw) &&
+          !musicEvidence.canTrustDescMatch &&
+          supportingCaptionChunkCount < 2
+        ) {
+          capSemScore = Math.min(0.48, capSemScore * 0.65);
+        }
+
+        if (capSemScore > semanticTextScore) {
+          semanticTextScore = capSemScore;
+        }
+        const matchDetail =
+          supportingCaptionChunkCount >= 2
+            ? `${supportingCaptionChunkCount} caption sections`
+            : totalChunks >= 3
+              ? `1 of ${totalChunks} sections`
+              : undefined;
+        if (
+          meetsThreshold(capSemScore, threshold) &&
+          (!bestRuleMatch || capSemScore > bestRuleMatch.score)
+        ) {
+          bestRuleMatch = {
+            ruleId: effectiveRule.id,
+            ruleName: effectiveRule.name,
+            ruleType: effectiveRule.type,
+            score: capSemScore,
+            modality: 'caption',
+            matchSource: 'caption_semantic',
+            matchedExcerpt: captionKw,
+            matchDetail,
             glowColor: effectiveRule.type === 'highlighter' ? effectiveRule.glowColor : undefined,
           };
         }

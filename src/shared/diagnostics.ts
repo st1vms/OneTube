@@ -91,6 +91,7 @@ const SAFE_DETAIL_EXACT = new Set([
   'Title & Channel unchecked',
   'YouTube Category unchecked',
   'Descriptions & Tags unchecked',
+  'Captions unchecked',
   'Watch Captions unchecked',
   'Not used for Highlighters (filters /watch only)',
   'Watch Playback (/watch) unchecked',
@@ -183,6 +184,8 @@ function isCaptureOmittedKey(keyName: string): boolean {
     lower.includes('sapisid') ||
     lower === 'rawcaptionpayload' ||
     lower === 'rawpayload' ||
+    lower === 'captionsegments' ||
+    lower === 'captiontracks' ||
     lower === 'framebase64' ||
     lower === 'thumbnailbase64' ||
     lower === 'thumbnailframesbase64' ||
@@ -692,9 +695,13 @@ export function computeDiagnosticHints(params: {
   }
 
   if (networkHealth) {
-    if (networkHealth.playerBotCooldowns > 0 || networkHealth.timedtextBlocks > 0) {
+    if (
+      networkHealth.playerBotCooldowns > 0 ||
+      networkHealth.timedtextBlocks > 0 ||
+      (networkHealth.cardCaptionCooldowns ?? 0) > 0
+    ) {
       hints.push(
-        'YouTube temporarily rate-limited or bot-gated one or more background metadata/caption requests (HTTP 403/429); YoutubeOne automatically fell back to watch-HTML / in-page caption extraction.'
+        'YouTube temporarily rate-limited or bot-gated one or more background metadata/caption requests (HTTP 403/429); YoutubeOne automatically backed off card caption fetches and fell back to watch-HTML / in-page caption extraction.'
       );
     }
     if (networkHealth.drmFrameBlocks > 0) {
@@ -750,6 +757,7 @@ export function buildDiagnosticExportBundle(params: {
   const recentErrors: DiagnosticExportSummary['recentErrors'] = [];
   const networkHealth: DiagnosticExportSummary['networkHealth'] = {
     timedtextBlocks: 0,
+    cardCaptionCooldowns: 0,
     playerHttpErrors: 0,
     playerBotCooldowns: 0,
     emptyCardMetaLookups: 0,
@@ -766,6 +774,9 @@ export function buildDiagnosticExportBundle(params: {
       workerCrashes++;
     }
     if (ev.event === 'caption_timedtext_http_blocked') networkHealth.timedtextBlocks++;
+    if (ev.event === 'card_caption_timedtext_cooldown') {
+      networkHealth.cardCaptionCooldowns = (networkHealth.cardCaptionCooldowns ?? 0) + 1;
+    }
     if (ev.event === 'caption_android_player_http_error') networkHealth.playerHttpErrors++;
     if (ev.event === 'innertube_player_bot_cooldown') networkHealth.playerBotCooldowns++;
     if (ev.event === 'card_meta_fetch_empty') networkHealth.emptyCardMetaLookups++;
