@@ -1134,7 +1134,15 @@ function mergeCardMetadata(video: VideoCardInput, meta: CardVideoMetadata): Vide
   // badge, or single-track list=RD<videoId>&start_radio=1 URL) even when the uploader categorized
   // an anime OP / AMV / game OST under "Film & Animation" or "Gaming".
   const preservedOfficialMusic = Boolean(video.isOfficialMusicTrack || meta.isOfficialMusicTrack);
-  const mergedStructuredInfo = mergeStructuredVideoInfo(video.structuredInfo, meta.structuredInfo);
+  const shortsTitleCorrected = Boolean(
+    isShortsCard &&
+      hasRealCardTitle &&
+      meta.title.trim() &&
+      video.title.trim() !== meta.title.trim()
+  );
+  const mergedStructuredInfo = shortsTitleCorrected
+    ? mergeStructuredVideoInfo(undefined, meta.structuredInfo)
+    : mergeStructuredVideoInfo(video.structuredInfo, meta.structuredInfo);
 
   return {
     ...video,
@@ -1514,7 +1522,18 @@ async function processPass2MetaItem(item: QueuedPass2Item): Promise<void> {
         nextTrimmedTitle &&
         prevTrimmedTitle !== nextTrimmedTitle
     );
-    if (titleCorrected) {
+    const normalizeChanKey = (raw: string) =>
+      raw.trim().replace(/^@+/, '').replace(/\s+/g, '').toLocaleLowerCase();
+    const prevChanKey = normalizeChanKey(item.video.channelName);
+    const nextChanKey = normalizeChanKey(latestVideo.channelName);
+    const channelCorrected = Boolean(
+      item.video.surface === 'shorts' &&
+        prevChanKey &&
+        nextChanKey &&
+        prevChanKey !== nextChanKey
+    );
+    const identityCorrected = titleCorrected || channelCorrected;
+    if (identityCorrected) {
       settledCardRulesByKey.delete(metaCardKey);
       matchedCardRulesByKey.delete(metaCardKey);
       maskedCardKeys.delete(metaCardKey);
@@ -1522,7 +1541,7 @@ async function processPass2MetaItem(item: QueuedPass2Item): Promise<void> {
     cardInputSigByKey.set(metaCardKey, computeCardInputSig(latestVideo));
     pass1DispatchedCardKeys.add(metaCardKey);
     if (
-      titleCorrected ||
+      identityCorrected ||
       !isSwCardFullySatisfied(tabId, navGen, jobHash, latestVideo.videoId, latestVideo.surface)
     ) {
       const alreadyMasked = maskedCardKeys.has(metaCardKey);
@@ -1540,7 +1559,7 @@ async function processPass2MetaItem(item: QueuedPass2Item): Promise<void> {
           ...latestVideo,
           priority: pass2MetaPriority,
         },
-        resetSettled: titleCorrected || undefined,
+        resetSettled: identityCorrected || undefined,
       });
     }
   }

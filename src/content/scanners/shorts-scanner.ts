@@ -814,10 +814,17 @@ export class PreloadedShortsScanner {
       const nextTagsSig = seqRec.input.tags?.join('|') ?? '';
       const nextStructuredSig =
         seqRec.input.structuredInfo?.map((s) => `${s.kind}:${s.label}`).join('|') ?? '';
+      const normalizeChannelKey = (raw: string) =>
+        raw.trim().replace(/^@+/, '').replace(/\s+/g, '').toLocaleLowerCase();
       const titleCorrected = Boolean(
         prevTitle && seqRec.input.title && prevTitle !== seqRec.input.title
       );
-      if (titleCorrected) {
+      const channelCorrected = Boolean(
+        prevChannel &&
+          seqRec.input.channelName &&
+          normalizeChannelKey(prevChannel) !== normalizeChannelKey(seqRec.input.channelName)
+      );
+      if (titleCorrected || channelCorrected) {
         seqRec.lastResult = undefined;
         this.highlightQueue.remove(videoId);
       }
@@ -836,16 +843,30 @@ export class PreloadedShortsScanner {
 
     const tracked = this.trackedByVideoId.get(videoId);
     if (tracked && !tracked.isAdBlock) {
+      const normalizeChannelKey = (raw: string) =>
+        raw.trim().replace(/^@+/, '').replace(/\s+/g, '').toLocaleLowerCase();
       const prevTitle = tracked.input.title.trim();
       const authTitle =
         merged.title?.trim() && merged.title.trim() !== videoId ? merged.title.trim() : '';
-      if (prevTitle && authTitle && prevTitle !== authTitle) {
-        // Authoritative MAIN-world metadata contradicted an earlier unverified DOM title
-        // (e.g. recycled overlay <h2>): drop stale title/channel evaluation & force clean re-eval!
+      const prevChan = tracked.input.channelName.trim();
+      const authChan = merged.channelName?.trim() || '';
+      const trackedTitleCorrected = Boolean(prevTitle && authTitle && prevTitle !== authTitle);
+      const trackedChannelCorrected = Boolean(
+        prevChan && authChan && normalizeChannelKey(prevChan) !== normalizeChannelKey(authChan)
+      );
+      if (trackedTitleCorrected || trackedChannelCorrected) {
+        // Authoritative MAIN-world metadata contradicted an earlier unverified DOM title or channel
+        // (e.g. recycled overlay <h2> or channel bar): drop stale evaluation & force clean re-eval!
         tracked.input = {
           ...tracked.input,
-          title: authTitle,
-          channelName: merged.channelName?.trim() || tracked.input.channelName,
+          title: authTitle || tracked.input.title,
+          channelName: authChan || tracked.input.channelName,
+          description: merged.description || tracked.input.description,
+          category: merged.category || tracked.input.category,
+          tags: merged.tags ?? tracked.input.tags,
+          structuredInfo: trackedTitleCorrected
+            ? merged.structuredInfo
+            : merged.structuredInfo ?? tracked.input.structuredInfo,
         };
         tracked.lastResult = undefined;
         tracked.blockedResult = undefined;

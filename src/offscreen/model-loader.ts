@@ -114,12 +114,12 @@ const TEXT_GEO_ANCHOR_PROMPTS = [
 ];
 
 /**
- * Representative short alphanumeric codes & neutral acronyms/slang encoded once in MiniLM space.
- * In paraphrase-multilingual-MiniLM-L12-v2, short acronym/code tokens ("gta", "gta 6", "gpt 5",
- * "ps5", "rtx 5090", "cod", "ufc", "pov", "omg", "gg") collapse into a single degenerate hub;
- * these anchors let the scorer detect when a keyword sits in that hub and require it to beat
- * competing unrelated codes & acronyms (crushing e.g. "gta 6" vs "What's inside the ps5?" and
- * "gta" vs short slang/handle titles like "gg", "pov", "omg", "deagzzzshorts").
+ * Representative short alphanumeric codes, neutral acronyms/slang, and OOV invented handles encoded
+ * once in MiniLM space. In paraphrase-multilingual-MiniLM-L12-v2, short acronyms, version codes,
+ * and OOV/ALL-CAPS channel handles ("gta", "gta 6", "gpt 5", "ps5", "cod", "ufc", "NPCAPIENS",
+ * "KSI", "xQc", "MKBHD", "FORZAHUB") collapse into a single degenerate subword hub; these anchors
+ * let the scorer detect when a keyword sits in that hub and require it to beat competing unrelated
+ * codes, acronyms, and OOV handles across titles and channel names.
  */
 const TEXT_CODE_ANCHOR_PROMPTS = [
   'PS5',
@@ -137,6 +137,16 @@ const TEXT_CODE_ANCHOR_PROMPTS = [
   'VPN',
   'GG',
   'BRUH',
+  'XYZ',
+  'QWER',
+  'ZXC',
+  'JKL',
+  'WXYZ',
+  'KLM',
+  'NTV',
+  'XYZQRT',
+  'KROXEN',
+  'ZYPHER',
 ];
 
 /**

@@ -5863,6 +5863,82 @@ describe('Feed Card Masking, Multi-Filter Support & Hover Isolation', () => {
       expect(extracted).not.toBeNull();
       expect(extracted!.videoId).toBe('5Vh5SU2XL8c');
       expect(extracted!.title).toBe('');
+
+      // 5. Authoritative MAIN-world channel correction clears a stale recycled channel highlight
+      //    (even when the Short's title already matched), while benign @handle -> DisplayName keeps valid state!
+      const staleChanReel = document.createElement('ytd-reel-video-renderer');
+      staleChanReel.setAttribute('data-video-id', '8wt-n6W0aA4');
+      staleChanReel.innerHTML = `
+        <h2 class="title">Can Games Beat the REAL Nissan 350Z Sound? 🔊</h2>
+        <yt-reel-channel-bar-view-model><a href="/@GTAClips">@GTAClips</a></yt-reel-channel-bar-view-model>
+      `;
+      document.getElementById('shorts-container')!.appendChild(staleChanReel);
+      scanner.scanNow();
+      const gtaChanMatch = {
+        ruleId: 'rule-gta',
+        ruleName: 'GTA',
+        ruleType: 'highlighter' as const,
+        score: 0.98,
+        modality: 'exact_text' as const,
+        matchSource: 'channel' as const,
+        matchedExcerpt: 'gta',
+        glowColor: '#38bdf8',
+      };
+      scanner.applyEvaluationResult({
+        videoId: '8wt-n6W0aA4',
+        surface: 'shorts',
+        ruleSetHash: 'hash-5vh5',
+        topFilter: null,
+        topHighlighter: gtaChanMatch,
+        allMatches: [gtaChanMatch],
+        inferenceMs: 1,
+        fromCache: false,
+      });
+      expect(staleChanReel.getAttribute('data-ytai-highlighted-short')).toBe('true');
+
+      requested.length = 0;
+      scanner.ingestVideoMeta('8wt-n6W0aA4', {
+        title: 'Can Games Beat the REAL Nissan 350Z Sound? 🔊',
+        channelName: 'NPCAPIENS',
+        category: 'Gaming',
+      });
+      expect(staleChanReel.hasAttribute('data-ytai-highlighted-short')).toBe(false);
+      expect(
+        document.querySelector('#ytai-shorts-highlight-queue [data-ytai-video-id="8wt-n6W0aA4"]')
+      ).toBeNull();
+      scanner.scanNow();
+      const reevalChan = requested.find((v) => v.videoId === '8wt-n6W0aA4');
+      expect(reevalChan?.channelName).toBe('NPCAPIENS');
+
+      // Benign @NPCAPIENS -> NPCAPIENS handle normalization must NOT wipe an existing valid highlight
+      const validChanMatch = {
+        ruleId: 'rule-forza',
+        ruleName: 'Forza',
+        ruleType: 'highlighter' as const,
+        score: 0.92,
+        modality: 'description_tags' as const,
+        matchSource: 'video_info' as const,
+        matchedExcerpt: 'Forza Horizon 6',
+        matchDetail: 'Game',
+        glowColor: '#22c55e',
+      };
+      scanner.applyEvaluationResult({
+        videoId: '8wt-n6W0aA4',
+        surface: 'shorts',
+        ruleSetHash: 'hash-5vh5',
+        topFilter: null,
+        topHighlighter: validChanMatch,
+        allMatches: [validChanMatch],
+        inferenceMs: 1,
+        fromCache: false,
+      });
+      expect(staleChanReel.getAttribute('data-ytai-highlighted-short')).toBe('true');
+      scanner.ingestVideoMeta('8wt-n6W0aA4', {
+        title: 'Can Games Beat the REAL Nissan 350Z Sound? 🔊',
+        channelName: '@NPCAPIENS',
+        category: 'Gaming',
+      });
+      expect(staleChanReel.getAttribute('data-ytai-highlighted-short')).toBe('true');
     } finally {
       scanner.stop();
       window.history.replaceState({}, '', '/');
