@@ -106,7 +106,7 @@ interface TabPageStats {
 const contentPorts = new Map<number, Set<chrome.runtime.Port>>();
 const tabDisconnectTimers = new Map<number, ReturnType<typeof setTimeout>>();
 const activeWatchContexts = new Map<number, WatchContext>();
-const videoMetaIndex = new Map<string, { title: string; channelName: string }>();
+const videoMetaIndex = new Map<string, { title: string; channelName: string; channelUrl?: string }>();
 const loggedSessionEvents = new Set<string>();
 const tabPageStats = new Map<number, TabPageStats>();
 const tabReportedPageStats = new Map<number, PageStats>();
@@ -133,7 +133,12 @@ function makeSwCardKey(tabId: number, navGen: number, ruleSetHash: string, video
   return `${tabId}:${navGen}:${ruleSetHash}:${videoId}`;
 }
 
-function updateVideoMetaIndex(videoId: string, title?: string, channelName?: string): void {
+function updateVideoMetaIndex(
+  videoId: string,
+  title?: string,
+  channelName?: string,
+  channelUrl?: string
+): void {
   const prev = videoMetaIndex.get(videoId);
   const nextTitle = title?.trim() || prev?.title || '';
   const prevCh = prev?.channelName?.trim() || '';
@@ -144,7 +149,15 @@ function updateVideoMetaIndex(videoId: string, title?: string, channelName?: str
       : /-\s*topic\s*$/i.test(prevCh)
         ? prevCh
         : candCh || prevCh;
-  videoMetaIndex.set(videoId, { title: nextTitle, channelName: nextChannel });
+  const nextChannelUrl =
+    channelUrl?.includes('/@')
+      ? channelUrl
+      : prev?.channelUrl || channelUrl;
+  videoMetaIndex.set(videoId, {
+    title: nextTitle,
+    channelName: nextChannel,
+    channelUrl: nextChannelUrl,
+  });
 }
 
 function removeCardFromPass2VisualQueue(
@@ -1148,6 +1161,9 @@ function mergeCardMetadata(video: VideoCardInput, meta: CardVideoMetadata): Vide
     ...video,
     title: resolvedTitle,
     channelName: resolvedChannelName,
+    channelUrl: video.channelUrl?.includes('/@')
+      ? video.channelUrl
+      : video.channelUrl || meta.channelUrl,
     description: descParts.join('\n') || video.description,
     tags: mergedTags.length > 0 ? mergedTags : filteredCardTags.length > 0 ? filteredCardTags : undefined,
     category: meta.category || video.category || undefined,
@@ -1512,7 +1528,12 @@ async function processPass2MetaItem(item: QueuedPass2Item): Promise<void> {
       (meta.structuredInfo && meta.structuredInfo.length > 0))
   ) {
     latestVideo = mergeCardMetadata(item.video, meta);
-    updateVideoMetaIndex(latestVideo.videoId, latestVideo.title, latestVideo.channelName);
+    updateVideoMetaIndex(
+      latestVideo.videoId,
+      latestVideo.title,
+      latestVideo.channelName,
+      latestVideo.channelUrl
+    );
     const metaCardKey = makeSwCardKey(tabId, navGen, jobHash, latestVideo.videoId);
     const prevTrimmedTitle = item.video.title.trim();
     const nextTrimmedTitle = latestVideo.title.trim();
@@ -2197,7 +2218,12 @@ async function handleContentMessage(tabId: number, msg: ContentToSwMessage): Pro
           inFlightCaptionJobs.delete(cardKey);
         }
 
-        updateVideoMetaIndex(pass1Video.videoId, pass1Video.title, pass1Video.channelName);
+        updateVideoMetaIndex(
+          pass1Video.videoId,
+          pass1Video.title,
+          pass1Video.channelName,
+          pass1Video.channelUrl
+        );
 
         const needVisual =
           needsVisualForSurface(video.surface) &&
@@ -2650,8 +2676,12 @@ function handleOffscreenMessage(msg: OffscreenToSwMessage): void {
         type: 'VIDEO_EVALUATED',
         result,
         meta:
-          resolvedMeta && (resolvedMeta.title || resolvedMeta.channelName)
-            ? { title: resolvedMeta.title, channelName: resolvedMeta.channelName }
+          resolvedMeta && (resolvedMeta.title || resolvedMeta.channelName || resolvedMeta.channelUrl)
+            ? {
+                title: resolvedMeta.title,
+                channelName: resolvedMeta.channelName,
+                channelUrl: resolvedMeta.channelUrl,
+              }
             : undefined,
       });
 

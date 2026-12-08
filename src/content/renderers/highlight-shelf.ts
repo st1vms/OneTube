@@ -1,6 +1,7 @@
 import { formatMatchReason } from '../../shared/match-reason';
 import type { RuleMatch, VideoCardInput, VideoEvaluationResult } from '../../shared/types';
 import {
+  findNativeCardMenuButton,
   isInsideHiddenYouTubePage,
   YT_SELECTORS,
   type ShelfMountPoint,
@@ -132,6 +133,11 @@ function normalizeMountPoint(
 const TOAST_BACKOFF_BASE_MS = 4000;
 const TOAST_BACKOFF_MAX_MS = 30000;
 const HEADER_SAFE_OFFSET_PX = 56;
+const PREVIEW_IMAGE_DELAY_MS = 180;
+const PREVIEW_EMBED_DELAY_MS = 450;
+const PREVIEW_EMBED_TIMEOUT_MS = 4500;
+const PREVIEW_FRAME_CYCLE_MS = 900;
+const VALID_YT_VIDEO_ID_RE = /^[a-zA-Z0-9_-]{11}$/;
 const HOVER_ISOLATION_EVENTS = [
   'mouseover',
   'mouseenter',
@@ -141,6 +147,55 @@ const HOVER_ISOLATION_EVENTS = [
   'pointermove',
 ] as const;
 
+interface ActiveHoverPreview {
+  videoId: string;
+  previewVideoId: string;
+  baseVideoUrl: string;
+  thumbWrap: HTMLDivElement;
+  thumbLink: HTMLAnchorElement;
+  imageDelayTimer: number | null;
+  embedDelayTimer: number | null;
+  embedTimeoutTimer: number | null;
+  frameCycleTimer: number | null;
+  previewImgEl: HTMLImageElement | null;
+  iframeEl: HTMLIFrameElement | null;
+  clickCoverEl: HTMLSpanElement | null;
+  controlsEl: HTMLDivElement | null;
+  volumeBtnEl: HTMLButtonElement | null;
+  captionsBtnEl: HTMLButtonElement | null;
+  progressTrackEl: HTMLDivElement | null;
+  progressBarEl: HTMLDivElement | null;
+  widgetId: number;
+  embedPlaying: boolean;
+  muted: boolean;
+  captionsEnabled: boolean;
+  captionLangCode: string | null;
+  currentTimeSec: number;
+  durationSec: number;
+  messageListener: ((event: MessageEvent) => void) | null;
+}
+
+function buildResumeVideoUrl(baseUrl: string, currentTimeSec: number): string {
+  if (!Number.isFinite(currentTimeSec) || currentTimeSec < 3) return baseUrl;
+  try {
+    const parsed = new URL(baseUrl, 'https://www.youtube.com');
+    if (parsed.pathname === '/watch') {
+      parsed.searchParams.set('t', `${Math.floor(currentTimeSec)}s`);
+      return parsed.toString();
+    }
+  } catch {
+    // Keep original URL
+  }
+  return baseUrl;
+}
+
+function resolvePreviewVideoId(card: VideoCardInput): string | null {
+  if (card.isLive) return null;
+  if (VALID_YT_VIDEO_ID_RE.test(card.videoId)) return card.videoId;
+  if (card.seedVideoId && VALID_YT_VIDEO_ID_RE.test(card.seedVideoId)) return card.seedVideoId;
+  return null;
+}
+
 export class HighlightShelfController {
   private readonly orientation: 'horizontal' | 'vertical';
   private readonly mountResolver: () => HTMLElement | ShelfMountPoint | null;
@@ -148,6 +203,7 @@ export class HighlightShelfController {
   private readonly maxDisplayedItems: () => number;
   private readonly onRevealConflict?: (videoId: string) => void;
   private readonly onRehideConflict?: (videoId: string) => void;
+  private readonly onOpenNativeMenu?: (sourceCard: HTMLElement, anchorBtn: HTMLElement) => void;
   private readonly shelfId: string;
   private readonly items = new Map<string, ShelfItemRecord>();
   private readonly revealedIds = new Set<string>();
@@ -160,6 +216,8 @@ export class HighlightShelfController {
   private listEl: HTMLDivElement | null = null;
   private collapsed = false;
   private nextOrder = 0;
+  private activePreview: ActiveHoverPreview | null = null;
+  private previewWidgetSeq = 0;
 
   // Off-screen "new highlighted results" toast state (feed/results shelf & Watch Up Next sidebar shelf)
   private readonly unseenOffscreenIds = new Set<string>();
@@ -207,6 +265,7 @@ export class HighlightShelfController {
     maxDisplayedItems?: () => number;
     onRevealConflict?: (videoId: string) => void;
     onRehideConflict?: (videoId: string) => void;
+    onOpenNativeMenu?: (sourceCard: HTMLElement, anchorBtn: HTMLElement) => void;
   }) {
     this.orientation = options.orientation;
     this.mountResolver = options.mountResolver;
@@ -214,6 +273,7 @@ export class HighlightShelfController {
     this.maxDisplayedItems = options.maxDisplayedItems ?? (() => Number.POSITIVE_INFINITY);
     this.onRevealConflict = options.onRevealConflict;
     this.onRehideConflict = options.onRehideConflict;
+    this.onOpenNativeMenu = options.onOpenNativeMenu;
     this.shelfId =
       options.orientation === 'horizontal'
         ? 'ytai-feed-highlight-shelf'
@@ -264,13 +324,30 @@ export class HighlightShelfController {
       isAtTargetSlot;
     if (existing && existing.signature === signature && isShelfHealthy) {
       existing.originalElement = originalElement;
+      if (card.channelUrl || card.animatedPreviewUrl) {
+        this.updateCardInteractionMeta(card.videoId, {
+          channelUrl: card.channelUrl,
+          animatedPreviewUrl: card.animatedPreviewUrl,
+        });
+      }
       return;
     }
 
     const isBrandNewItem = !existing;
+    const mergedCard: VideoCardInput = existing
+      ? {
+          ...card,
+          channelUrl: card.isMix
+            ? undefined
+            : card.channelUrl?.includes('/@')
+              ? card.channelUrl
+              : existing.card.channelUrl || card.channelUrl,
+          animatedPreviewUrl: card.animatedPreviewUrl || existing.card.animatedPreviewUrl,
+        }
+      : card;
 
     this.items.set(card.videoId, {
-      card,
+      card: mergedCard,
       result,
       originalElement,
       originalElements: elemSet,
@@ -317,9 +394,58 @@ export class HighlightShelfController {
     }
   }
 
+  /**
+   * Upgrades an already-rendered card's clickable channel link and hover preview URL in place
+   * without tearing down or flashing its static thumbnail image.
+   */
+  public updateCardInteractionMeta(
+    videoId: string,
+    patch: { channelUrl?: string; animatedPreviewUrl?: string }
+  ): void {
+    const entry = this.items.get(videoId);
+    if (!entry) return;
+    const nextChannelUrl = entry.card.isMix
+      ? undefined
+      : patch.channelUrl?.includes('/@')
+        ? patch.channelUrl
+        : entry.card.channelUrl || patch.channelUrl;
+    const nextPreviewUrl = patch.animatedPreviewUrl || entry.card.animatedPreviewUrl;
+    if (
+      nextChannelUrl === entry.card.channelUrl &&
+      nextPreviewUrl === entry.card.animatedPreviewUrl
+    ) {
+      return;
+    }
+    entry.card = {
+      ...entry.card,
+      channelUrl: nextChannelUrl,
+      animatedPreviewUrl: nextPreviewUrl,
+    };
+
+    const rendered = this.renderedCards.get(videoId);
+    if (!rendered || !rendered.el.isConnected || !nextChannelUrl) return;
+    const chanNode = rendered.el.querySelector<HTMLElement>('.ytai-shelf-channel');
+    if (!chanNode) return;
+    if (chanNode.tagName === 'A') {
+      (chanNode as HTMLAnchorElement).href = nextChannelUrl;
+      return;
+    }
+    const chanLink = document.createElement('a');
+    chanLink.className = 'ytai-shelf-channel ytai-shelf-channel--link';
+    chanLink.href = nextChannelUrl;
+    chanLink.textContent = entry.card.channelName;
+    if (entry.card.channelName) {
+      chanLink.title = entry.card.channelName;
+    }
+    chanNode.replaceWith(chanLink);
+  }
+
   public removeVideo(videoId: string): void {
     const existing = this.items.get(videoId);
     if (!existing) return;
+    if (this.activePreview?.videoId === videoId) {
+      this.stopActivePreview();
+    }
     for (const el of existing.originalElements) {
       setDedupedState(el, false);
     }
@@ -336,6 +462,7 @@ export class HighlightShelfController {
   }
 
   public clear(): void {
+    this.stopActivePreview();
     for (const entry of this.items.values()) {
       for (const el of entry.originalElements) {
         setDedupedState(el, false);
@@ -490,7 +617,14 @@ export class HighlightShelfController {
       const listEl = document.createElement('div');
       listEl.className =
         this.orientation === 'vertical' ? 'ytai-shelf-list' : 'ytai-shelf-grid';
-      listEl.addEventListener('scroll', () => hideTagTooltip(), { passive: true });
+      listEl.addEventListener(
+        'scroll',
+        () => {
+          hideTagTooltip();
+          this.stopActivePreview();
+        },
+        { passive: true }
+      );
 
       el.append(header, listEl);
       this.shelfEl = el;
@@ -806,6 +940,7 @@ export class HighlightShelfController {
   public render(): void {
     const allEntries = this.getSortedEntries();
     if (allEntries.length === 0) {
+      this.stopActivePreview();
       hideTagTooltip();
       this.teardownToast();
       if (this.shelfEl) {
@@ -845,11 +980,17 @@ export class HighlightShelfController {
     this.syncToggleButton();
 
     this.listEl.style.display = this.collapsed ? 'none' : '';
-    if (this.collapsed) return;
+    if (this.collapsed) {
+      this.stopActivePreview();
+      return;
+    }
 
     const activeIds = new Set(entries.map((e) => e.card.videoId));
     for (const [vid, rec] of [...this.renderedCards]) {
       if (!activeIds.has(vid)) {
+        if (this.activePreview?.videoId === vid) {
+          this.stopActivePreview();
+        }
         rec.el.remove();
         this.renderedCards.delete(vid);
       }
@@ -882,6 +1023,519 @@ export class HighlightShelfController {
     dismissDisconnectedTagTooltip();
   }
 
+  private canUseLiveEmbedPreview(card: VideoCardInput): boolean {
+    if (this.orientation !== 'horizontal') return false;
+    if (card.isLive || card.isMix) return false;
+    if (card.videoUrl.includes('/shorts/')) return false;
+    return Boolean(resolvePreviewVideoId(card));
+  }
+
+  private sendEmbedCommand(
+    preview: ActiveHoverPreview,
+    func: string,
+    args: unknown[] = []
+  ): void {
+    const win = preview.iframeEl?.contentWindow;
+    if (!win) return;
+    try {
+      win.postMessage(
+        JSON.stringify({
+          event: 'command',
+          id: preview.widgetId,
+          func,
+          args,
+        }),
+        'https://www.youtube.com'
+      );
+    } catch {
+      // Ignore postMessage errors if iframe is tearing down
+    }
+  }
+
+  private ensurePreviewProgressBar(preview: ActiveHoverPreview): HTMLDivElement {
+    if (preview.progressBarEl && preview.progressTrackEl?.isConnected) {
+      return preview.progressBarEl;
+    }
+    const track = document.createElement('div');
+    track.className = 'ytai-shelf-preview-progress';
+    const bar = document.createElement('div');
+    bar.className = 'ytai-shelf-preview-bar';
+    track.appendChild(bar);
+    preview.thumbLink.appendChild(track);
+    preview.progressTrackEl = track;
+    preview.progressBarEl = bar;
+    return bar;
+  }
+
+  private syncPreviewControlButtons(preview: ActiveHoverPreview): void {
+    if (preview.volumeBtnEl) {
+      preview.volumeBtnEl.setAttribute('aria-pressed', String(!preview.muted));
+      preview.volumeBtnEl.setAttribute(
+        'aria-label',
+        preview.muted ? 'Unmute preview' : 'Mute preview'
+      );
+      preview.volumeBtnEl.title = preview.muted ? 'Unmute' : 'Mute';
+      preview.volumeBtnEl.classList.toggle('ytai-shelf-preview-btn--active', !preview.muted);
+      preview.volumeBtnEl.replaceChildren(
+        createContentIcon(preview.muted ? 'volume-x' : 'volume-2', 14)
+      );
+    }
+    if (preview.captionsBtnEl) {
+      preview.captionsBtnEl.setAttribute('aria-pressed', String(preview.captionsEnabled));
+      preview.captionsBtnEl.setAttribute(
+        'aria-label',
+        preview.captionsEnabled ? 'Turn off captions' : 'Turn on captions'
+      );
+      preview.captionsBtnEl.title = preview.captionsEnabled ? 'Captions on' : 'Captions';
+      preview.captionsBtnEl.classList.toggle(
+        'ytai-shelf-preview-btn--active',
+        preview.captionsEnabled
+      );
+      preview.captionsBtnEl.replaceChildren(createContentIcon('captions', 14));
+    }
+  }
+
+  private mountLivePreviewControls(preview: ActiveHoverPreview): void {
+    if (preview.controlsEl && preview.controlsEl.isConnected) return;
+    const controls = document.createElement('div');
+    controls.className = 'ytai-shelf-preview-controls';
+    controls.setAttribute('data-ytai-role', 'preview-controls');
+
+    const volumeBtn = document.createElement('button');
+    volumeBtn.type = 'button';
+    volumeBtn.className = 'ytai-shelf-preview-btn';
+    volumeBtn.setAttribute('data-ytai-preview-control', 'volume');
+    volumeBtn.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (this.activePreview !== preview) return;
+      preview.muted = !preview.muted;
+      if (preview.muted) {
+        this.sendEmbedCommand(preview, 'mute');
+      } else {
+        this.sendEmbedCommand(preview, 'unMute');
+        this.sendEmbedCommand(preview, 'setVolume', [100]);
+      }
+      this.syncPreviewControlButtons(preview);
+    });
+
+    const captionsBtn = document.createElement('button');
+    captionsBtn.type = 'button';
+    captionsBtn.className = 'ytai-shelf-preview-btn';
+    captionsBtn.setAttribute('data-ytai-preview-control', 'captions');
+    captionsBtn.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (this.activePreview !== preview) return;
+      preview.captionsEnabled = !preview.captionsEnabled;
+      if (preview.captionsEnabled) {
+        const preferredLang =
+          preview.captionLangCode ||
+          (typeof navigator !== 'undefined' && navigator.language
+            ? navigator.language.split('-')[0].toLowerCase()
+            : 'en');
+        this.sendEmbedCommand(preview, 'loadModule', ['captions']);
+        this.sendEmbedCommand(preview, 'setOption', [
+          'captions',
+          'track',
+          { languageCode: preferredLang },
+        ]);
+        this.sendEmbedCommand(preview, 'setOption', ['captions', 'reload', true]);
+      } else {
+        this.sendEmbedCommand(preview, 'setOption', ['captions', 'track', {}]);
+        this.sendEmbedCommand(preview, 'unloadModule', ['captions']);
+      }
+      this.syncPreviewControlButtons(preview);
+    });
+
+    controls.append(volumeBtn, captionsBtn);
+    preview.thumbWrap.appendChild(controls);
+    preview.controlsEl = controls;
+    preview.volumeBtnEl = volumeBtn;
+    preview.captionsBtnEl = captionsBtn;
+    this.syncPreviewControlButtons(preview);
+  }
+
+  private teardownEmbedOnly(preview: ActiveHoverPreview): void {
+    if (preview.embedDelayTimer !== null) {
+      window.clearTimeout(preview.embedDelayTimer);
+      preview.embedDelayTimer = null;
+    }
+    if (preview.embedTimeoutTimer !== null) {
+      window.clearTimeout(preview.embedTimeoutTimer);
+      preview.embedTimeoutTimer = null;
+    }
+    if (preview.messageListener) {
+      window.removeEventListener('message', preview.messageListener);
+      preview.messageListener = null;
+    }
+    if (preview.iframeEl) {
+      preview.iframeEl.remove();
+      preview.iframeEl = null;
+    }
+    if (preview.clickCoverEl) {
+      preview.clickCoverEl.remove();
+      preview.clickCoverEl = null;
+    }
+    if (preview.controlsEl) {
+      preview.controlsEl.remove();
+      preview.controlsEl = null;
+      preview.volumeBtnEl = null;
+      preview.captionsBtnEl = null;
+    }
+    preview.embedPlaying = false;
+    preview.thumbWrap.classList.remove('ytai-shelf-thumb-wrap--live-preview');
+    preview.thumbLink.href = preview.baseVideoUrl;
+  }
+
+  private startMultiFrameFallback(preview: ActiveHoverPreview): void {
+    if (this.activePreview !== preview || preview.embedPlaying) return;
+    if (preview.frameCycleTimer !== null) return;
+    const frames = [1, 2, 3].map(
+      (idx) => `https://i.ytimg.com/vi/${preview.previewVideoId}/hq${idx}.jpg`
+    );
+    let step = 0;
+
+    const showStep = () => {
+      if (this.activePreview !== preview || preview.embedPlaying || !preview.thumbWrap.isConnected) {
+        return;
+      }
+      const frameUrl = frames[step % frames.length];
+      const stepPct = Math.round((((step % frames.length) + 1) / frames.length) * 100);
+      step++;
+
+      const probe = document.createElement('img');
+      probe.className = 'ytai-shelf-preview-img';
+      probe.alt = '';
+      probe.setAttribute('aria-hidden', 'true');
+      probe.addEventListener('load', () => {
+        if (this.activePreview !== preview || preview.embedPlaying) {
+          probe.remove();
+          return;
+        }
+        // YouTube returns a 120x90 gray placeholder when a chapter frame doesn't exist
+        if (probe.naturalWidth > 0 && probe.naturalWidth <= 120) {
+          probe.remove();
+          return;
+        }
+        if (preview.previewImgEl && preview.previewImgEl !== probe) {
+          preview.previewImgEl.remove();
+        }
+        preview.previewImgEl = probe;
+        preview.thumbLink.appendChild(probe);
+        preview.thumbWrap.classList.add('ytai-shelf-thumb-wrap--previewing');
+        const bar = this.ensurePreviewProgressBar(preview);
+        bar.style.width = `${stepPct}%`;
+      });
+      probe.addEventListener('error', () => {
+        probe.remove();
+      });
+      probe.src = frameUrl;
+    };
+
+    showStep();
+    preview.frameCycleTimer = window.setInterval(showStep, PREVIEW_FRAME_CYCLE_MS);
+  }
+
+  private startAnimatedImagePreview(preview: ActiveHoverPreview, animatedPreviewUrl?: string): void {
+    if (this.activePreview !== preview || preview.embedPlaying || !preview.thumbWrap.isConnected) {
+      return;
+    }
+    if (!animatedPreviewUrl) {
+      this.startMultiFrameFallback(preview);
+      return;
+    }
+    const img = document.createElement('img');
+    img.className = 'ytai-shelf-preview-img';
+    img.alt = '';
+    img.setAttribute('aria-hidden', 'true');
+    img.addEventListener('load', () => {
+      if (this.activePreview !== preview || preview.embedPlaying) {
+        img.remove();
+        return;
+      }
+      preview.thumbWrap.classList.add('ytai-shelf-thumb-wrap--previewing');
+    });
+    img.addEventListener('error', () => {
+      img.remove();
+      if (preview.previewImgEl === img) {
+        preview.previewImgEl = null;
+      }
+      this.startMultiFrameFallback(preview);
+    });
+    img.src = animatedPreviewUrl;
+    preview.previewImgEl = img;
+    preview.thumbLink.appendChild(img);
+  }
+
+  private startLiveEmbedPreview(preview: ActiveHoverPreview): void {
+    if (this.activePreview !== preview || !preview.thumbWrap.isConnected) return;
+    const origin =
+      typeof window !== 'undefined' && window.location?.origin?.startsWith('http')
+        ? window.location.origin
+        : 'https://www.youtube.com';
+    const params = new URLSearchParams({
+      enablejsapi: '1',
+      autoplay: '1',
+      mute: '1',
+      controls: '0',
+      playsinline: '1',
+      rel: '0',
+      iv_load_policy: '3',
+      disablekb: '1',
+      fs: '0',
+      cc_load_policy: '0',
+      origin,
+      widgetid: String(preview.widgetId),
+    });
+
+    const iframe = document.createElement('iframe');
+    iframe.className = 'ytai-shelf-preview-iframe';
+    iframe.src = `https://www.youtube.com/embed/${encodeURIComponent(preview.previewVideoId)}?${params.toString()}`;
+    iframe.title = 'Video preview';
+    iframe.setAttribute('allow', 'autoplay; encrypted-media');
+    iframe.setAttribute('referrerpolicy', 'strict-origin-when-cross-origin');
+    iframe.setAttribute('tabindex', '-1');
+
+    // Transparent cover keeps click / middle-click / Ctrl-click navigating via thumbLink
+    // while Volume & CC buttons sit above at higher z-index.
+    const clickCover = document.createElement('span');
+    clickCover.className = 'ytai-shelf-preview-click-cover';
+    clickCover.setAttribute('aria-hidden', 'true');
+
+    const fallbackToVisualPreview = () => {
+      if (this.activePreview !== preview) return;
+      this.teardownEmbedOnly(preview);
+      if (!preview.previewImgEl) {
+        const entry = this.items.get(preview.videoId);
+        this.startAnimatedImagePreview(preview, entry?.card.animatedPreviewUrl);
+      }
+    };
+
+    const onMessage = (event: MessageEvent) => {
+      if (this.activePreview !== preview || !preview.iframeEl) return;
+      if (event.origin && event.origin !== 'https://www.youtube.com') return;
+      if (preview.iframeEl.contentWindow && event.source && event.source !== preview.iframeEl.contentWindow) {
+        return;
+      }
+      let payload: Record<string, unknown> | null = null;
+      if (typeof event.data === 'string' && event.data.startsWith('{')) {
+        try {
+          payload = JSON.parse(event.data) as Record<string, unknown>;
+        } catch {
+          return;
+        }
+      } else if (event.data && typeof event.data === 'object') {
+        payload = event.data as Record<string, unknown>;
+      }
+      if (!payload) return;
+      if (
+        payload.id !== undefined &&
+        String(payload.id) !== String(preview.widgetId)
+      ) {
+        return;
+      }
+
+      const evName = typeof payload.event === 'string' ? payload.event : '';
+      const info =
+        payload.info && typeof payload.info === 'object'
+          ? (payload.info as Record<string, unknown>)
+          : null;
+
+      if (evName === 'onError' || (info && typeof info.playerError === 'number')) {
+        fallbackToVisualPreview();
+        return;
+      }
+
+      const playerState =
+        evName === 'onStateChange' && typeof payload.info === 'number'
+          ? payload.info
+          : info && typeof info.playerState === 'number'
+            ? info.playerState
+            : null;
+
+      if (info) {
+        if (typeof info.muted === 'boolean' && info.muted !== preview.muted) {
+          preview.muted = info.muted;
+          this.syncPreviewControlButtons(preview);
+        }
+        if (typeof info.currentTime === 'number' && Number.isFinite(info.currentTime)) {
+          preview.currentTimeSec = info.currentTime;
+          preview.thumbLink.href = buildResumeVideoUrl(preview.baseVideoUrl, info.currentTime);
+        }
+        if (typeof info.duration === 'number' && Number.isFinite(info.duration) && info.duration > 0) {
+          preview.durationSec = info.duration;
+        }
+        if (preview.embedPlaying && preview.durationSec > 0) {
+          const pct = Math.max(
+            0,
+            Math.min(100, (preview.currentTimeSec / preview.durationSec) * 100)
+          );
+          this.ensurePreviewProgressBar(preview).style.width = `${pct.toFixed(1)}%`;
+        }
+        const captionsInfo = info.captions as
+          | { tracklist?: Array<{ languageCode?: unknown }> }
+          | undefined;
+        const firstTrackLang = captionsInfo?.tracklist?.[0]?.languageCode;
+        if (typeof firstTrackLang === 'string' && firstTrackLang.trim()) {
+          preview.captionLangCode = firstTrackLang.trim();
+        }
+      }
+
+      if (playerState === 1 && !preview.embedPlaying) {
+        preview.embedPlaying = true;
+        if (preview.embedTimeoutTimer !== null) {
+          window.clearTimeout(preview.embedTimeoutTimer);
+          preview.embedTimeoutTimer = null;
+        }
+        if (preview.frameCycleTimer !== null) {
+          window.clearInterval(preview.frameCycleTimer);
+          preview.frameCycleTimer = null;
+        }
+        preview.thumbWrap.classList.add(
+          'ytai-shelf-thumb-wrap--previewing',
+          'ytai-shelf-thumb-wrap--live-preview'
+        );
+        this.mountLivePreviewControls(preview);
+        this.ensurePreviewProgressBar(preview);
+      }
+    };
+
+    preview.messageListener = onMessage;
+    window.addEventListener('message', onMessage);
+
+    iframe.addEventListener('load', () => {
+      if (this.activePreview !== preview) return;
+      const win = iframe.contentWindow;
+      if (!win) return;
+      try {
+        win.postMessage(
+          JSON.stringify({ event: 'listening', id: preview.widgetId, channel: 'widget' }),
+          'https://www.youtube.com'
+        );
+      } catch {
+        // Ignore
+      }
+      this.sendEmbedCommand(preview, 'addEventListener', ['onStateChange']);
+      this.sendEmbedCommand(preview, 'addEventListener', ['onError']);
+      this.sendEmbedCommand(preview, 'addEventListener', ['onApiChange']);
+    });
+
+    preview.iframeEl = iframe;
+    preview.clickCoverEl = clickCover;
+    preview.thumbLink.append(iframe, clickCover);
+
+    preview.embedTimeoutTimer = window.setTimeout(() => {
+      preview.embedTimeoutTimer = null;
+      if (!preview.embedPlaying) {
+        fallbackToVisualPreview();
+      }
+    }, PREVIEW_EMBED_TIMEOUT_MS);
+  }
+
+  private startHoverPreview(
+    videoId: string,
+    thumbWrap: HTMLDivElement,
+    thumbLink: HTMLAnchorElement,
+    cardEl: HTMLDivElement
+  ): void {
+    if (cardEl.classList.contains('ytai-shelf-card--masked')) return;
+    const entry = this.items.get(videoId);
+    if (!entry) return;
+    const previewVideoId = resolvePreviewVideoId(entry.card);
+    if (!previewVideoId) return;
+
+    if (this.activePreview?.videoId === videoId && this.activePreview.thumbWrap === thumbWrap) {
+      return;
+    }
+    this.stopActivePreview();
+
+    const preview: ActiveHoverPreview = {
+      videoId,
+      previewVideoId,
+      baseVideoUrl: entry.card.videoUrl,
+      thumbWrap,
+      thumbLink,
+      imageDelayTimer: null,
+      embedDelayTimer: null,
+      embedTimeoutTimer: null,
+      frameCycleTimer: null,
+      previewImgEl: null,
+      iframeEl: null,
+      clickCoverEl: null,
+      controlsEl: null,
+      volumeBtnEl: null,
+      captionsBtnEl: null,
+      progressTrackEl: null,
+      progressBarEl: null,
+      widgetId: ++this.previewWidgetSeq,
+      embedPlaying: false,
+      muted: true,
+      captionsEnabled: false,
+      captionLangCode: null,
+      currentTimeSec: 0,
+      durationSec: 0,
+      messageListener: null,
+    };
+    this.activePreview = preview;
+
+    preview.imageDelayTimer = window.setTimeout(() => {
+      preview.imageDelayTimer = null;
+      const latest = this.items.get(videoId);
+      this.startAnimatedImagePreview(preview, latest?.card.animatedPreviewUrl);
+    }, PREVIEW_IMAGE_DELAY_MS);
+
+    if (this.canUseLiveEmbedPreview(entry.card)) {
+      preview.embedDelayTimer = window.setTimeout(() => {
+        preview.embedDelayTimer = null;
+        this.startLiveEmbedPreview(preview);
+      }, PREVIEW_EMBED_DELAY_MS);
+    }
+  }
+
+  private stopActivePreview(): void {
+    const preview = this.activePreview;
+    if (!preview) return;
+    this.activePreview = null;
+    if (preview.imageDelayTimer !== null) {
+      window.clearTimeout(preview.imageDelayTimer);
+      preview.imageDelayTimer = null;
+    }
+    if (preview.frameCycleTimer !== null) {
+      window.clearInterval(preview.frameCycleTimer);
+      preview.frameCycleTimer = null;
+    }
+    this.teardownEmbedOnly(preview);
+    if (preview.previewImgEl) {
+      preview.previewImgEl.remove();
+      preview.previewImgEl = null;
+    }
+    if (preview.progressTrackEl) {
+      preview.progressTrackEl.remove();
+      preview.progressTrackEl = null;
+      preview.progressBarEl = null;
+    }
+    preview.thumbWrap.classList.remove(
+      'ytai-shelf-thumb-wrap--previewing',
+      'ytai-shelf-thumb-wrap--live-preview'
+    );
+    preview.thumbLink.href = preview.baseVideoUrl;
+  }
+
+  private findLiveOriginalCardForMenu(videoId: string): HTMLElement | null {
+    const entry = this.items.get(videoId);
+    if (!entry) return null;
+    if (findNativeCardMenuButton(entry.originalElement)) {
+      return entry.originalElement;
+    }
+    for (const el of entry.originalElements) {
+      if (findNativeCardMenuButton(el)) {
+        return el;
+      }
+    }
+    return null;
+  }
+
   private renderCard(entry: ShelfItemRecord): HTMLDivElement {
     const { card, result } = entry;
     const matchedHighlighters = getMatchedHighlighters(result);
@@ -896,6 +1550,10 @@ export class HighlightShelfController {
         )
       : [];
 
+    if (this.activePreview?.videoId === card.videoId) {
+      this.stopActivePreview();
+    }
+
     const cardEl = document.createElement('div');
     const compactClass = this.orientation === 'vertical' ? ' ytai-shelf-card--compact' : '';
     // Per locked spec (2A): Filter + Highlighter appears in shelf MASKED and WITHOUT glow.
@@ -908,32 +1566,54 @@ export class HighlightShelfController {
     cardEl.setAttribute('data-ytai-video-id', card.videoId);
     cardEl.style.setProperty('--ytai-glow-color', highlighter.glowColor || '#38bdf8');
 
-    const link = document.createElement('a');
-    link.className = 'ytai-shelf-link';
-    link.href = card.videoUrl;
+    const inner = document.createElement('div');
+    inner.className = 'ytai-shelf-card-inner';
 
     const thumbWrap = document.createElement('div');
-    thumbWrap.className = 'ytai-shelf-thumb-wrap';
+    thumbWrap.className =
+      isRevealedConflict && matchedFilters.length > 0
+        ? 'ytai-shelf-thumb-wrap ytai-shelf-thumb-wrap--has-rehide'
+        : 'ytai-shelf-thumb-wrap';
+
+    const thumbLink = document.createElement('a');
+    thumbLink.className = 'ytai-shelf-thumb-link';
+    thumbLink.href = card.videoUrl;
+    if (card.title) {
+      thumbLink.setAttribute('aria-label', card.title);
+    }
 
     const img = document.createElement('img');
     img.className = 'ytai-shelf-thumb';
     img.src = card.thumbnailUrl;
     img.alt = card.title;
     img.loading = 'lazy';
-    thumbWrap.appendChild(img);
+    thumbLink.appendChild(img);
 
     if (!isMaskedConflict && matchedHighlighters.length > 1) {
       const countPill = document.createElement('span');
       countPill.className = 'ytai-shelf-match-count';
       countPill.textContent = `${matchedHighlighters.length} rules matched`;
-      thumbWrap.appendChild(countPill);
+      thumbLink.appendChild(countPill);
     }
 
     if (card.durationText) {
       const dur = document.createElement('span');
       dur.className = 'ytai-shelf-duration';
       dur.textContent = card.durationText;
-      thumbWrap.appendChild(dur);
+      thumbLink.appendChild(dur);
+    }
+
+    thumbWrap.appendChild(thumbLink);
+
+    if (!isMaskedConflict && resolvePreviewVideoId(card)) {
+      thumbWrap.addEventListener('mouseenter', () => {
+        this.startHoverPreview(card.videoId, thumbWrap, thumbLink, cardEl);
+      });
+      thumbWrap.addEventListener('mouseleave', () => {
+        if (this.activePreview?.videoId === card.videoId) {
+          this.stopActivePreview();
+        }
+      });
     }
 
     if (isRevealedConflict && matchedFilters.length > 0) {
@@ -952,15 +1632,60 @@ export class HighlightShelfController {
     const body = document.createElement('div');
     body.className = 'ytai-shelf-body';
 
-    const titleEl = document.createElement('div');
+    const titleRow = document.createElement('div');
+    titleRow.className = 'ytai-shelf-title-row';
+
+    const titleEl = document.createElement('a');
     titleEl.className = 'ytai-shelf-video-title';
+    titleEl.href = card.videoUrl;
     titleEl.textContent = card.title;
+    if (card.title) {
+      titleEl.title = card.title;
+    }
+    titleRow.appendChild(titleEl);
 
-    const channelEl = document.createElement('div');
-    channelEl.className = 'ytai-shelf-channel';
-    channelEl.textContent = card.channelName;
+    if (!isMaskedConflict && this.findLiveOriginalCardForMenu(card.videoId)) {
+      const menuBtn = document.createElement('button');
+      menuBtn.type = 'button';
+      menuBtn.className = 'ytai-shelf-menu-btn';
+      menuBtn.setAttribute('aria-label', 'Action menu');
+      menuBtn.title = 'More actions';
+      menuBtn.appendChild(createContentIcon('more-vertical', 15));
+      menuBtn.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        const sourceCard = this.findLiveOriginalCardForMenu(card.videoId);
+        if (!sourceCard) return;
+        if (this.onOpenNativeMenu) {
+          this.onOpenNativeMenu(sourceCard, menuBtn);
+        } else {
+          findNativeCardMenuButton(sourceCard)?.click();
+        }
+      });
+      titleRow.appendChild(menuBtn);
+    }
 
-    body.append(titleEl, channelEl);
+    let channelEl: HTMLElement;
+    if (card.channelUrl) {
+      const chanLink = document.createElement('a');
+      chanLink.className = 'ytai-shelf-channel ytai-shelf-channel--link';
+      chanLink.href = card.channelUrl;
+      chanLink.textContent = card.channelName;
+      if (card.channelName) {
+        chanLink.title = card.channelName;
+      }
+      channelEl = chanLink;
+    } else {
+      const chanDiv = document.createElement('div');
+      chanDiv.className = 'ytai-shelf-channel';
+      chanDiv.textContent = card.channelName;
+      if (card.channelName) {
+        chanDiv.title = card.channelName;
+      }
+      channelEl = chanDiv;
+    }
+
+    body.append(titleRow, channelEl);
 
     if (card.metaText) {
       const metaEl = document.createElement('div');
@@ -999,8 +1724,8 @@ export class HighlightShelfController {
       body.appendChild(tagsRow);
     }
 
-    link.append(thumbWrap, body);
-    cardEl.appendChild(link);
+    inner.append(thumbWrap, body);
+    cardEl.appendChild(inner);
 
     if (isMaskedConflict && filter) {
       const mask = createMaskOverlayElement({

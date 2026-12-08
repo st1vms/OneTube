@@ -1,5 +1,6 @@
 import { classifyYouTubePageType } from '../../shared/diagnostics';
 import { formatMatchReason } from '../../shared/match-reason';
+import type { CardInteractionMetaItem } from '../../shared/messages';
 import type {
   DiagnosticLevel,
   RuleMatch,
@@ -171,12 +172,27 @@ function removeInlineHighlight(el: HTMLElement): void {
   }
 }
 
+function isYouTubeCardDismissed(el: HTMLElement): boolean {
+  return (
+    el.hasAttribute('is-dismissed') ||
+    Boolean(el.querySelector('[is-dismissed], ytd-notification-multi-action-renderer'))
+  );
+}
+
+function preferChannelUrl(prev?: string, next?: string): string | undefined {
+  if (!next) return prev;
+  if (!prev) return next;
+  if (next.includes('/@') && !prev.includes('/@')) return next;
+  return prev;
+}
+
 export class CardSurfaceScanner {
   private readonly surface: Extract<SurfaceType, 'feed' | 'sidebar'>;
   private readonly cardSelector: string;
   private readonly scanRootResolver: () => ParentNode | null;
   private readonly deduplicateOriginal: () => boolean;
   private readonly shelf: HighlightShelfController;
+  private readonly interactionMetaByVideoId = new Map<string, CardInteractionMetaItem>();
   private readonly onRequestEvaluate: (videos: VideoCardInput[]) => void;
   private readonly onFilterChipChanged?: () => void;
   private readonly onPageStatsChanged?: () => void;
@@ -224,6 +240,7 @@ export class CardSurfaceScanner {
     deduplicateOriginal?: () => boolean;
     maxShelfItems?: () => number;
     onRequestEvaluate: (videos: VideoCardInput[]) => void;
+    onOpenNativeMenu?: (sourceCard: HTMLElement, anchorBtn: HTMLElement) => void;
     onFilterChipChanged?: () => void;
     onPageStatsChanged?: () => void;
     onDiagnostic?: (
@@ -264,7 +281,50 @@ export class CardSurfaceScanner {
       onRehideConflict: (videoId) => {
         this.rehideVideo(videoId);
       },
+      onOpenNativeMenu: options.onOpenNativeMenu,
     });
+  }
+
+  public ingestCardInteractionMeta(items: CardInteractionMetaItem[]): void {
+    for (const item of items) {
+      if (!item?.videoId || (!item.channelUrl && !item.animatedPreviewUrl)) continue;
+      const prev = this.interactionMetaByVideoId.get(item.videoId);
+      const merged: CardInteractionMetaItem = {
+        videoId: item.videoId,
+        channelUrl: preferChannelUrl(prev?.channelUrl, item.channelUrl),
+        animatedPreviewUrl: item.animatedPreviewUrl || prev?.animatedPreviewUrl,
+      };
+      if (
+        this.interactionMetaByVideoId.size >= 1500 &&
+        !this.interactionMetaByVideoId.has(item.videoId)
+      ) {
+        const oldest = this.interactionMetaByVideoId.keys().next().value;
+        if (oldest) this.interactionMetaByVideoId.delete(oldest);
+      }
+      this.interactionMetaByVideoId.set(item.videoId, merged);
+
+      const tracked = this.trackedByVideoId.get(item.videoId);
+      if (tracked) {
+        const nextChannelUrl = tracked.input.isMix
+          ? undefined
+          : preferChannelUrl(tracked.input.channelUrl, merged.channelUrl);
+        const nextPreviewUrl = merged.animatedPreviewUrl || tracked.input.animatedPreviewUrl;
+        if (
+          nextChannelUrl !== tracked.input.channelUrl ||
+          nextPreviewUrl !== tracked.input.animatedPreviewUrl
+        ) {
+          tracked.input = {
+            ...tracked.input,
+            channelUrl: nextChannelUrl,
+            animatedPreviewUrl: nextPreviewUrl,
+          };
+          this.shelf.updateCardInteractionMeta(item.videoId, {
+            channelUrl: nextChannelUrl,
+            animatedPreviewUrl: nextPreviewUrl,
+          });
+        }
+      }
+    }
   }
 
   public getLivePageCounts(): {
@@ -651,7 +711,11 @@ export class CardSurfaceScanner {
     return 'feed';
   }
 
-  public applyEvaluationResult(result: VideoEvaluationResult, fromLocalCache = false): void {
+  public applyEvaluationResult(
+    result: VideoEvaluationResult,
+    fromLocalCache = false,
+    resolvedMeta?: { title?: string; channelName?: string; channelUrl?: string }
+  ): void {
     if (!this.active || result.surface !== this.surface) return;
     if (!this.masterEnabled) return;
     // Ignore stale in-flight or pre-boot empty-hash results from a previous ruleset
@@ -659,6 +723,12 @@ export class CardSurfaceScanner {
 
     const rec = this.trackedByVideoId.get(result.videoId);
     if (!rec) return;
+    if (resolvedMeta?.channelUrl && !rec.input.isMix) {
+      const nextChannelUrl = preferChannelUrl(rec.input.channelUrl, resolvedMeta.channelUrl);
+      if (nextChannelUrl !== rec.input.channelUrl) {
+        rec.input = { ...rec.input, channelUrl: nextChannelUrl };
+      }
+    }
 
     const connectedEls: HTMLElement[] = [];
     for (const el of [...rec.elements]) {
@@ -977,11 +1047,15 @@ export class CardSurfaceScanner {
       }
     }
 
-    // Prune tracked cards detached or hidden by in-place YouTube filter chips (e.g. Video/Shorts)
+    // Prune tracked cards detached, hidden by filter chips, or dismissed via YouTube's native menu
     let prunedTracked = false;
     for (const [vid, rec] of [...this.trackedByVideoId]) {
       for (const prevEl of [...rec.elements]) {
-        if (!prevEl.isConnected || isInsideHiddenYouTubePage(prevEl)) {
+        if (
+          !prevEl.isConnected ||
+          isInsideHiddenYouTubePage(prevEl) ||
+          isYouTubeCardDismissed(prevEl)
+        ) {
           rec.elements.delete(prevEl);
         }
       }
@@ -990,7 +1064,11 @@ export class CardSurfaceScanner {
         this.clearRevealedForVideo(vid);
         this.trackedByVideoId.delete(vid);
         prunedTracked = true;
-      } else if (!rec.element.isConnected || isInsideHiddenYouTubePage(rec.element)) {
+      } else if (
+        !rec.element.isConnected ||
+        isInsideHiddenYouTubePage(rec.element) ||
+        isYouTubeCardDismissed(rec.element)
+      ) {
         rec.element = rec.elements.values().next().value!;
       }
     }
@@ -1012,15 +1090,31 @@ export class CardSurfaceScanner {
     for (const el of elements) {
       if (el.closest('.ytai-shelf')) continue;
       if (isInsideHiddenYouTubePage(el)) continue;
+      if (isYouTubeCardDismissed(el)) continue;
       // Avoid nested card matching (e.g., yt-lockup inside ytd-rich-item-renderer)
       if (el.parentElement?.closest(this.cardSelector)) continue;
 
       this.intersectionObserver?.observe(el);
       const priority = this.isElementNearViewport(el) ? 2 : 3;
-      const input = extractCardInput(el, this.surface, priority);
-      if (!input) {
+      const rawInput = extractCardInput(el, this.surface, priority);
+      if (!rawInput) {
         continue;
       }
+      const cachedInteraction =
+        this.interactionMetaByVideoId.get(rawInput.videoId) ??
+        (rawInput.seedVideoId
+          ? this.interactionMetaByVideoId.get(rawInput.seedVideoId)
+          : undefined);
+      const input: VideoCardInput = cachedInteraction
+        ? {
+            ...rawInput,
+            channelUrl: rawInput.isMix
+              ? undefined
+              : preferChannelUrl(rawInput.channelUrl, cachedInteraction.channelUrl),
+            animatedPreviewUrl:
+              rawInput.animatedPreviewUrl || cachedInteraction.animatedPreviewUrl,
+          }
+        : rawInput;
 
       // Handle SPA DOM node recycling: if this element previously held a different videoId
       const prevIdOnElement = this.elementToVideoId.get(el);
@@ -1086,7 +1180,13 @@ export class CardSurfaceScanner {
           (!existing.lastResult || (needsVisualPending && now - existing.inFlightAt >= 4000));
 
         existing.element = el;
-        existing.input = input;
+        existing.input = {
+          ...input,
+          channelUrl: input.isMix
+            ? undefined
+            : preferChannelUrl(existing.input.channelUrl, input.channelUrl),
+          animatedPreviewUrl: input.animatedPreviewUrl || existing.input.animatedPreviewUrl,
+        };
 
         if (hydratedOrChanged) {
           existing.lastEvaluatedHash = '';

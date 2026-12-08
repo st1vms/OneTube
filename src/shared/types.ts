@@ -89,6 +89,10 @@ export interface VideoCardInput {
   surface: SurfaceType;
   title: string;
   channelName: string;
+  /** Canonical YouTube channel URL (e.g. `https://www.youtube.com/@handle` or `/channel/UC...`) */
+  channelUrl?: string;
+  /** Validated YouTube animated hover preview URL (`https://i.ytimg.com/an_webp/...`) */
+  animatedPreviewUrl?: string;
   snippet?: string;
   description?: string;
   tags?: string[];

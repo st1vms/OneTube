@@ -85,6 +85,8 @@ const SENSITIVE_URL_KEYS = new Set([
   'thumbnailUrl',
   'sampleUrl',
   'videoUrl',
+  'channelUrl',
+  'animatedPreviewUrl',
 ]);
 const SENSITIVE_PATH_KEYS = new Set(['pathname', 'path']);
 

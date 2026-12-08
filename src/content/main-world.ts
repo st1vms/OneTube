@@ -1,5 +1,6 @@
 import {
   appendUniqueChaptersToDescription,
+  extractCardInteractionMetaFromYouTubeData,
   extractHashtagsFromText,
   extractMusicVideoIdsFromYouTubeData,
   extractStructuredVideoInfoFromInitialData,
@@ -12,11 +13,13 @@ import {
 } from '../shared/description-utils';
 import {
   MAIN_WORLD_CHANNEL,
+  type CardInteractionMetaItem,
   type MainWorldBridgePayload,
   type MainWorldRequestPayload,
   type ShortsSequenceItem,
 } from '../shared/messages';
 import type { CaptionCue, CaptionTrackInfo, StructuredVideoInfoItem } from '../shared/types';
+import { openNativeCardMenuForElements } from './native-menu-anchor';
 import { ShortsFeedNavigator } from './shorts-navigator';
 
 interface RawCaptionTrack {
@@ -445,23 +448,91 @@ function syncCardMusicAttributes(): void {
     }
 
     let isVerifiedMusic = trackedMusicVideoIds.has(vid);
-    if (!isVerifiedMusic) {
-      const anyEl = card as HTMLElement & {
-        data?: unknown;
-        __data?: { data?: unknown };
-      };
-      const polymerData = anyEl.data ?? anyEl.__data?.data ?? anyEl.__data;
-      if (polymerData) {
+    const anyEl = card as HTMLElement & {
+      data?: unknown;
+      __data?: { data?: unknown };
+    };
+    const polymerData = anyEl.data ?? anyEl.__data?.data ?? anyEl.__data;
+    if (polymerData) {
+      if (!isVerifiedMusic) {
         const found = extractMusicVideoIdsFromYouTubeData(polymerData, vid);
         if (found.has(vid)) {
           rememberMusicVideoIds(found);
           isVerifiedMusic = true;
         }
       }
+      if (!cardInteractionMetaByVideoId.has(vid)) {
+        const metaMap = extractCardInteractionMetaFromYouTubeData(polymerData, vid);
+        if (metaMap.size > 0) {
+          rememberAndEmitCardInteractionMeta(metaMap);
+        }
+      }
     }
 
     setOrClearMusicAttr(card, 'data-ytai-music', isVerifiedMusic ? vid : null);
   }
+}
+
+const MAX_TRACKED_CARD_INTERACTION_META = 2000;
+const cardInteractionMetaByVideoId = new Map<string, CardInteractionMetaItem>();
+const postedCardInteractionSigByVideoId = new Map<string, string>();
+
+function rememberAndEmitCardInteractionMeta(
+  extracted: Map<string, { channelUrl?: string; animatedPreviewUrl?: string }>
+): void {
+  if (extracted.size === 0) return;
+  const toEmit: CardInteractionMetaItem[] = [];
+  for (const [videoId, incoming] of extracted) {
+    if (!incoming.channelUrl && !incoming.animatedPreviewUrl) continue;
+    const prev = cardInteractionMetaByVideoId.get(videoId);
+    const nextChannelUrl =
+      incoming.channelUrl?.includes('/@')
+        ? incoming.channelUrl
+        : prev?.channelUrl || incoming.channelUrl;
+    const nextPreviewUrl = incoming.animatedPreviewUrl || prev?.animatedPreviewUrl;
+    const merged: CardInteractionMetaItem = {
+      videoId,
+      channelUrl: nextChannelUrl,
+      animatedPreviewUrl: nextPreviewUrl,
+    };
+    if (
+      cardInteractionMetaByVideoId.size >= MAX_TRACKED_CARD_INTERACTION_META &&
+      !cardInteractionMetaByVideoId.has(videoId)
+    ) {
+      const oldest = cardInteractionMetaByVideoId.keys().next().value;
+      if (oldest) {
+        cardInteractionMetaByVideoId.delete(oldest);
+        postedCardInteractionSigByVideoId.delete(oldest);
+      }
+    }
+    cardInteractionMetaByVideoId.set(videoId, merged);
+    const sig = `${merged.channelUrl ?? ''}|${merged.animatedPreviewUrl ?? ''}`;
+    if (postedCardInteractionSigByVideoId.get(videoId) !== sig) {
+      postedCardInteractionSigByVideoId.set(videoId, sig);
+      toEmit.push(merged);
+    }
+  }
+  if (toEmit.length > 0) {
+    postToIsolated({
+      channel: MAIN_WORLD_CHANNEL,
+      type: 'CARD_INTERACTION_META',
+      items: toEmit,
+    });
+  }
+}
+
+function openNativeCardMenu(requestId: string): void {
+  if (!requestId) return;
+  const escaped =
+    typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
+      ? CSS.escape(requestId)
+      : requestId.replace(/[^a-zA-Z0-9_-]/g, '');
+  const sourceCard = document.querySelector<HTMLElement>(`[data-ytai-menu-source="${escaped}"]`);
+  const anchorBtn = document.querySelector<HTMLElement>(`[data-ytai-menu-anchor="${escaped}"]`);
+  sourceCard?.removeAttribute('data-ytai-menu-source');
+  anchorBtn?.removeAttribute('data-ytai-menu-anchor');
+  if (!sourceCard || !sourceCard.isConnected || !anchorBtn || !anchorBtn.isConnected) return;
+  openNativeCardMenuForElements(sourceCard, anchorBtn);
 }
 
 function scheduleCardMusicSync(): void {
@@ -478,6 +549,10 @@ function ingestCardMusicData(data: unknown): void {
   if (ids.size > 0) {
     rememberMusicVideoIds(ids);
     scheduleCardMusicSync();
+  }
+  const interactionMeta = extractCardInteractionMetaFromYouTubeData(data);
+  if (interactionMeta.size > 0) {
+    rememberAndEmitCardInteractionMeta(interactionMeta);
   }
 }
 
@@ -1299,6 +1374,13 @@ function replayCachedBridgeStateToIsolated(): void {
   for (const metaPayload of cachedVideoMetaPayloads.values()) {
     postToIsolated(metaPayload);
   }
+  if (cardInteractionMetaByVideoId.size > 0) {
+    postToIsolated({
+      channel: MAIN_WORLD_CHANNEL,
+      type: 'CARD_INTERACTION_META',
+      items: [...cardInteractionMetaByVideoId.values()],
+    });
+  }
   for (const [videoId, tracks] of tracksByVideoId) {
     postToIsolated({
       channel: MAIN_WORLD_CHANNEL,
@@ -2052,6 +2134,8 @@ window.addEventListener('message', (event: MessageEvent) => {
       expectedHops: typeof data.expectedHops === 'number' ? data.expectedHops : undefined,
       beyondTargetIds: Array.isArray(data.beyondTargetIds) ? data.beyondTargetIds : undefined,
     });
+  } else if (data.type === 'OPEN_NATIVE_CARD_MENU' && data.requestId) {
+    openNativeCardMenu(data.requestId);
   }
 });
 

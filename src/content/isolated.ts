@@ -4,6 +4,7 @@ import { classifyYouTubePageType, DiagnosticBuffer } from '../shared/diagnostics
 import {
   MAIN_WORLD_CHANNEL,
   PORT_NAMES,
+  type CardInteractionMetaItem,
   type ContentToSwMessage,
   type MainWorldBridgePayload,
   type MainWorldRequestPayload,
@@ -70,6 +71,25 @@ const pendingVideoMetaByVideo = new Map<
     isAgeRestricted?: boolean;
   }
 >();
+
+const pendingCardInteractionMetaByVideo = new Map<string, CardInteractionMetaItem>();
+let nativeMenuRequestSeq = 0;
+
+function requestMainWorldOpenNativeMenu(
+  sourceCard: HTMLElement,
+  anchorBtn: HTMLElement
+): void {
+  if (!sourceCard.isConnected || !anchorBtn.isConnected) return;
+  const requestId = `menu-${++nativeMenuRequestSeq}-${Date.now().toString(36)}`;
+  sourceCard.setAttribute('data-ytai-menu-source', requestId);
+  anchorBtn.setAttribute('data-ytai-menu-anchor', requestId);
+  const req: MainWorldRequestPayload = {
+    channel: MAIN_WORLD_CHANNEL,
+    type: 'OPEN_NATIVE_CARD_MENU',
+    requestId,
+  };
+  window.postMessage(req, window.location.origin);
+}
 
 function requestMainWorldCaptions(videoId: string): void {
   const req: MainWorldRequestPayload = {
@@ -218,6 +238,7 @@ const feedScanner = new CardSurfaceScanner({
   mountResolver: findFeedShelfMountPoint,
   deduplicateOriginal: () => !isSearchResultsPage(),
   onRequestEvaluate: sendVideoBatch,
+  onOpenNativeMenu: requestMainWorldOpenNativeMenu,
   onFilterChipChanged: () => {
     resetPageInferenceStats();
     postToSw({ type: 'FEED_VIEW_RESET', surface: 'feed' });
@@ -233,6 +254,7 @@ const sidebarScanner = new CardSurfaceScanner({
   scanRootResolver: findSidebarScanRoot,
   mountResolver: findSidebarShelfMountTarget,
   onRequestEvaluate: sendVideoBatch,
+  onOpenNativeMenu: requestMainWorldOpenNativeMenu,
   onPageStatsChanged: () => schedulePublishLivePageStats(),
   onDiagnostic: (level, event, message, data) => contentDiag.log('dom', level, event, message, data),
 });
@@ -373,9 +395,9 @@ function handleSwMessage(msg: SwToContentMessage): void {
         }
       }
       if (result.surface === 'feed') {
-        feedScanner.applyEvaluationResult(result);
+        feedScanner.applyEvaluationResult(result, false, msg.meta);
       } else if (result.surface === 'sidebar') {
-        sidebarScanner.applyEvaluationResult(result);
+        sidebarScanner.applyEvaluationResult(result, false, msg.meta);
       } else if (result.surface === 'shorts') {
         shortsScanner.applyEvaluationResult(result, msg.meta);
       } else if (result.surface === 'watch') {
@@ -481,9 +503,15 @@ function activateRoute(force = false): void {
 
   if (route === 'feed') {
     feedScanner.start(currentRuleSetHash, currentSettings.masterEnabled);
+    if (pendingCardInteractionMetaByVideo.size > 0) {
+      feedScanner.ingestCardInteractionMeta([...pendingCardInteractionMetaByVideo.values()]);
+    }
   } else if (route === 'watch') {
     watchMonitor.start(currentSettings, currentRuleSetHash);
     sidebarScanner.start(currentRuleSetHash, currentSettings.masterEnabled);
+    if (pendingCardInteractionMetaByVideo.size > 0) {
+      sidebarScanner.ingestCardInteractionMeta([...pendingCardInteractionMetaByVideo.values()]);
+    }
     // Replay any caption & video metadata that MAIN world intercepted slightly earlier
     for (const [videoId, meta] of pendingVideoMetaByVideo) {
       watchMonitor.ingestVideoMeta(videoId, meta);
@@ -590,6 +618,29 @@ window.addEventListener('message', (event: MessageEvent) => {
       apiKey: data.apiKey,
       clientVersion: data.clientVersion,
     });
+  } else if (data.type === 'CARD_INTERACTION_META' && Array.isArray(data.items)) {
+    for (const item of data.items) {
+      if (!item?.videoId) continue;
+      const prev = pendingCardInteractionMetaByVideo.get(item.videoId);
+      const merged: CardInteractionMetaItem = {
+        videoId: item.videoId,
+        channelUrl:
+          item.channelUrl?.includes('/@')
+            ? item.channelUrl
+            : prev?.channelUrl || item.channelUrl,
+        animatedPreviewUrl: item.animatedPreviewUrl || prev?.animatedPreviewUrl,
+      };
+      if (
+        pendingCardInteractionMetaByVideo.size >= 1500 &&
+        !pendingCardInteractionMetaByVideo.has(item.videoId)
+      ) {
+        const oldest = pendingCardInteractionMetaByVideo.keys().next().value;
+        if (oldest) pendingCardInteractionMetaByVideo.delete(oldest);
+      }
+      pendingCardInteractionMetaByVideo.set(item.videoId, merged);
+    }
+    feedScanner.ingestCardInteractionMeta(data.items);
+    sidebarScanner.ingestCardInteractionMeta(data.items);
   }
 });
 

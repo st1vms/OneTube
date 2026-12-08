@@ -798,6 +798,9 @@ describe('Diagnostic Logging, Sanitization & Privacy-Safe Export', () => {
         location: 'Tokyo, Japan',
         matchedExcerpt: 'Grand Theft Auto V',
         matchDetail: 'Game',
+        channelUrl: 'https://www.youtube.com/@SecretGamerHandle',
+        animatedPreviewUrl:
+          'https://i.ytimg.com/an_webp/gtaGame9999/mqdefault_6s.webp?du=3000&sqp=SECRET_TOKEN&rs=SECRET_RS',
       }
     );
 
@@ -832,6 +835,15 @@ describe('Diagnostic Logging, Sanitization & Privacy-Safe Export', () => {
     expect(serialized).not.toContain('Tokyo, Japan');
     expect(serialized).not.toContain('Arcane');
     expect(serialized).not.toContain('gtaGame9999');
+    expect(serialized).not.toContain('SecretGamerHandle');
+    expect(serialized).not.toContain('SECRET_TOKEN');
+    expect(serialized).not.toContain('SECRET_RS');
+    expect(redacted.events[0].data?.channelUrl).toMatch(
+      /^https:\/\/www\.youtube\.com\/@chan_[0-9a-f]+$/
+    );
+    expect(redacted.events[0].data?.animatedPreviewUrl).toMatch(
+      /^https:\/\/i\.ytimg\.com\/an_webp\/vid_[0-9a-f]+\/mqdefault_6s\.webp$/
+    );
     expect(redacted.recentActivity[0].matchSource).toBe('video_info');
     expect(redacted.recentActivity[0].matchDetail).toBe('Game');
     expect(redacted.summary.activityCounts.byMatchSource.video_info).toBe(1);

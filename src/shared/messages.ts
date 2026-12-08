@@ -89,7 +89,7 @@ export type SwToContentMessage =
   | {
       type: 'VIDEO_EVALUATED';
       result: VideoEvaluationResult;
-      meta?: { title?: string; channelName?: string };
+      meta?: { title?: string; channelName?: string; channelUrl?: string };
     }
   | { type: 'VIDEO_VISUAL_DONE'; videoId: string; ruleSetHash: string }
   | { type: 'WATCH_CAPTION_MATCHES'; videoId: string; matches: WatchCaptionMatch[] }
@@ -365,6 +365,12 @@ export interface ShortsSequenceItem {
   thumbnailUrl?: string;
 }
 
+export interface CardInteractionMetaItem {
+  videoId: string;
+  channelUrl?: string;
+  animatedPreviewUrl?: string;
+}
+
 export type MainWorldBridgePayload =
   | {
       channel: typeof MAIN_WORLD_CHANNEL;
@@ -415,6 +421,11 @@ export type MainWorldBridgePayload =
       type: 'YT_INNERTUBE_CONFIG';
       apiKey?: string;
       clientVersion?: string;
+    }
+  | {
+      channel: typeof MAIN_WORLD_CHANNEL;
+      type: 'CARD_INTERACTION_META';
+      items: CardInteractionMetaItem[];
     };
 
 export type MainWorldRequestPayload =
@@ -439,4 +450,9 @@ export type MainWorldRequestPayload =
       direction?: 'prev' | 'next';
       expectedHops?: number;
       beyondTargetIds?: string[];
+    }
+  | {
+      channel: typeof MAIN_WORLD_CHANNEL;
+      type: 'OPEN_NATIVE_CARD_MENU';
+      requestId: string;
     };

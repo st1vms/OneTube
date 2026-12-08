@@ -1,4 +1,9 @@
-import { extractHashtagsFromText, sanitizeVideoTags } from '../shared/description-utils';
+import {
+  extractHashtagsFromText,
+  normalizeYouTubeAnimatedPreviewUrl,
+  normalizeYouTubeChannelUrl,
+  sanitizeVideoTags,
+} from '../shared/description-utils';
 import type { SurfaceType, VideoCardInput } from '../shared/types';
 
 export type PageRoute = 'feed' | 'watch' | 'shorts' | 'other';
@@ -271,6 +276,72 @@ function extractCardChannelName(cardEl: HTMLElement): string {
   return '';
 }
 
+const CHANNEL_URL_TIER_SELECTORS = [
+  'ytd-channel-name a[href]',
+  '#byline-container a[href]',
+  'yt-content-metadata-view-model a[href^="/@"]',
+  'yt-content-metadata-view-model a[href^="/channel/"]',
+  'yt-content-metadata-view-model a[href^="/c/"]',
+  'yt-content-metadata-view-model a[href^="/user/"]',
+  'yt-lockup-metadata-view-model a[href^="/@"]',
+  'yt-lockup-metadata-view-model a[href^="/channel/"]',
+  'yt-lockup-metadata-view-model a[href^="/c/"]',
+  'yt-lockup-metadata-view-model a[href^="/user/"]',
+  'a#avatar-link[href]',
+  'yt-decorated-avatar-view-model a[href]',
+  'yt-avatar-shape a[href]',
+  '#channel-thumbnail[href]',
+  '#channel-thumbnail a[href]',
+  CHANNEL_FALLBACK_LINK_SELECTOR,
+] as const;
+
+export function extractCardChannelUrl(cardEl: HTMLElement): string | undefined {
+  for (const selector of CHANNEL_URL_TIER_SELECTORS) {
+    for (const el of cardEl.querySelectorAll<HTMLAnchorElement>(selector)) {
+      if (el.closest(DESCRIPTION_SNIPPET_ANCESTOR_SELECTOR)) continue;
+      if (el.closest('.ytai-shelf')) continue;
+      const normalized = normalizeYouTubeChannelUrl(el.getAttribute('href'));
+      if (normalized) return normalized;
+    }
+  }
+  return undefined;
+}
+
+export function extractCardAnimatedPreviewUrl(cardEl: HTMLElement): string | undefined {
+  for (const img of cardEl.querySelectorAll<HTMLImageElement>('img')) {
+    if (img.closest('.ytai-shelf')) continue;
+    const candidate =
+      normalizeYouTubeAnimatedPreviewUrl(img.currentSrc) ??
+      normalizeYouTubeAnimatedPreviewUrl(img.getAttribute('src'));
+    if (candidate) return candidate;
+  }
+  return undefined;
+}
+
+const NATIVE_CARD_MENU_BUTTON_SELECTORS = [
+  '.ytLockupMetadataViewModelMenuButton button',
+  '.yt-lockup-metadata-view-model__menu-button button',
+  '.yt-lockup-metadata-view-model-wiz__menu-button button',
+  'yt-lockup-metadata-view-model [class*="menu-button"] button',
+  'yt-lockup-metadata-view-model [class*="MenuButton"] button',
+  'ytd-menu-renderer button#button',
+  'ytd-menu-renderer yt-icon-button button',
+  'ytd-menu-renderer button[aria-label]',
+  '#menu ytd-menu-renderer button',
+  '#menu button[aria-label]',
+] as const;
+
+export function findNativeCardMenuButton(cardEl: HTMLElement | null | undefined): HTMLButtonElement | null {
+  if (!cardEl || !cardEl.isConnected) return null;
+  for (const selector of NATIVE_CARD_MENU_BUTTON_SELECTORS) {
+    for (const btn of cardEl.querySelectorAll<HTMLButtonElement>(selector)) {
+      if (btn.closest('.ytai-shelf, [data-ytai-role]')) continue;
+      return btn;
+    }
+  }
+  return null;
+}
+
 export function extractCardInput(
   cardEl: HTMLElement,
   surface: SurfaceType,
@@ -400,6 +471,9 @@ export function extractCardInput(
   const title = rawTitle;
 
   const channelName = extractCardChannelName(cardEl);
+  const channelUrl = isCollectionCard ? undefined : extractCardChannelUrl(cardEl);
+  const animatedPreviewUrl =
+    normalizeYouTubeAnimatedPreviewUrl(rawImgSrc) ?? extractCardAnimatedPreviewUrl(cardEl);
 
   // Wait until YouTube hydrates at least the title or channel text before evaluating skeleton cards
   if (!title && !channelName) return null;
@@ -513,6 +587,8 @@ export function extractCardInput(
     surface,
     title,
     channelName,
+    channelUrl,
+    animatedPreviewUrl,
     snippet,
     description: snippet,
     tags: cardTags.length > 0 ? cardTags : undefined,

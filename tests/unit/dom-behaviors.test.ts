@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { openNativeCardMenuForElements } from '../../src/content/native-menu-anchor';
 import { HighlightShelfController } from '../../src/content/renderers/highlight-shelf';
 import {
   applyRevealedBlockedState,
@@ -21,11 +22,13 @@ import {
   extractVideoIdFromUrl,
   findFeedScanRoot,
   findFeedShelfMountPoint,
+  findNativeCardMenuButton,
   findSidebarScanRoot,
   isSearchResultsPage,
   isShortsAdElement,
   YT_SELECTORS,
 } from '../../src/content/selectors';
+import { extractCardInteractionMetaFromYouTubeData } from '../../src/shared/description-utils';
 import {
   DEFAULT_SETTINGS,
   type VideoCardInput,
@@ -6062,6 +6065,471 @@ describe('Feed Card Masking, Multi-Filter Support & Hover Isolation', () => {
     } finally {
       scanner.stop();
       window.history.replaceState({}, '', '/');
+    }
+  });
+
+  it('supports interactive Highlighted Shelf cards: full title tooltips, clickable channel links, native three-dot menus, and tiered hover previews with Volume/CC on Feed/Search and lightweight previews on Watch Sidebar', () => {
+    vi.useFakeTimers();
+    try {
+      // 1. Extract channelUrl, animatedPreviewUrl, and native menu button from modern lockup & classic cards
+      const modernLockup = document.createElement('yt-lockup-view-model');
+      modernLockup.innerHTML = `
+        <a href="/watch?v=interVid001">
+          <img src="https://i.ytimg.com/vi/interVid001/mqdefault.jpg" />
+        </a>
+        <yt-lockup-metadata-view-model>
+          <h3><a href="/watch?v=interVid001">A Very Long Highlighted Video Title That Truncates Visually At Two Lines</a></h3>
+          <yt-decorated-avatar-view-model><a href="/@kreation_tv"></a></yt-decorated-avatar-view-model>
+          <yt-content-metadata-view-model>
+            <div class="ytContentMetadataViewModelMetadataRow"><span class="ytAttributedStringHost">Kreation</span></div>
+            <div class="ytContentMetadataViewModelMetadataRow ytContentMetadataViewModelMetadataRowWrap"><span>169K views · 1mo ago</span></div>
+          </yt-content-metadata-view-model>
+          <div class="ytLockupMetadataViewModelMenuButton"><button type="button" aria-label="Action menu">⋮</button></div>
+        </yt-lockup-metadata-view-model>
+      `;
+      document.body.appendChild(modernLockup);
+      const extractedModern = extractCardInput(modernLockup, 'feed', 2);
+      expect(extractedModern).not.toBeNull();
+      expect(extractedModern!.channelUrl).toBe('https://www.youtube.com/@kreation_tv');
+      expect(findNativeCardMenuButton(modernLockup)).not.toBeNull();
+
+      // Mix collection cards must NOT attach a bogus single-channel URL
+      const mixCard = document.createElement('ytd-radio-renderer');
+      mixCard.innerHTML = `
+        <a id="video-title" href="/watch?v=mixSeed0001&list=RDmixSeed0001&start_radio=1">Mix - Best Tracks</a>
+        <ytd-channel-name><a href="/@SomeArtist">SomeArtist</a></ytd-channel-name>
+      `;
+      const extractedMix = extractCardInput(mixCard, 'feed', 2);
+      expect(extractedMix?.isMix).toBe(true);
+      expect(extractedMix?.channelUrl).toBeUndefined();
+
+      // 2. extractCardInteractionMetaFromYouTubeData handles both modern lockupViewModel and classic videoRenderer
+      const metaMap = extractCardInteractionMetaFromYouTubeData({
+        contents: [
+          {
+            lockupViewModel: {
+              contentId: 'interVid001',
+              contentImage: {
+                thumbnailViewModel: {
+                  overlays: [
+                    {
+                      animatedThumbnailOverlayViewModel: {
+                        thumbnail: {
+                          sources: [
+                            {
+                              url: 'https://i.ytimg.com/an_webp/interVid001/mqdefault_6s.webp?du=3000&sqp=abc&rs=xyz',
+                            },
+                          ],
+                        },
+                      },
+                    },
+                  ],
+                },
+              },
+              metadata: {
+                lockupMetadataViewModel: {
+                  image: {
+                    decoratedAvatarViewModel: {
+                      rendererContext: {
+                        commandContext: {
+                          onTap: {
+                            innertubeCommand: {
+                              browseEndpoint: {
+                                browseId: 'UC1yxYiAT99KI4cAhYosLflw',
+                                canonicalBaseUrl: '/@kreation_tv',
+                              },
+                            },
+                          },
+                        },
+                      },
+                    },
+                  },
+                },
+              },
+            },
+          },
+          {
+            videoRenderer: {
+              videoId: 'classicVid2',
+              richThumbnail: {
+                movingThumbnailRenderer: {
+                  movingThumbnailDetails: {
+                    thumbnails: [
+                      { url: 'https://i.ytimg.com/an_webp/classicVid2/mqdefault_6s.webp?du=3000' },
+                    ],
+                  },
+                },
+              },
+              ownerText: {
+                runs: [
+                  {
+                    text: 'ClassicCreator',
+                    navigationEndpoint: {
+                      browseEndpoint: {
+                        browseId: 'UC9999999999999999999999',
+                        canonicalBaseUrl: '/@ClassicCreator',
+                      },
+                    },
+                  },
+                ],
+              },
+            },
+          },
+        ],
+      });
+      expect(metaMap.get('interVid001')).toEqual({
+        channelUrl: 'https://www.youtube.com/@kreation_tv',
+        animatedPreviewUrl:
+          'https://i.ytimg.com/an_webp/interVid001/mqdefault_6s.webp?du=3000&sqp=abc&rs=xyz',
+      });
+      expect(metaMap.get('classicVid2')).toEqual({
+        channelUrl: 'https://www.youtube.com/@ClassicCreator',
+        animatedPreviewUrl: 'https://i.ytimg.com/an_webp/classicVid2/mqdefault_6s.webp?du=3000',
+      });
+
+      // 3. Feed Highlighted Shelf: full title tooltip, clickable channel link, in-place upgrade, ⋮ menu proxy,
+      //    and hybrid an_webp + live embed preview with Volume & CC toggles + onError fallback!
+      document.body.innerHTML = `<div id="feed-host"></div><div id="watch-host"></div>`;
+      document.body.appendChild(modernLockup);
+      const feedHost = document.getElementById('feed-host')!;
+      const watchHost = document.getElementById('watch-host')!;
+
+      const openedMenus: Array<{ source: HTMLElement; anchor: HTMLElement }> = [];
+      const feedShelf = new HighlightShelfController({
+        orientation: 'horizontal',
+        mountResolver: () => feedHost,
+        deduplicateOriginal: () => false,
+        onOpenNativeMenu: (source, anchor) => openedMenus.push({ source, anchor }),
+      });
+
+      const hlResult = (videoId: string): VideoEvaluationResult => ({
+        videoId,
+        surface: 'feed',
+        ruleSetHash: 'h-inter',
+        topFilter: null,
+        topHighlighter: {
+          ruleId: 'r-cars',
+          ruleName: 'Cars',
+          ruleType: 'highlighter',
+          score: 0.92,
+          modality: 'exact_text',
+          matchSource: 'title',
+          matchedExcerpt: 'car',
+          glowColor: '#38bdf8',
+        },
+        allMatches: [],
+        inferenceMs: 1,
+        fromCache: false,
+      });
+
+      feedShelf.upsertHighlighted(
+        {
+          ...extractedModern!,
+          channelUrl: undefined,
+          animatedPreviewUrl:
+            'https://i.ytimg.com/an_webp/interVid001/mqdefault_6s.webp?du=3000',
+        },
+        hlResult('interVid001'),
+        modernLockup
+      );
+
+      const feedCard = feedHost.querySelector<HTMLElement>('.ytai-shelf-card[data-ytai-video-id="interVid001"]')!;
+      const titleLink = feedCard.querySelector<HTMLAnchorElement>('.ytai-shelf-video-title')!;
+      expect(titleLink.tagName).toBe('A');
+      expect(titleLink.title).toBe(extractedModern!.title);
+      expect(titleLink.href).toContain('/watch?v=interVid001');
+
+      // Initially plain <div> channel upgrades in place to clickable <a> without replacing static <img>
+      const staticImgBefore = feedCard.querySelector('.ytai-shelf-thumb');
+      expect(feedCard.querySelector('.ytai-shelf-channel')?.tagName).toBe('DIV');
+      feedShelf.updateCardInteractionMeta('interVid001', {
+        channelUrl: 'https://www.youtube.com/@kreation_tv',
+      });
+      const chanLink = feedCard.querySelector<HTMLAnchorElement>('.ytai-shelf-channel--link')!;
+      expect(chanLink.tagName).toBe('A');
+      expect(chanLink.href).toBe('https://www.youtube.com/@kreation_tv');
+      expect(chanLink.title).toBe('Kreation');
+      expect(feedCard.querySelector('.ytai-shelf-thumb')).toBe(staticImgBefore);
+
+      // Clicking ⋮ button proxies to onOpenNativeMenu with the original card & anchor button
+      const menuBtn = feedCard.querySelector<HTMLButtonElement>('.ytai-shelf-menu-btn')!;
+      expect(menuBtn).not.toBeNull();
+      menuBtn.click();
+      expect(openedMenus).toHaveLength(1);
+      expect(openedMenus[0].source).toBe(modernLockup);
+      expect(openedMenus[0].anchor).toBe(menuBtn);
+
+      // Hover thumbnail: at 180ms loads an_webp; at 450ms mounts live YouTube embed iframe
+      const thumbWrap = feedCard.querySelector<HTMLElement>('.ytai-shelf-thumb-wrap')!;
+      const thumbLink = feedCard.querySelector<HTMLAnchorElement>('.ytai-shelf-thumb-link')!;
+      thumbWrap.dispatchEvent(new MouseEvent('mouseenter'));
+      vi.advanceTimersByTime(190);
+      const previewImg = thumbWrap.querySelector<HTMLImageElement>('.ytai-shelf-preview-img');
+      expect(previewImg).not.toBeNull();
+      expect(previewImg!.src).toContain('/an_webp/interVid001/');
+
+      vi.advanceTimersByTime(300);
+      const iframe = thumbWrap.querySelector<HTMLIFrameElement>('.ytai-shelf-preview-iframe')!;
+      expect(iframe).not.toBeNull();
+      expect(iframe.src).toContain('https://www.youtube.com/embed/interVid001');
+      expect(iframe.src).toContain('mute=1');
+
+      const sentCommands: Array<{ func?: string; args?: unknown[] }> = [];
+      const mockContentWindow = {
+        postMessage: vi.fn((raw: string) => {
+          try {
+            sentCommands.push(JSON.parse(raw));
+          } catch {
+            // ignore
+          }
+        }),
+      };
+      Object.defineProperty(iframe, 'contentWindow', {
+        configurable: true,
+        value: mockContentWindow,
+      });
+
+      const widgetId = new URL(iframe.src).searchParams.get('widgetid')!;
+      // Simulate YouTube embed entering PLAYING state with progress info
+      window.dispatchEvent(
+        new MessageEvent('message', {
+          origin: 'https://www.youtube.com',
+          source: mockContentWindow as unknown as MessageEventSource,
+          data: JSON.stringify({
+            event: 'infoDelivery',
+            id: widgetId,
+            info: { playerState: 1, muted: true, currentTime: 12, duration: 60 },
+          }),
+        })
+      );
+
+      expect(thumbWrap.classList.contains('ytai-shelf-thumb-wrap--live-preview')).toBe(true);
+      expect(thumbLink.href).toContain('t=12s');
+      const volBtn = thumbWrap.querySelector<HTMLButtonElement>('[data-ytai-preview-control="volume"]')!;
+      const ccBtn = thumbWrap.querySelector<HTMLButtonElement>('[data-ytai-preview-control="captions"]')!;
+      expect(volBtn).not.toBeNull();
+      expect(ccBtn).not.toBeNull();
+
+      // Toggle Volume -> sends unMute + setVolume, then mute
+      volBtn.click();
+      expect(sentCommands.some((c) => c.func === 'unMute')).toBe(true);
+      expect(volBtn.getAttribute('aria-pressed')).toBe('true');
+      volBtn.click();
+      expect(sentCommands.some((c) => c.func === 'mute')).toBe(true);
+      expect(volBtn.getAttribute('aria-pressed')).toBe('false');
+
+      // Toggle Captions -> sends loadModule('captions'), then unloadModule('captions')
+      ccBtn.click();
+      expect(sentCommands.some((c) => c.func === 'loadModule' && c.args?.[0] === 'captions')).toBe(
+        true
+      );
+      expect(ccBtn.classList.contains('ytai-shelf-preview-btn--active')).toBe(true);
+      ccBtn.click();
+      expect(
+        sentCommands.some((c) => c.func === 'unloadModule' && c.args?.[0] === 'captions')
+      ).toBe(true);
+
+      // Simulate onError (e.g. embedding disabled 150) -> silently tears down iframe + controls while keeping an_webp
+      window.dispatchEvent(
+        new MessageEvent('message', {
+          origin: 'https://www.youtube.com',
+          source: mockContentWindow as unknown as MessageEventSource,
+          data: JSON.stringify({ event: 'onError', id: widgetId, info: 150 }),
+        })
+      );
+      expect(thumbWrap.querySelector('.ytai-shelf-preview-iframe')).toBeNull();
+      expect(thumbWrap.querySelector('.ytai-shelf-preview-controls')).toBeNull();
+      expect(thumbWrap.querySelector('.ytai-shelf-preview-img')).not.toBeNull();
+
+      // Leaving cleans up everything and restores clean base videoUrl
+      thumbWrap.dispatchEvent(new MouseEvent('mouseleave'));
+      expect(thumbWrap.querySelector('.ytai-shelf-preview-img')).toBeNull();
+      expect(thumbLink.href).not.toContain('t=12s');
+
+      // 4. Watch Sidebar (orientation: 'vertical'): renders ⋮ menu button & lightweight an_webp preview,
+      //    NEVER mounts embed iframe or Volume/CC controls!
+      const sidebarShelf = new HighlightShelfController({
+        orientation: 'vertical',
+        mountResolver: () => watchHost,
+        deduplicateOriginal: () => false,
+        onOpenNativeMenu: (source, anchor) => openedMenus.push({ source, anchor }),
+      });
+      sidebarShelf.upsertHighlighted(
+        {
+          ...extractedModern!,
+          surface: 'sidebar',
+          animatedPreviewUrl:
+            'https://i.ytimg.com/an_webp/interVid001/mqdefault_6s.webp?du=3000',
+        },
+        { ...hlResult('interVid001'), surface: 'sidebar' },
+        modernLockup
+      );
+      const sideCard = watchHost.querySelector<HTMLElement>('.ytai-shelf-card')!;
+      expect(sideCard.querySelector('.ytai-shelf-menu-btn')).not.toBeNull();
+      const sideThumbWrap = sideCard.querySelector<HTMLElement>('.ytai-shelf-thumb-wrap')!;
+      sideThumbWrap.dispatchEvent(new MouseEvent('mouseenter'));
+      vi.advanceTimersByTime(600);
+      expect(sideThumbWrap.querySelector('.ytai-shelf-preview-img')).not.toBeNull();
+      expect(sideThumbWrap.querySelector('.ytai-shelf-preview-iframe')).toBeNull();
+      expect(sideThumbWrap.querySelector('.ytai-shelf-preview-controls')).toBeNull();
+      sideThumbWrap.dispatchEvent(new MouseEvent('mouseleave'));
+
+      feedShelf.clear();
+      sidebarShelf.clear();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('anchors YouTube native options menus to the shelf button on first paint without jumping', async () => {
+    vi.useFakeTimers();
+    const origInnerWidth = window.innerWidth;
+    const origInnerHeight = window.innerHeight;
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1440 });
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: 900 });
+
+    try {
+      document.body.innerHTML = `
+        <ytd-rich-item-renderer id="hidden-source" data-ytai-deduped="true" style="display: none;">
+          <yt-lockup-view-model>
+            <yt-lockup-metadata-view-model>
+              <div class="ytLockupMetadataViewModelMenuButton">
+                <button-view-model>
+                  <button id="native-menu-btn" type="button" aria-label="More actions">⋮</button>
+                </button-view-model>
+              </div>
+            </yt-lockup-metadata-view-model>
+          </yt-lockup-view-model>
+        </ytd-rich-item-renderer>
+        <div class="ytai-shelf">
+          <button id="shelf-menu-anchor" type="button" aria-label="Action menu">⋮</button>
+        </div>
+        <ytd-popup-container>
+          <tp-yt-iron-dropdown id="yt-menu-dd" style="display: none; position: fixed; left: 0px; top: 0px;">
+            <yt-sheet-view-model></yt-sheet-view-model>
+          </tp-yt-iron-dropdown>
+        </ytd-popup-container>
+      `;
+
+      const sourceCard = document.getElementById('hidden-source')!;
+      const nativeBtn = document.getElementById('native-menu-btn') as HTMLButtonElement;
+      const anchorBtn = document.getElementById('shelf-menu-anchor') as HTMLButtonElement;
+      const dropdown = document.getElementById('yt-menu-dd') as HTMLElement & {
+        positionTarget?: Element | null;
+        refit?: () => void;
+      };
+
+      const anchorRect = new DOMRect(600, 260, 28, 28);
+      anchorBtn.getBoundingClientRect = () => anchorRect;
+      Object.defineProperty(anchorBtn, 'offsetWidth', { configurable: true, get: () => 28 });
+      Object.defineProperty(anchorBtn, 'offsetHeight', { configurable: true, get: () => 28 });
+
+      // Simulate YouTube's Polymer IronFitBehavior: aligns left=target.left, top=target.bottom
+      let ddWidth = 250;
+      let ddHeight = 280;
+      let ddLeft = 0;
+      let ddTop = 0;
+      const observedFirstTargetRects: DOMRect[] = [];
+      let receivedClickCoords: { x: number; y: number } | null = null;
+
+      dropdown.getBoundingClientRect = () => new DOMRect(ddLeft, ddTop, ddWidth, ddHeight);
+      dropdown.refit = vi.fn(() => {
+        const target = dropdown.positionTarget as HTMLElement | null;
+        const r = target ? target.getBoundingClientRect() : new DOMRect(0, 0, 0, 0);
+        observedFirstTargetRects.push(r);
+        ddLeft = r.left;
+        ddTop = r.bottom;
+        dropdown.style.left = `${ddLeft}px`;
+        dropdown.style.top = `${ddTop}px`;
+      });
+
+      // Case 1: Classic synchronous IronFitBehavior open (must open directly at anchorBtn,
+      // and helper must NOT overwrite left/top to anchorRect.right - ddWidth and fight refit!)
+      nativeBtn.addEventListener('click', (ev: MouseEvent) => {
+        receivedClickCoords = { x: ev.clientX, y: ev.clientY };
+        dropdown.positionTarget = nativeBtn;
+        dropdown.style.display = '';
+        dropdown.refit?.();
+      });
+
+      const cleanup1 = openNativeCardMenuForElements(sourceCard, anchorBtn, { immediate: true });
+      // Very first refit() inside click ALREADY saw anchorBtn's live rect (never 0,0!)
+      expect(observedFirstTargetRects[0].left).toBe(600);
+      expect(observedFirstTargetRects[0].top).toBe(260);
+      expect(receivedClickCoords).toEqual({ x: 614, y: 274 });
+      // positionTarget handed off permanently to visible anchorBtn
+      expect(dropdown.positionTarget).toBe(anchorBtn);
+      // Native refit position (600, 288) preserved without conflicting manual overwrite!
+      expect(dropdown.style.left).toBe('600px');
+      expect(dropdown.style.top).toBe('288px');
+      expect(dropdown.style.visibility).toBe('');
+
+      // Advance past cleanup window -> temporary geometry overrides removed cleanly
+      vi.advanceTimersByTime(500);
+      expect(Object.prototype.hasOwnProperty.call(nativeBtn, 'getBoundingClientRect')).toBe(false);
+      expect(Object.prototype.hasOwnProperty.call(sourceCard, 'getBoundingClientRect')).toBe(false);
+      cleanup1();
+
+      // Case 2: Async showSheetCommand where dropdown opens unmeasured (0x0 at stale 0,0)
+      // and populates items on next mutation -> held visibility:hidden until measured, then refit & shown once
+      dropdown.style.display = 'none';
+      dropdown.style.left = '0px';
+      dropdown.style.top = '0px';
+      dropdown.positionTarget = null;
+      ddLeft = 0;
+      ddTop = 0;
+      ddWidth = 0;
+      ddHeight = 0;
+
+      const freshNativeBtn = nativeBtn.cloneNode(true) as HTMLButtonElement;
+      nativeBtn.replaceWith(freshNativeBtn);
+      freshNativeBtn.addEventListener('click', () => {
+        dropdown.positionTarget = freshNativeBtn;
+        dropdown.style.display = '';
+      });
+
+      const cleanup2 = openNativeCardMenuForElements(sourceCard, anchorBtn, { immediate: true });
+      expect(dropdown.style.visibility).toBe('hidden');
+      expect(dropdown.positionTarget).toBe(anchorBtn);
+
+      // Now simulate YouTube rendering sheet items on the next tick -> real dimensions appear
+      ddWidth = 260;
+      ddHeight = 300;
+      const item = document.createElement('yt-list-item-view-model');
+      item.textContent = 'Save to Watch later';
+      dropdown.querySelector('yt-sheet-view-model')!.appendChild(item);
+      await Promise.resolve();
+
+      expect(dropdown.style.visibility).toBe('');
+      expect(dropdown.style.left).toBe('600px');
+      expect(dropdown.style.top).toBe('288px');
+      cleanup2();
+
+      // Case 3: Fallback dropdown without refit() stuck at (0,0) -> manually aligned near anchorBtn
+      const fallbackNativeBtn = freshNativeBtn.cloneNode(true) as HTMLButtonElement;
+      freshNativeBtn.replaceWith(fallbackNativeBtn);
+      dropdown.style.display = 'none';
+      dropdown.style.left = '0px';
+      dropdown.style.top = '0px';
+      delete dropdown.refit;
+      ddLeft = 0;
+      ddTop = 0;
+      ddWidth = 240;
+      ddHeight = 260;
+
+      fallbackNativeBtn.addEventListener('click', () => {
+        dropdown.style.display = '';
+      });
+
+      const cleanup3 = openNativeCardMenuForElements(sourceCard, anchorBtn, { immediate: true });
+      expect(dropdown.style.visibility).toBe('');
+      expect(dropdown.style.left).toBe('388px'); // anchorRect.right (628) - 240
+      expect(dropdown.style.top).toBe('292px'); // anchorRect.bottom (288) + 4
+      cleanup3();
+    } finally {
+      Object.defineProperty(window, 'innerWidth', { configurable: true, value: origInnerWidth });
+      Object.defineProperty(window, 'innerHeight', { configurable: true, value: origInnerHeight });
+      vi.useRealTimers();
     }
   });
 });

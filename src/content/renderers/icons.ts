@@ -8,15 +8,19 @@ const SVG_NS = 'http://www.w3.org/2000/svg';
 export type ContentIconName =
   | 'arrow-down'
   | 'arrow-up'
+  | 'captions'
   | 'check'
   | 'chevron-down'
   | 'chevron-up'
   | 'eye'
   | 'eye-off'
+  | 'more-vertical'
   | 'play'
   | 'skip-back'
   | 'skip-forward'
   | 'sparkles'
+  | 'volume-2'
+  | 'volume-x'
   | 'x';
 
 type SvgElementSpec = [tag: string, attrs: Record<string, string>];
@@ -30,6 +34,10 @@ const ICON_SPECS: Record<ContentIconName, ReadonlyArray<SvgElementSpec>> = {
     ['path', { d: 'm5 12 7-7 7 7' }],
     ['path', { d: 'M12 19V5' }],
   ],
+  captions: [
+    ['rect', { width: '18', height: '14', x: '3', y: '5', rx: '2', ry: '2' }],
+    ['path', { d: 'M7 15h4M15 15h2M7 11h2M13 11h4' }],
+  ],
   check: [['path', { d: 'M20 6 9 17l-5-5' }]],
   'chevron-down': [['path', { d: 'm6 9 6 6 6-6' }]],
   'chevron-up': [['path', { d: 'm18 15-6-6-6 6' }]],
@@ -42,6 +50,11 @@ const ICON_SPECS: Record<ContentIconName, ReadonlyArray<SvgElementSpec>> = {
     ['path', { d: 'M10.73 5.08A10.43 10.43 0 0 1 12 5c7 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68' }],
     ['path', { d: 'M6.61 6.61A13.526 13.526 0 0 0 2 12s3 7 10 7a9.74 9.74 0 0 0 5.39-1.61' }],
     ['line', { x1: '2', x2: '22', y1: '2', y2: '22' }],
+  ],
+  'more-vertical': [
+    ['circle', { cx: '12', cy: '5', r: '1.2', fill: 'currentColor', stroke: 'none' }],
+    ['circle', { cx: '12', cy: '12', r: '1.2', fill: 'currentColor', stroke: 'none' }],
+    ['circle', { cx: '12', cy: '19', r: '1.2', fill: 'currentColor', stroke: 'none' }],
   ],
   play: [['polygon', { points: '6 3 20 12 6 21 6 3' }]],
   'skip-back': [
@@ -63,6 +76,16 @@ const ICON_SPECS: Record<ContentIconName, ReadonlyArray<SvgElementSpec>> = {
     ['path', { d: 'M19 17v4' }],
     ['path', { d: 'M3 5h4' }],
     ['path', { d: 'M17 19h4' }],
+  ],
+  'volume-2': [
+    ['polygon', { points: '11 5 6 9 2 9 2 15 6 15 11 19 11 5' }],
+    ['path', { d: 'M15.54 8.46a5 5 0 0 1 0 7.07' }],
+    ['path', { d: 'M19.07 4.93a10 10 0 0 1 0 14.14' }],
+  ],
+  'volume-x': [
+    ['polygon', { points: '11 5 6 9 2 9 2 15 6 15 11 19 11 5' }],
+    ['line', { x1: '22', x2: '16', y1: '9', y2: '15' }],
+    ['line', { x1: '16', x2: '22', y1: '9', y2: '15' }],
   ],
   x: [
     ['path', { d: 'M18 6 6 18' }],

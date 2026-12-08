@@ -48,6 +48,7 @@ const videoBundleCache = new Map<
 export interface CardVideoMetadata {
   title: string;
   channelName: string;
+  channelUrl?: string;
   description: string;
   tags: string[];
   category: string | null;
@@ -511,6 +512,7 @@ function extractCuesFromTranscriptResponse(json: unknown): CaptionCue[] {
 export interface ParsedWatchHtml {
   title: string;
   channelName: string;
+  channelUrl?: string;
   description: string;
   tags: string[];
   category: string | null;
@@ -664,6 +666,7 @@ export function parseYouTubeWatchHtml(
     };
     videoDetails?: {
       videoId?: string;
+      channelId?: string;
       title?: string;
       author?: string;
       shortDescription?: string;
@@ -839,9 +842,16 @@ export function parseYouTubeWatchHtml(
     });
   }
 
+  const watchChannelId = playerResp?.videoDetails?.channelId?.trim();
+  const channelUrl =
+    watchChannelId && /^UC[A-Za-z0-9_-]{16,}$/.test(watchChannelId)
+      ? `https://www.youtube.com/channel/${watchChannelId}`
+      : undefined;
+
   return {
     title,
     channelName,
+    channelUrl,
     description,
     tags,
     category: categoryTag,
@@ -933,6 +943,7 @@ export async function fetchVideoMetadataForCard(
           desktopLegacyAgeGateReason?: unknown;
         };
         videoDetails?: {
+          channelId?: string;
           title?: string;
           author?: string;
           shortDescription?: string;
@@ -1041,10 +1052,17 @@ export async function fetchVideoMetadataForCard(
         return { meta: null, botBlocked, hasRawCategory: false };
       }
 
+      const playerChannelId = data.videoDetails?.channelId?.trim();
+      const channelUrl =
+        playerChannelId && /^UC[A-Za-z0-9_-]{16,}$/.test(playerChannelId)
+          ? `https://www.youtube.com/channel/${playerChannelId}`
+          : undefined;
+
       return {
         meta: {
           title,
           channelName,
+          channelUrl,
           description,
           tags,
           category,
@@ -1083,6 +1101,7 @@ export async function fetchVideoMetadataForCard(
       return {
         title: parsed.title,
         channelName: parsed.channelName,
+        channelUrl: parsed.channelUrl,
         description: parsed.description,
         tags: parsed.tags,
         category: parsed.category,
@@ -1118,6 +1137,7 @@ export async function fetchVideoMetadataForCard(
         /-\s*topic\s*$/i.test(incoming.channelName) && !/-\s*topic\s*$/i.test(base.channelName)
           ? incoming.channelName
           : base.channelName || incoming.channelName,
+      channelUrl: base.channelUrl || incoming.channelUrl,
       description:
         incoming.description.length > base.description.length
           ? incoming.description
