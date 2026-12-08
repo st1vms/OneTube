@@ -1076,12 +1076,22 @@ function mergeCardMetadata(video: VideoCardInput, meta: CardVideoMetadata): Vide
     }
   }
 
+  const hasRealCardTitle = Boolean(
+    video.title.trim() && video.title.trim() !== video.videoId
+  );
+  const resolvedTitle = hasRealCardTitle ? video.title : meta.title || video.title;
+
   const descParts: string[] = [];
   // For Mix / Playlist cards (or shortened card titles), include the seed track's title & artist
   // inside description so rules matching the song/artist/genre catch the Mix card cleanly!
-  const normCardTitle = video.title.trim().toLocaleLowerCase();
+  const normCardTitle = resolvedTitle.trim().toLocaleLowerCase();
   const normMetaTitle = meta.title.trim().toLocaleLowerCase();
-  if (meta.title && normMetaTitle !== normCardTitle && !normCardTitle.includes(normMetaTitle)) {
+  if (
+    hasRealCardTitle &&
+    meta.title &&
+    normMetaTitle !== normCardTitle &&
+    !normCardTitle.includes(normMetaTitle)
+  ) {
     descParts.push(meta.channelName ? `${meta.title} — ${meta.channelName}` : meta.title);
   }
   if (meta.description) {
@@ -1106,6 +1116,7 @@ function mergeCardMetadata(video: VideoCardInput, meta: CardVideoMetadata): Vide
 
   return {
     ...video,
+    title: resolvedTitle,
     channelName: resolvedChannelName,
     description: descParts.join('\n') || video.description,
     tags: mergedTags.length > 0 ? mergedTags : filteredCardTags.length > 0 ? filteredCardTags : undefined,
@@ -2000,8 +2011,13 @@ async function handleContentMessage(tabId: number, msg: ContentToSwMessage): Pro
               video.description &&
               video.description.length >= 120
           );
+        const isUnhydratedShort =
+          video.surface === 'shorts' &&
+          (!video.title.trim() || video.title.trim() === video.videoId);
         const wantsPlayerMeta = Boolean(
-          fetchVid && needsPlayerMetaForSurface(video.surface) && !hasAuthoritativeMeta
+          fetchVid &&
+            (needsPlayerMetaForSurface(video.surface) || isUnhydratedShort) &&
+            !hasAuthoritativeMeta
         );
         const wantsDesc = Boolean(
           fetchVid && needsDescriptionForSurface(video.surface) && !hasAuthoritativeMeta
@@ -2037,13 +2053,24 @@ async function handleContentMessage(tabId: number, msg: ContentToSwMessage): Pro
 
         updateVideoMetaIndex(pass1Video.videoId, pass1Video.title, pass1Video.channelName);
 
+        const needVisual =
+          needsVisualForSurface(video.surface) &&
+          !visualCompletedCardKeys.has(cardKey) &&
+          !inFlightVisualJobs.has(cardKey);
+        const needDesc = wantsPlayerMeta && cachedMeta === undefined;
+        const deferPass1ForShortMeta =
+          isUnhydratedShort &&
+          needDesc &&
+          !pass1Video.title.trim() &&
+          !pass1Video.channelName.trim();
+
         const isVisualPromotionOnly =
           !inputMetadataChanged &&
           prevInputSig === inputSig &&
           pass1DispatchedCardKeys.has(cardKey) &&
           !visualCompletedCardKeys.has(cardKey);
 
-        if (!isVisualPromotionOnly) {
+        if (!isVisualPromotionOnly && !deferPass1ForShortMeta) {
           if (
             pass1DispatchedCardKeys.size >= MAX_SETTLED_CARD_TRACK &&
             !pass1DispatchedCardKeys.has(cardKey)
@@ -2060,11 +2087,6 @@ async function handleContentMessage(tabId: number, msg: ContentToSwMessage): Pro
           });
         }
 
-        const needVisual =
-          needsVisualForSurface(video.surface) &&
-          !visualCompletedCardKeys.has(cardKey) &&
-          !inFlightVisualJobs.has(cardKey);
-        const needDesc = wantsPlayerMeta && cachedMeta === undefined;
         const needMusicAttr = Boolean(
           wantsDesc &&
             !pass1Video.category &&
@@ -2471,7 +2493,15 @@ function handleOffscreenMessage(msg: OffscreenToSwMessage): void {
     case 'VIDEO_RESULT': {
       noteWorkerActivity(true);
       const { tabId, result } = msg;
-      sendToTab(tabId, { type: 'VIDEO_EVALUATED', result });
+      const resolvedMeta = videoMetaIndex.get(result.videoId);
+      sendToTab(tabId, {
+        type: 'VIDEO_EVALUATED',
+        result,
+        meta:
+          resolvedMeta && (resolvedMeta.title || resolvedMeta.channelName)
+            ? { title: resolvedMeta.title, channelName: resolvedMeta.channelName }
+            : undefined,
+      });
 
       if (result.ruleSetHash && currentRuleSetHash && result.ruleSetHash !== currentRuleSetHash) {
         break;

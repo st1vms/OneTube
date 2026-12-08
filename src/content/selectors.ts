@@ -591,12 +591,12 @@ export function isShortsAdElement(reelEl: HTMLElement): boolean {
   ) {
     return true;
   }
-  // Ignore our own mask/revealed overlays and the shared #shorts-player so we never self-match or cross-match reels
+  // Ignore our own mask/revealed/highlight overlays and the shared #shorts-player so we never self-match or cross-match reels
   const adNodes = reelEl.querySelectorAll(SHORTS_AD_ELEMENT_SELECTOR);
   for (const adNode of adNodes) {
     if (
       adNode.closest(
-        '[data-ytai-role="mask-overlay"], [data-ytai-role="revealed-shorts-frame"], [data-ytai-role="rehide-chip"], [data-ytai-role="revealed-filter-pills"], #shorts-player'
+        '[data-ytai-role="mask-overlay"], [data-ytai-role="revealed-shorts-frame"], [data-ytai-role="rehide-chip"], [data-ytai-role="revealed-filter-pills"], [data-ytai-role="highlighted-shorts-frame"], [data-ytai-role="highlighted-shorts-pills"], [data-ytai-role="shorts-highlight-queue"], #shorts-player'
       )
     ) {
       continue;
@@ -628,7 +628,7 @@ export function isShortsAdElement(reelEl: HTMLElement): boolean {
   for (const node of badgeNodes) {
     if (
       node.closest(
-        '[data-ytai-role="mask-overlay"], [data-ytai-role="revealed-shorts-frame"], [data-ytai-role="rehide-chip"], [data-ytai-role="revealed-filter-pills"], #shorts-player, yt-shorts-video-title-view-model, h2'
+        '[data-ytai-role="mask-overlay"], [data-ytai-role="revealed-shorts-frame"], [data-ytai-role="rehide-chip"], [data-ytai-role="revealed-filter-pills"], [data-ytai-role="highlighted-shorts-frame"], [data-ytai-role="highlighted-shorts-pills"], [data-ytai-role="shorts-highlight-queue"], #shorts-player, yt-shorts-video-title-view-model, h2'
       )
     ) {
       continue;
@@ -655,7 +655,7 @@ export function extractShortsAdMeta(
     for (const node of nodes) {
       if (
         node.closest(
-          '[data-ytai-role="mask-overlay"], [data-ytai-role="revealed-shorts-frame"], [data-ytai-role="rehide-chip"], [data-ytai-role="revealed-filter-pills"], #shorts-player'
+          '[data-ytai-role="mask-overlay"], [data-ytai-role="revealed-shorts-frame"], [data-ytai-role="rehide-chip"], [data-ytai-role="revealed-filter-pills"], [data-ytai-role="highlighted-shorts-frame"], [data-ytai-role="highlighted-shorts-pills"], [data-ytai-role="shorts-highlight-queue"], #shorts-player'
         )
       ) {
         continue;

@@ -85,7 +85,11 @@ export type RulesUpdateReason =
 
 // Messages from Service Worker -> Content Script (over Port)
 export type SwToContentMessage =
-  | { type: 'VIDEO_EVALUATED'; result: VideoEvaluationResult }
+  | {
+      type: 'VIDEO_EVALUATED';
+      result: VideoEvaluationResult;
+      meta?: { title?: string; channelName?: string };
+    }
   | { type: 'VIDEO_VISUAL_DONE'; videoId: string; ruleSetHash: string }
   | { type: 'WATCH_CAPTION_MATCHES'; videoId: string; matches: WatchCaptionMatch[] }
   | { type: 'WATCH_FRAME_MATCH'; videoId: string; timestampSec: number; match: RuleMatch | null }
@@ -351,6 +355,13 @@ export interface UiClearModelCacheResponse {
   error?: string;
 }
 
+export interface ShortsSequenceItem {
+  videoId: string;
+  title?: string;
+  channelName?: string;
+  thumbnailUrl?: string;
+}
+
 export type MainWorldBridgePayload =
   | {
       channel: typeof MAIN_WORLD_CHANNEL;
@@ -386,6 +397,17 @@ export type MainWorldBridgePayload =
     }
   | {
       channel: typeof MAIN_WORLD_CHANNEL;
+      type: 'SHORTS_SEQUENCE_ITEMS';
+      items: ShortsSequenceItem[];
+    }
+  | {
+      channel: typeof MAIN_WORLD_CHANNEL;
+      type: 'SHORTS_NAVIGATE_DONE';
+      videoId: string;
+      found: boolean;
+    }
+  | {
+      channel: typeof MAIN_WORLD_CHANNEL;
       type: 'YT_INNERTUBE_CONFIG';
       apiKey?: string;
       clientVersion?: string;
@@ -401,4 +423,10 @@ export type MainWorldRequestPayload =
       channel: typeof MAIN_WORLD_CHANNEL;
       type: 'SHORTS_PLAYER_CONTROL';
       action: 'pause' | 'play';
+    }
+  | {
+      channel: typeof MAIN_WORLD_CHANNEL;
+      type: 'SHORTS_NAVIGATE_TO_VIDEO';
+      videoId: string;
+      direction?: 'prev' | 'next';
     };

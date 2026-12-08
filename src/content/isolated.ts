@@ -7,6 +7,7 @@ import {
   type MainWorldBridgePayload,
   type MainWorldRequestPayload,
   type RulesUpdateReason,
+  type ShortsSequenceItem,
   type SwToContentMessage,
 } from '../shared/messages';
 import { normalizeRules, STORAGE_KEYS } from '../shared/storage';
@@ -52,6 +53,7 @@ const pendingCaptionPayloadByVideo = new Map<
   { rawPayload: string; format: 'json3' | 'xml' }
 >();
 const pendingCaptionCuesByVideo = new Map<string, CaptionCue[]>();
+let pendingShortsSequenceItems: ShortsSequenceItem[] = [];
 const pendingVideoMetaByVideo = new Map<
   string,
   {
@@ -80,6 +82,16 @@ function requestMainWorldShortsControl(action: 'pause' | 'play'): void {
     channel: MAIN_WORLD_CHANNEL,
     type: 'SHORTS_PLAYER_CONTROL',
     action,
+  };
+  window.postMessage(req, window.location.origin);
+}
+
+function requestMainWorldShortsNavigate(videoId: string, direction: 'prev' | 'next'): void {
+  const req: MainWorldRequestPayload = {
+    channel: MAIN_WORLD_CHANNEL,
+    type: 'SHORTS_NAVIGATE_TO_VIDEO',
+    videoId,
+    direction,
   };
   window.postMessage(req, window.location.origin);
 }
@@ -227,7 +239,8 @@ const shortsScanner = new PreloadedShortsScanner(
       channelName: adInfo.channelName,
     });
   },
-  () => schedulePublishLivePageStats()
+  () => schedulePublishLivePageStats(),
+  requestMainWorldShortsNavigate
 );
 
 const watchMonitor = new WatchPageMonitor({
@@ -355,7 +368,7 @@ function handleSwMessage(msg: SwToContentMessage): void {
       } else if (result.surface === 'sidebar') {
         sidebarScanner.applyEvaluationResult(result);
       } else if (result.surface === 'shorts') {
-        shortsScanner.applyEvaluationResult(result);
+        shortsScanner.applyEvaluationResult(result, msg.meta);
       } else if (result.surface === 'watch') {
         watchMonitor.onMetadataEvaluationResult(result);
       }
@@ -453,6 +466,9 @@ function activateRoute(force = false): void {
   sidebarScanner.stop();
   shortsScanner.stop();
   watchMonitor.stop();
+  if (prevRoute === 'shorts' && route !== 'shorts') {
+    pendingShortsSequenceItems = [];
+  }
 
   if (route === 'feed') {
     feedScanner.start(currentRuleSetHash, currentSettings.masterEnabled);
@@ -478,6 +494,9 @@ function activateRoute(force = false): void {
       currentSettings.masterEnabled,
       currentSettings.hideShortsAds
     );
+    if (pendingShortsSequenceItems.length > 0) {
+      shortsScanner.ingestSequenceShorts(pendingShortsSequenceItems);
+    }
   }
   publishLivePageStatsNow(true);
 }
@@ -518,6 +537,13 @@ window.addEventListener('message', (event: MessageEvent) => {
     pendingVideoMetaByVideo.set(data.videoId, mergedMeta);
     shortsScanner.ingestVideoMeta(data.videoId, mergedMeta);
     watchMonitor.ingestVideoMeta(data.videoId, mergedMeta);
+  } else if (data.type === 'SHORTS_SEQUENCE_ITEMS' && Array.isArray(data.items)) {
+    pendingShortsSequenceItems = data.items;
+    if (currentRoute === 'shorts') {
+      shortsScanner.ingestSequenceShorts(data.items);
+    }
+  } else if (data.type === 'SHORTS_NAVIGATE_DONE' && data.videoId) {
+    shortsScanner.onShortsNavigateDone(data.videoId, Boolean(data.found));
   } else if (data.type === 'YT_INNERTUBE_CONFIG' && (data.apiKey || data.clientVersion)) {
     postToSw({
       type: 'YT_INNERTUBE_CONFIG',
@@ -531,7 +557,13 @@ window.addEventListener('message', (event: MessageEvent) => {
 function handleSpaNavigation(triggerRescanIfUnchanged = false, delayMs = 30): void {
   // Inside /shorts/*, react synchronously (0ms) so Shorts scroll transitions are silky smooth
   if (currentRoute === 'shorts' && classifyYouTubeRoute(window.location.pathname) === 'shorts') {
+    const prevHref = currentHref;
     activateRoute();
+    // If history.pushState updated URL before YouTube finished mounting <ytd-shorts> on SPA entry,
+    // still trigger a rescan when yt-navigate-finish / yt-page-data-updated arrives!
+    if (triggerRescanIfUnchanged && currentHref === prevHref) {
+      rescanActiveRoute();
+    }
     return;
   }
   const run = () => {

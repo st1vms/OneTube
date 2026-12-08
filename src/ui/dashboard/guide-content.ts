@@ -52,19 +52,19 @@ export const DASHBOARD_TAB_GUIDES: Record<DashboardTabKey, TabGuideSpec> = {
         items: [
           {
             label: 'Hide (Filter)',
-            text: 'Masks matching cards on Home, Subscriptions, Search, Explore hubs (e.g. Music, Gaming, Podcasts), channel pages, and Up Next with a placeholder overlay showing descriptive match tags and hover tooltips for every triggered rule (click "Reveal anyway" anytime to inspect the video with a rose filter highlight and a top-right "Hide" chip button to re-hide it back; reveals reset when you switch pages or Home filter chips), pre-masks preloaded Shorts before you scroll to them (with a top-right "Hide" chip after revealing), and can pause & blur Watch playback.',
+            text: 'Masks matching cards on Home, Subscriptions, Search, Explore hubs (e.g. Music, Gaming, Podcasts), channel pages, and Up Next with a placeholder overlay showing descriptive match tags and hover tooltips for every triggered rule (click "Reveal anyway" anytime to inspect the video with a rose filter highlight and a top-right "Hide" chip button to re-hide it back; reveals reset when you switch pages or Home filter chips), masks active and preloaded Shorts with audio pause/mute (plus a top-right "Hide" chip after revealing), and can pause & blur Watch playback.',
           },
           {
             label: 'Highlight & Pin',
-            text: 'Collects matching videos into a scrollable "Highlighted for you" grid at the top of Home, Subscriptions, Search, Explore hubs, and channel pages (plus "Highlighted Up Next" in the sidebar).',
+            text: 'Collects matching videos into a scrollable "Highlighted for you" grid at the top of Home, Subscriptions, Search, Explore hubs, and channel pages (plus "Highlighted Up Next" in the sidebar). On YouTube Shorts (/shorts), matching active and preloaded Shorts get a color-coded glow outline and rule tags on the 9:16 frame, and matches appear in a floating "Highlighted Shorts" bar at the bottom-right in their original Shorts feed order with directional Prev/Next jump buttons (navigating inside YouTube\'s live Shorts feed without resetting your scroll order) and Passed / Playing / Up next badges.',
           },
           {
             label: 'Multiple highlight rules',
-            text: 'Videos matching the most highlight rules rank first and display a color-coded tag for every matched rule. Next come matches of your rarest rules, then progressively more common ones, so a single match of a specific rule is never buried below many matches of a frequent rule. Hover a tag in the highlight panel to see why it matched.',
+            text: 'Videos matching the most highlight rules rank first and display a color-coded tag for every matched rule. Next come matches of your rarest rules, then progressively more common ones, so a single match of a specific rule is never buried below many matches of a frequent rule. Hover a tag in the highlight panel or on a highlighted Short to see why it matched.',
           },
           {
             label: 'Hide + Highlight conflicts',
-            text: 'Safety wins: a video matching both stays masked without glow until you choose "Reveal anyway".',
+            text: 'Safety wins: a video or Short matching both stays masked without highlight glow (and stays out of the Highlighted Shorts queue) until you choose "Reveal anyway".',
           },
         ],
       },

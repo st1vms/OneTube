@@ -644,12 +644,14 @@ describe('Preloaded Shorts Scanner', () => {
     `;
   });
 
-  it('only evaluates preloaded non-active Shorts and masks them before scroll-in', () => {
+  it('evaluates active (priority 0) and preloaded Shorts immediately and masks matching Shorts', () => {
     const requested: VideoCardInput[] = [];
     const scanner = new PreloadedShortsScanner((batch) => requested.push(...batch));
     scanner.start('hash1', true);
 
-    expect(requested.map((v) => v.videoId)).toEqual(['preld222222']);
+    expect(requested.map((v) => v.videoId)).toEqual(['active11111', 'preld222222']);
+    expect(requested[0].priority).toBe(0);
+    expect(requested[1].priority).toBe(1);
 
     scanner.applyEvaluationResult({
       videoId: 'preld222222',
@@ -809,8 +811,10 @@ describe('Preloaded Shorts Scanner', () => {
     const scanner = new PreloadedShortsScanner((batch) => requested.push(...batch));
     scanner.start('hash1', true);
 
-    // Neither the Sponsorizzato ad nor the unhydrated reel (which previously fabricated "Short 204gQB5A1OI") is evaluated
-    expect(requested).toHaveLength(0);
+    // Neither the Sponsorizzato ad nor the unhydrated reel (which previously fabricated "Short 204gQB5A1OI") is evaluated;
+    // only the hydrated organic active Short is queued.
+    expect(requested.map((v) => v.videoId)).toEqual(['actv0000001']);
+    requested.length = 0;
 
     // Once MAIN-world videoDetails hydrates real title/channel/description/tags, the organic Short evaluates with all metadata
     scanner.ingestVideoMeta('204gQB5A1OI', {
@@ -965,7 +969,7 @@ describe('Preloaded Shorts Scanner', () => {
     const requested: VideoCardInput[] = [];
     const scanner = new PreloadedShortsScanner((batch) => requested.push(...batch));
     scanner.start('hash-rev', true);
-    expect(requested.map((v) => v.videoId)).toEqual(['shortB00002', 'shortC00003']);
+    expect(requested.map((v) => v.videoId)).toEqual(['shortA00001', 'shortB00002', 'shortC00003']);
 
     const makeBlocked = (videoId: string): VideoEvaluationResult => ({
       videoId,
@@ -1040,7 +1044,7 @@ describe('Preloaded Shorts Scanner', () => {
     scanner.stop();
     requested.length = 0;
     scanner.start('hash-rev', true);
-    expect(requested.map((v) => v.videoId)).toEqual(['shortC00003']);
+    expect(requested.map((v) => v.videoId)).toEqual(['shortA00001', 'shortC00003']);
     expect(reel1.querySelector('.ytai-mask-overlay')).toBeNull();
     scanner.applyEvaluationResult(makeBlocked('shortC00003'));
 
@@ -1261,7 +1265,7 @@ describe('Preloaded Shorts Scanner', () => {
     const requested: VideoCardInput[] = [];
     const scanner = new PreloadedShortsScanner((batch) => requested.push(...batch));
     scanner.start('hash-pivot', true);
-    expect(requested.map((v) => v.videoId)).toEqual(['revShort002', 'nextShrt003']);
+    expect(requested.map((v) => v.videoId)).toEqual(['initShrt001', 'revShort002', 'nextShrt003']);
 
     // Block Short B, leave Short C clean
     scanner.applyEvaluationResult({
@@ -1738,7 +1742,7 @@ describe('Preloaded Shorts Scanner', () => {
     // 1. Toggle OFF by default: ad is NOT masked and NEVER sent to AI evaluator
     scanner.start('hash-ads', true, false);
     expect(reel1.getAttribute('data-ytai-masked')).toBeNull();
-    expect(requested.map((v) => v.videoId)).toEqual(['orgNext0002']);
+    expect(requested.map((v) => v.videoId)).toEqual(['orgInit0001', 'orgNext0002']);
     expect(reportedAds).toHaveLength(0);
 
     // 2. Toggle ON live: preloaded Shorts Ad (with NO 11-char ID!) is masked immediately & reported once
@@ -1826,7 +1830,8 @@ describe('Preloaded Shorts Scanner', () => {
     const scanner = new PreloadedShortsScanner((batch) => requested.push(...batch));
     scanner.start('hash-rec-ad', true, true);
     expect(reel1.getAttribute('data-ytai-masked')).toBe('true');
-    expect(requested).toHaveLength(0);
+    expect(requested.map((v) => v.videoId)).toEqual(['recInit0001']);
+    requested.length = 0;
 
     // YouTube recycles reel1 from an Ad into an organic Short
     reel1.removeAttribute('is-ad');
@@ -4399,5 +4404,331 @@ describe('Feed Card Masking, Multi-Filter Support & Hover Isolation', () => {
     expect(continueBtn.querySelector('svg[data-ytai-icon="play"]')).not.toBeNull();
     expect(continueBtn.textContent).toContain('Continue watching');
     watchOverlay.hide();
+  });
+
+  it('evaluates the first active Short on entry, renders 9:16 highlight frames, and enforces directional Prev/Next timeline navigation without jumping backward on Next', () => {
+    window.history.pushState({}, '', '/shorts/actvShort00');
+    document.body.innerHTML = `
+      <ytd-shorts id="shorts-container">
+        <ytd-reel-video-renderer id="reel-0" is-active data-video-id="actvShort00">
+          <div id="player-container">
+            <img src="https://i.ytimg.com/vi/actvShort00/oar2.jpg" />
+          </div>
+          <h2 class="title">Initial Synthwave Active Short</h2>
+        </ytd-reel-video-renderer>
+        <ytd-reel-video-renderer id="reel-1" data-video-id="hlShort0001">
+          <div id="player-container">
+            <img src="https://i.ytimg.com/vi/hlShort0001/oar2.jpg" />
+          </div>
+          <h2 class="title">Synthwave Modular Jam</h2>
+        </ytd-reel-video-renderer>
+        <ytd-reel-video-renderer id="reel-2" data-video-id="cnfShort002">
+          <div id="player-container">
+            <img src="https://i.ytimg.com/vi/cnfShort002/oar2.jpg" />
+          </div>
+          <h2 class="title">Synthwave Spoilers Conflict</h2>
+        </ytd-reel-video-renderer>
+      </ytd-shorts>
+    `;
+
+    const reel0 = document.getElementById('reel-0')!;
+    const reel1 = document.getElementById('reel-1')!;
+    const reel1Player = reel1.querySelector<HTMLElement>('#player-container')!;
+    const reel2 = document.getElementById('reel-2')!;
+
+    vi.spyOn(reel1, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 1200, 800));
+    vi.spyOn(reel1Player, 'getBoundingClientRect').mockReturnValue(new DOMRect(375, 0, 450, 800));
+
+    const requested: VideoCardInput[] = [];
+    const navigatedCalls: Array<{ videoId: string; direction: 'prev' | 'next' }> = [];
+    const scanner = new PreloadedShortsScanner(
+      (batch) => requested.push(...batch),
+      undefined,
+      undefined,
+      undefined,
+      (videoId, direction) => navigatedCalls.push({ videoId, direction })
+    );
+
+    try {
+      scanner.start('hash-shorts-hl', true, true);
+      // The very first active Short IS evaluated immediately on entering /shorts (at priority 0)!
+      expect(requested.map((v) => v.videoId)).toEqual(['actvShort00', 'hlShort0001', 'cnfShort002']);
+      expect(requested[0].priority).toBe(0);
+
+      const synthMatch = {
+        ruleId: 'r-synth',
+        ruleName: 'Synthwave',
+        ruleType: 'highlighter' as const,
+        score: 0.91,
+        modality: 'exact_text' as const,
+        matchSource: 'title' as const,
+        matchedExcerpt: 'synthwave',
+        glowColor: '#38bdf8',
+      };
+      const liveMatch = {
+        ruleId: 'r-live',
+        ruleName: 'Modular',
+        ruleType: 'highlighter' as const,
+        score: 0.87,
+        modality: 'caption' as const,
+        matchSource: 'caption' as const,
+        matchedExcerpt: 'modular synthesizer',
+        glowColor: '#a855f7',
+      };
+      const spoilerMatch = {
+        ruleId: 'r-spoiler',
+        ruleName: 'Spoilers',
+        ruleType: 'filter' as const,
+        score: 0.96,
+        modality: 'exact_text' as const,
+        matchSource: 'title' as const,
+        matchedExcerpt: 'spoilers',
+      };
+
+      // 0. First active Short matches immediately on entering /shorts without needing a page refresh!
+      scanner.applyEvaluationResult({
+        videoId: 'actvShort00',
+        surface: 'shorts',
+        ruleSetHash: 'hash-shorts-hl',
+        topFilter: null,
+        topHighlighter: synthMatch,
+        allMatches: [synthMatch],
+        inferenceMs: 2,
+        fromCache: false,
+      });
+      expect(reel0.getAttribute('data-ytai-highlighted-short')).toBe('true');
+      expect(reel0.querySelector('[data-ytai-role="highlighted-shorts-frame"]')).not.toBeNull();
+
+      // 1. Preloaded Short #1 matches Highlight rule -> 9:16 highlight frame, pixel alignment, hover tooltip
+      scanner.applyEvaluationResult({
+        videoId: 'hlShort0001',
+        surface: 'shorts',
+        ruleSetHash: 'hash-shorts-hl',
+        topFilter: null,
+        topHighlighter: synthMatch,
+        allMatches: [synthMatch],
+        inferenceMs: 2,
+        fromCache: false,
+      });
+
+      expect(reel1.getAttribute('data-ytai-highlighted-short')).toBe('true');
+      const hlOverlay = reel1.querySelector<HTMLElement>('[data-ytai-role="highlighted-shorts-frame"]')!;
+      expect(hlOverlay).not.toBeNull();
+      expect(hlOverlay.getAttribute('data-ytai-positioned')).toBe('true');
+      expect(hlOverlay.style.getPropertyValue('--ytai-shorts-left')).toBe('375px');
+      expect(hlOverlay.style.getPropertyValue('--ytai-shorts-w')).toBe('450px');
+      expect(hlOverlay.style.getPropertyValue('--ytai-shorts-h')).toBe('800px');
+
+      // Highlight frame must never trigger Shorts ad false positives
+      expect(isShortsAdElement(reel1)).toBe(false);
+
+      const framePill = reel1.querySelector<HTMLElement>('[data-ytai-role="highlighted-shorts-pills"] .ytai-inline-pill')!;
+      expect(framePill).not.toBeNull();
+      expect(framePill.textContent).toBe('91% · Synthwave');
+      framePill.dispatchEvent(new MouseEvent('mouseenter'));
+      expect(document.getElementById('ytai-tag-tooltip')?.textContent).toContain('Matched in Title');
+      framePill.dispatchEvent(new MouseEvent('mouseleave'));
+
+      // 2. Hide + Highlight conflict on Shorts -> Hide wins (no highlight frame, excluded from queue)
+      scanner.applyEvaluationResult({
+        videoId: 'cnfShort002',
+        surface: 'shorts',
+        ruleSetHash: 'hash-shorts-hl',
+        topFilter: spoilerMatch,
+        topHighlighter: synthMatch,
+        allMatches: [spoilerMatch, synthMatch],
+        inferenceMs: 2,
+        fromCache: false,
+      });
+      expect(reel2.querySelector('[data-ytai-role="mask-overlay"]')).not.toBeNull();
+      expect(reel2.querySelector('[data-ytai-role="highlighted-shorts-frame"]')).toBeNull();
+
+      const queueRoot = document.getElementById('ytai-shorts-highlight-queue')!;
+      expect(queueRoot).not.toBeNull();
+      const prevBtn = queueRoot.querySelector<HTMLButtonElement>('[data-ytai-role="shorts-queue-prev"]')!;
+      const nextBtn = queueRoot.querySelector<HTMLButtonElement>('[data-ytai-role="shorts-queue-next"]')!;
+      expect(
+        queueRoot.querySelector('[data-ytai-role="shorts-queue-toggle"] svg[data-ytai-icon="sparkles"]')
+      ).not.toBeNull();
+      expect(prevBtn.querySelector('svg[data-ytai-icon="skip-back"]')).not.toBeNull();
+      expect(nextBtn.querySelector('svg[data-ytai-icon="skip-forward"]')).not.toBeNull();
+
+      // While watching actvShort00 (pos 0): Prev is disabled (none before), Next targets hlShort0001 (pos 1)
+      expect(prevBtn.disabled).toBe(true);
+      expect(nextBtn.disabled).toBe(false);
+      expect(queueRoot.querySelector('[data-ytai-role="shorts-queue-toggle"]')?.textContent).toContain(
+        '2 Highlighted · 1 ahead'
+      );
+
+      // 3. Ingest upcoming off-DOM Shorts from YouTube's reel_watch_sequence
+      requested.length = 0;
+      scanner.ingestSequenceShorts([
+        { videoId: 'actvShort00', title: 'Initial Synthwave Active Short' },
+        { videoId: 'hlShort0001', title: 'Synthwave Modular Jam' },
+        { videoId: 'cnfShort002', title: 'Synthwave Spoilers Conflict' },
+        { videoId: 'seqShort003' },
+        { videoId: 'seqShort004' },
+      ]);
+      // Only off-DOM upcoming Shorts are dispatched
+      expect(requested.map((v) => v.videoId)).toEqual(['seqShort003', 'seqShort004']);
+
+      // Off-DOM seqShort003 matches TWO highlight rules (with SW-resolved metadata) at pos 3
+      scanner.applyEvaluationResult(
+        {
+          videoId: 'seqShort003',
+          surface: 'shorts',
+          ruleSetHash: 'hash-shorts-hl',
+          topFilter: null,
+          topHighlighter: synthMatch,
+          allMatches: [synthMatch, liveMatch],
+          inferenceMs: 4,
+          fromCache: false,
+        },
+        { title: 'Analog Modular Synth Live', channelName: 'PatchLab' }
+      );
+
+      // Off-DOM seqShort004 matches Hide + Highlight -> excluded from queue
+      scanner.applyEvaluationResult(
+        {
+          videoId: 'seqShort004',
+          surface: 'shorts',
+          ruleSetHash: 'hash-shorts-hl',
+          topFilter: spoilerMatch,
+          topHighlighter: synthMatch,
+          allMatches: [spoilerMatch, synthMatch],
+          inferenceMs: 3,
+          fromCache: false,
+        },
+        { title: 'Spoiler Leak Short', channelName: 'Leaks' }
+      );
+
+      expect(queueRoot.querySelector('[data-ytai-role="shorts-queue-toggle"]')?.textContent).toContain(
+        '3 Highlighted · 2 ahead'
+      );
+      expect(scanner.getLivePageCounts().highlightedIds.size).toBe(3);
+      expect(scanner.getLivePageCounts().blockedIds.size).toBe(2);
+
+      // 4. User scrolls manually past hlShort0001 onto cnfShort002 (pos 2):
+      //    actvShort00 (pos 0) and hlShort0001 (pos 1) are now PASSED; only seqShort003 (pos 3) is UP NEXT!
+      reel0.removeAttribute('is-active');
+      reel2.setAttribute('is-active', '');
+      window.history.pushState({}, '', '/shorts/cnfShort002');
+      scanner.onShortsUrlChanged();
+
+      expect(prevBtn.disabled).toBe(false);
+      expect(nextBtn.disabled).toBe(false);
+      expect(queueRoot.querySelector('[data-ytai-role="shorts-queue-toggle"]')?.textContent).toContain(
+        '3 Highlighted · 1 ahead'
+      );
+
+      // Open drawer -> verify chronological Up next vs Passed classification and SVG icons
+      const toggleBtn = queueRoot.querySelector<HTMLButtonElement>('[data-ytai-role="shorts-queue-toggle"]')!;
+      toggleBtn.click();
+      const drawer = queueRoot.querySelector<HTMLElement>('[data-ytai-role="shorts-queue-drawer"]')!;
+      expect(drawer.hidden).toBe(false);
+      expect(
+        drawer.querySelector('[data-ytai-role="shorts-queue-close"] svg[data-ytai-icon="x"]')
+      ).not.toBeNull();
+
+      const items = [...drawer.querySelectorAll<HTMLButtonElement>('[data-ytai-role="shorts-queue-item"]')];
+      // Drawer strictly preserves original YouTube Shorts feed order (top-to-bottom):
+      // actvShort00 (Passed) -> hlShort0001 (Passed) -> seqShort003 (Up next)
+      expect(items.map((el) => el.getAttribute('data-ytai-video-id'))).toEqual([
+        'actvShort00',
+        'hlShort0001',
+        'seqShort003',
+      ]);
+      expect(items.map((el) => el.getAttribute('data-ytai-relation'))).toEqual([
+        'passed',
+        'passed',
+        'upcoming',
+      ]);
+      expect(items[0].textContent).toContain('Passed');
+      expect(items[0].querySelector('svg[data-ytai-icon="skip-back"]')).not.toBeNull();
+      expect(items[2].textContent).toContain('Analog Modular Synth Live');
+      expect(items[2].textContent).toContain('PatchLab');
+      expect(items[2].textContent).toContain('Up next');
+      expect(items[2].querySelector('svg[data-ytai-icon="play"]')).not.toBeNull();
+
+      // 5. Click Next from pos 2 -> jumps strictly forward to seqShort003 (pos 3), NEVER backward!
+      nextBtn.click();
+      expect(navigatedCalls).toEqual([{ videoId: 'seqShort003', direction: 'next' }]);
+
+      // Simulate YouTube mounting seqShort003 as the active reel -> immediately gets its 9:16 highlight frame!
+      reel2.removeAttribute('is-active');
+      const reel3 = document.createElement('ytd-reel-video-renderer');
+      reel3.id = 'reel-3';
+      reel3.setAttribute('is-active', '');
+      reel3.setAttribute('data-video-id', 'seqShort003');
+      document.getElementById('shorts-container')!.appendChild(reel3);
+      window.history.pushState({}, '', '/shorts/seqShort003');
+      scanner.onShortsUrlChanged();
+      scanner.scanNow();
+
+      expect(reel3.getAttribute('data-ytai-highlighted-short')).toBe('true');
+      expect(reel3.querySelectorAll('[data-ytai-role="highlighted-shorts-pills"] .ytai-inline-pill')).toHaveLength(2);
+
+      // Now at the last highlighted Short (pos 3): Next MUST be disabled (never jumps backward to an older Short!),
+      // while Prev steps backward strictly in reverse original order (hlShort0001 -> actvShort00)!
+      expect(nextBtn.disabled).toBe(true);
+      expect(prevBtn.disabled).toBe(false);
+      nextBtn.click();
+      expect(navigatedCalls).toEqual([{ videoId: 'seqShort003', direction: 'next' }]); // unchanged!
+
+      prevBtn.click();
+      expect(navigatedCalls).toEqual([
+        { videoId: 'seqShort003', direction: 'next' },
+        { videoId: 'hlShort0001', direction: 'prev' },
+      ]);
+      expect(prevBtn.disabled).toBe(false);
+      expect(nextBtn.disabled).toBe(false);
+
+      prevBtn.click();
+      expect(navigatedCalls).toEqual([
+        { videoId: 'seqShort003', direction: 'next' },
+        { videoId: 'hlShort0001', direction: 'prev' },
+        { videoId: 'actvShort00', direction: 'prev' },
+      ]);
+      expect(prevBtn.disabled).toBe(true);
+      expect(nextBtn.disabled).toBe(false);
+
+      // Recycling a highlighted reel to a new Short immediately strips its stale highlight frame
+      reel1.setAttribute('data-video-id', 'newShort005');
+      reel1.querySelector<HTMLImageElement>('img')!.src = 'https://i.ytimg.com/vi/newShort005/oar2.jpg';
+      reel1.querySelector('h2')!.textContent = 'Unrelated Cooking Tip';
+      scanner.scanNow();
+      expect(reel1.getAttribute('data-ytai-highlighted-short')).toBeNull();
+      expect(reel1.querySelector('[data-ytai-role="highlighted-shorts-frame"]')).toBeNull();
+
+      // Rule-set hash change clears stale highlight frames and queue, then re-evaluates upcoming Shorts
+      requested.length = 0;
+      scanner.onRulesOrSettingsUpdated('hash-shorts-hl-v2', true, true);
+      expect(reel3.querySelector('[data-ytai-role="highlighted-shorts-frame"]')).toBeNull();
+      expect(document.getElementById('ytai-shorts-highlight-queue')).toBeNull();
+      expect(requested.some((v) => v.videoId === 'seqShort003')).toBe(true);
+      expect(requested.some((v) => v.videoId === 'seqShort004')).toBe(true);
+
+      // Re-apply a highlight under v2, then pausing masterEnabled removes highlight frames and hides the floating queue
+      scanner.applyEvaluationResult({
+        videoId: 'newShort005',
+        surface: 'shorts',
+        ruleSetHash: 'hash-shorts-hl-v2',
+        topFilter: null,
+        topHighlighter: synthMatch,
+        allMatches: [synthMatch],
+        inferenceMs: 2,
+        fromCache: false,
+      });
+      expect(reel1.querySelector('[data-ytai-role="highlighted-shorts-frame"]')).not.toBeNull();
+      expect(document.getElementById('ytai-shorts-highlight-queue')).not.toBeNull();
+
+      scanner.onRulesOrSettingsUpdated('hash-shorts-hl-v2', false, true);
+      expect(reel1.querySelector('[data-ytai-role="highlighted-shorts-frame"]')).toBeNull();
+      expect(reel3.querySelector('[data-ytai-role="highlighted-shorts-frame"]')).toBeNull();
+      expect(document.getElementById('ytai-shorts-highlight-queue')).toBeNull();
+    } finally {
+      scanner.stop();
+      window.history.replaceState({}, '', '/');
+    }
   });
 });

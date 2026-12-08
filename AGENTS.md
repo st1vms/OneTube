@@ -46,5 +46,10 @@ Whenever you finish making code or workspace changes:
 2. **Maintain `CHANGELOG.md` (git-ignored):**
    - Read the current package version from `package.json`.
    - `CHANGELOG.md` at the repository root is git-ignored and persists task history locally across agent sessions. If `CHANGELOG.md` does not exist yet, create it before writing your entry.
-   - Ensure a section heading exists for the current version (e.g., `## v0.2.0`), keeping newer versions at the top.
-   - Add an entry under the current version heading using the **exact same single-line commit message** provided in your final response so each changelog item matches its commit.
+   - Ensure a version heading exists for the current version (e.g., `## v0.2.0`), keeping newer versions at the top.
+   - Categorize each commit message and place it under the matching category subheading (`###`) inside the current version section (creating the subheading if it does not exist yet and keeping categories in this order):
+     - `### New Features` — new user-facing features, capabilities, or UI controls
+     - `### Bug Fixes` — defect fixes, regressions, and edge-case corrections
+     - `### Optimizations` — performance, memory, responsiveness, or UI/UX layout improvements
+     - `### Maintenance` — refactors, docs, workspace rules, version bumps, tests, or build/tooling updates
+   - Add the entry under its category using the **exact same single-line commit message** provided in your final response so each changelog item matches its commit.

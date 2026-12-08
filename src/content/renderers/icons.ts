@@ -7,11 +7,15 @@ const SVG_NS = 'http://www.w3.org/2000/svg';
 
 export type ContentIconName =
   | 'arrow-up'
+  | 'check'
   | 'chevron-down'
   | 'chevron-up'
   | 'eye'
   | 'eye-off'
   | 'play'
+  | 'skip-back'
+  | 'skip-forward'
+  | 'sparkles'
   | 'x';
 
 type SvgElementSpec = [tag: string, attrs: Record<string, string>];
@@ -21,6 +25,7 @@ const ICON_SPECS: Record<ContentIconName, ReadonlyArray<SvgElementSpec>> = {
     ['path', { d: 'm5 12 7-7 7 7' }],
     ['path', { d: 'M12 19V5' }],
   ],
+  check: [['path', { d: 'M20 6 9 17l-5-5' }]],
   'chevron-down': [['path', { d: 'm6 9 6 6 6-6' }]],
   'chevron-up': [['path', { d: 'm18 15-6-6-6 6' }]],
   eye: [
@@ -34,6 +39,26 @@ const ICON_SPECS: Record<ContentIconName, ReadonlyArray<SvgElementSpec>> = {
     ['line', { x1: '2', x2: '22', y1: '2', y2: '22' }],
   ],
   play: [['polygon', { points: '6 3 20 12 6 21 6 3' }]],
+  'skip-back': [
+    ['polygon', { points: '19 20 9 12 19 4 19 20' }],
+    ['line', { x1: '5', x2: '5', y1: '19', y2: '5' }],
+  ],
+  'skip-forward': [
+    ['polygon', { points: '5 4 15 12 5 20 5 4' }],
+    ['line', { x1: '19', x2: '19', y1: '5', y2: '19' }],
+  ],
+  sparkles: [
+    [
+      'path',
+      {
+        d: 'm12 3-1.912 5.813a2 2 0 0 1-1.275 1.275L3 12l5.813 1.912a2 2 0 0 1 1.275 1.275L12 21l1.912-5.813a2 2 0 0 1 1.275-1.275L21 12l-5.813-1.912a2 2 0 0 1-1.275-1.275L12 3Z',
+      },
+    ],
+    ['path', { d: 'M5 3v4' }],
+    ['path', { d: 'M19 17v4' }],
+    ['path', { d: 'M3 5h4' }],
+    ['path', { d: 'M17 19h4' }],
+  ],
   x: [
     ['path', { d: 'M18 6 6 18' }],
     ['path', { d: 'm6 6 12 12' }],
