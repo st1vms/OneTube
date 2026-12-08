@@ -1,5 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { openNativeCardMenuForElements } from '../../src/content/native-menu-anchor';
+import {
+  notifyYouTubeFeedbackRequest,
+  openNativeCardMenuForElements,
+} from '../../src/content/native-menu-anchor';
 import { HighlightShelfController } from '../../src/content/renderers/highlight-shelf';
 import {
   applyRevealedBlockedState,
@@ -6529,6 +6532,203 @@ describe('Feed Card Masking, Multi-Filter Support & Hover Isolation', () => {
     } finally {
       Object.defineProperty(window, 'innerWidth', { configurable: true, value: origInnerWidth });
       Object.defineProperty(window, 'innerHeight', { configurable: true, value: origInnerHeight });
+      vi.useRealTimers();
+    }
+  });
+
+  it('disposes videos and channels from the Highlighted Shelf when clicking Not interested or Don\'t recommend channel', async () => {
+    vi.useFakeTimers();
+    try {
+      document.body.innerHTML = `
+        <div id="feed-root">
+          <div id="shelf-mount"></div>
+          <ytd-rich-item-renderer id="card-v1">
+            <a id="video-title-link" href="/watch?v=dismVid0001" title="Alpha Video">Alpha Video</a>
+            <ytd-channel-name><a href="/@chanA">Channel A</a></ytd-channel-name>
+            <ytd-menu-renderer><button id="button" type="button" aria-label="Action menu">⋮</button></ytd-menu-renderer>
+          </ytd-rich-item-renderer>
+          <ytd-rich-item-renderer id="card-v2">
+            <a id="video-title-link" href="/watch?v=dismVid0002" title="Beta Video 1">Beta Video 1</a>
+            <ytd-channel-name><a href="/@chanB">Channel B</a></ytd-channel-name>
+            <ytd-menu-renderer><button id="button" type="button" aria-label="Action menu">⋮</button></ytd-menu-renderer>
+          </ytd-rich-item-renderer>
+          <ytd-rich-item-renderer id="card-v3">
+            <a id="video-title-link" href="/watch?v=dismVid0003" title="Beta Video 2">Beta Video 2</a>
+            <ytd-channel-name><a href="/@chanB">Channel B</a></ytd-channel-name>
+            <ytd-menu-renderer><button id="button" type="button" aria-label="Action menu">⋮</button></ytd-menu-renderer>
+          </ytd-rich-item-renderer>
+          <ytd-rich-item-renderer id="card-v4">
+            <a id="video-title-link" href="/watch?v=dismVid0004" title="Gamma Video">Gamma Video</a>
+            <ytd-channel-name><a href="/@chanC">Channel C</a></ytd-channel-name>
+            <ytd-menu-renderer><button id="button" type="button" aria-label="Action menu">⋮</button></ytd-menu-renderer>
+          </ytd-rich-item-renderer>
+          <ytd-rich-item-renderer id="card-v5">
+            <a id="video-title-link" href="/watch?v=dismVid0005" title="Delta Video">Delta Video</a>
+            <ytd-channel-name><a href="/@chanD">Channel D</a></ytd-channel-name>
+            <ytd-menu-renderer><button id="button" type="button" aria-label="Action menu">⋮</button></ytd-menu-renderer>
+          </ytd-rich-item-renderer>
+        </div>
+        <ytd-popup-container>
+          <tp-yt-iron-dropdown id="dismiss-dd" style="display: none; position: fixed; left: 0px; top: 0px;">
+            <yt-sheet-view-model id="dismiss-sheet"></yt-sheet-view-model>
+          </tp-yt-iron-dropdown>
+        </ytd-popup-container>
+      `;
+
+      const dropdown = document.getElementById('dismiss-dd') as HTMLElement & {
+        positionTarget?: Element | null;
+        refit?: () => void;
+      };
+      const sheet = document.getElementById('dismiss-sheet')!;
+      dropdown.getBoundingClientRect = () => new DOMRect(400, 200, 240, 220);
+      dropdown.refit = () => {};
+
+      const menuCleanups: Array<() => void> = [];
+      const scanner = new CardSurfaceScanner({
+        surface: 'feed',
+        cardSelector: YT_SELECTORS.feedCards,
+        scanRootResolver: () => document.getElementById('feed-root'),
+        mountResolver: () => document.getElementById('shelf-mount'),
+        onRequestEvaluate: () => {},
+        onOpenNativeMenu: (source, anchor, card) => {
+          menuCleanups.push(
+            openNativeCardMenuForElements(source, anchor, {
+              immediate: true,
+              cardMeta: card,
+              onDismissed: (ev) => scanner.dismissVideoOrChannel(ev),
+            })
+          );
+        },
+      });
+
+      const hl = (videoId: string): VideoEvaluationResult => ({
+        videoId,
+        surface: 'feed',
+        ruleSetHash: 'hash-dismiss',
+        topFilter: null,
+        topHighlighter: {
+          ruleId: 'h-all',
+          ruleName: 'Favorites',
+          ruleType: 'highlighter',
+          score: 0.94,
+          modality: 'exact_text',
+          matchSource: 'title',
+          matchedExcerpt: 'video',
+          glowColor: '#38bdf8',
+        },
+        allMatches: [],
+        inferenceMs: 1,
+        fromCache: false,
+      });
+
+      // Wire every original native menu button to open the shared dropdown with real menu items
+      for (const id of ['card-v1', 'card-v2', 'card-v3', 'card-v4', 'card-v5']) {
+        const cardEl = document.getElementById(id)!;
+        cardEl.querySelector<HTMLButtonElement>('ytd-menu-renderer button')!.addEventListener('click', () => {
+          sheet.innerHTML = `
+            <yt-list-item-view-model id="item-watch-later" role="menuitem">Save to Watch later</yt-list-item-view-model>
+            <yt-list-item-view-model id="item-not-interested" role="menuitem">Not interested</yt-list-item-view-model>
+            <yt-list-item-view-model id="item-dont-rec" role="menuitem">Don't recommend channel</yt-list-item-view-model>
+            <yt-list-item-view-model id="item-opaque-lang" role="menuitem">Custom localized dismiss</yt-list-item-view-model>
+          `;
+          const watchLaterEl = sheet.querySelector('#item-watch-later') as HTMLElement & {
+            data?: unknown;
+          };
+          watchLaterEl.data = {
+            leadingImage: { sources: [{ clientResource: { imageName: 'WATCH_LATER' } }] },
+            rendererContext: {
+              commandContext: { onTap: { innertubeCommand: { playlistEditEndpoint: {} } } },
+            },
+          };
+          dropdown.style.display = '';
+        });
+      }
+
+      try {
+        scanner.start('hash-dismiss', true);
+        for (const vid of ['dismVid0001', 'dismVid0002', 'dismVid0003', 'dismVid0004', 'dismVid0005']) {
+          scanner.applyEvaluationResult(hl(vid));
+        }
+
+        const shelfCardIds = () =>
+          [...document.querySelectorAll<HTMLElement>('#ytai-feed-highlight-shelf .ytai-shelf-card')].map(
+            (c) => c.getAttribute('data-ytai-video-id')
+          );
+        expect(shelfCardIds()).toEqual([
+          'dismVid0001',
+          'dismVid0002',
+          'dismVid0003',
+          'dismVid0004',
+          'dismVid0005',
+        ]);
+
+        // 1. Clicking non-dismissal "Save to Watch later" must NOT remove dismVid0001
+        document
+          .querySelector<HTMLButtonElement>(
+            '.ytai-shelf-card[data-ytai-video-id="dismVid0001"] .ytai-shelf-menu-btn'
+          )!
+          .click();
+        // Wait past the 450ms geometry proxy window to verify menu watcher stays active!
+        vi.advanceTimersByTime(1000);
+        document.getElementById('item-watch-later')!.click();
+        expect(shelfCardIds()).toContain('dismVid0001');
+        dropdown.style.display = 'none';
+        dropdown.dispatchEvent(new CustomEvent('iron-overlay-closed'));
+
+        // 2. Clicking "Not interested" on dismVid0001 disposes it immediately and keeps it out on rescan
+        document
+          .querySelector<HTMLButtonElement>(
+            '.ytai-shelf-card[data-ytai-video-id="dismVid0001"] .ytai-shelf-menu-btn'
+          )!
+          .click();
+        vi.advanceTimersByTime(1200);
+        document.getElementById('item-not-interested')!.click();
+        expect(shelfCardIds()).not.toContain('dismVid0001');
+        expect(document.getElementById('card-v1')?.getAttribute('data-ytai-deduped')).toBe('true');
+        scanner.scanNow();
+        expect(shelfCardIds()).not.toContain('dismVid0001');
+        dropdown.style.display = 'none';
+        dropdown.dispatchEvent(new CustomEvent('iron-overlay-closed'));
+
+        // 3. Clicking "Don't recommend channel" on dismVid0002 disposes BOTH dismVid0002 & dismVid0003 (@chanB)
+        document
+          .querySelector<HTMLButtonElement>(
+            '.ytai-shelf-card[data-ytai-video-id="dismVid0002"] .ytai-shelf-menu-btn'
+          )!
+          .click();
+        document.getElementById('item-dont-rec')!.click();
+        expect(shelfCardIds()).not.toContain('dismVid0002');
+        expect(shelfCardIds()).not.toContain('dismVid0003');
+        expect(shelfCardIds()).toEqual(['dismVid0004', 'dismVid0005']);
+        scanner.scanNow();
+        expect(shelfCardIds()).toEqual(['dismVid0004', 'dismVid0005']);
+        dropdown.style.display = 'none';
+        dropdown.dispatchEvent(new CustomEvent('iron-overlay-closed'));
+
+        // 4. Opaque / unknown-language menu item triggering /youtubei/v1/feedback disposes dismVid0004
+        document
+          .querySelector<HTMLButtonElement>(
+            '.ytai-shelf-card[data-ytai-video-id="dismVid0004"] .ytai-shelf-menu-btn'
+          )!
+          .click();
+        document.getElementById('item-opaque-lang')!.click();
+        expect(shelfCardIds()).toContain('dismVid0004');
+        notifyYouTubeFeedbackRequest({ feedbackResponses: [{ isProcessed: true }] });
+        expect(shelfCardIds()).not.toContain('dismVid0004');
+        expect(shelfCardIds()).toEqual(['dismVid0005']);
+        dropdown.style.display = 'none';
+        dropdown.dispatchEvent(new CustomEvent('iron-overlay-closed'));
+
+        // 5. Direct DOM dismissal (`is-dismissed` attribute mutation) on card-v5 prunes dismVid0005 via MutationObserver
+        document.getElementById('card-v5')!.setAttribute('is-dismissed', '');
+        await Promise.resolve();
+        vi.advanceTimersByTime(250);
+        expect(shelfCardIds()).toEqual([]);
+      } finally {
+        for (const fn of menuCleanups) fn();
+        scanner.stop();
+      }
+    } finally {
       vi.useRealTimers();
     }
   });

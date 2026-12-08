@@ -77,7 +77,8 @@ let nativeMenuRequestSeq = 0;
 
 function requestMainWorldOpenNativeMenu(
   sourceCard: HTMLElement,
-  anchorBtn: HTMLElement
+  anchorBtn: HTMLElement,
+  card?: { videoId?: string; channelName?: string; channelUrl?: string }
 ): void {
   if (!sourceCard.isConnected || !anchorBtn.isConnected) return;
   const requestId = `menu-${++nativeMenuRequestSeq}-${Date.now().toString(36)}`;
@@ -87,6 +88,9 @@ function requestMainWorldOpenNativeMenu(
     channel: MAIN_WORLD_CHANNEL,
     type: 'OPEN_NATIVE_CARD_MENU',
     requestId,
+    videoId: card?.videoId,
+    channelName: card?.channelName,
+    channelUrl: card?.channelUrl,
   };
   window.postMessage(req, window.location.origin);
 }
@@ -641,6 +645,15 @@ window.addEventListener('message', (event: MessageEvent) => {
     }
     feedScanner.ingestCardInteractionMeta(data.items);
     sidebarScanner.ingestCardInteractionMeta(data.items);
+  } else if (data.type === 'CARD_DISMISSED' && data.videoId && (data.scope === 'video' || data.scope === 'channel')) {
+    const dismissal = {
+      videoId: data.videoId,
+      scope: data.scope,
+      channelName: data.channelName,
+      channelUrl: data.channelUrl,
+    };
+    feedScanner.dismissVideoOrChannel(dismissal);
+    sidebarScanner.dismissVideoOrChannel(dismissal);
   }
 });
 

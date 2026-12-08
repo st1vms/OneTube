@@ -9,6 +9,10 @@ import type {
   VideoEvaluationResult,
 } from '../../shared/types';
 import {
+  hasCardLostVideoLinkToNotice,
+  isYouTubeCardElementDismissed,
+} from '../native-menu-anchor';
+import {
   getMatchedHighlighters,
   getReadablePillTextColor,
   hideTagTooltip,
@@ -172,11 +176,29 @@ function removeInlineHighlight(el: HTMLElement): void {
   }
 }
 
-function isYouTubeCardDismissed(el: HTMLElement): boolean {
-  return (
-    el.hasAttribute('is-dismissed') ||
-    Boolean(el.querySelector('[is-dismissed], ytd-notification-multi-action-renderer'))
-  );
+const GENERIC_CHANNEL_NAMES = new Set(['youtube', 'mix', 'unknown', 'music']);
+
+function collectNormalizedChannelKeys(channelUrl?: string, channelName?: string): string[] {
+  const keys: string[] = [];
+  if (channelUrl) {
+    try {
+      const parsed = new URL(channelUrl, 'https://www.youtube.com');
+      const path = parsed.pathname.replace(/\/+$/, '').toLowerCase();
+      if (path && path !== '/') {
+        keys.push(`url:${path}`);
+      }
+    } catch {
+      const clean = channelUrl.trim().replace(/\/+$/, '').toLowerCase();
+      if (clean) keys.push(`url:${clean}`);
+    }
+  }
+  if (channelName) {
+    const clean = channelName.replace(/\s+/g, ' ').trim().toLocaleLowerCase();
+    if (clean.length >= 2 && !GENERIC_CHANNEL_NAMES.has(clean)) {
+      keys.push(`name:${clean}`);
+    }
+  }
+  return keys;
 }
 
 function preferChannelUrl(prev?: string, next?: string): string | undefined {
@@ -207,6 +229,8 @@ export class CardSurfaceScanner {
   private readonly trackedByVideoId = new Map<string, TrackedCard>();
   private readonly elementToVideoId = new WeakMap<HTMLElement, string>();
   private readonly revealedFeedMasks = new Set<string>();
+  private readonly dismissedVideoIds = new Set<string>();
+  private readonly dismissedChannelKeys = new Set<string>();
   private readonly recentResultsByKey = new Map<string, CachedCardResult>();
   private readonly visibleElements = new WeakSet<Element>();
 
@@ -240,7 +264,11 @@ export class CardSurfaceScanner {
     deduplicateOriginal?: () => boolean;
     maxShelfItems?: () => number;
     onRequestEvaluate: (videos: VideoCardInput[]) => void;
-    onOpenNativeMenu?: (sourceCard: HTMLElement, anchorBtn: HTMLElement) => void;
+    onOpenNativeMenu?: (
+      sourceCard: HTMLElement,
+      anchorBtn: HTMLElement,
+      card: Pick<VideoCardInput, 'videoId' | 'channelName' | 'channelUrl'>
+    ) => void;
     onFilterChipChanged?: () => void;
     onPageStatsChanged?: () => void;
     onDiagnostic?: (
@@ -324,6 +352,96 @@ export class CardSurfaceScanner {
           });
         }
       }
+    }
+  }
+
+  private isInputDismissed(
+    input: Pick<VideoCardInput, 'videoId' | 'channelName' | 'channelUrl' | 'isMix'>
+  ): boolean {
+    if (this.dismissedVideoIds.has(input.videoId)) return true;
+    if (!input.isMix && this.dismissedChannelKeys.size > 0) {
+      for (const key of collectNormalizedChannelKeys(input.channelUrl, input.channelName)) {
+        if (this.dismissedChannelKeys.has(key)) return true;
+      }
+    }
+    return false;
+  }
+
+  private disposeDismissedVideo(videoId: string, preserveDeduped: boolean): boolean {
+    const rec = this.trackedByVideoId.get(videoId);
+    const wasInShelf = this.shelf.getSortedEntries().some((e) => e.card.videoId === videoId);
+    this.shelf.removeVideo(videoId, { preserveDeduped });
+    this.clearRevealedForVideo(videoId);
+    if (this.ruleSetHash) {
+      this.recentResultsByKey.delete(`${this.ruleSetHash}:${videoId}`);
+    }
+    if (!rec) {
+      return wasInShelf;
+    }
+    for (const el of rec.elements) {
+      if (!el.isConnected) continue;
+      removeMaskFromCard(el);
+      removeRevealedBlockedState(el);
+      removeInlineHighlight(el);
+      if (!preserveDeduped) {
+        el.removeAttribute('data-ytai-deduped');
+      }
+    }
+    this.trackedByVideoId.delete(videoId);
+    return true;
+  }
+
+  /**
+   * Immediately disposes a video (or all videos from the same channel on this page)
+   * when the user clicks "Not interested" or "Don't recommend channel" in YouTube's
+   * native options menu from the Highlighted Shelf.
+   */
+  public dismissVideoOrChannel(info: {
+    videoId: string;
+    scope: 'video' | 'channel';
+    channelName?: string;
+    channelUrl?: string;
+  }): void {
+    if (!info.videoId) return;
+    const preserveDeduped = this.deduplicateOriginal();
+    const primaryRec = this.trackedByVideoId.get(info.videoId);
+    this.dismissedVideoIds.add(info.videoId);
+
+    const channelKeys = new Set<string>();
+    if (info.scope === 'channel' && !primaryRec?.input.isMix) {
+      for (const key of collectNormalizedChannelKeys(info.channelUrl, info.channelName)) {
+        channelKeys.add(key);
+      }
+      if (primaryRec) {
+        for (const key of collectNormalizedChannelKeys(
+          primaryRec.input.channelUrl,
+          primaryRec.input.channelName
+        )) {
+          channelKeys.add(key);
+        }
+      }
+      for (const key of channelKeys) {
+        this.dismissedChannelKeys.add(key);
+      }
+    }
+
+    let changed = this.disposeDismissedVideo(info.videoId, preserveDeduped);
+
+    if (channelKeys.size > 0) {
+      for (const [vid, rec] of [...this.trackedByVideoId]) {
+        if (rec.input.isMix) continue;
+        const recKeys = collectNormalizedChannelKeys(rec.input.channelUrl, rec.input.channelName);
+        if (recKeys.some((k) => channelKeys.has(k))) {
+          this.dismissedVideoIds.add(vid);
+          if (this.disposeDismissedVideo(vid, preserveDeduped)) {
+            changed = true;
+          }
+        }
+      }
+    }
+
+    if (changed) {
+      this.onPageStatsChanged?.();
     }
   }
 
@@ -459,6 +577,8 @@ export class CardSurfaceScanner {
         'title',
         'src',
         'hidden',
+        'is-dismissed',
+        'dismissed',
         'role',
         'selected',
         'aria-selected',
@@ -609,8 +729,10 @@ export class CardSurfaceScanner {
       }
     }
     this.trackedByVideoId.clear();
-    // Reset manual "Reveal anyway" state whenever switching pages/routes
+    // Reset manual "Reveal anyway" and page dismissal state whenever switching pages/routes
     this.revealedFeedMasks.clear();
+    this.dismissedVideoIds.clear();
+    this.dismissedChannelKeys.clear();
     this.lastActiveChipSignature = null;
     this.shelf.clear();
     this.onPageStatsChanged?.();
@@ -1049,25 +1171,35 @@ export class CardSurfaceScanner {
 
     // Prune tracked cards detached, hidden by filter chips, or dismissed via YouTube's native menu
     let prunedTracked = false;
+    const preserveDedupedOnDismiss = this.deduplicateOriginal();
     for (const [vid, rec] of [...this.trackedByVideoId]) {
+      let dismissedInDom = false;
       for (const prevEl of [...rec.elements]) {
-        if (
-          !prevEl.isConnected ||
-          isInsideHiddenYouTubePage(prevEl) ||
-          isYouTubeCardDismissed(prevEl)
-        ) {
+        const elDismissed =
+          prevEl.isConnected &&
+          (isYouTubeCardElementDismissed(prevEl) || hasCardLostVideoLinkToNotice(prevEl));
+        if (elDismissed) {
+          dismissedInDom = true;
+        }
+        if (!prevEl.isConnected || isInsideHiddenYouTubePage(prevEl) || elDismissed) {
           rec.elements.delete(prevEl);
         }
       }
       if (rec.elements.size === 0) {
-        this.shelf.removeVideo(vid);
+        if (dismissedInDom) {
+          this.dismissedVideoIds.add(vid);
+        }
+        this.shelf.removeVideo(vid, {
+          preserveDeduped: dismissedInDom && preserveDedupedOnDismiss,
+        });
         this.clearRevealedForVideo(vid);
         this.trackedByVideoId.delete(vid);
         prunedTracked = true;
       } else if (
         !rec.element.isConnected ||
         isInsideHiddenYouTubePage(rec.element) ||
-        isYouTubeCardDismissed(rec.element)
+        isYouTubeCardElementDismissed(rec.element) ||
+        hasCardLostVideoLinkToNotice(rec.element)
       ) {
         rec.element = rec.elements.values().next().value!;
       }
@@ -1090,7 +1222,7 @@ export class CardSurfaceScanner {
     for (const el of elements) {
       if (el.closest('.ytai-shelf')) continue;
       if (isInsideHiddenYouTubePage(el)) continue;
-      if (isYouTubeCardDismissed(el)) continue;
+      if (isYouTubeCardElementDismissed(el)) continue;
       // Avoid nested card matching (e.g., yt-lockup inside ytd-rich-item-renderer)
       if (el.parentElement?.closest(this.cardSelector)) continue;
 
@@ -1115,6 +1247,9 @@ export class CardSurfaceScanner {
               rawInput.animatedPreviewUrl || cachedInteraction.animatedPreviewUrl,
           }
         : rawInput;
+      if (this.isInputDismissed(input)) {
+        continue;
+      }
 
       // Handle SPA DOM node recycling: if this element previously held a different videoId
       const prevIdOnElement = this.elementToVideoId.get(el);

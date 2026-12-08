@@ -426,6 +426,14 @@ export type MainWorldBridgePayload =
       channel: typeof MAIN_WORLD_CHANNEL;
       type: 'CARD_INTERACTION_META';
       items: CardInteractionMetaItem[];
+    }
+  | {
+      channel: typeof MAIN_WORLD_CHANNEL;
+      type: 'CARD_DISMISSED';
+      videoId: string;
+      scope: 'video' | 'channel';
+      channelName?: string;
+      channelUrl?: string;
     };
 
 export type MainWorldRequestPayload =
@@ -455,4 +463,7 @@ export type MainWorldRequestPayload =
       channel: typeof MAIN_WORLD_CHANNEL;
       type: 'OPEN_NATIVE_CARD_MENU';
       requestId: string;
+      videoId?: string;
+      channelName?: string;
+      channelUrl?: string;
     };

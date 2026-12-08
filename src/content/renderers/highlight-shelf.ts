@@ -203,7 +203,11 @@ export class HighlightShelfController {
   private readonly maxDisplayedItems: () => number;
   private readonly onRevealConflict?: (videoId: string) => void;
   private readonly onRehideConflict?: (videoId: string) => void;
-  private readonly onOpenNativeMenu?: (sourceCard: HTMLElement, anchorBtn: HTMLElement) => void;
+  private readonly onOpenNativeMenu?: (
+    sourceCard: HTMLElement,
+    anchorBtn: HTMLElement,
+    card: Pick<VideoCardInput, 'videoId' | 'channelName' | 'channelUrl'>
+  ) => void;
   private readonly shelfId: string;
   private readonly items = new Map<string, ShelfItemRecord>();
   private readonly revealedIds = new Set<string>();
@@ -265,7 +269,11 @@ export class HighlightShelfController {
     maxDisplayedItems?: () => number;
     onRevealConflict?: (videoId: string) => void;
     onRehideConflict?: (videoId: string) => void;
-    onOpenNativeMenu?: (sourceCard: HTMLElement, anchorBtn: HTMLElement) => void;
+    onOpenNativeMenu?: (
+      sourceCard: HTMLElement,
+      anchorBtn: HTMLElement,
+      card: Pick<VideoCardInput, 'videoId' | 'channelName' | 'channelUrl'>
+    ) => void;
   }) {
     this.orientation = options.orientation;
     this.mountResolver = options.mountResolver;
@@ -440,14 +448,16 @@ export class HighlightShelfController {
     chanNode.replaceWith(chanLink);
   }
 
-  public removeVideo(videoId: string): void {
+  public removeVideo(videoId: string, options?: { preserveDeduped?: boolean }): void {
     const existing = this.items.get(videoId);
     if (!existing) return;
     if (this.activePreview?.videoId === videoId) {
       this.stopActivePreview();
     }
-    for (const el of existing.originalElements) {
-      setDedupedState(el, false);
+    if (!options?.preserveDeduped) {
+      for (const el of existing.originalElements) {
+        setDedupedState(el, false);
+      }
     }
     this.items.delete(videoId);
     this.revealedIds.delete(videoId);
@@ -1657,7 +1667,12 @@ export class HighlightShelfController {
         const sourceCard = this.findLiveOriginalCardForMenu(card.videoId);
         if (!sourceCard) return;
         if (this.onOpenNativeMenu) {
-          this.onOpenNativeMenu(sourceCard, menuBtn);
+          const latestCard = this.items.get(card.videoId)?.card ?? card;
+          this.onOpenNativeMenu(sourceCard, menuBtn, {
+            videoId: latestCard.videoId,
+            channelName: latestCard.channelName,
+            channelUrl: latestCard.channelUrl,
+          });
         } else {
           findNativeCardMenuButton(sourceCard)?.click();
         }

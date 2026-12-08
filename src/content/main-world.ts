@@ -19,7 +19,10 @@ import {
   type ShortsSequenceItem,
 } from '../shared/messages';
 import type { CaptionCue, CaptionTrackInfo, StructuredVideoInfoItem } from '../shared/types';
-import { openNativeCardMenuForElements } from './native-menu-anchor';
+import {
+  notifyYouTubeFeedbackRequest,
+  openNativeCardMenuForElements,
+} from './native-menu-anchor';
 import { ShortsFeedNavigator } from './shorts-navigator';
 
 interface RawCaptionTrack {
@@ -521,7 +524,10 @@ function rememberAndEmitCardInteractionMeta(
   }
 }
 
-function openNativeCardMenu(requestId: string): void {
+function openNativeCardMenu(
+  requestId: string,
+  cardMeta?: { videoId?: string; channelName?: string; channelUrl?: string }
+): void {
   if (!requestId) return;
   const escaped =
     typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
@@ -532,7 +538,25 @@ function openNativeCardMenu(requestId: string): void {
   sourceCard?.removeAttribute('data-ytai-menu-source');
   anchorBtn?.removeAttribute('data-ytai-menu-anchor');
   if (!sourceCard || !sourceCard.isConnected || !anchorBtn || !anchorBtn.isConnected) return;
-  openNativeCardMenuForElements(sourceCard, anchorBtn);
+  openNativeCardMenuForElements(sourceCard, anchorBtn, {
+    cardMeta: cardMeta?.videoId
+      ? {
+          videoId: cardMeta.videoId,
+          channelName: cardMeta.channelName,
+          channelUrl: cardMeta.channelUrl,
+        }
+      : undefined,
+    onDismissed: (event) => {
+      postToIsolated({
+        channel: MAIN_WORLD_CHANNEL,
+        type: 'CARD_DISMISSED',
+        videoId: event.videoId,
+        scope: event.scope,
+        channelName: event.channelName,
+        channelUrl: event.channelUrl,
+      });
+    },
+  });
 }
 
 function scheduleCardMusicSync(): void {
@@ -1983,16 +2007,29 @@ function probeGlobalPlayer(): void {
 // 1. Observe fetch('/youtubei/v1/player', '/youtubei/v1/next', '/api/timedtext') non-invasively
 const originalFetch = window.fetch.bind(window);
 window.fetch = async function ytaiFetch(...args: Parameters<typeof fetch>): Promise<Response> {
-  const response = await originalFetch(...args);
+  let reqUrl = '';
   try {
-    const reqUrl =
+    reqUrl =
       typeof args[0] === 'string'
         ? args[0]
         : args[0] instanceof Request
           ? args[0].url
           : String(args[0]);
-
-    if (reqUrl.includes('/youtubei/v1/player')) {
+    if (reqUrl.includes('/youtubei/v1/feedback')) {
+      notifyYouTubeFeedbackRequest();
+    }
+  } catch {
+    // Never interfere with YouTube's own requests
+  }
+  const response = await originalFetch(...args);
+  try {
+    if (reqUrl.includes('/youtubei/v1/feedback')) {
+      void response
+        .clone()
+        .json()
+        .then((json) => notifyYouTubeFeedbackRequest(json))
+        .catch(() => {});
+    } else if (reqUrl.includes('/youtubei/v1/player')) {
       void response
         .clone()
         .json()
@@ -2062,6 +2099,13 @@ XMLHttpRequest.prototype.open = function ytaiOpen(
 
 XMLHttpRequest.prototype.send = function ytaiSend(body?: Document | XMLHttpRequestBodyInit | null) {
   const url = (this as XMLHttpRequest & { __ytaiUrl?: string }).__ytaiUrl ?? '';
+  if (url.includes('/youtubei/v1/feedback')) {
+    try {
+      notifyYouTubeFeedbackRequest();
+    } catch {
+      // Ignore
+    }
+  }
   if (
     url.includes('/youtubei/v1/player') ||
     url.includes('/youtubei/v1/reel/reel_item_watch') ||
@@ -2069,6 +2113,7 @@ XMLHttpRequest.prototype.send = function ytaiSend(body?: Document | XMLHttpReque
     url.includes('/youtubei/v1/next') ||
     url.includes('/youtubei/v1/search') ||
     url.includes('/youtubei/v1/browse') ||
+    url.includes('/youtubei/v1/feedback') ||
     url.includes('/api/timedtext')
   ) {
     this.addEventListener('load', () => {
@@ -2096,7 +2141,9 @@ XMLHttpRequest.prototype.send = function ytaiSend(body?: Document | XMLHttpReque
           parsed = JSON.parse(this.responseText);
         }
         if (!parsed || typeof parsed !== 'object') return;
-        if (url.includes('/youtubei/v1/reel/reel_item_watch')) {
+        if (url.includes('/youtubei/v1/feedback')) {
+          notifyYouTubeFeedbackRequest(parsed);
+        } else if (url.includes('/youtubei/v1/reel/reel_item_watch')) {
           inspectReelItemWatchResponse(parsed);
         } else if (url.includes('/youtubei/v1/reel/reel_watch_sequence')) {
           inspectReelWatchSequenceResponse(parsed);
@@ -2135,7 +2182,11 @@ window.addEventListener('message', (event: MessageEvent) => {
       beyondTargetIds: Array.isArray(data.beyondTargetIds) ? data.beyondTargetIds : undefined,
     });
   } else if (data.type === 'OPEN_NATIVE_CARD_MENU' && data.requestId) {
-    openNativeCardMenu(data.requestId);
+    openNativeCardMenu(data.requestId, {
+      videoId: data.videoId,
+      channelName: data.channelName,
+      channelUrl: data.channelUrl,
+    });
   }
 });
 

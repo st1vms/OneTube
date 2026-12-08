@@ -54,16 +54,308 @@ interface SavedPropertyState {
   descriptor?: PropertyDescriptor;
 }
 
+export interface NativeMenuCardMeta {
+  videoId: string;
+  channelName?: string;
+  channelUrl?: string;
+}
+
+export interface NativeMenuDismissEvent {
+  videoId: string;
+  scope: 'video' | 'channel';
+  channelName?: string;
+  channelUrl?: string;
+}
+
 const MENU_CONTENT_SELECTOR =
   'ytd-menu-popup-renderer, yt-sheet-view-model, yt-list-view-model, tp-yt-paper-listbox';
 
+const MENU_ITEM_SELECTOR = [
+  'ytd-menu-service-item-renderer',
+  'ytd-menu-navigation-item-renderer',
+  'ytd-toggle-menu-service-item-renderer',
+  'yt-list-item-view-model',
+  'tp-yt-paper-item',
+  '[role="menuitem"]',
+  '[role="option"]',
+].join(', ');
+
+const DISMISSED_CARD_INNER_SELECTOR = [
+  '[is-dismissed]',
+  '[dismissed]',
+  'ytd-notification-multi-action-renderer',
+  'yt-notification-multi-action-renderer',
+  'notification-multi-action-renderer',
+  'ytd-dismissal-follow-up-renderer',
+  'yt-dismissed-content-view-model',
+  'dismissed-content-view-model',
+  'feed-nudge-view-model',
+  '.yt-lockup-view-model--dismissed',
+].join(', ');
+
+const VIDEO_CARD_LINK_SELECTOR =
+  'a[href*="/watch?v="], a[href*="/shorts/"], a[href*="/live/"], a[href*="/playlist?list="]';
+
+const CHANNEL_DISMISS_ICON_TYPES = new Set([
+  'BLOCK',
+  'DO_NOT_DISTURB',
+  'DO_NOT_DISTURB_ON',
+  'REMOVE_CIRCLE',
+  'REMOVE_CIRCLE_OUTLINE',
+  'PERSON_OFF',
+  'ACCOUNT_CIRCLE_OFF',
+  'DONT_RECOMMEND_CHANNEL',
+  'HIDE_SOURCE',
+]);
+
+const VIDEO_DISMISS_ICON_TYPES = new Set([
+  'NOT_INTERESTED',
+  'NOT_INTERESTED_OFF',
+  'VISIBILITY_OFF',
+]);
+
+const NON_DISMISS_ICON_TYPES = new Set([
+  'ADD_TO_QUEUE_TAIL',
+  'QUEUE_PLAY_NEXT',
+  'WATCH_LATER',
+  'PLAYLIST_ADD',
+  'OFFLINE_DOWNLOAD',
+  'SHARE',
+  'FLAG',
+  'OUTLINE_FLAG',
+  'REPORT',
+  'BOOKMARK',
+]);
+
+const CHANNEL_DISMISS_TEXT_RE =
+  /(?:don['’]?t recommend (?:this )?channel|do not recommend (?:this )?channel|do not suggest (?:this )?channel|non consigliare (?:il |questo )?canale|no recomendar (?:el |este )?canal|ne pas recommander (?:la |cette )?cha[iî]ne|keine videos von diesem kanal|n[aã]o recomendar (?:o |este )?canal|kanaal niet aanbevelen|nie polecaj (?:tego )?kana[lł]u|не рекомендовать видео с этого канала|bu kanal[ıi] [oö]nerme|チャンネルをおすすめに表示しない|채널 추천 안함|不要推荐此频道|不要推薦這個頻道)/i;
+
+const VIDEO_DISMISS_TEXT_RE =
+  /(?:not interested|do not suggest|non mi interessa|no me interesa|pas int[eé]ress[eé]|kein interesse|n[aã]o tenho interesse|niet ge[iï]nteresseerd|nie interesuje mnie to|не интересует|i̇?lgilenmiyorum|興味なし|관심 없음|不感兴趣|不感興趣|remove from watch history|rimuovi dalla cronologia)/i;
+
 const VISIBILITY_FAILSAFE_MS = 80;
 const PROXY_CLEANUP_MS = 450;
+const FEEDBACK_CORRELATION_WINDOW_MS = 2500;
 const ANCHOR_MAX_GAP_PX = 48;
 const MIN_MEASURED_WIDTH_PX = 40;
 const MIN_MEASURED_HEIGHT_PX = 32;
 
+interface PendingFeedbackMenuAction {
+  cardMeta: NativeMenuCardMeta;
+  sourceCard: HTMLElement;
+  clickedAt: number;
+  emittedScope: 'video' | 'channel' | null;
+  onDismissed: (event: NativeMenuDismissEvent) => void;
+  domCheckTimers: number[];
+}
+
 let activeMenuSessionCleanup: (() => void) | null = null;
+let pendingFeedbackAction: PendingFeedbackMenuAction | null = null;
+
+function clearPendingFeedbackAction(): void {
+  if (!pendingFeedbackAction) return;
+  for (const t of pendingFeedbackAction.domCheckTimers) {
+    window.clearTimeout(t);
+  }
+  pendingFeedbackAction = null;
+}
+
+export function isYouTubeCardElementDismissed(el: HTMLElement): boolean {
+  if (
+    el.hasAttribute('is-dismissed') ||
+    el.hasAttribute('dismissed') ||
+    el.hasAttribute('hidden') ||
+    el.classList.contains('yt-lockup-view-model--dismissed')
+  ) {
+    return true;
+  }
+  if (el.querySelector(DISMISSED_CARD_INNER_SELECTOR)) {
+    return true;
+  }
+  const dismissible = el.querySelector<HTMLElement>('#dismissible');
+  if (dismissible && dismissible.hasAttribute('hidden')) {
+    return true;
+  }
+  const dismissedBox = el.querySelector<HTMLElement>('#dismissed, #dismissed-content');
+  if (
+    dismissedBox &&
+    !dismissedBox.hasAttribute('hidden') &&
+    dismissedBox.childElementCount > 0 &&
+    dismissedBox.style.display !== 'none'
+  ) {
+    return true;
+  }
+  return false;
+}
+
+export function hasCardLostVideoLinkToNotice(el: HTMLElement): boolean {
+  if (el.querySelector(VIDEO_CARD_LINK_SELECTOR)) return false;
+  return (el.textContent?.trim().length ?? 0) > 0;
+}
+
+function inspectMenuDataForAction(root: unknown): {
+  scope: 'channel' | 'video' | 'non_dismiss' | null;
+  hasFeedbackEndpoint: boolean;
+} {
+  let iconScope: 'channel' | 'video' | 'non_dismiss' | null = null;
+  let hasFeedbackEndpoint = false;
+  let hasNonDismissEndpoint = false;
+  let textScope: 'channel' | 'video' | null = null;
+
+  const visited = new Set<object>();
+  let visitedCount = 0;
+
+  const walk = (node: unknown, depth: number) => {
+    if (!node || typeof node !== 'object' || depth > 8 || visitedCount > 80) return;
+    if (visited.has(node as object)) return;
+    visited.add(node as object);
+    visitedCount++;
+
+    if (Array.isArray(node)) {
+      for (let i = 0; i < Math.min(node.length, 8); i++) {
+        walk(node[i], depth + 1);
+      }
+      return;
+    }
+
+    const rec = node as Record<string, unknown>;
+    for (const key of Object.keys(rec)) {
+      const val = rec[key];
+      if (
+        key === 'feedbackEndpoint' ||
+        key === 'feedbackToken' ||
+        key === 'replaceEnclosingAction' ||
+        key === 'dismissalViewModel'
+      ) {
+        hasFeedbackEndpoint = true;
+      } else if (
+        key === 'playlistEditEndpoint' ||
+        key === 'addToPlaylistServiceEndpoint' ||
+        key === 'shareEntityServiceEndpoint' ||
+        key === 'getReportFormEndpoint' ||
+        key === 'flagEndpoint' ||
+        key === 'queueAddEndpoint'
+      ) {
+        hasNonDismissEndpoint = true;
+      }
+
+      if (typeof val === 'string') {
+        if (key === 'iconType' || key === 'imageName' || key === 'iconName') {
+          const upper = val.trim().toUpperCase();
+          if (CHANNEL_DISMISS_ICON_TYPES.has(upper)) {
+            iconScope = 'channel';
+          } else if (VIDEO_DISMISS_ICON_TYPES.has(upper) && iconScope !== 'channel') {
+            iconScope = 'video';
+          } else if (NON_DISMISS_ICON_TYPES.has(upper) && !iconScope) {
+            iconScope = 'non_dismiss';
+          }
+        } else if (key === 'simpleText' || key === 'text' || key === 'content') {
+          if (CHANNEL_DISMISS_TEXT_RE.test(val)) {
+            textScope = 'channel';
+          } else if (VIDEO_DISMISS_TEXT_RE.test(val) && textScope !== 'channel') {
+            textScope = 'video';
+          }
+        }
+      } else if (val && typeof val === 'object') {
+        walk(val, depth + 1);
+      }
+    }
+  };
+
+  walk(root, 0);
+
+  if (textScope === 'channel' || iconScope === 'channel') {
+    return { scope: 'channel', hasFeedbackEndpoint };
+  }
+  if (textScope === 'video' || iconScope === 'video') {
+    return { scope: 'video', hasFeedbackEndpoint };
+  }
+  if (hasFeedbackEndpoint) {
+    return { scope: 'video', hasFeedbackEndpoint };
+  }
+  if (iconScope === 'non_dismiss' || hasNonDismissEndpoint) {
+    return { scope: 'non_dismiss', hasFeedbackEndpoint: false };
+  }
+  return { scope: null, hasFeedbackEndpoint: false };
+}
+
+export function classifyMenuItemAction(
+  itemEl: HTMLElement
+): 'channel' | 'video' | 'non_dismiss' | null {
+  const combinedLabel = [
+    itemEl.getAttribute('aria-label') || '',
+    itemEl.textContent || '',
+  ]
+    .join(' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  if (CHANNEL_DISMISS_TEXT_RE.test(combinedLabel)) {
+    return 'channel';
+  }
+  if (VIDEO_DISMISS_TEXT_RE.test(combinedLabel)) {
+    return 'video';
+  }
+
+  let cur: HTMLElement | null = itemEl;
+  for (let depth = 0; cur && depth < 4; depth++) {
+    const anyEl = cur as HTMLElement & {
+      data?: unknown;
+      __data?: { data?: unknown };
+    };
+    for (const candidate of [anyEl.data, anyEl.__data?.data, anyEl.__data]) {
+      if (!candidate || typeof candidate !== 'object') continue;
+      const inspected = inspectMenuDataForAction(candidate);
+      if (inspected.scope) {
+        return inspected.scope;
+      }
+    }
+    if (cur.tagName === 'TP-YT-IRON-DROPDOWN' || cur.tagName === 'YTD-POPUP-CONTAINER') {
+      break;
+    }
+    cur = cur.parentElement;
+  }
+
+  return null;
+}
+
+function responseSuggestsChannelDismissal(responseData: unknown): boolean {
+  if (!responseData || typeof responseData !== 'object') return false;
+  try {
+    const serialized = JSON.stringify(responseData);
+    return (
+      CHANNEL_DISMISS_TEXT_RE.test(serialized) ||
+      /won['’]?t recommend (?:videos from )?this channel|don['’]?t recommend channel/i.test(
+        serialized
+      )
+    );
+  } catch {
+    return false;
+  }
+}
+
+export function notifyYouTubeFeedbackRequest(responseData?: unknown): void {
+  const pending = pendingFeedbackAction;
+  if (!pending) return;
+  if (Date.now() - pending.clickedAt > FEEDBACK_CORRELATION_WINDOW_MS) {
+    clearPendingFeedbackAction();
+    return;
+  }
+  const detectedScope: 'video' | 'channel' =
+    pending.emittedScope === 'channel' || responseSuggestsChannelDismissal(responseData)
+      ? 'channel'
+      : 'video';
+  if (pending.emittedScope === detectedScope || pending.emittedScope === 'channel') {
+    return;
+  }
+  pending.emittedScope = detectedScope;
+  pending.onDismissed({
+    videoId: pending.cardMeta.videoId,
+    scope: detectedScope,
+    channelName: pending.cardMeta.channelName,
+    channelUrl: pending.cardMeta.channelUrl,
+  });
+}
 
 export function findNativeMenuButtonInCard(sourceCard: HTMLElement): HTMLButtonElement | null {
   for (const sel of NATIVE_CARD_MENU_SELECTORS) {
@@ -271,7 +563,11 @@ function dispatchAnchoredClick(nativeMenuBtn: HTMLButtonElement, anchorBtn: HTML
 export function openNativeCardMenuForElements(
   sourceCard: HTMLElement,
   anchorBtn: HTMLElement,
-  options?: { immediate?: boolean }
+  options?: {
+    immediate?: boolean;
+    cardMeta?: NativeMenuCardMeta;
+    onDismissed?: (event: NativeMenuDismissEvent) => void;
+  }
 ): () => void {
   activeMenuSessionCleanup?.();
 
@@ -283,7 +579,8 @@ export function openNativeCardMenuForElements(
     return () => {};
   }
 
-  let cleaned = false;
+  let anchorCleaned = false;
+  let allCleaned = false;
   let rafId: number | null = null;
   let followUpRafId: number | null = null;
   let visibilityFailsafeTimer: number | null = null;
@@ -294,6 +591,10 @@ export function openNativeCardMenuForElements(
   let trackedDropdown: IronDropdownElement | null = null;
   let seenOpenDropdown = false;
   let isSyncing = false;
+  let menuClickHost: HTMLElement | null = null;
+  let menuClickListener: ((e: Event) => void) | null = null;
+  let menuCloseListener: (() => void) | null = null;
+  let menuCloseObserver: MutationObserver | null = null;
 
   const revealHiddenDropdown = () => {
     if (visibilityFailsafeTimer !== null) {
@@ -306,12 +607,23 @@ export function openNativeCardMenuForElements(
     }
   };
 
-  const cleanup = () => {
-    if (cleaned) return;
-    cleaned = true;
-    if (activeMenuSessionCleanup === cleanup) {
-      activeMenuSessionCleanup = null;
+  const detachMenuClickWatcher = () => {
+    if (menuClickHost && menuClickListener) {
+      menuClickHost.removeEventListener('click', menuClickListener, true);
     }
+    if (menuClickHost && menuCloseListener) {
+      menuClickHost.removeEventListener('iron-overlay-closed', menuCloseListener);
+    }
+    menuCloseObserver?.disconnect();
+    menuCloseObserver = null;
+    menuClickHost = null;
+    menuClickListener = null;
+    menuCloseListener = null;
+  };
+
+  const cleanupAnchorProxy = () => {
+    if (anchorCleaned) return;
+    anchorCleaned = true;
     if (rafId !== null) {
       window.cancelAnimationFrame(rafId);
       rafId = null;
@@ -331,10 +643,106 @@ export function openNativeCardMenuForElements(
     restoreGeometry = null;
   };
 
+  const cleanup = () => {
+    if (allCleaned) return;
+    allCleaned = true;
+    if (activeMenuSessionCleanup === cleanup) {
+      activeMenuSessionCleanup = null;
+    }
+    cleanupAnchorProxy();
+    detachMenuClickWatcher();
+  };
+
   activeMenuSessionCleanup = cleanup;
 
+  const attachMenuClickWatcher = (dropdown: IronDropdownElement) => {
+    if (!options?.cardMeta?.videoId || !options.onDismissed) return;
+    if (menuClickHost === dropdown && menuClickListener) return;
+    detachMenuClickWatcher();
+
+    const cardMeta = options.cardMeta;
+    const onDismissed = options.onDismissed;
+
+    const handleMenuClick = (ev: Event) => {
+      if (allCleaned) return;
+      const target = ev.target instanceof HTMLElement ? ev.target : null;
+      if (!target || !dropdown.contains(target)) return;
+      const itemEl = target.closest<HTMLElement>(MENU_ITEM_SELECTOR);
+      if (!itemEl || !dropdown.contains(itemEl)) return;
+
+      const action = classifyMenuItemAction(itemEl);
+      if (action === 'non_dismiss') {
+        clearPendingFeedbackAction();
+        return;
+      }
+
+      clearPendingFeedbackAction();
+      const pending: PendingFeedbackMenuAction = {
+        cardMeta,
+        sourceCard,
+        clickedAt: Date.now(),
+        emittedScope: null,
+        onDismissed,
+        domCheckTimers: [],
+      };
+      pendingFeedbackAction = pending;
+
+      if (action === 'video' || action === 'channel') {
+        pending.emittedScope = action;
+        onDismissed({
+          videoId: cardMeta.videoId,
+          scope: action,
+          channelName: cardMeta.channelName,
+          channelUrl: cardMeta.channelUrl,
+        });
+      }
+
+      // Backup DOM check in case YouTube dismisses the card purely client-side
+      // or via an unrecognized localized WebWiz menu label without an intercepted fetch.
+      const checkSourceCardDismissed = () => {
+        if (pendingFeedbackAction !== pending || pending.emittedScope) return;
+        if (
+          !sourceCard.isConnected ||
+          isYouTubeCardElementDismissed(sourceCard) ||
+          hasCardLostVideoLinkToNotice(sourceCard)
+        ) {
+          pending.emittedScope = 'video';
+          onDismissed({
+            videoId: cardMeta.videoId,
+            scope: 'video',
+            channelName: cardMeta.channelName,
+            channelUrl: cardMeta.channelUrl,
+          });
+        }
+      };
+      pending.domCheckTimers.push(
+        window.setTimeout(checkSourceCardDismissed, 200),
+        window.setTimeout(checkSourceCardDismissed, 650)
+      );
+    };
+
+    const handleDropdownClosed = () => {
+      if (!isDropdownVisible(dropdown)) {
+        detachMenuClickWatcher();
+      }
+    };
+
+    menuClickHost = dropdown;
+    menuClickListener = handleMenuClick;
+    menuCloseListener = handleDropdownClosed;
+    dropdown.addEventListener('click', handleMenuClick, true);
+    dropdown.addEventListener('iron-overlay-closed', handleDropdownClosed);
+    if (typeof MutationObserver !== 'undefined') {
+      menuCloseObserver = new MutationObserver(handleDropdownClosed);
+      menuCloseObserver.observe(dropdown, {
+        attributes: true,
+        attributeFilter: ['style', 'aria-hidden', 'opened', 'hidden'],
+      });
+    }
+  };
+
   const syncOpenDropdown = (allowDeferIfUnmeasured: boolean) => {
-    if (cleaned || isSyncing || !anchorBtn.isConnected) return;
+    if (anchorCleaned || isSyncing || !anchorBtn.isConnected) return;
     isSyncing = true;
     try {
       const dropdown = findOpenMenuDropdown();
@@ -348,6 +756,7 @@ export function openNativeCardMenuForElements(
 
       seenOpenDropdown = true;
       trackedDropdown = dropdown;
+      attachMenuClickWatcher(dropdown);
 
       const hasRefit = typeof dropdown.refit === 'function';
       const targetChanged = dropdown.positionTarget !== anchorBtn;
@@ -393,7 +802,7 @@ export function openNativeCardMenuForElements(
           hiddenDropdown = dropdown;
           visibilityFailsafeTimer = window.setTimeout(() => {
             visibilityFailsafeTimer = null;
-            if (!cleaned && trackedDropdown && anchorBtn.isConnected) {
+            if (!anchorCleaned && trackedDropdown && anchorBtn.isConnected) {
               syncOpenDropdown(false);
             }
             revealHiddenDropdown();
@@ -417,7 +826,7 @@ export function openNativeCardMenuForElements(
 
   const triggerOpen = () => {
     rafId = null;
-    if (cleaned || !nativeMenuBtn.isConnected || !anchorBtn.isConnected) {
+    if (anchorCleaned || !nativeMenuBtn.isConnected || !anchorBtn.isConnected) {
       cleanup();
       return;
     }
@@ -448,9 +857,11 @@ export function openNativeCardMenuForElements(
       syncOpenDropdown(true);
     });
 
+    // Tear down temporary geometry overrides after layout settles, while keeping
+    // the open-menu click watcher active until the user selects an option or closes the menu.
     cleanupTimer = window.setTimeout(() => {
       cleanupTimer = null;
-      cleanup();
+      cleanupAnchorProxy();
     }, PROXY_CLEANUP_MS);
   };
 
