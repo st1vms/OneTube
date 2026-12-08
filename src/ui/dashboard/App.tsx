@@ -172,7 +172,7 @@ export function DashboardApp(): React.JSX.Element {
           </button>
         </nav>
 
-        <div className="dash-sidebar-footer">
+        <div style={{ marginTop: 'auto', display: 'flex', flexDirection: 'column', gap: 10 }}>
           {snapshot?.modelStatus.state === 'not_downloaded' && tab !== 'models' && (
             <div className="banner banner-soft" style={{ padding: 10 }}>
               <span>Enable Smart AI to understand related topics &amp; thumbnails.</span>
