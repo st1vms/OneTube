@@ -375,13 +375,18 @@ describe('Dashboard Right-Hand Guide & Tips Side Panel', () => {
       expect(testCalls).toHaveLength(2);
       expect(testCalls[1].modalities.category).toBe(false);
       expect(container.textContent).toContain('YouTube Category unchecked');
-      // Switch to Highlight rule -> Captions & Transcript checkbox and Sandbox Captions chip remain enabled!
+      // Watch Playback (/watch) checkbox is present on Hide rules and omitted on Highlight rules
+      expect(findCheckbox('Watch Playback (/watch)')).toBeDefined();
+
+      // Switch to Highlight rule -> Captions & Transcript checkbox and Sandbox Captions chip remain enabled,
+      // while Watch Playback (/watch) surface checkbox is omitted!
       const highlightModeBtn = [...container.querySelectorAll<HTMLButtonElement>('.segmented-btn')].find(
         (b) => b.textContent?.includes('Highlight & pin to top')
       )!;
       await act(async () => {
         highlightModeBtn.click();
       });
+      expect(findCheckbox('Watch Playback (/watch)')).toBeUndefined();
       const captionsCheckbox = findCheckbox('Captions & Transcript')!;
       expect(captionsCheckbox).not.toBeNull();
       expect(captionsCheckbox.disabled).toBe(false);

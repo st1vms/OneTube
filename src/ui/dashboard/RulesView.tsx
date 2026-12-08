@@ -200,6 +200,8 @@ export function RulesView({
 
     const autoName = keywords[0].charAt(0).toUpperCase() + keywords[0].slice(1);
     const resolvedName = draft.name.trim() || autoName;
+    const resolvedSurfaces =
+      draft.type === 'highlighter' ? { ...draft.surfaces, watch: false } : draft.surfaces;
 
     if (draft.id) {
       const existing = rules.find((r) => r.id === draft.id);
@@ -211,7 +213,7 @@ export function RulesView({
         keywords,
         threshold: draft.threshold,
         glowColor: draft.glowColor,
-        surfaces: draft.surfaces,
+        surfaces: resolvedSurfaces,
         modalities: draft.modalities,
         createdAt: existing?.createdAt ?? Date.now(),
         updatedAt: Date.now(),
@@ -229,7 +231,7 @@ export function RulesView({
         keywords,
         threshold: draft.threshold,
         glowColor: draft.glowColor,
-        surfaces: draft.surfaces,
+        surfaces: resolvedSurfaces,
         modalities: resolvedModalities,
       });
       await addRuleAtomic(created);
@@ -669,7 +671,9 @@ export function RulesView({
                       ['feed', 'Home / Subs / Search'],
                       ['sidebar', 'Up Next Sidebar'],
                       ['shorts', 'Preloaded Shorts'],
-                      ['watch', 'Watch Playback (/watch)'],
+                      ...(draft.type === 'filter'
+                        ? ([['watch', 'Watch Playback (/watch)']] as const)
+                        : []),
                     ] as const
                   ).map(([key, label]) => (
                     <label key={key} className="checkbox-item">
@@ -1153,7 +1157,7 @@ export function RulesView({
                     <div className="muted" style={{ fontSize: 11, marginTop: 3 }}>
                       Surfaces:{' '}
                       {Object.entries(rule.surfaces)
-                        .filter(([, v]) => v)
+                        .filter(([k, v]) => v && (rule.type === 'filter' || k !== 'watch'))
                         .map(([k]) => k)
                         .join(', ') || 'none'}{' '}
                       · Modalities:{' '}
