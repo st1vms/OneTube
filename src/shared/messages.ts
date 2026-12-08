@@ -437,4 +437,6 @@ export type MainWorldRequestPayload =
       type: 'SHORTS_NAVIGATE_TO_VIDEO';
       videoId: string;
       direction?: 'prev' | 'next';
+      expectedHops?: number;
+      beyondTargetIds?: string[];
     };

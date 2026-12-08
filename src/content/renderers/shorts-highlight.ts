@@ -118,8 +118,17 @@ export function removeHighlightedShortState(reelEl: HTMLElement): void {
   }
 }
 
+export interface ShortsHighlightNavHint {
+  expectedHops?: number;
+  beyondTargetIds?: string[];
+}
+
 export interface ShortsHighlightQueueOptions {
-  onNavigateToShort: (videoId: string, direction: 'prev' | 'next') => void;
+  onNavigateToShort: (
+    videoId: string,
+    direction: 'prev' | 'next',
+    hint?: ShortsHighlightNavHint
+  ) => void;
   onBeforeNavClick?: () => void;
 }
 
@@ -130,7 +139,11 @@ export interface ShortsHighlightQueueOptions {
  * `playing` (current), or `upcoming` (below), with strict directional `Prev` and `Next` controls.
  */
 export class ShortsHighlightQueueController {
-  private readonly onNavigateToShort: (videoId: string, direction: 'prev' | 'next') => void;
+  private readonly onNavigateToShort: (
+    videoId: string,
+    direction: 'prev' | 'next',
+    hint?: ShortsHighlightNavHint
+  ) => void;
   private readonly onBeforeNavClick?: () => void;
   private readonly items = new Map<string, QueuedHighlightedShort>();
   /** Unified chronological top-to-bottom playback order of Shorts seen in this `/shorts` session */
@@ -361,6 +374,14 @@ export class ShortsHighlightQueueController {
     }
   }
 
+  public has(videoId: string): boolean {
+    return this.items.has(videoId);
+  }
+
+  public getEntry(videoId: string): QueuedHighlightedShort | undefined {
+    return this.items.get(videoId);
+  }
+
   public remove(videoId: string): void {
     if (!this.items.delete(videoId)) return;
     this.render();
@@ -543,7 +564,31 @@ export class ShortsHighlightQueueController {
     }
   }
 
+  private buildNavigationHint(
+    videoId: string,
+    direction: 'prev' | 'next'
+  ): ShortsHighlightNavHint {
+    const targetIdx = this.timelineIds.indexOf(videoId);
+    const activePos = this.getActiveTimelinePosition();
+    const expectedHops =
+      targetIdx !== -1 && activePos !== -1
+        ? Math.max(1, Math.ceil(Math.abs(targetIdx - activePos)))
+        : undefined;
+    let beyondTargetIds: string[] | undefined;
+    if (targetIdx !== -1) {
+      const slice =
+        direction === 'next'
+          ? this.timelineIds.slice(targetIdx + 1, targetIdx + 12)
+          : this.timelineIds.slice(Math.max(0, targetIdx - 11), targetIdx);
+      if (slice.length > 0) {
+        beyondTargetIds = slice;
+      }
+    }
+    return { expectedHops, beyondTargetIds };
+  }
+
   private navigateTo(videoId: string, direction: 'prev' | 'next'): void {
+    const navHint = this.buildNavigationHint(videoId, direction);
     const prevId = this.activeVideoId;
     this.pendingNav = {
       fromId: prevId,
@@ -559,7 +604,7 @@ export class ShortsHighlightQueueController {
     }
     this.drawerOpen = false;
     hideTagTooltip();
-    this.onNavigateToShort(videoId, direction);
+    this.onNavigateToShort(videoId, direction, navHint);
     this.render();
   }
 
@@ -992,7 +1037,20 @@ export class ShortsHighlightQueueController {
       row.addEventListener('click', (e) => {
         e.preventDefault();
         e.stopPropagation();
-        this.navigateTo(item.videoId, isPassed ? 'prev' : 'next');
+        if (
+          !this.pendingNav &&
+          document.documentElement.getAttribute('data-ytai-shorts-stepping') !== 'true'
+        ) {
+          this.onBeforeNavClick?.();
+        }
+        const liveRelation = this.getItemRelation(item.videoId);
+        if (liveRelation === 'playing') {
+          this.drawerOpen = false;
+          hideTagTooltip();
+          this.render();
+          return;
+        }
+        this.navigateTo(item.videoId, liveRelation === 'passed' ? 'prev' : 'next');
       });
 
       frag.appendChild(row);

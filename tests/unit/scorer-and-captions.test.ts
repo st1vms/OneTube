@@ -20,6 +20,7 @@ import {
 import {
   appendUniqueChaptersToDescription,
   buildTagsSemanticText,
+  computeTitleCacheHash,
   extractMusicVideoIdsFromYouTubeData,
   extractStructuredVideoInfoFromInitialData,
   filterNonStructuredTags,
@@ -4493,5 +4494,81 @@ describe('Structured YouTube Video Info (Game, Entities, Location, Chapters)', (
       globalThis.fetch = prevFetch;
       resetCardCaptionCachesForTests();
     }
+  });
+
+  it('guards short-acronym MiniLM hub false positives while preserving home-topic and synonym matches and title cache hashes', () => {
+    // Acronym hub ("gta" with kwCodeHub=0.62) vs slang/handle ("gg"/"pov"/"deagzzzshorts") is crushed
+    expect(
+      calibrateTextWithContext(
+        0.75,
+        {
+          uiMax: 0.25,
+          hubBaseline: 0.22,
+          geoSiblingMax: null,
+          geoSiblingSecond: null,
+          kwCodeHub: 0.62,
+          codeSiblingMax: 0.93,
+        },
+        'title'
+      )
+    ).toBeLessThan(0.1);
+    expect(
+      calibrateTextWithContext(
+        0.44,
+        {
+          uiMax: 0.2,
+          hubBaseline: 0.2,
+          geoSiblingMax: null,
+          geoSiblingSecond: null,
+          kwCodeHub: 0.62,
+          codeSiblingMax: 0.46,
+        },
+        'title'
+      )
+    ).toBeLessThan(0.45);
+
+    // Genuine synonym match for a short acronym ("ai" -> "Artificial Intelligence breakthrough", raw=0.51, sib=0.32) stays >= 70%
+    expect(
+      calibrateTextWithContext(
+        0.51,
+        {
+          uiMax: 0.2,
+          hubBaseline: 0.2,
+          geoSiblingMax: null,
+          geoSiblingSecond: null,
+          kwCodeHub: 0.62,
+          codeSiblingMax: 0.32,
+        },
+        'title'
+      )
+    ).toBeGreaterThanOrEqual(0.7);
+
+    // Broad home-topic keyword ("anime" -> "Studio Ghibli animation review") is not penalized by code/acronym hub anchors
+    expect(
+      calibrateTextWithContext(
+        0.54,
+        {
+          uiMax: 0.2,
+          hubBaseline: 0.2,
+          homeTopicSim: 0.62,
+          topicSiblingMax: 0.35,
+          topicSiblingSecond: 0.28,
+          geoSiblingMax: null,
+          geoSiblingSecond: null,
+          kwCodeHub: 0.46,
+          codeSiblingMax: 0.5,
+        },
+        'title'
+      )
+    ).toBeGreaterThanOrEqual(0.8);
+
+    // Title cache hash invalidates cached textVec when a video's title changes (e.g. recycled Short fix)
+    expect(computeTitleCacheHash('')).toBe('');
+    expect(computeTitleCacheHash('   ')).toBe('');
+    const hGta = computeTitleCacheHash('GTA 6 Crazy Stunt');
+    const hSpeed = computeTitleCacheHash('iShowSpeed Finally Fought Back in 2026 💪🔥');
+    expect(hGta).toMatch(/^[0-9a-f]{8}$/);
+    expect(hSpeed).toMatch(/^[0-9a-f]{8}$/);
+    expect(hGta).not.toBe(hSpeed);
   });
 });

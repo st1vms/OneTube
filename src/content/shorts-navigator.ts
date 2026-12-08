@@ -1,10 +1,33 @@
 const VALID_YT_VIDEO_ID_RE = /^[a-zA-Z0-9_-]{11}$/;
 const THUMB_ID_RE = /\/(?:vi(?:_webp)?|an_webp)\/([a-zA-Z0-9_-]{11})\//;
+const SHORT_LINK_ID_RE = /\/shorts\/([a-zA-Z0-9_-]{11})/;
+const SHORTS_NON_OWNER_ANCESTOR_SELECTOR = [
+  '#shorts-player',
+  '#overlay',
+  '#actions',
+  'ytd-reel-player-overlay-renderer',
+  'reel-action-bar-view-model',
+  'pivot-button-view-model',
+  'reel-sound-metadata-view-model',
+  'yt-shorts-suggested-action-view-model',
+  'ytd-reel-player-header-renderer',
+].join(', ');
+
+export interface ShortsNavigateOptions {
+  expectedHops?: number;
+  beyondTargetIds?: string[];
+}
 
 export interface ShortsNavDeps {
   syncReelAttributes: () => void;
   readPolymerVideoId: (reel: HTMLElement) => string | undefined;
   onDone: (videoId: string, found: boolean) => void;
+  /**
+   * Direct `/shorts/<videoId>` navigation fallback invoked ONLY when the target Short is no
+   * longer reachable via scrolling inside `#shorts-container` (e.g. YouTube evicted an earlier
+   * reel from the top of the virtualized feed). Never called on user interruption.
+   */
+  openShortLink?: (videoId: string) => void;
 }
 
 interface ActiveStepSession {
@@ -32,10 +55,12 @@ export function resolveMountedReelVideoId(
   const nativeId = reel.getAttribute('data-video-id') || reel.getAttribute('id');
   if (nativeId && VALID_YT_VIDEO_ID_RE.test(nativeId)) return nativeId;
 
+  const isOwnNode = (el: Element): boolean => !el.closest(SHORTS_NON_OWNER_ANCESTOR_SELECTOR);
+
   const thumbImg = reel.querySelector<HTMLImageElement>(
     '.reel-video-in-sequence-thumbnail img[src*="i.ytimg.com"]'
   );
-  if (thumbImg) {
+  if (thumbImg && isOwnNode(thumbImg)) {
     const m = THUMB_ID_RE.exec(thumbImg.currentSrc || thumbImg.src);
     if (m) return m[1];
   }
@@ -43,7 +68,7 @@ export function resolveMountedReelVideoId(
   const thumbBg = reel.querySelector<HTMLElement>(
     '.reel-video-in-sequence-thumbnail[style*="i.ytimg.com/vi"], .reel-video-in-sequence-thumbnail [style*="i.ytimg.com/vi"]'
   );
-  if (thumbBg) {
+  if (thumbBg && isOwnNode(thumbBg)) {
     const m = THUMB_ID_RE.exec(thumbBg.getAttribute('style') ?? '');
     if (m) return m[1];
   }
@@ -58,6 +83,25 @@ export function resolveMountedReelVideoId(
   for (const cand of attrCandidates) {
     if (cand && VALID_YT_VIDEO_ID_RE.test(cand)) return cand;
   }
+
+  for (const img of reel.querySelectorAll<HTMLImageElement>('img[src*="i.ytimg.com"]')) {
+    if (!isOwnNode(img)) continue;
+    const m = THUMB_ID_RE.exec(img.currentSrc || img.src);
+    if (m) return m[1];
+  }
+
+  for (const node of reel.querySelectorAll<HTMLElement>('[style*="i.ytimg.com/vi"]')) {
+    if (!isOwnNode(node)) continue;
+    const m = THUMB_ID_RE.exec(node.getAttribute('style') ?? '');
+    if (m) return m[1];
+  }
+
+  for (const anchor of reel.querySelectorAll<HTMLAnchorElement>('a[href*="/shorts/"]')) {
+    if (!isOwnNode(anchor)) continue;
+    const m = SHORT_LINK_ID_RE.exec(anchor.getAttribute('href') ?? '');
+    if (m) return m[1];
+  }
+
   return null;
 }
 
@@ -71,9 +115,10 @@ export function getOrderedShortsReels(): HTMLElement[] {
 
 export function findMountedShortReel(
   videoId: string,
-  readPolymerVideoId?: (reel: HTMLElement) => string | undefined
+  readPolymerVideoId?: (reel: HTMLElement) => string | undefined,
+  candidateReels?: HTMLElement[]
 ): HTMLElement | null {
-  const reels = document.querySelectorAll<HTMLElement>('ytd-reel-video-renderer');
+  const reels = candidateReels ?? getOrderedShortsReels();
   for (const reel of reels) {
     if (resolveMountedReelVideoId(reel, readPolymerVideoId) === videoId) {
       return reel;
@@ -210,7 +255,9 @@ export function scrollReelIntoView(
   }
 }
 
-export function clickNativeShortsNavButton(direction: 'prev' | 'next'): boolean {
+export function findEnabledNativeShortsNavButton(
+  direction: 'prev' | 'next'
+): HTMLButtonElement | null {
   const selectors =
     direction === 'prev'
       ? [
@@ -228,10 +275,16 @@ export function clickNativeShortsNavButton(direction: 'prev' | 'next'): boolean 
     if (!btn || btn.disabled || btn.getAttribute('aria-disabled') === 'true') continue;
     const rect = btn.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) continue;
-    btn.click();
-    return true;
+    return btn;
   }
-  return false;
+  return null;
+}
+
+export function clickNativeShortsNavButton(direction: 'prev' | 'next'): boolean {
+  const btn = findEnabledNativeShortsNavButton(direction);
+  if (!btn) return false;
+  btn.click();
+  return true;
 }
 
 export function advanceOneShortInFeed(direction: 'prev' | 'next'): boolean {
@@ -283,10 +336,13 @@ export function advanceOneShortInFeed(direction: 'prev' | 'next'): boolean {
 }
 
 /**
- * Navigates to a highlighted Short strictly INSIDE YouTube's existing `#shorts-container` reel list
- * without ever firing `yt-navigate` or `window.location.assign`, and strictly enforces single-hop
- * scroll-settle + hydration gating so Next/Prev never double-scrolls past a highlighted Short.
+ * Navigates to a highlighted Short inside YouTube's existing `#shorts-container` reel list
+ * with single-hop scroll-settle + hydration gating so Next/Prev never double-scrolls past a
+ * highlighted Short, and falls back to opening the direct `/shorts/<videoId>` link only when
+ * YouTube has evicted the Short from the scrollable feed so it is no longer reachable by scroll.
  */
+type ShortsNavStopReason = 'found' | 'unreachable' | 'interrupted' | 'superseded' | 'left_shorts';
+
 export class ShortsFeedNavigator {
   private readonly deps: ShortsNavDeps;
   private activeSession: ActiveStepSession | null = null;
@@ -296,6 +352,10 @@ export class ShortsFeedNavigator {
   }
 
   public stop(notifyFound?: boolean): void {
+    this.finishSession(notifyFound ? 'found' : 'interrupted', notifyFound);
+  }
+
+  private finishSession(reason: ShortsNavStopReason, notifyFound?: boolean): void {
     const session = this.activeSession;
     if (!session) return;
     this.activeSession = null;
@@ -318,11 +378,18 @@ export class ShortsFeedNavigator {
     if (typeof notifyFound === 'boolean') {
       this.deps.onDone(session.targetVideoId, notifyFound);
     }
+    if (reason === 'unreachable' && VALID_YT_VIDEO_ID_RE.test(session.targetVideoId)) {
+      this.deps.openShortLink?.(session.targetVideoId);
+    }
   }
 
-  public navigateTo(videoId: string, direction: 'prev' | 'next' = 'next'): void {
+  public navigateTo(
+    videoId: string,
+    direction: 'prev' | 'next' = 'next',
+    options?: ShortsNavigateOptions
+  ): void {
     if (!VALID_YT_VIDEO_ID_RE.test(videoId)) return;
-    this.stop();
+    this.finishSession('superseded');
     this.deps.syncReelAttributes();
 
     document.documentElement.setAttribute('data-ytai-shorts-stepping', 'true');
@@ -346,7 +413,7 @@ export class ShortsFeedNavigator {
       if (target instanceof Element && target.closest('[data-ytai-role="shorts-highlight-queue"]')) {
         return;
       }
-      this.stop(false);
+      this.finishSession('interrupted', false);
     };
     window.addEventListener('wheel', onUserInterrupt, { capture: true, passive: true });
     window.addEventListener('touchstart', onUserInterrupt, { capture: true, passive: true });
@@ -398,17 +465,38 @@ export class ShortsFeedNavigator {
     };
     this.activeSession = session;
 
-    const MAX_STEP_HOPS = 30;
+    const DEFAULT_MAX_STEP_HOPS = 12;
+    const expectedHops =
+      typeof options?.expectedHops === 'number' &&
+      Number.isFinite(options.expectedHops) &&
+      options.expectedHops > 0
+        ? Math.ceil(options.expectedHops)
+        : null;
+    const maxStepHops = expectedHops
+      ? Math.min(20, Math.max(4, expectedHops + 4))
+      : DEFAULT_MAX_STEP_HOPS;
+    const beyondTargetSet = new Set(
+      (options?.beyondTargetIds ?? []).filter((id) => VALID_YT_VIDEO_ID_RE.test(id) && id !== videoId)
+    );
     const SCROLL_QUIET_MS = 240;
     const START_WAIT_MS = 500;
-    const HYDRATION_WAIT_MS = 450;
+    const HYDRATION_WAIT_MS = 550;
+    const MAX_IN_FLIGHT_MS = 1800;
+    const MAX_SESSION_MS = 12000;
+    const sessionStartedAt = Date.now();
 
     let hops = 0;
+    let mountedHops = 0;
     let triedAdjacentNative = false;
     let triedDirectScroll = false;
     let inFlight: InFlightNavAction | null = null;
     let lastProgressKey = '';
     let stagnantCount = 0;
+    let lastMountedProgressKey = '';
+    let mountedStagnantCount = 0;
+    let lastMountedStepDir: 'prev' | 'next' | null = null;
+    let mountedReversals = 0;
+    let beyondTargetSeenAt: number | null = null;
 
     const scheduleNext = (delayMs: number) => {
       if (this.activeSession !== session) return;
@@ -421,7 +509,7 @@ export class ShortsFeedNavigator {
     const stepTick = () => {
       if (this.activeSession !== session) return;
       if (!window.location.pathname.startsWith('/shorts')) {
-        this.stop(false);
+        this.finishSession('left_shorts', false);
         return;
       }
 
@@ -456,15 +544,22 @@ export class ShortsFeedNavigator {
         return;
       }
 
-      const mounted = findMountedShortReel(videoId, this.deps.readPolymerVideoId);
+      const mounted = findMountedShortReel(videoId, this.deps.readPolymerVideoId, reels);
       if (mounted && isReelDominantOrSnapped(mounted, reels, container)) {
         this.stop(true);
+        return;
+      }
+
+      // Hard overall deadline: never allow an infinite scrolling loop under any condition!
+      if (now - sessionStartedAt >= MAX_SESSION_MS) {
+        this.finishSession('unreachable', false);
         return;
       }
 
       // 1. Strictly wait for any in-flight scroll / single-hop click to finish scrolling AND
       //    hydrate the newly landed reel BEFORE ever issuing another scroll or click!
       if (inFlight) {
+        const elapsedInFlight = now - inFlight.dispatchedAt;
         const scrollDeltaFromStart =
           inFlight.startScrollTop !== null && currentScrollTop !== null
             ? Math.abs(currentScrollTop - inFlight.startScrollTop)
@@ -485,10 +580,11 @@ export class ShortsFeedNavigator {
         const endedAfterLastScroll =
           scrollEndFiredAt >= inFlight.dispatchedAt && scrollEndFiredAt >= lastScrollEventAt;
         const stillScrolling =
-          scrollDeltaSinceLast > 4 ||
-          (sawScrollEventAfterDispatch &&
-            !endedAfterLastScroll &&
-            now - lastScrollEventAt < SCROLL_QUIET_MS);
+          elapsedInFlight < MAX_IN_FLIGHT_MS &&
+          (scrollDeltaSinceLast > 4 ||
+            (sawScrollEventAfterDispatch &&
+              !endedAfterLastScroll &&
+              now - lastScrollEventAt < SCROLL_QUIET_MS));
 
         if (stillScrolling) {
           inFlight.settledAt = null;
@@ -497,12 +593,12 @@ export class ShortsFeedNavigator {
         }
 
         // Wait for YouTube's click handler / smooth scroll to kick off before assuming it stalled
-        if (!inFlight.sawMove && now - inFlight.dispatchedAt < START_WAIT_MS) {
+        if (!inFlight.sawMove && elapsedInFlight < START_WAIT_MS) {
           scheduleNext(120);
           return;
         }
 
-        if (inFlight.sawMove) {
+        if (inFlight.sawMove && elapsedInFlight < MAX_IN_FLIGHT_MS) {
           if (inFlight.settledAt === null) {
             inFlight.settledAt = now;
           }
@@ -532,8 +628,9 @@ export class ShortsFeedNavigator {
         inFlight = null;
       }
 
-      // 2. Target Short IS mounted in DOM — move directly onto it cleanly
+      // 2. Target Short IS mounted in visible DOM — move directly onto it cleanly
       if (mounted) {
+        beyondTargetSeenAt = null;
         const mountedIdx = reels.indexOf(mounted);
         const reelDistance =
           mountedIdx !== -1 && curIdx !== -1 ? Math.abs(mountedIdx - curIdx) : 2;
@@ -585,11 +682,34 @@ export class ShortsFeedNavigator {
           return;
         }
 
-        // 2C. Direct scroll failed to bring `mounted` into view — fall back to gated 1-reel stepping
-        if (hops >= MAX_STEP_HOPS) {
-          this.stop(false);
+        // 2C. Direct scroll failed to bring `mounted` into view — fall back to bounded 1-reel stepping
+        //     with strict oscillation and stagnation protection so we never ping-pong forever!
+        if (lastMountedStepDir && lastMountedStepDir !== stepDir) {
+          mountedReversals++;
+          if (mountedReversals >= 2) {
+            this.finishSession('unreachable', false);
+            return;
+          }
+        }
+        lastMountedStepDir = stepDir;
+
+        const mountedProgressKey = `${curIdx}:${mountedIdx}:${currentScrollTop ?? 0}`;
+        if (mountedHops > 0 && mountedProgressKey === lastMountedProgressKey) {
+          mountedStagnantCount++;
+          if (mountedStagnantCount >= 2) {
+            this.finishSession('unreachable', false);
+            return;
+          }
+        } else {
+          lastMountedProgressKey = mountedProgressKey;
+          mountedStagnantCount = 0;
+        }
+
+        if (mountedHops >= Math.min(maxStepHops, 6) || hops >= maxStepHops) {
+          this.finishSession('unreachable', false);
           return;
         }
+        mountedHops++;
         hops++;
         ensureSteppingMuted();
         inFlight = {
@@ -607,18 +727,48 @@ export class ShortsFeedNavigator {
         return;
       }
 
-      // 3. Target Short is not hydrated in DOM yet — step 1 reel at a time, waiting for scroll
-      //    settle + hydration after EVERY hop so we never double-scroll past the target!
-      if (hops >= MAX_STEP_HOPS) {
-        this.stop(false);
+      // 3. Target Short is not hydrated in visible DOM yet.
+      //    If we have ALREADY stepped onto a Short strictly BEYOND the target in the timeline
+      //    (e.g. YouTube's soft-refresh dropped/reordered the target out of the live feed!),
+      //    stop immediately after one brief hydration check instead of scrolling down forever!
+      if (currentId && beyondTargetSet.has(currentId)) {
+        if (beyondTargetSeenAt === null) {
+          beyondTargetSeenAt = now;
+          scheduleNext(260);
+          return;
+        }
+        if (now - beyondTargetSeenAt >= 240) {
+          this.finishSession('unreachable', false);
+          return;
+        }
+        scheduleNext(120);
+        return;
+      }
+      beyondTargetSeenAt = null;
+
+      if (hops >= maxStepHops) {
+        this.finishSession('unreachable', false);
         return;
       }
 
+      const atTopBoundary =
+        direction === 'prev' &&
+        curIdx <= 0 &&
+        (currentScrollTop === null || currentScrollTop <= 2) &&
+        !findEnabledNativeShortsNavButton('prev');
+      const atBottomBoundary =
+        direction === 'next' &&
+        Boolean(container) &&
+        currentScrollTop !== null &&
+        currentScrollTop + container!.clientHeight >= container!.scrollHeight - 4 &&
+        curIdx >= reels.length - 1 &&
+        !findEnabledNativeShortsNavButton('next');
       const progressKey = `${curIdx}:${currentId ?? ''}:${currentScrollTop ?? 0}:${reels.length}`;
       if (hops > 0 && progressKey === lastProgressKey) {
         stagnantCount++;
-        if (stagnantCount >= 4) {
-          this.stop(false);
+        const stagnantLimit = atTopBoundary ? 1 : atBottomBoundary ? 2 : 3;
+        if (stagnantCount >= stagnantLimit) {
+          this.finishSession('unreachable', false);
           return;
         }
       } else {

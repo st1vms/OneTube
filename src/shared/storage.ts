@@ -35,10 +35,10 @@ function fnv1aHash(str: string): string {
 }
 
 export function computeKeywordsHash(keywords: string[]): string {
+  // Preserve exact keyword order so cached rule embeddings (`vectors[i]`) always stay aligned with `rule.keywords[i]`
   const canonical = keywords
     .map((k) => k.trim().toLocaleLowerCase())
     .filter(Boolean)
-    .sort()
     .join('|');
   return fnv1aHash(canonical);
 }

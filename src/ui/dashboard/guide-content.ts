@@ -56,7 +56,7 @@ export const DASHBOARD_TAB_GUIDES: Record<DashboardTabKey, TabGuideSpec> = {
           },
           {
             label: 'Highlight & Pin',
-            text: 'Collects matching videos into a scrollable "Highlighted for you" grid at the top of Home, Subscriptions, Search, Explore hubs, and channel pages (plus "Highlighted Up Next" in the sidebar). On YouTube Shorts (/shorts), matching active and preloaded Shorts get a color-coded glow outline and rule tags on the 9:16 frame, and matches appear in a floating "Highlighted Shorts" bar at the bottom-right in their original Shorts feed order with directional Prev/Next jump buttons (navigating inside YouTube\'s live Shorts feed without resetting your scroll order) and Passed / Playing / Up next badges.',
+            text: 'Collects matching videos into a scrollable "Highlighted for you" grid at the top of Home, Subscriptions, Search, Explore hubs, and channel pages (plus "Highlighted Up Next" in the sidebar). On YouTube Shorts (/shorts), matching active and preloaded Shorts get a color-coded glow outline and rule tags on the 9:16 frame, and matches appear in a floating "Highlighted Shorts" bar at the bottom-right in their original Shorts feed order with directional Prev/Next jump buttons (navigating inside YouTube\'s live Shorts feed while keeping earlier queue items intact, and automatically opening the direct /shorts/ link if YouTube has already evicted an older Short from the scrollable feed) and Passed / Playing / Up next badges.',
           },
           {
             label: 'Multiple highlight rules',
@@ -102,7 +102,7 @@ export const DASHBOARD_TAB_GUIDES: Record<DashboardTabKey, TabGuideSpec> = {
         items: [
           {
             label: 'Title & Channel',
-            text: 'Primary signal across regular videos, Mix playlists, music videos, live streams, and Shorts. Channel AI matching requires strong topical identity so creator handles (like "*Tube" nicknames) do not misfire.',
+            text: 'Primary signal across regular videos, Mix playlists, music videos, live streams, and Shorts. Shorts title matching binds to each video ID\'s authoritative metadata (preventing recycled reel titles from leaking across Shorts), while Title & Channel AI guards short acronyms and creator handles (like "*Tube" nicknames or slang tags) so unrelated titles do not misfire.',
           },
           {
             label: 'YouTube Category',

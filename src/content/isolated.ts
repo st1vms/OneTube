@@ -89,12 +89,18 @@ function requestMainWorldShortsControl(action: 'pause' | 'play'): void {
   window.postMessage(req, window.location.origin);
 }
 
-function requestMainWorldShortsNavigate(videoId: string, direction: 'prev' | 'next'): void {
+function requestMainWorldShortsNavigate(
+  videoId: string,
+  direction: 'prev' | 'next',
+  hint?: { expectedHops?: number; beyondTargetIds?: string[] }
+): void {
   const req: MainWorldRequestPayload = {
     channel: MAIN_WORLD_CHANNEL,
     type: 'SHORTS_NAVIGATE_TO_VIDEO',
     videoId,
     direction,
+    expectedHops: hint?.expectedHops,
+    beyondTargetIds: hint?.beyondTargetIds,
   };
   window.postMessage(req, window.location.origin);
 }

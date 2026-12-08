@@ -114,11 +114,12 @@ const TEXT_GEO_ANCHOR_PROMPTS = [
 ];
 
 /**
- * Representative short alphanumeric model/version codes encoded once in MiniLM space.
- * In paraphrase-multilingual-MiniLM-L12-v2, short acronym+digit tokens ("gta 6", "gpt 5",
- * "ps5", "rtx 5090", "usb 4", "ios 18") collapse into a single degenerate cluster; these
- * anchors let the scorer detect when a keyword sits in that cluster and require it to beat
- * competing unrelated codes (crushing e.g. "gta 6" vs "What's inside the ps5?").
+ * Representative short alphanumeric codes & neutral acronyms/slang encoded once in MiniLM space.
+ * In paraphrase-multilingual-MiniLM-L12-v2, short acronym/code tokens ("gta", "gta 6", "gpt 5",
+ * "ps5", "rtx 5090", "cod", "ufc", "pov", "omg", "gg") collapse into a single degenerate hub;
+ * these anchors let the scorer detect when a keyword sits in that hub and require it to beat
+ * competing unrelated codes & acronyms (crushing e.g. "gta 6" vs "What's inside the ps5?" and
+ * "gta" vs short slang/handle titles like "gg", "pov", "omg", "deagzzzshorts").
  */
 const TEXT_CODE_ANCHOR_PROMPTS = [
   'PS5',
@@ -128,6 +129,14 @@ const TEXT_CODE_ANCHOR_PROMPTS = [
   'iOS 18',
   'COD 6',
   'HDMI 2.1',
+  'POV',
+  'OMG',
+  'FYP',
+  'DIY',
+  'PDF',
+  'VPN',
+  'GG',
+  'BRUH',
 ];
 
 /**

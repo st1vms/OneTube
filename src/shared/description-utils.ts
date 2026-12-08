@@ -1571,6 +1571,21 @@ export function stripCaptionStageCues(text: string): string {
 }
 
 /**
+ * Lightweight FNV-1a hash of normalized title text for IndexedDB `textVec` cache invalidation
+ * whenever a video's title changes (e.g. recycled Shorts reel correction or creator title edit).
+ */
+export function computeTitleCacheHash(title: string): string {
+  const normalized = title.trim();
+  if (!normalized) return '';
+  let h = 0x811c9dc5;
+  for (let i = 0; i < normalized.length; i++) {
+    h ^= normalized.charCodeAt(i);
+    h = Math.imul(h, 0x01000193);
+  }
+  return (h >>> 0).toString(16).padStart(8, '0');
+}
+
+/**
  * Lightweight FNV-1a hash of sanitized description summary + tags text for cache invalidation
  * when a video transitions from title-only (Feed) to full metadata (Shorts/Watch).
  */

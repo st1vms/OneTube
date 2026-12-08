@@ -17,14 +17,17 @@ import {
   applyHighlightedShortState,
   removeHighlightedShortState,
   ShortsHighlightQueueController,
+  type ShortsHighlightNavHint,
 } from '../renderers/shorts-highlight';
 import {
   extractOwnReelThumbnailUrl,
   extractPreloadedShortInput,
   extractReelOwnVideoId,
+  extractShortDomText,
   extractShortsAdMeta,
   hasOwnReelPreloadSignal,
   isShortsAdElement,
+  type ShortDomStaleGuard,
   type ShortMetaFallback,
   YT_SELECTORS,
 } from '../selectors';
@@ -79,12 +82,21 @@ export class PreloadedShortsScanner {
     channelName: string;
   }) => void;
   private readonly onPageStatsChanged?: () => void;
-  private readonly onNavigateToShort?: (videoId: string, direction: 'prev' | 'next') => void;
+  private readonly onNavigateToShort?: (
+    videoId: string,
+    direction: 'prev' | 'next',
+    hint?: ShortsHighlightNavHint
+  ) => void;
   private readonly highlightQueue: ShortsHighlightQueueController;
   private readonly trackedByVideoId = new Map<string, TrackedShort>();
   private readonly sequenceByVideoId = new Map<string, SequenceShortRecord>();
   private nextSequenceOrder = 0;
   private readonly elementToVideoId = new WeakMap<HTMLElement, string>();
+  /** Outgoing DOM title/channel captured when YouTube recycles a reel element to a new videoId */
+  private readonly recycledStaleDomByElement = new WeakMap<
+    HTMLElement,
+    { outgoingVideoId: string; staleTitles: Set<string>; staleChannels: Set<string> }
+  >();
   private readonly adKeyByElement = new WeakMap<HTMLElement, string>();
   private readonly reportedAdKeys = new Set<string>();
   private adKeySeq = 0;
@@ -162,7 +174,11 @@ export class PreloadedShortsScanner {
     onPlayerControl?: (action: 'pause' | 'play') => void,
     onShortsAdBlocked?: (info: { videoId: string; title: string; channelName: string }) => void,
     onPageStatsChanged?: () => void,
-    onNavigateToShort?: (videoId: string, direction: 'prev' | 'next') => void
+    onNavigateToShort?: (
+      videoId: string,
+      direction: 'prev' | 'next',
+      hint?: ShortsHighlightNavHint
+    ) => void
   ) {
     this.onRequestEvaluate = onRequestEvaluate;
     this.onPlayerControl = onPlayerControl;
@@ -170,7 +186,8 @@ export class PreloadedShortsScanner {
     this.onPageStatsChanged = onPageStatsChanged;
     this.onNavigateToShort = onNavigateToShort;
     this.highlightQueue = new ShortsHighlightQueueController({
-      onNavigateToShort: (videoId, direction) => this.navigateToShort(videoId, direction),
+      onNavigateToShort: (videoId, direction, hint) =>
+        this.navigateToShort(videoId, direction, hint),
       onBeforeNavClick: () => this.syncActiveHighlightQueueState(),
     });
   }
@@ -193,27 +210,31 @@ export class PreloadedShortsScanner {
     }
   }
 
-  private navigateToShort(videoId: string, direction: 'prev' | 'next'): void {
+  private navigateToShort(
+    videoId: string,
+    direction: 'prev' | 'next',
+    hint?: ShortsHighlightNavHint
+  ): void {
     if (!VALID_SHORT_ID_RE.test(videoId)) return;
     if (this.onNavigateToShort) {
-      this.onNavigateToShort(videoId, direction);
+      this.onNavigateToShort(videoId, direction, hint);
       return;
     }
     const tracked = this.trackedByVideoId.get(videoId);
     if (tracked?.element.isConnected) {
       try {
-        tracked.element.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        tracked.element.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
       } catch {
-        tracked.element.scrollIntoView();
+        tracked.element.scrollIntoView?.();
       }
       return;
     }
     for (const reel of document.querySelectorAll<HTMLElement>(YT_SELECTORS.shortsRenderer)) {
       if (this.resolveReelVideoId(reel) === videoId) {
         try {
-          reel.scrollIntoView({ behavior: 'smooth', block: 'start' });
+          reel.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
         } catch {
-          reel.scrollIntoView();
+          reel.scrollIntoView?.();
         }
         return;
       }
@@ -777,6 +798,8 @@ export class PreloadedShortsScanner {
     const seqRec = this.sequenceByVideoId.get(videoId);
     let seqMetaImproved = false;
     if (seqRec) {
+      const prevTitle = seqRec.input.title;
+      const prevChannel = seqRec.input.channelName;
       const prevTagsSig = seqRec.input.tags?.join('|') ?? '';
       const prevStructuredSig =
         seqRec.input.structuredInfo?.map((s) => `${s.kind}:${s.label}`).join('|') ?? '';
@@ -791,7 +814,16 @@ export class PreloadedShortsScanner {
       const nextTagsSig = seqRec.input.tags?.join('|') ?? '';
       const nextStructuredSig =
         seqRec.input.structuredInfo?.map((s) => `${s.kind}:${s.label}`).join('|') ?? '';
+      const titleCorrected = Boolean(
+        prevTitle && seqRec.input.title && prevTitle !== seqRec.input.title
+      );
+      if (titleCorrected) {
+        seqRec.lastResult = undefined;
+        this.highlightQueue.remove(videoId);
+      }
       if (
+        prevTitle !== seqRec.input.title ||
+        prevChannel !== seqRec.input.channelName ||
         prevStructuredSig !== nextStructuredSig ||
         prevCategory !== (seqRec.input.category ?? '') ||
         prevDesc !== (seqRec.input.description ?? '') ||
@@ -799,6 +831,33 @@ export class PreloadedShortsScanner {
       ) {
         seqRec.lastEvaluatedHash = '';
         seqMetaImproved = true;
+      }
+    }
+
+    const tracked = this.trackedByVideoId.get(videoId);
+    if (tracked && !tracked.isAdBlock) {
+      const prevTitle = tracked.input.title.trim();
+      const authTitle =
+        merged.title?.trim() && merged.title.trim() !== videoId ? merged.title.trim() : '';
+      if (prevTitle && authTitle && prevTitle !== authTitle) {
+        // Authoritative MAIN-world metadata contradicted an earlier unverified DOM title
+        // (e.g. recycled overlay <h2>): drop stale title/channel evaluation & force clean re-eval!
+        tracked.input = {
+          ...tracked.input,
+          title: authTitle,
+          channelName: merged.channelName?.trim() || tracked.input.channelName,
+        };
+        tracked.lastResult = undefined;
+        tracked.blockedResult = undefined;
+        tracked.lastEvaluatedHash = '';
+        if (tracked.element.isConnected) {
+          removeMaskFromCard(tracked.element);
+          removeRevealedBlockedState(tracked.element);
+          removeHighlightedShortState(tracked.element);
+        }
+        this.highlightQueue.remove(videoId);
+        this.enforcePausedOnBlockedActive();
+        this.onPageStatsChanged?.();
       }
     }
     this.highlightQueue.updateMeta(videoId, merged.title, merged.channelName);
@@ -975,11 +1034,20 @@ export class PreloadedShortsScanner {
     return false;
   }
 
-  private mergePreservedPass2Result(
+  /**
+   * Preserves already-confirmed highlights/Pass 2 matches for the exact same `videoId` under the
+   * same `ruleSetHash` so mid-recycle DOM churn (e.g. YouTube swapping `<h2>` before poster ID
+   * while jumping via the menu) or a Pass 1 empty rescan can NEVER delete a previously highlighted
+   * Short from the queue. When authoritative metadata corrected a previously wrong/stale title,
+   * returns `incoming` verbatim so stale title matches are cleared instead of locked.
+   */
+  private mergePreservedMatchResult(
     prevResult: VideoEvaluationResult | undefined,
-    incoming: VideoEvaluationResult
+    incoming: VideoEvaluationResult,
+    authoritativeTitleCorrected = false
   ): VideoEvaluationResult {
     if (
+      authoritativeTitleCorrected ||
       !prevResult ||
       (prevResult.ruleSetHash && incoming.ruleSetHash && prevResult.ruleSetHash !== incoming.ruleSetHash)
     ) {
@@ -990,24 +1058,22 @@ export class PreloadedShortsScanner {
     const prevHadPass2Filter = Boolean(
       prevResult.topFilter && isPass2Modality(prevResult.topFilter.modality)
     );
-    const prevHadPass2Highlighter = Boolean(
-      prevResult.topHighlighter && isPass2Modality(prevResult.topHighlighter.modality)
-    );
+    const prevHadConfirmedHighlighter = Boolean(prevResult.topHighlighter && !incoming.topFilter);
     let effective = incoming;
     if (
       (prevHadPass2Filter && prevResult.topFilter && !incoming.topFilter) ||
-      (prevHadPass2Highlighter && prevResult.topHighlighter && !incoming.topHighlighter)
+      (prevHadConfirmedHighlighter && prevResult.topHighlighter && !incoming.topHighlighter)
     ) {
       const preservedMatches = [...incoming.allMatches];
       const nextTopFilter =
         incoming.topFilter ?? (prevHadPass2Filter ? prevResult.topFilter : null);
       const nextTopHighlighter =
-        incoming.topHighlighter ?? (prevHadPass2Highlighter ? prevResult.topHighlighter : null);
+        incoming.topHighlighter ?? (prevHadConfirmedHighlighter ? prevResult.topHighlighter : null);
       if (prevHadPass2Filter && prevResult.topFilter && !incoming.topFilter) {
         const prevFilters = prevResult.allMatches.filter((m) => m.ruleType === 'filter');
         preservedMatches.push(...(prevFilters.length > 0 ? prevFilters : [prevResult.topFilter]));
       }
-      if (prevHadPass2Highlighter && prevResult.topHighlighter && !incoming.topHighlighter) {
+      if (prevHadConfirmedHighlighter && prevResult.topHighlighter && !incoming.topHighlighter) {
         const prevHls = prevResult.allMatches.filter((m) => m.ruleType === 'highlighter');
         preservedMatches.push(...(prevHls.length > 0 ? prevHls : [prevResult.topHighlighter]));
       }
@@ -1024,6 +1090,33 @@ export class PreloadedShortsScanner {
     return effective;
   }
 
+  /**
+   * Returns true only when `videoId` ITSELF is confirmed to be a Shorts Ad — NOT merely when an
+   * earlier organic Short's `<ytd-reel-video-renderer>` DOM element was recycled by YouTube into
+   * a Sponsored Ad after scrolling past it!
+   */
+  private isVideoIdConfirmedAd(
+    reel: HTMLElement,
+    videoId: string | null | undefined,
+    liveOwnId: string | null
+  ): boolean {
+    if (!videoId || !VALID_SHORT_ID_RE.test(videoId)) return false;
+    if (this.metaByVideoId.get(videoId)?.isAd) return true;
+    if (liveOwnId && liveOwnId !== videoId) {
+      // Reel already switched its own live ID to a different video -> `videoId` is the prior organic Short!
+      return false;
+    }
+    if (liveOwnId === videoId && isShortsAdElement(reel)) {
+      return true;
+    }
+    // If `videoId` has no live own ID on this newly-ad reel, do NOT treat an already-confirmed
+    // organic Short (in highlightQueue or organic sequenceByVideoId) as an ad when its DOM node recycles!
+    if (this.highlightQueue.has(videoId) || this.sequenceByVideoId.has(videoId)) {
+      return false;
+    }
+    return isShortsAdElement(reel);
+  }
+
   public applyEvaluationResult(
     rawResult: VideoEvaluationResult,
     resolvedMeta?: { title?: string; channelName?: string }
@@ -1031,13 +1124,22 @@ export class PreloadedShortsScanner {
     if (!this.active || rawResult.surface !== 'shorts' || !this.masterEnabled) return;
     if (this.ruleSetHash && rawResult.ruleSetHash && rawResult.ruleSetHash !== this.ruleSetHash) return;
 
-    if (resolvedMeta && (resolvedMeta.title || resolvedMeta.channelName)) {
+    const seqRec = this.sequenceByVideoId.get(rawResult.videoId);
+    let rec = this.trackedByVideoId.get(rawResult.videoId);
+    const resolvedTitleClean =
+      resolvedMeta?.title?.trim() && resolvedMeta.title.trim() !== rawResult.videoId
+        ? resolvedMeta.title.trim()
+        : '';
+    const resolvedChannelClean = resolvedMeta?.channelName?.trim() || '';
+    const prevKnownTitle = (rec?.input.title || seqRec?.input.title || '').trim();
+    const authoritativeTitleCorrected = Boolean(
+      resolvedTitleClean && prevKnownTitle && prevKnownTitle !== resolvedTitleClean
+    );
+
+    if (resolvedMeta && (resolvedTitleClean || resolvedChannelClean)) {
       const prevMeta = this.metaByVideoId.get(rawResult.videoId);
-      const nextTitle =
-        resolvedMeta.title && resolvedMeta.title !== rawResult.videoId
-          ? resolvedMeta.title
-          : prevMeta?.title;
-      const nextChannel = resolvedMeta.channelName || prevMeta?.channelName;
+      const nextTitle = resolvedTitleClean || prevMeta?.title;
+      const nextChannel = resolvedChannelClean || prevMeta?.channelName;
       if (nextTitle || nextChannel) {
         this.metaByVideoId.set(rawResult.videoId, {
           ...prevMeta,
@@ -1047,9 +1149,6 @@ export class PreloadedShortsScanner {
       }
       this.highlightQueue.updateMeta(rawResult.videoId, nextTitle, nextChannel);
     }
-
-    const seqRec = this.sequenceByVideoId.get(rawResult.videoId);
-    let rec = this.trackedByVideoId.get(rawResult.videoId);
 
     // If a mounted DOM reel owns this videoId (e.g. a preloaded next Short whose evaluation returned
     // before scanNow attached it), bind `rec` immediately so its DOM highlight frame or mask renders at 0ms!
@@ -1081,14 +1180,22 @@ export class PreloadedShortsScanner {
       }
     }
 
-    const result = this.mergePreservedPass2Result(rec?.lastResult ?? seqRec?.lastResult, rawResult);
+    const queuedPrevResult = this.highlightQueue.getEntry(rawResult.videoId)?.result;
+    const result = this.mergePreservedMatchResult(
+      rec?.lastResult ?? seqRec?.lastResult ?? queuedPrevResult,
+      rawResult,
+      authoritativeTitleCorrected
+    );
 
     if (seqRec) {
-      if (resolvedMeta?.title && (!seqRec.input.title || seqRec.input.title === result.videoId)) {
-        seqRec.input.title = resolvedMeta.title;
+      if (
+        resolvedTitleClean &&
+        (!seqRec.input.title || seqRec.input.title === result.videoId || authoritativeTitleCorrected)
+      ) {
+        seqRec.input.title = resolvedTitleClean;
       }
-      if (resolvedMeta?.channelName && !seqRec.input.channelName) {
-        seqRec.input.channelName = resolvedMeta.channelName;
+      if (resolvedChannelClean && (!seqRec.input.channelName || authoritativeTitleCorrected)) {
+        seqRec.input.channelName = resolvedChannelClean;
       }
       seqRec.lastEvaluatedHash = result.ruleSetHash || this.getEvalToken();
       seqRec.lastResult = result;
@@ -1120,18 +1227,24 @@ export class PreloadedShortsScanner {
       return;
     }
 
-    if (resolvedMeta?.title && (!rec.input.title || rec.input.title === result.videoId)) {
-      rec.input.title = resolvedMeta.title;
+    if (
+      resolvedTitleClean &&
+      (!rec.input.title || rec.input.title === result.videoId || authoritativeTitleCorrected)
+    ) {
+      rec.input.title = resolvedTitleClean;
     }
-    if (resolvedMeta?.channelName && !rec.input.channelName) {
-      rec.input.channelName = resolvedMeta.channelName;
+    if (resolvedChannelClean && (!rec.input.channelName || authoritativeTitleCorrected)) {
+      rec.input.channelName = resolvedChannelClean;
     }
 
     if (this.isReelAd(rec.element, result.videoId)) {
       removeHighlightedShortState(rec.element);
-      this.highlightQueue.remove(result.videoId);
+      const liveOwnOnAd = extractReelOwnVideoId(rec.element);
+      if (this.isVideoIdConfirmedAd(rec.element, result.videoId, liveOwnOnAd)) {
+        this.highlightQueue.remove(result.videoId);
+      }
       if (this.hideShortsAds) {
-        this.applyShortsAdBlock(rec.element, extractReelOwnVideoId(rec.element));
+        this.applyShortsAdBlock(rec.element, liveOwnOnAd);
         this.enforcePausedOnBlockedActive();
         return;
       }
@@ -2027,6 +2140,63 @@ export class PreloadedShortsScanner {
   }
 
   /**
+   * Captures the outgoing Short's title & channel text right when YouTube recycles a
+   * `<ytd-reel-video-renderer>` to a different videoId, so a lagging overlay `<h2>` can NEVER
+   * contaminate the incoming Short's Title evaluation before YouTube re-renders the overlay.
+   */
+  private recordRecycledReelStaleDom(
+    reel: HTMLElement,
+    outgoingVideoId: string,
+    prevTracked?: TrackedShort
+  ): void {
+    const staleTitles = new Set<string>();
+    const staleChannels = new Set<string>();
+    const domNow = extractShortDomText(reel);
+    const prevMeta = this.metaByVideoId.get(outgoingVideoId);
+    for (const t of [prevTracked?.input.title, prevMeta?.title, domNow.title]) {
+      const clean = t?.trim().toLocaleLowerCase();
+      if (clean) staleTitles.add(clean);
+    }
+    for (const c of [prevTracked?.input.channelName, prevMeta?.channelName, domNow.channelName]) {
+      const clean = c?.trim().toLocaleLowerCase();
+      if (clean) staleChannels.add(clean);
+    }
+    if (staleTitles.size > 0 || staleChannels.size > 0) {
+      this.recycledStaleDomByElement.set(reel, {
+        outgoingVideoId,
+        staleTitles,
+        staleChannels,
+      });
+    }
+  }
+
+  private resolveStaleDomGuardForReel(
+    reel: HTMLElement,
+    candidateId: string | null
+  ): ShortDomStaleGuard | undefined {
+    if (!candidateId) return undefined;
+    const guard = this.recycledStaleDomByElement.get(reel);
+    if (!guard || guard.outgoingVideoId === candidateId) return undefined;
+    const domNow = extractShortDomText(reel);
+    const domTitleLower = domNow.title.trim().toLocaleLowerCase();
+    const domChanLower = domNow.channelName.trim().toLocaleLowerCase();
+    if (domTitleLower && !guard.staleTitles.has(domTitleLower)) {
+      guard.staleTitles.clear();
+    }
+    if (domChanLower && !guard.staleChannels.has(domChanLower)) {
+      guard.staleChannels.clear();
+    }
+    if (guard.staleTitles.size === 0 && guard.staleChannels.size === 0) {
+      this.recycledStaleDomByElement.delete(reel);
+      return undefined;
+    }
+    return {
+      ignoreTitles: guard.staleTitles.size > 0 ? guard.staleTitles : undefined,
+      ignoreChannels: guard.staleChannels.size > 0 ? guard.staleChannels : undefined,
+    };
+  }
+
+  /**
    * Synchronously strips stale masks from recycled or revealed reel elements (0ms latency)
    * so the previous Short's block overlay never lingers while the next Short is loading.
    */
@@ -2044,6 +2214,9 @@ export class PreloadedShortsScanner {
 
       // Handle Ad -> Organic reel recycling immediately at 0ms
       if (prevTracked?.isAdBlock && !isAdNow) {
+        if (prevIdOnReel) {
+          this.recordRecycledReelStaleDom(reel, prevIdOnReel, prevTracked);
+        }
         removeMaskFromCard(reel);
         removeRevealedBlockedState(reel);
         removeHighlightedShortState(reel);
@@ -2058,10 +2231,12 @@ export class PreloadedShortsScanner {
         continue;
       }
 
-      // Handle Organic -> Ad reel recycling (or newly hydrated ad badge) immediately at 0ms
+      // Handle Organic -> Ad reel recycling (or newly hydrated ad badge) immediately at 0ms.
+      // NEVER delete an earlier organic highlighted Short from the queue just because YouTube
+      // recycled its off-screen DOM node into a Sponsored Ad!
       if (isAdNow && (!prevTracked || !prevTracked.isAdBlock)) {
         removeHighlightedShortState(reel);
-        if (prevIdOnReel) {
+        if (prevIdOnReel && this.isVideoIdConfirmedAd(reel, prevIdOnReel, liveOwnId)) {
           this.highlightQueue.remove(prevIdOnReel);
         }
         if (prevTracked && prevTracked.element === reel) {
@@ -2078,11 +2253,11 @@ export class PreloadedShortsScanner {
       }
 
       if (liveOwnId && prevIdOnReel && prevIdOnReel !== liveOwnId) {
+        this.recordRecycledReelStaleDom(reel, prevIdOnReel, prevTracked);
         removeMaskFromCard(reel);
         removeRevealedBlockedState(reel);
         removeHighlightedShortState(reel);
         reel.removeAttribute('data-ytai-short-id');
-        const prevTracked = this.trackedByVideoId.get(prevIdOnReel);
         if (prevTracked && prevTracked.element === reel) {
           this.trackedByVideoId.delete(prevIdOnReel);
         }
@@ -2159,11 +2334,12 @@ export class PreloadedShortsScanner {
       // Handle genuine Shorts DOM node recycling ONLY when this reel's OWN live DOM signals
       // changed to a different videoId — NEVER because of a lagging URL or shared #shorts-player!
       if (liveOwnId && prevIdOnReel && prevIdOnReel !== liveOwnId) {
+        const prevTracked = this.trackedByVideoId.get(prevIdOnReel);
+        this.recordRecycledReelStaleDom(reel, prevIdOnReel, prevTracked);
         removeMaskFromCard(reel);
         removeRevealedBlockedState(reel);
         removeHighlightedShortState(reel);
         reel.removeAttribute('data-ytai-short-id');
-        const prevTracked = this.trackedByVideoId.get(prevIdOnReel);
         if (prevTracked && prevTracked.element === reel) {
           this.trackedByVideoId.delete(prevIdOnReel);
         }
@@ -2173,8 +2349,12 @@ export class PreloadedShortsScanner {
       // never steals the previous organic Short's URL videoId!
       if (this.isReelAd(reel, liveOwnId ?? prevIdOnReel)) {
         removeHighlightedShortState(reel);
-        if (liveOwnId) this.highlightQueue.remove(liveOwnId);
-        if (prevIdOnReel) this.highlightQueue.remove(prevIdOnReel);
+        if (liveOwnId && this.isVideoIdConfirmedAd(reel, liveOwnId, liveOwnId)) {
+          this.highlightQueue.remove(liveOwnId);
+        }
+        if (prevIdOnReel && this.isVideoIdConfirmedAd(reel, prevIdOnReel, liveOwnId)) {
+          this.highlightQueue.remove(prevIdOnReel);
+        }
         if (this.hideShortsAds) {
           this.applyShortsAdBlock(reel, liveOwnId);
           continue;
@@ -2265,7 +2445,10 @@ export class PreloadedShortsScanner {
       }
 
       const meta = candidateId ? this.metaByVideoId.get(candidateId) : undefined;
-      const domInput = candidateId ? extractPreloadedShortInput(reel, meta, candidateId) : null;
+      const staleDomGuard = this.resolveStaleDomGuardForReel(reel, candidateId);
+      const domInput = candidateId
+        ? extractPreloadedShortInput(reel, meta, candidateId, staleDomGuard)
+        : null;
       const seqRecForReel = candidateId ? this.sequenceByVideoId.get(candidateId) : undefined;
       let input: VideoCardInput | null = domInput;
       if (!input && candidateId) {
@@ -2326,10 +2509,28 @@ export class PreloadedShortsScanner {
           existing.input.structuredInfo?.map((s) => `${s.kind}:${s.label}`).join('|') ?? '';
         const nextStructuredSig =
           prioritizedInput.structuredInfo?.map((s) => `${s.kind}:${s.label}`).join('|') ?? '';
+        // Only treat title/channel updates as legitimate metadata improvement when previously empty
+        // OR corroborated by MAIN-world `metaByVideoId` — prevents mid-recycle DOM churn (where
+        // YouTube updates `<h2>` a frame before swapping the poster/Polymer ID) from corrupting a
+        // confirmed Short's title or triggering a spurious non-match evaluation!
+        const authMeta = this.metaByVideoId.get(prioritizedInput.videoId);
+        const titleLegitimatelyImproved = Boolean(
+          prioritizedInput.title &&
+            existing.input.title !== prioritizedInput.title &&
+            (!existing.input.title ||
+              !existing.lastResult ||
+              authMeta?.title === prioritizedInput.title)
+        );
+        const channelLegitimatelyImproved = Boolean(
+          prioritizedInput.channelName &&
+            existing.input.channelName !== prioritizedInput.channelName &&
+            (!existing.input.channelName ||
+              !existing.lastResult ||
+              authMeta?.channelName === prioritizedInput.channelName)
+        );
         const metaImproved =
-          (Boolean(prioritizedInput.title) && existing.input.title !== prioritizedInput.title) ||
-          (Boolean(prioritizedInput.channelName) &&
-            existing.input.channelName !== prioritizedInput.channelName) ||
+          titleLegitimatelyImproved ||
+          channelLegitimatelyImproved ||
           (Boolean(prioritizedInput.description) &&
             (existing.input.description ?? '') !== (prioritizedInput.description ?? '')) ||
           (Boolean(prioritizedInput.category) &&
@@ -2341,8 +2542,14 @@ export class PreloadedShortsScanner {
         existing.input = {
           ...existing.input,
           ...prioritizedInput,
-          title: prioritizedInput.title || existing.input.title,
-          channelName: prioritizedInput.channelName || existing.input.channelName,
+          title:
+            titleLegitimatelyImproved || !existing.input.title
+              ? prioritizedInput.title || existing.input.title
+              : existing.input.title,
+          channelName:
+            channelLegitimatelyImproved || !existing.input.channelName
+              ? prioritizedInput.channelName || existing.input.channelName
+              : existing.input.channelName,
           description: prioritizedInput.description || existing.input.description,
           category: prioritizedInput.category || existing.input.category,
           tags: prioritizedInput.tags ?? existing.input.tags,
@@ -2393,8 +2600,9 @@ export class PreloadedShortsScanner {
           ? {
               ...seqRec.input,
               ...prioritizedInput,
-              title: prioritizedInput.title || seqRec.input.title,
-              channelName: prioritizedInput.channelName || seqRec.input.channelName,
+              title: meta?.title?.trim() || seqRec.input.title || prioritizedInput.title,
+              channelName:
+                meta?.channelName?.trim() || seqRec.input.channelName || prioritizedInput.channelName,
               description: prioritizedInput.description || seqRec.input.description,
               category: prioritizedInput.category || seqRec.input.category,
               tags: prioritizedInput.tags ?? seqRec.input.tags,
@@ -2445,6 +2653,25 @@ export class PreloadedShortsScanner {
           });
           continue;
         } else {
+          const queuedEntry = this.highlightQueue.getEntry(mergedWithSeqInput.videoId);
+          if (
+            queuedEntry?.result &&
+            (!this.ruleSetHash ||
+              !queuedEntry.result.ruleSetHash ||
+              queuedEntry.result.ruleSetHash === this.ruleSetHash)
+          ) {
+            // Re-mounted a previously highlighted Short whose earlier DOM reel was recycled:
+            // immediately restore its 9:16 DOM highlight glow frame at 0ms without dropping it!
+            this.trackedByVideoId.set(mergedWithSeqInput.videoId, {
+              videoId: mergedWithSeqInput.videoId,
+              element: reel,
+              input: mergedWithSeqInput,
+              lastEvaluatedHash: evalToken,
+              lastResult: queuedEntry.result,
+            });
+            this.applyEvaluationResult(queuedEntry.result);
+            continue;
+          }
           this.trackedByVideoId.set(mergedWithSeqInput.videoId, {
             videoId: mergedWithSeqInput.videoId,
             element: reel,

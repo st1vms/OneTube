@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { createNewRule } from '../../src/shared/storage';
+import { computeKeywordsHash, createNewRule } from '../../src/shared/storage';
 import {
   matchRuleDeterministic,
   meetsThreshold,
@@ -142,5 +142,30 @@ describe('Multilingual Stage 0 Text Matcher', () => {
     expect(meetsThreshold(0, 0)).toBe(false);
     // 96%+ still blocks capped AI scores (0.95 -> 95% < 96%)
     expect(meetsThreshold(0.95, 0.96)).toBe(false);
+  });
+
+  it('prevents plain single-word prefix false positives and preserves keyword order in computeKeywordsHash', () => {
+    // Regression: Short 5Vh5SU2XL8c ("iShowSpeed Finally Fought Back in 2026 💪🔥") must never match GTA keywords
+    for (const kw of ['gta 6', 'gta VI', 'gta', 'grand theft auto']) {
+      expect(scoreKeywordAgainstText(kw, 'iShowSpeed Finally Fought Back in 2026 💪🔥')).toBe(0);
+      expect(scoreKeywordAgainstText(kw, 'deagzzzshorts')).toBe(0);
+    }
+
+    // Plain single words (>= 5 letters) must respect the 0.72 stem ratio guard and never match unrelated longer words
+    expect(scoreKeywordAgainstText('train', 'Dog training tips for beginners')).toBe(0);
+    expect(scoreKeywordAgainstText('inter', 'Exclusive international interview')).toBe(0);
+    expect(scoreKeywordAgainstText('super', 'Best supermarket haul in Italy')).toBe(0);
+    expect(scoreKeywordAgainstText('short', 'Chip shortage update 2026')).toBe(0);
+    expect(scoreKeywordAgainstText('react', 'My honest reaction to the trailer')).toBe(0);
+    expect(scoreKeywordAgainstText('india', 'Indianapolis 500 race highlights')).toBe(0);
+
+    // Genuine plurals/tight stems and multi-word/digit compound hashtags continue to match cleanly
+    expect(scoreKeywordAgainstText('train', 'Fastest trains in Japan')).toBeGreaterThanOrEqual(0.9);
+    expect(scoreKeywordAgainstText('gta 6', '#GTA6Trailer breakdown')).toBeGreaterThanOrEqual(0.9);
+    expect(scoreKeywordAgainstText('gta VI', '#GTAVILeak confirmed')).toBeGreaterThanOrEqual(0.9);
+    expect(scoreKeywordAgainstText('spider man', 'SpiderMan2 PS5 review')).toBeGreaterThanOrEqual(0.9);
+
+    // Reordering keywords must produce a different hash so cached rule vectors stay index-aligned
+    expect(computeKeywordsHash(['gta 6', 'gta'])).not.toBe(computeKeywordsHash(['gta', 'gta 6']));
   });
 });

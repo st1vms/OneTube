@@ -259,10 +259,13 @@ export function calibrateTextWithContext(
     conf = Math.min(conf, geoConf);
   }
 
-  // 4. Alphanumeric code-cluster guard: when a keyword itself collapses into MiniLM's
-  //    degenerate acronym+digit cluster (e.g. "gta 6", "gpt 5", "ps5", "rtx 5090", kwCodeHub >= 0.41),
-  //    require `rawCosine` to beat competing unrelated code anchors AND clear keyword-side CSLS floor.
+  // 4. Alphanumeric code & short-acronym cluster guard: when a non-home-topic keyword collapses into
+  //    MiniLM's degenerate code/acronym hub (e.g. "gta", "gta 6", "gpt 5", "ps5", "cod", "ufc",
+  //    kwCodeHub >= 0.41), require `rawCosine` to beat competing unrelated code/acronym anchors
+  //    AND clear the keyword-side CSLS floor (capped at 0.46 so genuine synonyms like "ai" ->
+  //    "Artificial Intelligence" remain strong while slang/handles like "gg", "pov", "omg" stay low).
   if (
+    (metrics.homeTopicSim === undefined || metrics.homeTopicSim === null) &&
     metrics.kwCodeHub !== undefined &&
     metrics.kwCodeHub !== null &&
     metrics.kwCodeHub >= 0.41 &&
@@ -273,9 +276,10 @@ export function calibrateTextWithContext(
       0.95,
       1 / (1 + Math.exp(-(rawCosine - metrics.codeSiblingMax - 0.03) * 16))
     );
+    const effectiveHub = Math.min(0.46, metrics.kwCodeHub);
     const kwCslsConf = Math.min(
       0.95,
-      1 / (1 + Math.exp(-(rawCosine - 0.55 * metrics.kwCodeHub - 0.16) * 12))
+      1 / (1 + Math.exp(-(rawCosine - 0.55 * effectiveHub - 0.16) * 12))
     );
     conf = Math.min(conf, codeSibConf, kwCslsConf);
   }
@@ -517,7 +521,7 @@ function computeTextAnchorMetricsForKeyword(
     }
     if (nonSelfKwSims.length > 0) {
       nonSelfKwSims.sort((a, b) => b - a);
-      const topK = Math.min(3, nonSelfKwSims.length);
+      const topK = Math.min(codeVecs.length >= 10 ? 5 : 3, nonSelfKwSims.length);
       let sum = 0;
       for (let i = 0; i < topK; i++) sum += nonSelfKwSims[i];
       kwCodeHub = sum / topK;

@@ -893,6 +893,13 @@ function inspectReelItemWatchResponse(
   if (!resp || typeof resp !== 'object') return;
   const obj = resp as {
     playerResponse?: RawPlayerResponse;
+    currentVideoEndpoint?: {
+      watchEndpoint?: { videoId?: string };
+      reelWatchEndpoint?: { videoId?: string };
+    };
+    replacementEndpoint?: {
+      reelWatchEndpoint?: { videoId?: string };
+    };
     overlay?: {
       reelPlayerOverlayRenderer?: {
         adBadge?: unknown;
@@ -911,6 +918,17 @@ function inspectReelItemWatchResponse(
     inspectPlayerResponse(obj.playerResponse);
   }
   if (!videoId) return;
+  // When using a fallback playerResponse from a navigation event, ensure `resp` itself does not
+  // belong to a different videoId (prevents pairing one Short's overlay/info with another's ID).
+  if (!obj.playerResponse) {
+    const respOwnId =
+      obj.replacementEndpoint?.reelWatchEndpoint?.videoId ??
+      obj.currentVideoEndpoint?.reelWatchEndpoint?.videoId ??
+      obj.currentVideoEndpoint?.watchEndpoint?.videoId;
+    if (respOwnId && respOwnId !== videoId) {
+      return;
+    }
+  }
   const overlay = obj.overlay?.reelPlayerOverlayRenderer;
   const isAd = Boolean(overlay?.adBadge || hasShortsAdMarker(obj));
   const header = overlay?.reelPlayerHeaderSupportedRenderers?.reelPlayerHeaderRenderer;
@@ -1070,9 +1088,14 @@ function extractShortsSequenceItemsFromData(root: unknown): ShortsSequenceItem[]
           reelItemWatchResponse?: Record<string, unknown>;
         }
       | undefined;
-    const prefetchPr =
+    const rawPrefetchPr =
       prefetch?.playerResponse && typeof prefetch.playerResponse === 'object'
         ? prefetch.playerResponse
+        : undefined;
+    // Only trust prefetched playerResponse when its videoId matches `vid` (never cross-contaminate!)
+    const prefetchPr =
+      rawPrefetchPr && (!rawPrefetchPr.videoDetails?.videoId || rawPrefetchPr.videoDetails.videoId === vid)
+        ? rawPrefetchPr
         : undefined;
     const prefetchRiw =
       prefetch?.reelItemWatchResponse && typeof prefetch.reelItemWatchResponse === 'object'
@@ -1318,14 +1341,23 @@ const shortsFeedNavigator = new ShortsFeedNavigator({
       found,
     });
   },
+  openShortLink: (videoId) => {
+    if (VALID_YT_VIDEO_ID_RE.test(videoId)) {
+      window.location.assign(`/shorts/${videoId}`);
+    }
+  },
 });
 
 function stopActiveShortStepSession(notifyFound?: boolean): void {
   shortsFeedNavigator.stop(notifyFound);
 }
 
-function navigateToShort(videoId: string, direction: 'prev' | 'next' = 'next'): void {
-  shortsFeedNavigator.navigateTo(videoId, direction);
+function navigateToShort(
+  videoId: string,
+  direction: 'prev' | 'next' = 'next',
+  options?: { expectedHops?: number; beyondTargetIds?: string[] }
+): void {
+  shortsFeedNavigator.navigateTo(videoId, direction, options);
 }
 
 function inspectPlayerResponse(resp: unknown): void {
@@ -1516,14 +1548,36 @@ function readPolymerReelInfo(
     let isAd = false;
 
     for (const src of sources) {
-      if (!videoId) {
-        videoId = findAuthoritativeReelVideoId(src);
+      const srcVideoId = findAuthoritativeReelVideoId(src);
+      if (!videoId && srcVideoId) {
+        videoId = srcVideoId;
+      }
+      // Skip stale Polymer layers belonging to a different recycled Short!
+      if (videoId && srcVideoId && srcVideoId !== videoId) {
+        continue;
       }
 
-      const overlay = src.reelWatchEndpoint?.overlay?.reelPlayerOverlayRenderer;
+      const endpointVid =
+        typeof src.reelWatchEndpoint?.videoId === 'string' &&
+        VALID_YT_VIDEO_ID_RE.test(src.reelWatchEndpoint.videoId)
+          ? src.reelWatchEndpoint.videoId
+          : undefined;
+      const overlayMatchesVid = !videoId || !endpointVid || endpointVid === videoId;
+      const overlay = overlayMatchesVid
+        ? src.reelWatchEndpoint?.overlay?.reelPlayerOverlayRenderer
+        : undefined;
       if (src.isAd || src.adSlotRenderer || overlay?.adBadge || hasShortsAdMarker(src)) {
         isAd = true;
       }
+
+      const prVd = src.playerResponse?.videoDetails;
+      const prMatchesVid = Boolean(
+        prVd && (!videoId || (typeof prVd.videoId === 'string' && prVd.videoId === videoId))
+      );
+      const directVd = src.videoDetails;
+      const directMatchesVid = Boolean(
+        directVd && (!videoId || (typeof directVd.videoId === 'string' && directVd.videoId === videoId))
+      );
 
       const header = overlay?.reelPlayerHeaderSupportedRenderers?.reelPlayerHeaderRenderer;
       const overlayTitle =
@@ -1537,22 +1591,22 @@ function readPolymerReelInfo(
 
       if (!title) {
         title = (
-          src.playerResponse?.videoDetails?.title ||
-          src.videoDetails?.title ||
+          (prMatchesVid ? prVd?.title : '') ||
+          (directMatchesVid ? directVd?.title : '') ||
           overlayTitle
         ).trim();
       }
       if (!channelName) {
         channelName = (
-          src.playerResponse?.videoDetails?.author ||
-          src.videoDetails?.author ||
+          (prMatchesVid ? prVd?.author : '') ||
+          (directMatchesVid ? directVd?.author : '') ||
           overlayChan
         ).trim();
       }
       if (!description) {
         const rawDesc = (
-          src.playerResponse?.videoDetails?.shortDescription ||
-          src.videoDetails?.shortDescription ||
+          (prMatchesVid ? prVd?.shortDescription : '') ||
+          (directMatchesVid ? directVd?.shortDescription : '') ||
           ''
         ).trim();
         if (rawDesc) {
@@ -1560,7 +1614,9 @@ function readPolymerReelInfo(
         }
       }
       if (tags.length === 0) {
-        const rawKw = src.playerResponse?.videoDetails?.keywords ?? src.videoDetails?.keywords;
+        const rawKw =
+          (prMatchesVid ? prVd?.keywords : undefined) ??
+          (directMatchesVid ? directVd?.keywords : undefined);
         if (Array.isArray(rawKw) && rawKw.length > 0) {
           tags = rawKw
             .filter((k): k is string => typeof k === 'string' && Boolean(k.trim()))
@@ -1732,10 +1788,18 @@ function probeGlobalPlayer(): void {
   const initialCategory = initialPlayerResp
     ? extractDescriptionAndTagsFromPlayerResponse(initialPlayerResp).category ?? null
     : null;
-  if (win.ytInitialData) {
-    inspectNextData(win.ytInitialData, initialVideoId, initialCategory);
-    if (!hasSpaNavigated && window.location.pathname.startsWith('/shorts')) {
-      inspectReelWatchSequenceResponse(win.ytInitialData);
+  if (!hasSpaNavigated) {
+    if (win.ytInitialData) {
+      inspectNextData(win.ytInitialData, initialVideoId, initialCategory);
+      if (window.location.pathname.startsWith('/shorts')) {
+        inspectReelWatchSequenceResponse(win.ytInitialData);
+      }
+    }
+    if (win.ytInitialPlayerResponse) {
+      inspectPlayerResponse(win.ytInitialPlayerResponse);
+    }
+    if (win.ytplayer?.config?.args?.raw_player_response) {
+      inspectPlayerResponse(win.ytplayer.config.args.raw_player_response);
     }
   }
   const watchFlexy = document.querySelector('ytd-watch-flexy') as
@@ -1756,12 +1820,6 @@ function probeGlobalPlayer(): void {
   }
   if (watchFlexy?.playerData) {
     inspectPlayerResponse(watchFlexy.playerData);
-  }
-  if (win.ytInitialPlayerResponse) {
-    inspectPlayerResponse(win.ytInitialPlayerResponse);
-  }
-  if (win.ytplayer?.config?.args?.raw_player_response) {
-    inspectPlayerResponse(win.ytplayer.config.args.raw_player_response);
   }
   const moviePlayer = document.getElementById('movie_player') as
     | (HTMLElement & { getPlayerResponse?: () => unknown })
@@ -1925,7 +1983,10 @@ window.addEventListener('message', (event: MessageEvent) => {
   } else if (data.type === 'SHORTS_PLAYER_CONTROL' && (data.action === 'pause' || data.action === 'play')) {
     controlShortsPlayer(data.action);
   } else if (data.type === 'SHORTS_NAVIGATE_TO_VIDEO' && data.videoId) {
-    navigateToShort(data.videoId, data.direction === 'prev' ? 'prev' : 'next');
+    navigateToShort(data.videoId, data.direction === 'prev' ? 'prev' : 'next', {
+      expectedHops: typeof data.expectedHops === 'number' ? data.expectedHops : undefined,
+      beyondTargetIds: Array.isArray(data.beyondTargetIds) ? data.beyondTargetIds : undefined,
+    });
   }
 });
 

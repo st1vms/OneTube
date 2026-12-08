@@ -177,9 +177,15 @@ export function scoreKeywordAgainstText(rawKeyword: string, rawText: string): nu
             return 0.97;
           }
         }
-        // Compound hashtag/attached prefix match like "gta6news", "gta6trailer", "gtavileak"
+        // Compound hashtag/attached prefix match like "gta6news", "gta6trailer", "gtavileak", "spiderman2"
+        // (restricted to alphanumeric codes with digits or joined multi-word phrases so plain single words
+        // like "train" / "inter" / "super" never bypass the strict 0.72 stem ratio guard below!).
         const tok = textTokens[start];
-        if ((hasDigit || compactKw.length >= 5) && tok.startsWith(compactKw) && tok.length > compactKw.length) {
+        if (
+          (hasDigit || (variantTokens.length >= 2 && compactKw.length >= 5)) &&
+          tok.startsWith(compactKw) &&
+          tok.length > compactKw.length
+        ) {
           const rest = tok.slice(compactKw.length);
           // Avoid matching "gta6" inside "gta60"
           if (!endsWithDigit || !/^\d/.test(rest)) {

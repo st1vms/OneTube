@@ -1084,7 +1084,19 @@ function mergeCardMetadata(video: VideoCardInput, meta: CardVideoMetadata): Vide
   const hasRealCardTitle = Boolean(
     video.title.trim() && video.title.trim() !== video.videoId
   );
-  const resolvedTitle = hasRealCardTitle ? video.title : meta.title || video.title;
+  const isShortsCard =
+    video.surface === 'shorts' &&
+    !video.isMix &&
+    !video.videoId.startsWith('mix:') &&
+    !video.videoId.startsWith('pl:');
+  // On Shorts, YouTube's authoritative `/player` `meta.title` for the exact videoId always beats
+  // a potentially stale recycled DOM overlay `<h2>` title!
+  const resolvedTitle =
+    isShortsCard && meta.title.trim()
+      ? meta.title.trim()
+      : hasRealCardTitle
+        ? video.title
+        : meta.title || video.title;
 
   const descParts: string[] = [];
   // For Mix / Playlist cards (or shortened card titles), include the seed track's title & artist
@@ -1092,6 +1104,7 @@ function mergeCardMetadata(video: VideoCardInput, meta: CardVideoMetadata): Vide
   const normCardTitle = resolvedTitle.trim().toLocaleLowerCase();
   const normMetaTitle = meta.title.trim().toLocaleLowerCase();
   if (
+    !isShortsCard &&
     hasRealCardTitle &&
     meta.title &&
     normMetaTitle !== normCardTitle &&
@@ -1107,12 +1120,15 @@ function mergeCardMetadata(video: VideoCardInput, meta: CardVideoMetadata): Vide
 
   // Preserve YouTube's authoritative "- Topic" suffix from Innertube/watch metadata when a Home/Search
   // card DOM stripped it (e.g. "OctoSound" on card vs "OctoSound - Topic" in videoDetails.author).
+  // On Shorts, prefer authoritative `meta.channelName` over a potentially stale recycled DOM channel.
   const resolvedChannelName =
-    meta.channelName &&
-    /-\s*topic\s*$/i.test(meta.channelName) &&
-    !/-\s*topic\s*$/i.test(video.channelName)
-      ? meta.channelName
-      : video.channelName || meta.channelName;
+    isShortsCard && meta.channelName.trim()
+      ? meta.channelName.trim()
+      : meta.channelName &&
+          /-\s*topic\s*$/i.test(meta.channelName) &&
+          !/-\s*topic\s*$/i.test(video.channelName)
+        ? meta.channelName
+        : video.channelName || meta.channelName;
 
   // Preserve verified card-level Music identity (exact-ID data-ytai-music, visible Music-note
   // badge, or single-track list=RD<videoId>&start_radio=1 URL) even when the uploader categorized
@@ -1490,9 +1506,25 @@ async function processPass2MetaItem(item: QueuedPass2Item): Promise<void> {
     latestVideo = mergeCardMetadata(item.video, meta);
     updateVideoMetaIndex(latestVideo.videoId, latestVideo.title, latestVideo.channelName);
     const metaCardKey = makeSwCardKey(tabId, navGen, jobHash, latestVideo.videoId);
+    const prevTrimmedTitle = item.video.title.trim();
+    const nextTrimmedTitle = latestVideo.title.trim();
+    const titleCorrected = Boolean(
+      prevTrimmedTitle &&
+        prevTrimmedTitle !== item.video.videoId &&
+        nextTrimmedTitle &&
+        prevTrimmedTitle !== nextTrimmedTitle
+    );
+    if (titleCorrected) {
+      settledCardRulesByKey.delete(metaCardKey);
+      matchedCardRulesByKey.delete(metaCardKey);
+      maskedCardKeys.delete(metaCardKey);
+    }
     cardInputSigByKey.set(metaCardKey, computeCardInputSig(latestVideo));
     pass1DispatchedCardKeys.add(metaCardKey);
-    if (!isSwCardFullySatisfied(tabId, navGen, jobHash, latestVideo.videoId, latestVideo.surface)) {
+    if (
+      titleCorrected ||
+      !isSwCardFullySatisfied(tabId, navGen, jobHash, latestVideo.videoId, latestVideo.surface)
+    ) {
       const alreadyMasked = maskedCardKeys.has(metaCardKey);
       const pass2MetaPriority = alreadyMasked
         ? item.video.priority + 10
@@ -1508,6 +1540,7 @@ async function processPass2MetaItem(item: QueuedPass2Item): Promise<void> {
           ...latestVideo,
           priority: pass2MetaPriority,
         },
+        resetSettled: titleCorrected || undefined,
       });
     }
   }
