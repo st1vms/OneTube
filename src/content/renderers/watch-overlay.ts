@@ -1,6 +1,7 @@
 import { formatMatchReason } from '../../shared/match-reason';
 import type { RuleMatch } from '../../shared/types';
 import { YT_SELECTORS } from '../selectors';
+import { createContentIcon } from './icons';
 import { createFilterRulePill, formatModalityLabel } from './mask-overlay';
 import { dismissDisconnectedTagTooltip } from './tag-tooltip';
 
@@ -71,7 +72,9 @@ export class WatchOverlayController {
     const continueBtn = document.createElement('button');
     continueBtn.type = 'button';
     continueBtn.className = 'ytai-btn ytai-btn--primary';
-    continueBtn.textContent = `Continue watching (dismiss "${match.ruleName}" for this video)`;
+    const continueLabel = document.createElement('span');
+    continueLabel.textContent = `Continue watching (dismiss "${match.ruleName}" for this video)`;
+    continueBtn.append(createContentIcon('play', 14), continueLabel);
     continueBtn.addEventListener('click', (e) => {
       e.preventDefault();
       e.stopPropagation();

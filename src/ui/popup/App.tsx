@@ -32,6 +32,7 @@ import {
   openYouTubeTab,
   requestClassifyKeywordsVisual,
 } from '../shared/api';
+import { UiIcon, type UiIconName } from '../shared/Icons';
 
 function formatPageTypeLabel(pageType: string): string {
   switch (pageType) {
@@ -72,19 +73,42 @@ const SOURCE_OPTIONS: ReadonlyArray<{
   key: ModalityKey;
   label: string;
   title: string;
+  icon: UiIconName;
   filterOnly?: boolean;
 }> = [
-  { key: 'text', label: 'Title', title: 'Title & Channel name' },
-  { key: 'category', label: 'Category', title: 'YouTube Category, Live & Mix status' },
-  { key: 'description', label: 'Desc/Tags', title: 'Video Descriptions & Uploader Tags' },
-  { key: 'visual', label: 'Thumbnails', title: 'Thumbnails & Video Frames (Visual Smart AI)' },
+  { key: 'text', label: 'Title', title: 'Title & Channel name', icon: 'type' },
+  {
+    key: 'category',
+    label: 'Category',
+    title: 'YouTube Category, Live & Mix status',
+    icon: 'tag',
+  },
+  {
+    key: 'description',
+    label: 'Desc/Tags',
+    title: 'Video Descriptions & Uploader Tags',
+    icon: 'file-text',
+  },
+  {
+    key: 'visual',
+    label: 'Thumbnails',
+    title: 'Thumbnails & Video Frames (Visual Smart AI)',
+    icon: 'image',
+  },
   {
     key: 'captions',
     label: 'Captions',
     title: 'Watch Captions (/watch playback)',
+    icon: 'captions',
     filterOnly: true,
   },
 ];
+
+const SENSITIVITY_ICONS: Record<(typeof SENSITIVITY_PRESETS)[number]['key'], UiIconName> = {
+  strict: 'target',
+  balanced: 'sliders',
+  broad: 'radio',
+};
 
 interface SourcePickerProps {
   modalities: Rule['modalities'];
@@ -140,7 +164,8 @@ function SourcePicker({
               title={`${src.title} (${active ? 'on' : 'off'})`}
               onClick={() => onToggle(src.key, !active)}
             >
-              {src.label}
+              <UiIcon name={src.icon} size={11} />
+              <span>{src.label}</span>
             </button>
           );
         })}
@@ -203,7 +228,8 @@ function ThresholdPicker({
                   onCommit?.(preset.value);
                 }}
               >
-                {preset.label}
+                <UiIcon name={SENSITIVITY_ICONS[preset.key]} size={compact ? 11 : 12} />
+                <span>{preset.label}</span>
               </button>
             );
           })}
@@ -560,7 +586,7 @@ export function PopupApp(): React.JSX.Element {
           )}
         </div>
 
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
           <label className="switch" title={masterEnabled ? 'Pause YoutubeOne' : 'Turn YoutubeOne on'}>
             <input
               type="checkbox"
@@ -570,7 +596,8 @@ export function PopupApp(): React.JSX.Element {
             <span className="switch-track" />
           </label>
           <button type="button" className="btn btn-sm" onClick={openDashboardTab}>
-            Dashboard
+            <UiIcon name="layout-dashboard" size={13} />
+            <span>Dashboard</span>
           </button>
         </div>
       </div>
@@ -593,7 +620,8 @@ export function PopupApp(): React.JSX.Element {
             style={{ alignSelf: 'flex-start' }}
             onClick={openDashboardTab}
           >
-            Set up Smart AI
+            <UiIcon name="sparkles" size={13} />
+            <span>Set up Smart AI</span>
           </button>
         </div>
       )}
@@ -660,7 +688,8 @@ export function PopupApp(): React.JSX.Element {
             Live page stats appear on YouTube
           </span>
           <button type="button" className="btn btn-sm btn-primary" onClick={openYouTubeTab}>
-            Open YouTube
+            <UiIcon name="youtube" size={14} />
+            <span>Open YouTube</span>
           </button>
         </div>
       )}
@@ -674,12 +703,12 @@ export function PopupApp(): React.JSX.Element {
           onClick={() => setBuiltInOpen((prev) => !prev)}
         >
           <span className="builtin-panel-title">
-            <span
+            <UiIcon
+              name="chevron-right"
+              size={13}
               className={`builtin-panel-chevron ${builtInOpen ? 'builtin-panel-chevron--open' : ''}`}
-              aria-hidden="true"
-            >
-              ▸
-            </span>
+            />
+            <UiIcon name="shield-check" size={14} className="builtin-panel-icon" />
             <span>Built-in Rules</span>
           </span>
           <span
@@ -754,7 +783,8 @@ export function PopupApp(): React.JSX.Element {
               onClick={prefillFromCurrentVideo}
               title={snapshot.activeWatchContext.title}
             >
-              + From this video
+              <UiIcon name="video" size={12} />
+              <span>+ From this video</span>
             </button>
           )}
         </div>
@@ -765,7 +795,8 @@ export function PopupApp(): React.JSX.Element {
             className={`segmented-btn ${quickType === 'filter' ? 'segmented-btn--hide' : ''}`}
             onClick={() => setQuickType('filter')}
           >
-            Hide topic
+            <UiIcon name="eye-off" size={13} />
+            <span>Hide topic</span>
           </button>
           <button
             type="button"
@@ -774,7 +805,8 @@ export function PopupApp(): React.JSX.Element {
             }`}
             onClick={() => setQuickType('highlighter')}
           >
-            Highlight topic
+            <UiIcon name="sparkles" size={13} />
+            <span>Highlight topic</span>
           </button>
         </div>
 
@@ -833,7 +865,9 @@ export function PopupApp(): React.JSX.Element {
                 style={{ background: hex, width: 20, height: 20 }}
                 onClick={() => setQuickColor(hex)}
                 aria-label={`Glow color ${hex}`}
-              />
+              >
+                <UiIcon name="check" size={11} className="swatch-check" />
+              </button>
             ))}
             {(() => {
               const isCustom = !DEFAULT_GLOW_PRESETS.some(
@@ -847,6 +881,11 @@ export function PopupApp(): React.JSX.Element {
                   style={isCustom ? { background: quickColor } : undefined}
                   title="Pick any custom color"
                 >
+                  <UiIcon
+                    name={isCustom ? 'check' : 'plus'}
+                    size={11}
+                    className="swatch-picker-icon"
+                  />
                   <input
                     type="color"
                     value={quickColor}
@@ -868,7 +907,8 @@ export function PopupApp(): React.JSX.Element {
             )
           }
         >
-          {quickType === 'filter' ? 'Hide this topic' : 'Highlight this topic'}
+          <UiIcon name={quickType === 'filter' ? 'eye-off' : 'sparkles'} size={13} />
+          <span>{quickType === 'filter' ? 'Hide this topic' : 'Highlight this topic'}</span>
         </button>
       </form>
 
@@ -884,7 +924,8 @@ export function PopupApp(): React.JSX.Element {
               style={{ padding: '2px 6px', fontSize: 11 }}
               onClick={openDashboardTab}
             >
-              Edit all
+              <UiIcon name="pencil" size={11} />
+              <span>Edit all</span>
             </button>
           )}
         </div>
@@ -940,7 +981,7 @@ export function PopupApp(): React.JSX.Element {
                       title="Remove"
                       aria-label={`Remove ${rule.name}`}
                     >
-                      ×
+                      <UiIcon name="trash" size={13} />
                     </button>
                   </div>
 

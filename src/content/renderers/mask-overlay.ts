@@ -1,5 +1,6 @@
 import { formatMatchReason } from '../../shared/match-reason';
 import type { MatchModality, RuleMatch } from '../../shared/types';
+import { createContentIcon } from './icons';
 import { bindTagTooltipEvents, dismissDisconnectedTagTooltip } from './tag-tooltip';
 
 export type MaskOverlayVariant = 'feed' | 'search-row' | 'compact' | 'shorts-card' | 'shorts';
@@ -152,7 +153,9 @@ export function createMaskOverlayElement(options: MaskOverlayOptions): HTMLDivEl
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.className = 'ytai-btn';
-    btn.textContent = label;
+    const labelEl = document.createElement('span');
+    labelEl.textContent = label;
+    btn.append(createContentIcon('eye', variant === 'compact' ? 12 : 13), labelEl);
     btn.addEventListener('click', (e) => {
       e.preventDefault();
       e.stopPropagation();
@@ -269,7 +272,12 @@ export function createRehideChipButton(
   btn.setAttribute('data-ytai-role', 'rehide-chip');
   btn.setAttribute('aria-label', `Hide video again (${rulesText})`);
   btn.title = `Hide again (${rulesText})`;
-  btn.textContent = '⊘ Hide';
+  const isCompact =
+    extraClass.includes('ytai-rehide-chip--compact') ||
+    extraClass.includes('ytai-rehide-chip--shelf');
+  const labelEl = document.createElement('span');
+  labelEl.textContent = 'Hide';
+  btn.append(createContentIcon('eye-off', isCompact ? 11 : 12), labelEl);
   btn.__ytaiOnRehide = onRehide;
   btn.addEventListener('pointerdown', (e) => {
     e.stopPropagation();

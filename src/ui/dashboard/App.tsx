@@ -8,6 +8,7 @@ import type { UiSnapshotResponse } from '../../shared/messages';
 import { saveSettings } from '../../shared/storage';
 import { APP_VERSION } from '../../shared/version';
 import { fetchUiSnapshot } from '../shared/api';
+import { UiIcon } from '../shared/Icons';
 import { BuiltInRulesView } from './BuiltInRulesView';
 import { GuidePanel } from './GuidePanel';
 import type { DashboardTabKey } from './guide-content';
@@ -135,29 +136,39 @@ export function DashboardApp(): React.JSX.Element {
             className={`dash-nav-btn ${tab === 'rules' ? 'dash-nav-btn--active' : ''}`}
             onClick={() => setTab('rules')}
           >
-            My Topics {snapshot && snapshot.rules.length > 0 ? `(${snapshot.rules.length})` : ''}
+            <UiIcon name="list-filter" size={16} />
+            <span className="dash-nav-label">
+              My Topics {snapshot && snapshot.rules.length > 0 ? `(${snapshot.rules.length})` : ''}
+            </span>
           </button>
           <button
             type="button"
             className={`dash-nav-btn ${tab === 'builtin' ? 'dash-nav-btn--active' : ''}`}
             onClick={() => setTab('builtin')}
           >
-            Built-in Rules
-            {enabledBuiltInCount > 0 ? ` (${enabledBuiltInCount}/${BUILT_IN_RULES.length})` : ''}
+            <UiIcon name="shield-check" size={16} />
+            <span className="dash-nav-label">
+              Built-in Rules
+              {enabledBuiltInCount > 0 ? ` (${enabledBuiltInCount}/${BUILT_IN_RULES.length})` : ''}
+            </span>
           </button>
           <button
             type="button"
             className={`dash-nav-btn ${tab === 'models' ? 'dash-nav-btn--active' : ''}`}
             onClick={() => setTab('models')}
           >
-            Smart AI
+            <UiIcon name="sparkles" size={16} />
+            <span className="dash-nav-label">Smart AI</span>
           </button>
           <button
             type="button"
             className={`dash-nav-btn ${tab === 'logs' ? 'dash-nav-btn--active' : ''}`}
             onClick={() => setTab('logs')}
           >
-            {advancedMode ? 'Activity & Diagnostics' : 'Recent Activity'}
+            <UiIcon name="activity" size={16} />
+            <span className="dash-nav-label">
+              {advancedMode ? 'Activity & Diagnostics' : 'Recent Activity'}
+            </span>
           </button>
         </nav>
 
@@ -170,7 +181,8 @@ export function DashboardApp(): React.JSX.Element {
                 className="btn btn-sm btn-primary"
                 onClick={() => setTab('models')}
               >
-                Set up Smart AI
+                <UiIcon name="sparkles" size={13} />
+                <span>Set up Smart AI</span>
               </button>
             </div>
           )}
@@ -239,7 +251,8 @@ export function DashboardApp(): React.JSX.Element {
               aria-expanded="false"
               aria-controls="dash-guide-panel"
             >
-              Show Guide &amp; Tips
+              <UiIcon name="book-open" size={13} />
+              <span>Show Guide &amp; Tips</span>
             </button>
           </div>
         )}

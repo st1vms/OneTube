@@ -52,7 +52,7 @@ export const DASHBOARD_TAB_GUIDES: Record<DashboardTabKey, TabGuideSpec> = {
         items: [
           {
             label: 'Hide (Filter)',
-            text: 'Masks matching cards on Home, Subscriptions, Search, Explore hubs (e.g. Music, Gaming, Podcasts), channel pages, and Up Next with a placeholder overlay showing descriptive match tags and hover tooltips for every triggered rule (click "Reveal anyway" anytime to inspect the video with a rose filter highlight and a top-right "⊘ Hide" chip button to re-hide it back; reveals reset when you switch pages or Home filter chips), pre-masks preloaded Shorts before you scroll to them (with a top-right "⊘ Hide" chip after revealing), and can pause & blur Watch playback.',
+            text: 'Masks matching cards on Home, Subscriptions, Search, Explore hubs (e.g. Music, Gaming, Podcasts), channel pages, and Up Next with a placeholder overlay showing descriptive match tags and hover tooltips for every triggered rule (click "Reveal anyway" anytime to inspect the video with a rose filter highlight and a top-right "Hide" chip button to re-hide it back; reveals reset when you switch pages or Home filter chips), pre-masks preloaded Shorts before you scroll to them (with a top-right "Hide" chip after revealing), and can pause & blur Watch playback.',
           },
           {
             label: 'Highlight & Pin',

@@ -514,4 +514,45 @@ describe('Dashboard Right-Hand Guide & Tips Side Panel', () => {
     expect(mainActivity).toContain('Total Highlighted');
     expect(guideActivity).toContain('All-Time Stats vs. Popup');
   });
+
+  it('renders a decorative inline SVG icon inside every Dashboard and Guide button across all tabs', async () => {
+    createMockChrome({ advancedMode: true });
+
+    root = createRoot(container);
+    await act(async () => {
+      root!.render(React.createElement(DashboardApp));
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    const assertAllButtonsHaveIcons = (contextLabel: string) => {
+      const controls = [
+        ...container.querySelectorAll<HTMLElement>('button, label.btn'),
+      ];
+      expect(controls.length).toBeGreaterThan(0);
+      for (const ctrl of controls) {
+        const icon = ctrl.querySelector('svg[data-ui-icon]');
+        expect(
+          icon,
+          `Missing icon in ${contextLabel} control "${ctrl.textContent || ctrl.getAttribute('aria-label')}"`
+        ).not.toBeNull();
+        expect(icon?.getAttribute('aria-hidden')).toBe('true');
+      }
+    };
+
+    // Check every Dashboard tab in Advanced mode (including Sandbox, Built-in Rules, Smart AI, Diagnostics)
+    assertAllButtonsHaveIcons('My Topics');
+
+    const navButtons = [...container.querySelectorAll<HTMLButtonElement>('.dash-nav-btn')];
+    for (const navBtn of navButtons.slice(1)) {
+      const label = navBtn.textContent ?? 'tab';
+      await act(async () => {
+        navBtn.click();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      assertAllButtonsHaveIcons(label);
+    }
+  });
 });

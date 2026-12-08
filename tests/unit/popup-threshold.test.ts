@@ -519,4 +519,34 @@ describe('Popup Rule Threshold Picker', () => {
     expect(container.textContent).not.toContain('99');
     expect(container.textContent).not.toContain('400');
   });
+
+  it('renders a decorative inline SVG icon inside every Popup button', async () => {
+    const r1 = createNewRule({ name: 'Spoilers', type: 'filter', keywords: ['spoiler'] });
+    const r2 = createNewRule({ name: 'Jazz', type: 'highlighter', keywords: ['jazz'] });
+    createMockChrome([r1, r2], false, { pageStats: null });
+
+    root = createRoot(container);
+    await act(async () => {
+      root!.render(React.createElement(PopupApp));
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    // Switch quick-add to Highlight topic to also reveal glow color swatch buttons
+    const highlightBtn = [...container.querySelectorAll<HTMLButtonElement>('button')].find(
+      (b) => b.textContent === 'Highlight topic'
+    )!;
+    await act(async () => {
+      highlightBtn.click();
+    });
+
+    const buttons = [...container.querySelectorAll<HTMLButtonElement>('button')];
+    expect(buttons.length).toBeGreaterThan(10);
+    for (const btn of buttons) {
+      const icon = btn.querySelector('svg[data-ui-icon]');
+      expect(icon, `Missing icon in popup button "${btn.textContent || btn.getAttribute('aria-label')}"`).not.toBeNull();
+      expect(icon?.getAttribute('aria-hidden')).toBe('true');
+    }
+  });
 });

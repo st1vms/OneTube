@@ -13,6 +13,7 @@ import {
   requestClearModelCache,
   requestDownloadModelPack,
 } from '../shared/api';
+import { UiIcon, type UiIconName } from '../shared/Icons';
 
 interface ModelsViewProps {
   settings: ExtensionSettings;
@@ -450,6 +451,22 @@ export function ModelsView({
                           ? 'Download & Switch'
                           : 'Download & Use';
 
+            const buttonIcon: UiIconName =
+              isDeleting || isLoadingThis
+                ? 'loader'
+                : isReadyActive
+                  ? 'check'
+                  : needsVisionRetry
+                    ? 'refresh-cw'
+                    : isBundled
+                      ? hasAnyInstalledPack
+                        ? 'arrow-left-right'
+                        : 'zap'
+                      : isInstalled
+                        ? 'arrow-left-right'
+                        : 'download';
+            const buttonSpin = isDeleting || isLoadingThis;
+
             const buttonDisabled = isReadyActive || isModelBusy || busyAction !== null;
 
             return (
@@ -496,7 +513,8 @@ export function ModelsView({
                   disabled={buttonDisabled}
                   onClick={() => void handleSelectAndDownload(pack.id)}
                 >
-                  {buttonLabel}
+                  <UiIcon name={buttonIcon} size={13} spin={buttonSpin} />
+                  <span>{buttonLabel}</span>
                 </button>
               </div>
             );
@@ -614,7 +632,14 @@ export function ModelsView({
                 disabled={busyAction !== null || isDeleting}
                 onClick={() => void handleClearEmbeddings()}
               >
-                {busyAction === 'embeddings' ? 'Clearing...' : 'Clear Embedding Cache'}
+                <UiIcon
+                  name={busyAction === 'embeddings' ? 'loader' : 'eraser'}
+                  size={13}
+                  spin={busyAction === 'embeddings'}
+                />
+                <span>
+                  {busyAction === 'embeddings' ? 'Clearing...' : 'Clear Embedding Cache'}
+                </span>
               </button>
               <button
                 type="button"
@@ -622,9 +647,16 @@ export function ModelsView({
                 disabled={!canDeleteModels}
                 onClick={() => void handleClearModels()}
               >
-                {isDeleting
-                  ? `Deleting (${modelStatus.downloadProgress}%)...`
-                  : 'Delete Downloaded Models'}
+                <UiIcon
+                  name={isDeleting ? 'loader' : 'trash'}
+                  size={13}
+                  spin={isDeleting}
+                />
+                <span>
+                  {isDeleting
+                    ? `Deleting (${modelStatus.downloadProgress}%)...`
+                    : 'Delete Downloaded Models'}
+                </span>
               </button>
             </div>
           </div>

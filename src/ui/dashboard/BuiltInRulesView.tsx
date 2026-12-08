@@ -9,6 +9,13 @@ import {
 } from '../../shared/builtin-rules';
 import { getModelPack } from '../../shared/model-catalog';
 import type { ExtensionSettings, ModelStatus, SurfaceType } from '../../shared/types';
+import { UiIcon, type UiIconName } from '../shared/Icons';
+
+const CATEGORY_ICONS: Record<'all' | BuiltInRuleCategory, UiIconName> = {
+  all: 'layout-grid',
+  ads: 'ban',
+  safety: 'shield-check',
+};
 
 interface BuiltInRulesViewProps {
   settings: ExtensionSettings;
@@ -88,7 +95,8 @@ export function BuiltInRulesView({
                   className={`segmented-btn ${active ? 'segmented-btn--active' : ''}`}
                   onClick={() => setSelectedCategory(cat.key)}
                 >
-                  {cat.label}
+                  <UiIcon name={CATEGORY_ICONS[cat.key]} size={12} />
+                  <span>{cat.label}</span>
                 </button>
               );
             })}
@@ -167,7 +175,8 @@ export function BuiltInRulesView({
                       style={{ alignSelf: 'flex-start' }}
                       onClick={onOpenSmartAi}
                     >
-                      Open Smart AI
+                      <UiIcon name="sparkles" size={13} />
+                      <span>Open Smart AI</span>
                     </button>
                   </div>
                 )}

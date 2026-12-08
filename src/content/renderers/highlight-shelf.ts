@@ -5,6 +5,7 @@ import {
   YT_SELECTORS,
   type ShelfMountPoint,
 } from '../selectors';
+import { createContentIcon } from './icons';
 import {
   createFilterRulePill,
   createMaskOverlayElement,
@@ -155,6 +156,7 @@ export class HighlightShelfController {
   private shelfEl: HTMLDivElement | null = null;
   private countBadgeEl: HTMLSpanElement | null = null;
   private toggleBtnEl: HTMLButtonElement | null = null;
+  private toggleBtnCollapsedState: boolean | null = null;
   private listEl: HTMLDivElement | null = null;
   private collapsed = false;
   private nextOrder = 0;
@@ -331,6 +333,7 @@ export class HighlightShelfController {
       this.shelfEl = null;
       this.countBadgeEl = null;
       this.toggleBtnEl = null;
+      this.toggleBtnCollapsedState = null;
       this.listEl = null;
     }
   }
@@ -459,7 +462,6 @@ export class HighlightShelfController {
       const toggleBtn = document.createElement('button');
       toggleBtn.type = 'button';
       toggleBtn.className = 'ytai-btn';
-      toggleBtn.textContent = 'Collapse';
       toggleBtn.addEventListener('click', () => {
         this.collapsed = !this.collapsed;
         this.render();
@@ -476,7 +478,9 @@ export class HighlightShelfController {
       this.shelfEl = el;
       this.countBadgeEl = countBadge;
       this.toggleBtnEl = toggleBtn;
+      this.toggleBtnCollapsedState = null;
       this.listEl = listEl;
+      this.syncToggleButton();
     }
 
     // Ensure the shelf is mounted inside the currently active visible route container at the exact target slot
@@ -615,7 +619,9 @@ export class HighlightShelfController {
 
     const action = document.createElement('span');
     action.className = 'ytai-highlight-toast-action';
-    action.textContent = 'View ↑';
+    const actionLabel = document.createElement('span');
+    actionLabel.textContent = 'View';
+    action.append(actionLabel, createContentIcon('arrow-up', 12));
 
     jumpBtn.append(dot, label, action);
 
@@ -624,7 +630,7 @@ export class HighlightShelfController {
     dismissBtn.className = 'ytai-highlight-toast-close';
     dismissBtn.setAttribute('aria-label', 'Dismiss new highlighted results notification');
     dismissBtn.title = 'Dismiss';
-    dismissBtn.textContent = '×';
+    dismissBtn.appendChild(createContentIcon('x', 13));
     dismissBtn.addEventListener('click', (e) => {
       e.preventDefault();
       e.stopPropagation();
@@ -728,6 +734,19 @@ export class HighlightShelfController {
     this.placeShelfAtMountPoint(this.shelfEl, mountPoint);
   }
 
+  private syncToggleButton(): void {
+    if (!this.toggleBtnEl) return;
+    if (this.toggleBtnCollapsedState === this.collapsed) return;
+    this.toggleBtnCollapsedState = this.collapsed;
+    const labelEl = document.createElement('span');
+    labelEl.textContent = this.collapsed ? 'Expand' : 'Collapse';
+    this.toggleBtnEl.setAttribute('aria-expanded', String(!this.collapsed));
+    this.toggleBtnEl.replaceChildren(
+      createContentIcon(this.collapsed ? 'chevron-down' : 'chevron-up', 13),
+      labelEl
+    );
+  }
+
   public render(): void {
     const allEntries = this.getSortedEntries();
     if (allEntries.length === 0) {
@@ -738,6 +757,7 @@ export class HighlightShelfController {
         this.shelfEl = null;
         this.countBadgeEl = null;
         this.toggleBtnEl = null;
+        this.toggleBtnCollapsedState = null;
         this.listEl = null;
       }
       this.renderedCards.clear();
@@ -766,10 +786,7 @@ export class HighlightShelfController {
       this.countBadgeEl.textContent = countText;
     }
 
-    const toggleText = this.collapsed ? 'Expand' : 'Collapse';
-    if (this.toggleBtnEl.textContent !== toggleText) {
-      this.toggleBtnEl.textContent = toggleText;
-    }
+    this.syncToggleButton();
 
     this.listEl.style.display = this.collapsed ? 'none' : '';
     if (this.collapsed) return;

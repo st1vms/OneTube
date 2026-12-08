@@ -20,6 +20,24 @@ import {
   type SurfaceType,
 } from '../../shared/types';
 import { requestClassifyKeywordsVisual, requestTestRule } from '../shared/api';
+import { UiIcon, type UiIconName } from '../shared/Icons';
+
+const SENSITIVITY_ICONS: Record<(typeof SENSITIVITY_PRESETS)[number]['key'], UiIconName> = {
+  strict: 'target',
+  balanced: 'sliders',
+  broad: 'radio',
+};
+
+const SANDBOX_SOURCE_ICONS: Record<
+  'text' | 'category' | 'description' | 'visual' | 'captions',
+  UiIconName
+> = {
+  text: 'type',
+  category: 'tag',
+  description: 'file-text',
+  visual: 'image',
+  captions: 'captions',
+};
 
 interface RulesViewProps {
   rules: Rule[];
@@ -394,22 +412,26 @@ export function RulesView({
               className="btn btn-sm"
               onClick={() => void addStarterRule('spoilers')}
             >
-              + Example: Hide Spoilers
+              <UiIcon name="eye-off" size={13} />
+              <span>+ Example: Hide Spoilers</span>
             </button>
             <button
               type="button"
               className="btn btn-sm"
               onClick={() => void addStarterRule('music')}
             >
-              + Example: Highlight Music
+              <UiIcon name="sparkles" size={13} />
+              <span>+ Example: Highlight Music</span>
             </button>
             {advancedMode && (
               <>
                 <button type="button" className="btn btn-sm" onClick={handleExport}>
-                  Export JSON
+                  <UiIcon name="download" size={13} />
+                  <span>Export JSON</span>
                 </button>
                 <label className="btn btn-sm" style={{ margin: 0 }}>
-                  Import JSON
+                  <UiIcon name="upload" size={13} />
+                  <span>Import JSON</span>
                   <input
                     type="file"
                     accept="application/json"
@@ -449,7 +471,8 @@ export function RulesView({
                   setDraft(createEmptyDraft());
                 }}
               >
-                Cancel
+                <UiIcon name="x" size={13} />
+                <span>Cancel</span>
               </button>
             )}
           </div>
@@ -466,7 +489,8 @@ export function RulesView({
                 })
               }
             >
-              Hide videos about this
+              <UiIcon name="eye-off" size={14} />
+              <span>Hide videos about this</span>
             </button>
             <button
               type="button"
@@ -481,7 +505,8 @@ export function RulesView({
                 })
               }
             >
-              Highlight &amp; pin to top
+              <UiIcon name="sparkles" size={14} />
+              <span>Highlight &amp; pin to top</span>
             </button>
           </div>
 
@@ -527,7 +552,9 @@ export function RulesView({
                     style={{ background: hex }}
                     onClick={() => setDraft({ ...draft, glowColor: hex })}
                     aria-label={`Glow color ${hex}`}
-                  />
+                  >
+                    <UiIcon name="check" size={12} className="swatch-check" />
+                  </button>
                 ))}
                 {(() => {
                   const isCustom = !DEFAULT_GLOW_PRESETS.some(
@@ -542,6 +569,11 @@ export function RulesView({
                         style={isCustom ? { background: draft.glowColor } : undefined}
                         title="Pick any custom color"
                       >
+                        <UiIcon
+                          name={isCustom ? 'check' : 'plus'}
+                          size={12}
+                          className="swatch-picker-icon"
+                        />
                         <input
                           type="color"
                           value={draft.glowColor}
@@ -571,7 +603,8 @@ export function RulesView({
                       }`}
                       onClick={() => setDraft({ ...draft, threshold: preset.value })}
                     >
-                      {preset.label}
+                      <UiIcon name={SENSITIVITY_ICONS[preset.key]} size={13} />
+                      <span>{preset.label}</span>
                     </button>
                   ))}
                 </div>
@@ -750,11 +783,17 @@ export function RulesView({
             type="submit"
             className={`btn ${draft.type === 'filter' ? 'btn-hide' : 'btn-primary'}`}
           >
-            {draft.id
-              ? 'Save Changes'
-              : draft.type === 'filter'
-                ? 'Save Hidden Topic'
-                : 'Save Highlighted Topic'}
+            <UiIcon
+              name={draft.id ? 'check' : draft.type === 'filter' ? 'eye-off' : 'sparkles'}
+              size={14}
+            />
+            <span>
+              {draft.id
+                ? 'Save Changes'
+                : draft.type === 'filter'
+                  ? 'Save Hidden Topic'
+                  : 'Save Highlighted Topic'}
+            </span>
           </button>
         </form>
 
@@ -839,7 +878,8 @@ export function RulesView({
                         }));
                       }}
                     >
-                      {label}
+                      <UiIcon name={SANDBOX_SOURCE_ICONS[key]} size={11} />
+                      <span>{label}</span>
                     </button>
                   );
                 })}
@@ -856,13 +896,16 @@ export function RulesView({
               }
               onClick={() => void handleRunTest()}
             >
-              {testing
-                ? testUrl.trim()
-                  ? 'Fetching video & evaluating locally...'
-                  : 'Evaluating locally...'
-                : testUrl.trim()
-                  ? 'Test YouTube Video URL'
-                  : 'Test Draft Rule'}
+              <UiIcon name={testing ? 'loader' : 'play'} size={14} spin={testing} />
+              <span>
+                {testing
+                  ? testUrl.trim()
+                    ? 'Fetching video & evaluating locally...'
+                    : 'Evaluating locally...'
+                  : testUrl.trim()
+                    ? 'Test YouTube Video URL'
+                    : 'Test Draft Rule'}
+              </span>
             </button>
 
             {testResult && (
@@ -1153,24 +1196,28 @@ export function RulesView({
                   )}
                 </div>
 
-                <label className="switch">
-                  <input
-                    type="checkbox"
-                    checked={rule.enabled}
-                    onChange={(e) => void handleToggle(rule.id, e.target.checked)}
-                  />
-                  <span className="switch-track" />
-                </label>
-                <button type="button" className="btn btn-sm" onClick={() => loadIntoDraft(rule)}>
-                  Edit
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-sm btn-ghost"
-                  onClick={() => void handleDelete(rule.id)}
-                >
-                  Remove
-                </button>
+                <div className="rule-row-actions">
+                  <label className="switch">
+                    <input
+                      type="checkbox"
+                      checked={rule.enabled}
+                      onChange={(e) => void handleToggle(rule.id, e.target.checked)}
+                    />
+                    <span className="switch-track" />
+                  </label>
+                  <button type="button" className="btn btn-sm" onClick={() => loadIntoDraft(rule)}>
+                    <UiIcon name="pencil" size={12} />
+                    <span>Edit</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-ghost"
+                    onClick={() => void handleDelete(rule.id)}
+                  >
+                    <UiIcon name="trash" size={12} />
+                    <span>Remove</span>
+                  </button>
+                </div>
               </div>
             ))}
           </div>

@@ -1,5 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { HighlightShelfController } from '../../src/content/renderers/highlight-shelf';
+import {
+  applyRevealedBlockedState,
+  createMaskOverlayElement,
+} from '../../src/content/renderers/mask-overlay';
+import { WatchOverlayController } from '../../src/content/renderers/watch-overlay';
 import { CardSurfaceScanner } from '../../src/content/scanners/feed-scanner';
 import { PreloadedShortsScanner } from '../../src/content/scanners/shorts-scanner';
 import { WatchPageMonitor } from '../../src/content/scanners/watch-monitor';
@@ -4288,5 +4293,111 @@ describe('Feed Card Masking, Multi-Filter Support & Hover Isolation', () => {
       scanner.stop();
       window.history.replaceState({}, '', '/');
     }
+  });
+
+  it('renders Trusted-Types-safe inline SVG icons in all on-page YouTube buttons', () => {
+    // 1. Mask overlay Reveal button (eye) & Revealed-blocked Re-Hide chip (eye-off)
+    const cardHost = document.createElement('div');
+    document.body.appendChild(cardHost);
+    const sampleFilter = {
+      ruleId: 'r-icon',
+      ruleName: 'Spoilers',
+      ruleType: 'filter' as const,
+      score: 0.9,
+      modality: 'exact_text' as const,
+      matchSource: 'title' as const,
+      matchedExcerpt: 'spoiler',
+    };
+    const mask = createMaskOverlayElement({
+      match: sampleFilter,
+      variant: 'feed',
+      onReveal: () => {},
+    });
+    const revealBtn = mask.querySelector<HTMLButtonElement>('button')!;
+    expect(revealBtn.querySelector('svg[data-ytai-icon="eye"]')).not.toBeNull();
+    expect(revealBtn.textContent).toBe('Reveal anyway');
+
+    applyRevealedBlockedState(cardHost, {
+      match: sampleFilter,
+      onRehide: () => {},
+    });
+    const rehideBtn = cardHost.querySelector<HTMLButtonElement>('[data-ytai-role="rehide-chip"]')!;
+    expect(rehideBtn.querySelector('svg[data-ytai-icon="eye-off"]')).not.toBeNull();
+    expect(rehideBtn.textContent).toBe('Hide');
+
+    // 2. Highlighted Shelf Collapse/Expand button swaps chevron-up <-> chevron-down cleanly
+    const mount = document.createElement('div');
+    const origCard = document.createElement('div');
+    mount.appendChild(origCard);
+    document.body.appendChild(mount);
+    const shelf = new HighlightShelfController({
+      orientation: 'horizontal',
+      mountResolver: () => mount,
+    });
+    const hlMatch = {
+      ruleId: 'r-hl',
+      ruleName: 'Jazz',
+      ruleType: 'highlighter' as const,
+      score: 0.9,
+      modality: 'exact_text' as const,
+      glowColor: '#38bdf8',
+    };
+    shelf.upsertHighlighted(
+      makeCard('iconShelf01', 'Live Jazz Session'),
+      {
+        videoId: 'iconShelf01',
+        surface: 'feed',
+        ruleSetHash: 'h-icon',
+        topFilter: null,
+        topHighlighter: hlMatch,
+        allMatches: [hlMatch],
+        inferenceMs: 1,
+        fromCache: false,
+      },
+      origCard
+    );
+    const shelfToggle = mount.querySelector<HTMLButtonElement>('#ytai-feed-highlight-shelf .ytai-shelf-header button')!;
+    expect(shelfToggle.querySelector('svg[data-ytai-icon="chevron-up"]')).not.toBeNull();
+    expect(shelfToggle.textContent).toBe('Collapse');
+    shelfToggle.click();
+    expect(shelfToggle.querySelector('svg[data-ytai-icon="chevron-down"]')).not.toBeNull();
+    expect(shelfToggle.textContent).toBe('Expand');
+
+    // Also verify off-screen highlight toast buttons (View arrow-up & Dismiss x)
+    const shelfNode = mount.querySelector<HTMLElement>('#ytai-feed-highlight-shelf')!;
+    shelfNode.getBoundingClientRect = () =>
+      ({ top: -400, bottom: -100, left: 0, right: 800, width: 800, height: 300 } as DOMRect);
+    const secondCard = document.createElement('div');
+    mount.appendChild(secondCard);
+    shelf.upsertHighlighted(
+      makeCard('iconShelf02', 'Acoustic Jazz Duo'),
+      {
+        videoId: 'iconShelf02',
+        surface: 'feed',
+        ruleSetHash: 'h-icon',
+        topFilter: null,
+        topHighlighter: hlMatch,
+        allMatches: [hlMatch],
+        inferenceMs: 1,
+        fromCache: false,
+      },
+      secondCard
+    );
+    const toast = document.getElementById('ytai-highlight-toast')!;
+    expect(toast).not.toBeNull();
+    expect(toast.querySelector('.ytai-highlight-toast-main svg[data-ytai-icon="arrow-up"]')).not.toBeNull();
+    expect(toast.querySelector('.ytai-highlight-toast-close svg[data-ytai-icon="x"]')).not.toBeNull();
+    shelf.clear();
+
+    // 3. Watch Overlay Continue button renders play icon
+    const player = document.createElement('div');
+    player.id = 'movie_player';
+    document.body.appendChild(player);
+    const watchOverlay = new WatchOverlayController();
+    watchOverlay.show(sampleFilter, () => {});
+    const continueBtn = player.querySelector<HTMLButtonElement>('.ytai-watch-overlay button')!;
+    expect(continueBtn.querySelector('svg[data-ytai-icon="play"]')).not.toBeNull();
+    expect(continueBtn.textContent).toContain('Continue watching');
+    watchOverlay.hide();
   });
 });

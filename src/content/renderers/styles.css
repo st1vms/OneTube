@@ -131,6 +131,12 @@ html:not([dark]) .ytai-revealed-pills .ytai-mask-rule-pill {
   padding: 1px 6px;
 }
 
+.ytai-icon {
+  display: inline-block;
+  flex-shrink: 0;
+  vertical-align: middle;
+}
+
 .ytai-rehide-chip {
   all: unset;
   box-sizing: border-box;
@@ -147,6 +153,7 @@ html:not([dark]) .ytai-revealed-pills .ytai-mask-rule-pill {
   font-size: 11px;
   font-weight: 700;
   line-height: 1.3;
+  white-space: nowrap;
   color: #ffe4e6;
   background: rgba(15, 23, 42, 0.88);
   border: 1px solid rgba(251, 113, 133, 0.72);
@@ -553,13 +560,15 @@ html:not([dark]) .ytai-mask-rule-pill:hover {
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  gap: 6px;
+  max-width: 100%;
   border: 1px solid var(--ytai-btn-border);
   background-color: var(--ytai-btn-bg);
   color: var(--ytai-text);
   font-family: "Roboto", "Arial", system-ui, sans-serif;
   font-size: 12px;
   font-weight: 600;
-  line-height: 1.2;
+  line-height: 1.25;
   padding: 7px 14px;
   border-radius: 999px;
   cursor: pointer;
@@ -568,7 +577,8 @@ html:not([dark]) .ytai-mask-rule-pill:hover {
 }
 
 .ytai-mask-overlay--compact .ytai-btn {
-  padding: 5px 11px;
+  gap: 4px;
+  padding: 4px 10px;
   font-size: 11px;
 }
 
@@ -963,8 +973,16 @@ html:not([dark]) .ytai-mask-rule-pill:hover {
 
 .ytai-watch-dialog-actions {
   display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
   gap: 10px;
+  width: 100%;
   margin-top: 6px;
+}
+
+.ytai-watch-dialog-actions .ytai-btn {
+  text-align: left;
+  line-height: 1.3;
 }
 
 /* Off-screen "new highlighted results" floating toast */
@@ -1012,6 +1030,8 @@ html[dark] .ytai-highlight-toast {
   display: inline-flex;
   align-items: center;
   gap: 9px;
+  min-width: 0;
+  max-width: calc(100vw - 80px);
   padding: 6px 10px 6px 12px;
   border-radius: 999px;
   cursor: pointer;
@@ -1044,9 +1064,16 @@ html[dark] .ytai-highlight-toast {
 
 .ytai-highlight-toast-label {
   color: var(--ytai-text);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .ytai-highlight-toast-action {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex-shrink: 0;
   font-size: 12px;
   font-weight: 700;
   color: var(--ytai-accent);
@@ -1149,4 +1176,20 @@ html[dark] .ytai-tag-tooltip {
   color: var(--ytai-text-muted);
   line-height: 1.35;
   word-break: break-word;
+}
+
+@media (max-width: 520px) {
+  .ytai-highlight-toast {
+    right: 12px;
+    bottom: 12px;
+    max-width: calc(100vw - 24px);
+  }
+  .ytai-highlight-toast-main {
+    gap: 6px;
+    padding: 6px 8px 6px 10px;
+    font-size: 12px;
+  }
+  .ytai-watch-dialog {
+    padding: 18px 18px;
+  }
 }

@@ -29,6 +29,7 @@ import {
   requestClearLogs,
   requestExportDiagnostics,
 } from '../shared/api';
+import { UiIcon } from '../shared/Icons';
 
 interface LogsViewProps {
   stats: SessionStats;
@@ -307,10 +308,12 @@ export function LogsView({
                 if (advancedMode) void loadDiagLogs();
               }}
             >
-              Refresh
+              <UiIcon name="refresh-cw" size={13} />
+              <span>Refresh</span>
             </button>
             <button type="button" className="btn btn-sm btn-hide" onClick={() => void handleClear()}>
-              Clear History
+              <UiIcon name="trash" size={13} />
+              <span>Clear History</span>
             </button>
           </div>
         </div>
@@ -471,11 +474,14 @@ export function LogsView({
               disabled={exportBusy}
               onClick={() => void handleExportDiagnostics('download')}
             >
-              {exportBusy
-                ? 'Preparing export...'
-                : includeUnredacted
-                  ? 'Export Unredacted Log (.json)'
-                  : 'Export Diagnostic Log (.json)'}
+              <UiIcon name={exportBusy ? 'loader' : 'download'} size={13} spin={exportBusy} />
+              <span>
+                {exportBusy
+                  ? 'Preparing export...'
+                  : includeUnredacted
+                    ? 'Export Unredacted Log (.json)'
+                    : 'Export Diagnostic Log (.json)'}
+              </span>
             </button>
             <button
               type="button"
@@ -483,17 +489,20 @@ export function LogsView({
               disabled={exportBusy}
               onClick={() => void handleExportDiagnostics('copy')}
             >
-              {includeUnredacted ? 'Copy Unredacted JSON' : 'Copy JSON'}
+              <UiIcon name="copy" size={13} />
+              <span>{includeUnredacted ? 'Copy Unredacted JSON' : 'Copy JSON'}</span>
             </button>
             <button type="button" className="btn btn-sm" onClick={() => void loadDiagLogs()}>
-              Refresh Events
+              <UiIcon name="refresh-cw" size={13} />
+              <span>Refresh Events</span>
             </button>
             <button
               type="button"
               className="btn btn-sm btn-hide"
               onClick={() => void handleClearDiagLogs()}
             >
-              Clear Diagnostic Logs
+              <UiIcon name="trash" size={13} />
+              <span>Clear Diagnostic Logs</span>
             </button>
             {exportFeedback && (
               <span className="muted" style={{ fontSize: 12 }}>
