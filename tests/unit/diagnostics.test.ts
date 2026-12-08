@@ -750,4 +750,98 @@ describe('Diagnostic Logging, Sanitization & Privacy-Safe Export', () => {
     ).toBe(true);
     expect(JSON.stringify(bundle)).not.toContain('Secret Video Title');
   });
+
+  it('strictly redacts structured video info labels (Game, Location, Entity) while keeping safe kind and video_info matchSource', () => {
+    const baseEnv = {
+      extensionName: 'YoutubeOne',
+      extensionVersion: '0.2.0',
+      buildMode: 'cws' as const,
+      userAgent: 'TestBrowser',
+      platform: 'Linux',
+      language: 'en-US',
+      hardwareConcurrency: 8,
+      deviceMemoryGb: 8,
+      crossOriginIsolated: false,
+      webgpu: { available: false },
+      modelStatus: {
+        state: 'ready' as const,
+        buildMode: 'cws' as const,
+        modelPack: 'multilingual-lite' as const,
+        modelId: 'minilm',
+        activeBackend: 'wasm' as const,
+        webgpuAvailable: false,
+        visionReady: true,
+        downloadProgress: 100,
+        bundledModels: [],
+      },
+      settings: { ...DEFAULT_SETTINGS },
+      cacheStats: { cachedVideos: 1, cachedRules: 1, logEntries: 1, diagnosticLogEntries: 1 },
+      transformersCache: { fileCount: 0, totalBytes: 0, files: [] },
+    };
+
+    const eventEntry = createDiagnosticEntry(
+      'worker',
+      'eval',
+      'info',
+      'sandbox_rule_tested',
+      'Live Rule Sandbox evaluated in 4ms',
+      {
+        videoId: 'gtaGame9999',
+        category: 'Gaming',
+        categoryDetail: 'Game: Grand Theft Auto V',
+        structuredInfo: [
+          { kind: 'game', label: 'Grand Theft Auto V' },
+          { kind: 'location', label: 'Tokyo, Japan' },
+          { kind: 'entity', label: 'Arcane' },
+        ],
+        gameTitle: 'Grand Theft Auto V',
+        location: 'Tokyo, Japan',
+        matchedExcerpt: 'Grand Theft Auto V',
+        matchDetail: 'Game',
+      }
+    );
+
+    const redacted = buildDiagnosticExportBundle({
+      redactionMode: 'redacted',
+      environment: baseEnv,
+      rules: [],
+      recentActivity: [
+        {
+          id: 5,
+          timestamp: 5000,
+          videoId: 'gtaGame9999',
+          title: 'Secret Stunt Video',
+          channelName: 'Secret Gamer',
+          surface: 'feed',
+          action: 'highlighted',
+          ruleId: 'rule-gta',
+          ruleName: 'GTA',
+          modality: 'description_tags',
+          matchSource: 'video_info',
+          matchedExcerpt: 'Grand Theft Auto V',
+          matchDetail: 'Game',
+          score: 0.92,
+        },
+      ],
+      eventsNewestFirst: [{ ...eventEntry, id: 10 }],
+      saltForTests: 'structured-info-salt',
+    });
+
+    const serialized = JSON.stringify(redacted);
+    expect(serialized).not.toContain('Grand Theft Auto V');
+    expect(serialized).not.toContain('Tokyo, Japan');
+    expect(serialized).not.toContain('Arcane');
+    expect(serialized).not.toContain('gtaGame9999');
+    expect(redacted.recentActivity[0].matchSource).toBe('video_info');
+    expect(redacted.recentActivity[0].matchDetail).toBe('Game');
+    expect(redacted.summary.activityCounts.byMatchSource.video_info).toBe(1);
+    const evStructured = redacted.events[0].data?.structuredInfo as Array<{
+      kind: string;
+      label: string;
+    }>;
+    expect(evStructured[0].kind).toBe('game');
+    expect(evStructured[0].label).toContain('[redacted videoInfo');
+    expect(evStructured[1].kind).toBe('location');
+    expect(evStructured[1].label).toContain('[redacted videoInfo');
+  });
 });

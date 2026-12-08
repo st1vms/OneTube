@@ -24,10 +24,10 @@ import type {
 import { fallbackClassifyKeywordVisual } from './visualizability';
 
 export const DIAGNOSTIC_DISCLAIMER_REDACTED =
-  'PRIVACY NOTICE (Privacy-Safe / Redacted Export — Default): YoutubeOne records all activity and diagnostic logs 100% locally on your device and never transmits data automatically. This exported file contains technical and scoring telemetry (extension version & build mode, browser/OS/CPU/RAM/WebGPU capabilities, local AI model & cache inventory, settings, queue/tab state, inference timings, per-source scores, match sources, YouTube categories, DOM/network diagnostics, and error messages). Video IDs, Mix seed IDs, titles, channel names/handles, matched text/tag/caption excerpts, and your custom rule names/keywords have been replaced with consistent one-way per-export pseudonyms (vid_*, chan_*, rule_*, kw_*) so developers or AI agents can trace timelines without seeing what you watched or filtered. Cookies, auth tokens, API keys, URL search queries, signed timedtext URLs, raw images/frames, and full transcripts are never logged. Please review this file before sharing it publicly.';
+  'PRIVACY NOTICE (Privacy-Safe / Redacted Export — Default): YoutubeOne records all activity and diagnostic logs 100% locally on your device and never transmits data automatically. This exported file contains technical and scoring telemetry (extension version & build mode, browser/OS/CPU/RAM/WebGPU capabilities, local AI model & cache inventory, settings, queue/tab state, inference timings, per-source scores, match sources, YouTube categories, DOM/network diagnostics, and error messages). Video IDs, Mix seed IDs, titles, channel names/handles, structured video info labels (game, show, podcast, course, location), matched text/tag/caption excerpts, and your custom rule names/keywords have been replaced with consistent one-way per-export pseudonyms (vid_*, chan_*, rule_*, kw_*) so developers or AI agents can trace timelines without seeing what you watched or filtered. Cookies, auth tokens, API keys, URL search queries, signed timedtext URLs, raw images/frames, and full transcripts are never logged. Please review this file before sharing it publicly.';
 
 export const DIAGNOSTIC_DISCLAIMER_FULL =
-  'PRIVACY NOTICE (Sensitive Data Opt-In — Unredacted Export): YoutubeOne records all activity and diagnostic logs 100% locally on your device and never transmits data automatically. Because you checked the sensitive-data opt-in box, this exported file includes UNREDACTED YouTube video IDs, video titles, channel names/handles, short matched text/tag/description/caption excerpts, and your custom topic/rule names & keywords alongside technical telemetry (browser/OS/GPU info, model cache state, settings, timings, scores, and errors). This data can reveal videos that appeared on your YouTube pages and personal topics you chose to hide or highlight—do not post unredacted exports publicly (e.g. on public GitHub issues) unless you are comfortable sharing that content. Cookies, auth headers, API keys, URL search queries, signed timedtext URLs, raw images/frames, and full transcripts remain excluded. Please review this file carefully before sharing it.';
+  'PRIVACY NOTICE (Sensitive Data Opt-In — Unredacted Export): YoutubeOne records all activity and diagnostic logs 100% locally on your device and never transmits data automatically. Because you checked the sensitive-data opt-in box, this exported file includes UNREDACTED YouTube video IDs, video titles, channel names/handles, structured video info labels (game/show/location), short matched text/tag/description/caption excerpts, and your custom topic/rule names & keywords alongside technical telemetry (browser/OS/GPU info, model cache state, settings, timings, scores, and errors). This data can reveal videos that appeared on your YouTube pages and personal topics you chose to hide or highlight—do not post unredacted exports publicly (e.g. on public GitHub issues) unless you are comfortable sharing that content. Cookies, auth headers, API keys, URL search queries, signed timedtext URLs, raw images/frames, and full transcripts remain excluded. Please review this file carefully before sharing it.';
 
 export const DIAGNOSTIC_SENSITIVE_CHECKBOX_LABEL =
   'Include sensitive data: unredacted YouTube video IDs, titles, channel names, matched excerpts & rule keywords';
@@ -64,6 +64,10 @@ const SENSITIVE_TEXT_KEYS = new Set([
   'description',
   'sampleDescription',
   'descriptionPreview',
+  'gameTitle',
+  'videoInfo',
+  'location',
+  'chapters',
   'chipLabel',
   'activeChip',
 ]);
@@ -106,6 +110,9 @@ const SAFE_DETAIL_EXACT = new Set([
   'CLIP visual matches Latin/English keywords (text AI active in all languages)',
   'Vision AI inactive',
   'Vision encoder returned empty embedding',
+  'Game',
+  'Location',
+  'Video info',
 ]);
 
 /**
@@ -557,6 +564,16 @@ class ExportRedactor {
       return value.map((item) => this.redactData(item, keyName));
     }
     if (typeof value === 'object') {
+      if (keyName === 'structuredInfo' || keyName === 'sampleStructuredInfo') {
+        const rec = value as Record<string, unknown>;
+        return {
+          kind: typeof rec.kind === 'string' ? rec.kind : 'entity',
+          label:
+            typeof rec.label === 'string'
+              ? this.redactText(rec.label, 'videoInfo')
+              : rec.label,
+        };
+      }
       const out: Record<string, unknown> = {};
       for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
         out[k] = this.redactData(v, k);

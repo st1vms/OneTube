@@ -1,4 +1,5 @@
 import { computeEffectiveRuleSetHash } from '../shared/builtin-rules';
+import { mergeStructuredVideoInfo } from '../shared/description-utils';
 import { classifyYouTubePageType, DiagnosticBuffer } from '../shared/diagnostics';
 import {
   MAIN_WORLD_CHANNEL,
@@ -18,6 +19,7 @@ import {
   type ExtensionSettings,
   type PageStats,
   type Rule,
+  type StructuredVideoInfoItem,
   type VideoCardInput,
 } from '../shared/types';
 import { CardSurfaceScanner } from './scanners/feed-scanner';
@@ -62,6 +64,7 @@ const pendingVideoMetaByVideo = new Map<
     description?: string;
     tags?: string[];
     category?: string;
+    structuredInfo?: StructuredVideoInfoItem[];
     isLive?: boolean;
     isAd?: boolean;
     isAgeRestricted?: boolean;
@@ -520,12 +523,27 @@ window.addEventListener('message', (event: MessageEvent) => {
     watchMonitor.onCaptionCuesReceived(data.videoId, data.cues);
   } else if (data.type === 'SHORTS_VIDEO_META' && data.videoId) {
     const prev = pendingVideoMetaByVideo.get(data.videoId);
+    const mergedTags = (() => {
+      const out = [...(prev?.tags ?? [])];
+      for (const t of data.tags ?? []) {
+        const clean = t.trim();
+        if (clean && !out.some((x) => x.toLocaleLowerCase() === clean.toLocaleLowerCase())) {
+          out.push(clean);
+        }
+      }
+      return out.length > 0 ? out.slice(0, 40) : undefined;
+    })();
+    const mergedStructured = mergeStructuredVideoInfo(prev?.structuredInfo, data.structuredInfo);
     const mergedMeta = {
       title: data.title || prev?.title,
       channelName: data.channelName || prev?.channelName,
-      description: data.description || prev?.description,
-      tags: data.tags && data.tags.length > 0 ? data.tags : prev?.tags,
+      description:
+        (data.description?.length ?? 0) >= (prev?.description?.length ?? 0)
+          ? data.description || prev?.description
+          : prev?.description,
+      tags: mergedTags,
       category: data.category || prev?.category,
+      structuredInfo: mergedStructured.length > 0 ? mergedStructured : undefined,
       isLive: Boolean(data.isLive || prev?.isLive) || undefined,
       isAd: Boolean(data.isAd || prev?.isAd),
       isAgeRestricted: Boolean(data.isAgeRestricted || prev?.isAgeRestricted) || undefined,
@@ -538,7 +556,23 @@ window.addEventListener('message', (event: MessageEvent) => {
     shortsScanner.ingestVideoMeta(data.videoId, mergedMeta);
     watchMonitor.ingestVideoMeta(data.videoId, mergedMeta);
   } else if (data.type === 'SHORTS_SEQUENCE_ITEMS' && Array.isArray(data.items)) {
-    pendingShortsSequenceItems = data.items;
+    const byId = new Map(pendingShortsSequenceItems.map((it) => [it.videoId, it]));
+    for (const item of data.items) {
+      if (!item?.videoId) continue;
+      const existing = byId.get(item.videoId);
+      if (existing) {
+        existing.title = item.title || existing.title;
+        existing.channelName = item.channelName || existing.channelName;
+        existing.thumbnailUrl = item.thumbnailUrl || existing.thumbnailUrl;
+      } else {
+        const copy = { ...item };
+        byId.set(item.videoId, copy);
+        pendingShortsSequenceItems.push(copy);
+      }
+    }
+    if (pendingShortsSequenceItems.length > 150) {
+      pendingShortsSequenceItems = pendingShortsSequenceItems.slice(-150);
+    }
     if (currentRoute === 'shorts') {
       shortsScanner.ingestSequenceShorts(data.items);
     }
@@ -696,3 +730,12 @@ if (typeof chrome !== 'undefined' && chrome.runtime?.onMessage) {
 
 connectPort();
 activateRoute();
+// Ask MAIN world (running since document_start) to replay any Shorts sequence, video metadata,
+// captions, or Innertube config intercepted before isolated.js finished loading at document_idle.
+window.postMessage(
+  {
+    channel: MAIN_WORLD_CHANNEL,
+    type: 'BRIDGE_READY',
+  } satisfies MainWorldRequestPayload,
+  window.location.origin
+);

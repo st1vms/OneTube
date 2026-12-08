@@ -709,7 +709,10 @@ export function RulesView({
                     />
                     Title &amp; Channel
                   </label>
-                  <label className="checkbox-item">
+                  <label
+                    className="checkbox-item"
+                    title="Matches YouTube Category, attached Game / Show / Podcast / Course / Location video info, Live, and Mix status"
+                  >
                     <input
                       type="checkbox"
                       checked={draft.modalities.category}
@@ -950,6 +953,21 @@ export function RulesView({
                         {testResult.videoMeta.channelName || 'Unknown channel'}
                         {testResult.videoMeta.category
                           ? ` · Category: ${testResult.videoMeta.category}`
+                          : ''}
+                        {testResult.videoMeta.structuredInfo &&
+                        testResult.videoMeta.structuredInfo.length > 0
+                          ? testResult.videoMeta.structuredInfo
+                              .slice(0, 2)
+                              .map((info) => {
+                                const prefix =
+                                  info.kind === 'game'
+                                    ? 'Game'
+                                    : info.kind === 'location'
+                                      ? 'Location'
+                                      : 'Info';
+                                return ` · ${prefix}: ${info.label}`;
+                              })
+                              .join('')
                           : ''}
                         {testResult.videoMeta.hasDescription ? ' · Description' : ''}
                         {testResult.videoMeta.tagsCount

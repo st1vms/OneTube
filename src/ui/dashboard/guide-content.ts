@@ -106,11 +106,11 @@ export const DASHBOARD_TAB_GUIDES: Record<DashboardTabKey, TabGuideSpec> = {
           },
           {
             label: 'YouTube Category',
-            text: 'Matches authoritative YouTube categories (e.g. Music, Gaming, Sports) plus Live and Mix playlist status independently of uploader descriptions and tags. When Thumbnails are off, Category + Descriptions & Tags still corroborate genuine music videos while ignoring incidental background-music flags.',
+            text: 'Matches authoritative YouTube categories (e.g. Music, Gaming, Sports), structured video info attached in YouTube metadata (such as Game titles like "Grand Theft Auto V", Movies/Shows, Podcasts, Courses, Sports, and creator-tagged Video Locations—including safe acronyms like "GTA", "gta 5", "rdr2", or "cs2"), plus Live and Mix playlist status independently of uploader descriptions and tags. When Thumbnails are off, Category + Descriptions & Tags still corroborate genuine music videos while ignoring incidental background-music flags.',
           },
           {
             label: 'Descriptions & Tags',
-            text: 'Scans cleaned description lines (ignoring BGM/outro/auto-generated release boilerplate) and uploader hashtags/tags separately from YouTube categories. Isolated mentions and sparse hits buried inside crowded SEO tag lists are weighted lower when Title, Channel, Description prose, and Thumbnail do not corroborate the topic.',
+            text: 'Scans cleaned description lines (ignoring BGM/outro/auto-generated release boilerplate), non-generic YouTube chapters / auto-chapters, and uploader hashtags/tags (preserving hashtags from full long descriptions and superTitle links) separately from YouTube categories. Isolated mentions and sparse hits buried inside crowded SEO tag lists are weighted lower when Title, Channel, Description prose, and Thumbnail do not corroborate the topic.',
           },
           {
             label: 'Thumbnails & Video Frames',
@@ -153,7 +153,7 @@ export const DASHBOARD_TAB_GUIDES: Record<DashboardTabKey, TabGuideSpec> = {
           },
           {
             label: 'Per-rule modalities & surfaces',
-            text: 'Toggle individual sources (Title, Category, Desc/Tags, Thumbnails, Captions) directly in the Popup or Dashboard before or after creating any rule, or restrict target YouTube surfaces here.',
+            text: 'Toggle individual sources (Title, Category, Desc/Tags, Thumbnails, Captions) directly in the Popup or Dashboard before or after creating any rule, or edit any saved rule in place in the Popup (or in the Dashboard) to restrict target YouTube surfaces.',
           },
           {
             label: 'Exact threshold & backups',
@@ -323,7 +323,7 @@ export const DASHBOARD_TAB_GUIDES: Record<DashboardTabKey, TabGuideSpec> = {
           },
           {
             label: 'Detailed match reasons',
-            text: 'Each row explains the exact trigger—Title, Channel name, YouTube Category / Live / Mix, Video Tags (with matched tag count), Description, Thumbnail / Text + Thumbnail AI, Captions, Video Frame, Shorts Ad, or Age-Restricted (18+) flag—plus multi-topic match badges.',
+            text: 'Each row explains the exact trigger—Title, Channel name, YouTube Category / Game / Video Info / Location / Live / Mix, Video Tags (with matched tag count), Description, Thumbnail / Text + Thumbnail AI, Captions, Video Frame, Shorts Ad, or Age-Restricted (18+) flag—plus multi-topic match badges.',
           },
           {
             label: 'Automated checks',
@@ -377,7 +377,7 @@ export const DASHBOARD_TAB_GUIDES: Record<DashboardTabKey, TabGuideSpec> = {
 export const GLOBAL_QUICK_TIPS: GuideItem[] = [
   {
     label: 'Popup quick controls',
-    text: 'Click the YoutubeOne toolbar icon while on YouTube to see live "This page" rule-matched stats (or click "Open YouTube" from other tabs), pause filtering, expand the Built-in Rules selector (Hide Ads in Shorts, Hide NSFW Content), add a topic, pick per-rule sources (Title, Category, Desc/Tags, Thumbnails, Captions) before or after creation (with automatic visual detection for Thumbnails), or adjust sensitivity on the fly.',
+    text: 'Click the YoutubeOne toolbar icon while on YouTube to see live "This page" rule-matched stats (or click "Open YouTube" from other tabs), pause filtering, expand the Built-in Rules selector (Hide Ads in Shorts, Hide NSFW Content), add a topic, click the pencil icon on any saved topic to edit it in place (label, keywords, Hide/Highlight mode, sensitivity, sources, glow color, and Advanced surfaces), or adjust sensitivity and sources on the fly.',
   },
   {
     label: 'Advanced mode',

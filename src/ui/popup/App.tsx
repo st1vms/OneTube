@@ -14,6 +14,7 @@ import {
   deleteRuleAtomic,
   saveSettings,
   toggleRuleAtomic,
+  updateRuleAtomic,
   updateRuleModalitiesAtomic,
   updateRuleThresholdAtomic,
 } from '../../shared/storage';
@@ -79,13 +80,13 @@ const SOURCE_OPTIONS: ReadonlyArray<{
   {
     key: 'category',
     label: 'Category',
-    title: 'YouTube Category, Live & Mix status',
+    title: 'YouTube Category, Game / Video Info, Live & Mix status',
     icon: 'tag',
   },
   {
     key: 'description',
     label: 'Desc/Tags',
-    title: 'Video Descriptions & Uploader Tags',
+    title: 'Video Descriptions, Chapters & Uploader Tags',
     icon: 'file-text',
   },
   {
@@ -107,6 +108,76 @@ const SENSITIVITY_ICONS: Record<(typeof SENSITIVITY_PRESETS)[number]['key'], UiI
   balanced: 'sliders',
   broad: 'radio',
 };
+
+const SURFACE_OPTIONS: ReadonlyArray<{
+  key: keyof Rule['surfaces'];
+  label: string;
+  filterOnly?: boolean;
+}> = [
+  { key: 'feed', label: 'Feed & Search' },
+  { key: 'sidebar', label: 'Up Next' },
+  { key: 'shorts', label: 'Shorts' },
+  { key: 'watch', label: 'Watch Playback', filterOnly: true },
+];
+
+interface InlineEditDraft {
+  id: string;
+  type: RuleType;
+  name: string;
+  keywordsText: string;
+  threshold: number;
+  modalities: Required<Rule['modalities']>;
+  glowColor: string;
+  surfaces: Rule['surfaces'];
+}
+
+interface GlowColorPickerProps {
+  color: string;
+  ariaLabelPrefix: string;
+  onChange: (hex: string) => void;
+}
+
+function GlowColorPicker({
+  color,
+  ariaLabelPrefix,
+  onChange,
+}: GlowColorPickerProps): React.JSX.Element {
+  const isCustom = !DEFAULT_GLOW_PRESETS.some((p) => p.toLowerCase() === color.toLowerCase());
+  return (
+    <div className="swatch-row">
+      <span className="muted" style={{ fontSize: 11 }}>
+        Glow:
+      </span>
+      {DEFAULT_GLOW_PRESETS.map((hex) => (
+        <button
+          key={hex}
+          type="button"
+          className={`swatch-btn ${color.toLowerCase() === hex.toLowerCase() ? 'swatch-btn--active' : ''}`}
+          style={{ background: hex, width: 20, height: 20 }}
+          onClick={() => onChange(hex)}
+          aria-label={`${ariaLabelPrefix} glow color ${hex}`}
+        >
+          <UiIcon name="check" size={11} className="swatch-check" />
+        </button>
+      ))}
+      <label
+        className={`color-picker-swatch color-picker-swatch--sm ${
+          isCustom ? 'color-picker-swatch--active' : ''
+        }`}
+        style={isCustom ? { background: color } : undefined}
+        title="Pick any custom color"
+      >
+        <UiIcon name={isCustom ? 'check' : 'plus'} size={11} className="swatch-picker-icon" />
+        <input
+          type="color"
+          value={color}
+          onChange={(e) => onChange(e.target.value)}
+          aria-label={`${ariaLabelPrefix} custom highlight color`}
+        />
+      </label>
+    </div>
+  );
+}
 
 interface SourcePickerProps {
   modalities: Rule['modalities'];
@@ -303,6 +374,7 @@ export function PopupApp(): React.JSX.Element {
   const quickVisualManualRef = useRef(false);
   const quickClassifySeqRef = useRef(0);
   const [quickColor, setQuickColor] = useState(DEFAULT_GLOW_PRESETS[0]);
+  const [editDraft, setEditDraft] = useState<InlineEditDraft | null>(null);
   const [draftThresholds, setDraftThresholds] = useState<Record<string, number>>({});
   const draftThresholdsRef = useRef<Record<string, number>>({});
   const commitTimersRef = useRef<Map<string, number>>(new Map());
@@ -481,7 +553,101 @@ export function PopupApp(): React.JSX.Element {
       commitTimersRef.current.delete(ruleId);
     }
     lastCommittedRef.current.delete(ruleId);
+    setEditDraft((prev) => (prev?.id === ruleId ? null : prev));
     await deleteRuleAtomic(ruleId);
+    await refresh();
+  };
+
+  const startEditingRule = (rule: Rule) => {
+    const pending = commitTimersRef.current.get(rule.id);
+    if (pending !== undefined) {
+      window.clearTimeout(pending);
+      commitTimersRef.current.delete(rule.id);
+    }
+    const effectiveThreshold = draftThresholdsRef.current[rule.id] ?? rule.threshold;
+    setEditDraft({
+      id: rule.id,
+      type: rule.type,
+      name: rule.name,
+      keywordsText: rule.keywords.join(', '),
+      threshold: effectiveThreshold,
+      modalities: {
+        text: rule.modalities.text,
+        category: rule.modalities.category ?? true,
+        description: rule.modalities.description ?? true,
+        visual: rule.modalities.visual,
+        captions: rule.modalities.captions,
+      },
+      glowColor: rule.glowColor || DEFAULT_GLOW_PRESETS[0],
+      surfaces: {
+        feed: rule.surfaces.feed,
+        sidebar: rule.surfaces.sidebar,
+        shorts: rule.surfaces.shorts,
+        watch: rule.type === 'highlighter' ? false : rule.surfaces.watch,
+      },
+    });
+  };
+
+  const cancelEditingRule = () => {
+    setEditDraft(null);
+  };
+
+  const handleInlineEditSave = async (e: React.FormEvent, originalRule: Rule) => {
+    e.preventDefault();
+    if (!editDraft || editDraft.id !== originalRule.id) return;
+
+    const keywords = editDraft.keywordsText
+      .split(/[,\n;]+/)
+      .map((k) => k.trim())
+      .filter(Boolean);
+    if (keywords.length === 0) return;
+
+    const hasAnySource = SOURCE_OPTIONS.some((s) => editDraft.modalities[s.key]);
+    if (!hasAnySource) return;
+
+    const autoName = keywords[0].charAt(0).toUpperCase() + keywords[0].slice(1);
+    const resolvedName = editDraft.name.trim() || autoName;
+    const roundedThreshold = Math.round(editDraft.threshold * 100) / 100;
+    const resolvedSurfaces: Rule['surfaces'] =
+      editDraft.type === 'highlighter'
+        ? { ...editDraft.surfaces, watch: false }
+        : { ...editDraft.surfaces };
+
+    const pending = commitTimersRef.current.get(originalRule.id);
+    if (pending !== undefined) {
+      window.clearTimeout(pending);
+      commitTimersRef.current.delete(originalRule.id);
+    }
+    if (originalRule.id in draftThresholdsRef.current) {
+      const nextDrafts = { ...draftThresholdsRef.current };
+      delete nextDrafts[originalRule.id];
+      draftThresholdsRef.current = nextDrafts;
+      setDraftThresholds(nextDrafts);
+    }
+    lastCommittedRef.current.set(originalRule.id, roundedThreshold);
+
+    const updatedRule: Rule = {
+      ...originalRule,
+      name: resolvedName,
+      type: editDraft.type,
+      keywords,
+      threshold: roundedThreshold,
+      modalities: { ...editDraft.modalities },
+      glowColor: editDraft.glowColor,
+      surfaces: resolvedSurfaces,
+      updatedAt: Date.now(),
+    };
+
+    setSnapshot((prev) =>
+      prev
+        ? {
+            ...prev,
+            rules: prev.rules.map((r) => (r.id === updatedRule.id ? updatedRule : r)),
+          }
+        : prev
+    );
+    setEditDraft(null);
+    await updateRuleAtomic(updatedRule);
     await refresh();
   };
 
@@ -844,49 +1010,11 @@ export function PopupApp(): React.JSX.Element {
         />
 
         {quickType === 'highlighter' && (
-          <div className="swatch-row">
-            <span className="muted" style={{ fontSize: 11 }}>
-              Glow:
-            </span>
-            {DEFAULT_GLOW_PRESETS.map((hex) => (
-              <button
-                key={hex}
-                type="button"
-                className={`swatch-btn ${quickColor.toLowerCase() === hex.toLowerCase() ? 'swatch-btn--active' : ''}`}
-                style={{ background: hex, width: 20, height: 20 }}
-                onClick={() => setQuickColor(hex)}
-                aria-label={`Glow color ${hex}`}
-              >
-                <UiIcon name="check" size={11} className="swatch-check" />
-              </button>
-            ))}
-            {(() => {
-              const isCustom = !DEFAULT_GLOW_PRESETS.some(
-                (p) => p.toLowerCase() === quickColor.toLowerCase()
-              );
-              return (
-                <label
-                  className={`color-picker-swatch color-picker-swatch--sm ${
-                    isCustom ? 'color-picker-swatch--active' : ''
-                  }`}
-                  style={isCustom ? { background: quickColor } : undefined}
-                  title="Pick any custom color"
-                >
-                  <UiIcon
-                    name={isCustom ? 'check' : 'plus'}
-                    size={11}
-                    className="swatch-picker-icon"
-                  />
-                  <input
-                    type="color"
-                    value={quickColor}
-                    onChange={(e) => setQuickColor(e.target.value)}
-                    aria-label="Custom highlight color"
-                  />
-                </label>
-              );
-            })()}
-          </div>
+          <GlowColorPicker
+            color={quickColor}
+            ariaLabelPrefix="New topic"
+            onChange={setQuickColor}
+          />
         )}
 
         <button
@@ -922,8 +1050,216 @@ export function PopupApp(): React.JSX.Element {
             No topics added yet. Type anything you want to hide or highlight above.
           </div>
         ) : (
-          <div className="rule-list">
+          <div className={`rule-list ${editDraft ? 'rule-list--editing' : ''}`}>
             {snapshot.rules.map((rule) => {
+              const isEditing = editDraft?.id === rule.id;
+              if (isEditing && editDraft) {
+                const parsedEditKeywords = editDraft.keywordsText
+                  .split(/[,\n;]+/)
+                  .map((k) => k.trim())
+                  .filter(Boolean);
+                const canSaveEdit =
+                  parsedEditKeywords.length > 0 &&
+                  SOURCE_OPTIONS.some((s) => editDraft.modalities[s.key]);
+                const visibleSurfaces = SURFACE_OPTIONS.filter(
+                  (s) => !s.filterOnly || editDraft.type === 'filter'
+                );
+
+                return (
+                  <form
+                    key={rule.id}
+                    className="rule-row rule-row--stack rule-row--editing"
+                    aria-label={`Edit ${rule.name}`}
+                    onSubmit={(e) => void handleInlineEditSave(e, rule)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Escape') {
+                        e.preventDefault();
+                        cancelEditingRule();
+                      }
+                    }}
+                  >
+                    <div className="rule-edit-header">
+                      <span className="rule-edit-heading">
+                        <UiIcon name="pencil" size={12} />
+                        <span>Edit topic</span>
+                      </span>
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-icon"
+                        onClick={cancelEditingRule}
+                        title="Cancel editing"
+                        aria-label={`Cancel editing ${rule.name}`}
+                      >
+                        <UiIcon name="x" size={13} />
+                      </button>
+                    </div>
+
+                    <div className="segmented segmented--sm">
+                      <button
+                        type="button"
+                        className={`segmented-btn ${editDraft.type === 'filter' ? 'segmented-btn--hide' : ''}`}
+                        aria-pressed={editDraft.type === 'filter'}
+                        onClick={() =>
+                          setEditDraft((prev) =>
+                            prev
+                              ? {
+                                  ...prev,
+                                  type: 'filter',
+                                  surfaces: {
+                                    ...prev.surfaces,
+                                    watch:
+                                      prev.type === 'highlighter' ? true : prev.surfaces.watch,
+                                  },
+                                }
+                              : prev
+                          )
+                        }
+                      >
+                        <UiIcon name="eye-off" size={12} />
+                        <span>Hide</span>
+                      </button>
+                      <button
+                        type="button"
+                        className={`segmented-btn ${
+                          editDraft.type === 'highlighter' ? 'segmented-btn--highlight' : ''
+                        }`}
+                        aria-pressed={editDraft.type === 'highlighter'}
+                        onClick={() =>
+                          setEditDraft((prev) =>
+                            prev
+                              ? {
+                                  ...prev,
+                                  type: 'highlighter',
+                                  surfaces: { ...prev.surfaces, watch: false },
+                                }
+                              : prev
+                          )
+                        }
+                      >
+                        <UiIcon name="sparkles" size={12} />
+                        <span>Highlight</span>
+                      </button>
+                    </div>
+
+                    <input
+                      className="input input--sm"
+                      placeholder="Rule label (optional)"
+                      aria-label={`Edit ${rule.name} label`}
+                      value={editDraft.name}
+                      onChange={(e) =>
+                        setEditDraft((prev) => (prev ? { ...prev, name: e.target.value } : prev))
+                      }
+                    />
+
+                    <input
+                      className="input input--sm"
+                      placeholder="Keywords, phrases, or channels (comma-separated)"
+                      aria-label={`Edit ${rule.name} keywords`}
+                      value={editDraft.keywordsText}
+                      onChange={(e) =>
+                        setEditDraft((prev) =>
+                          prev ? { ...prev, keywordsText: e.target.value } : prev
+                        )
+                      }
+                      required
+                    />
+
+                    <ThresholdPicker
+                      compact
+                      threshold={editDraft.threshold}
+                      advancedMode={advancedMode}
+                      ariaLabelPrefix={`Edit ${rule.name}`}
+                      onChange={(val) =>
+                        setEditDraft((prev) => (prev ? { ...prev, threshold: val } : prev))
+                      }
+                    />
+
+                    <SourcePicker
+                      compact
+                      modalities={editDraft.modalities}
+                      ariaLabelPrefix={`Edit ${rule.name}`}
+                      onToggle={(key, nextVal) =>
+                        setEditDraft((prev) =>
+                          prev
+                            ? {
+                                ...prev,
+                                modalities: { ...prev.modalities, [key]: nextVal },
+                              }
+                            : prev
+                        )
+                      }
+                    />
+
+                    {editDraft.type === 'highlighter' && (
+                      <GlowColorPicker
+                        color={editDraft.glowColor}
+                        ariaLabelPrefix={`Edit ${rule.name}`}
+                        onChange={(hex) =>
+                          setEditDraft((prev) => (prev ? { ...prev, glowColor: hex } : prev))
+                        }
+                      />
+                    )}
+
+                    {advancedMode && (
+                      <div className="rule-edit-surfaces">
+                        <span className="muted" style={{ fontSize: 11 }}>
+                          Surfaces
+                        </span>
+                        <div
+                          className="rule-edit-surface-grid"
+                          role="group"
+                          aria-label={`Edit ${rule.name} surfaces`}
+                        >
+                          {visibleSurfaces.map((surf) => {
+                            const active = Boolean(editDraft.surfaces[surf.key]);
+                            return (
+                              <button
+                                key={surf.key}
+                                type="button"
+                                className={`source-chip ${active ? 'source-chip--active' : ''}`}
+                                aria-pressed={active}
+                                onClick={() =>
+                                  setEditDraft((prev) =>
+                                    prev
+                                      ? {
+                                          ...prev,
+                                          surfaces: { ...prev.surfaces, [surf.key]: !active },
+                                        }
+                                      : prev
+                                  )
+                                }
+                              >
+                                <UiIcon name={active ? 'check' : 'plus'} size={10} />
+                                <span>{surf.label}</span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+
+                    <div className="rule-edit-actions">
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-ghost"
+                        onClick={cancelEditingRule}
+                      >
+                        <UiIcon name="x" size={12} />
+                        <span>Cancel</span>
+                      </button>
+                      <button
+                        type="submit"
+                        className={`btn btn-sm ${editDraft.type === 'filter' ? 'btn-hide' : 'btn-primary'}`}
+                        disabled={!canSaveEdit}
+                      >
+                        <UiIcon name="check" size={12} />
+                        <span>Save changes</span>
+                      </button>
+                    </div>
+                  </form>
+                );
+              }
+
               const effectiveThreshold = draftThresholds[rule.id] ?? rule.threshold;
               return (
                 <div key={rule.id} className="rule-row rule-row--stack">
@@ -953,23 +1289,34 @@ export function PopupApp(): React.JSX.Element {
                       <div className="rule-row-keywords">{rule.keywords.join(', ')}</div>
                     </div>
 
-                    <label className="switch">
-                      <input
-                        type="checkbox"
-                        checked={rule.enabled}
-                        onChange={(e) => void toggleRule(rule.id, e.target.checked)}
-                      />
-                      <span className="switch-track" />
-                    </label>
-                    <button
-                      type="button"
-                      className="btn btn-ghost btn-icon"
-                      onClick={() => void deleteRule(rule.id)}
-                      title="Remove"
-                      aria-label={`Remove ${rule.name}`}
-                    >
-                      <UiIcon name="trash" size={13} />
-                    </button>
+                    <div className="rule-row-inline-controls">
+                      <label className="switch">
+                        <input
+                          type="checkbox"
+                          checked={rule.enabled}
+                          onChange={(e) => void toggleRule(rule.id, e.target.checked)}
+                        />
+                        <span className="switch-track" />
+                      </label>
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-icon"
+                        onClick={() => startEditingRule(rule)}
+                        title="Edit rule"
+                        aria-label={`Edit ${rule.name}`}
+                      >
+                        <UiIcon name="pencil" size={13} />
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-icon"
+                        onClick={() => void deleteRule(rule.id)}
+                        title="Remove"
+                        aria-label={`Remove ${rule.name}`}
+                      >
+                        <UiIcon name="trash" size={13} />
+                      </button>
+                    </div>
                   </div>
 
                   <div className="rule-row-threshold">

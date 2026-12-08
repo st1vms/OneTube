@@ -688,6 +688,10 @@ textarea {
   overflow-y: auto;
 }
 
+.rule-list--editing {
+  max-height: 440px;
+}
+
 .rule-row {
   display: flex;
   align-items: center;
@@ -707,11 +711,70 @@ textarea {
   flex-shrink: 0;
 }
 
+.rule-row-inline-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
 .rule-row--stack {
   flex-direction: column;
   flex-wrap: nowrap;
   align-items: stretch;
   gap: 8px;
+}
+
+.rule-row--editing {
+  border-color: rgba(56, 189, 248, 0.45);
+  background: color-mix(in srgb, var(--surface) 88%, #38bdf8 12%);
+  box-shadow: 0 0 0 1px rgba(56, 189, 248, 0.16);
+}
+
+.rule-edit-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.rule-edit-heading {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.input--sm {
+  padding: 7px 10px;
+  font-size: 12px;
+}
+
+.rule-edit-surfaces {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.rule-edit-surface-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 5px;
+}
+
+.rule-edit-surface-grid > .source-chip:last-child:nth-child(odd) {
+  grid-column: 1 / -1;
+}
+
+.rule-edit-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  padding-top: 4px;
+  border-top: 1px solid var(--border);
 }
 
 .rule-row-top {

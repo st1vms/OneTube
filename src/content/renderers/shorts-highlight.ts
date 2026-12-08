@@ -120,6 +120,7 @@ export function removeHighlightedShortState(reelEl: HTMLElement): void {
 
 export interface ShortsHighlightQueueOptions {
   onNavigateToShort: (videoId: string, direction: 'prev' | 'next') => void;
+  onBeforeNavClick?: () => void;
 }
 
 /**
@@ -130,10 +131,15 @@ export interface ShortsHighlightQueueOptions {
  */
 export class ShortsHighlightQueueController {
   private readonly onNavigateToShort: (videoId: string, direction: 'prev' | 'next') => void;
+  private readonly onBeforeNavClick?: () => void;
   private readonly items = new Map<string, QueuedHighlightedShort>();
   /** Unified chronological top-to-bottom playback order of Shorts seen in this `/shorts` session */
   private readonly timelineIds: string[] = [];
   private activeVideoId: string | null = null;
+  private hasAnchoredActive = false;
+  /** Fractional anchor when watching a Shorts Ad or temporarily unhydrated reel between two known organic Shorts */
+  private activeAnchorPrevId: string | null = null;
+  private activeAnchorNextId: string | null = null;
   private pendingNav: { fromId: string | null; targetId: string; until: number } | null = null;
   private drawerOpen = false;
   private nextAddedOrder = 0;
@@ -142,6 +148,7 @@ export class ShortsHighlightQueueController {
   private drawerEl: HTMLDivElement | null = null;
   private listEl: HTMLDivElement | null = null;
   private drawerCountEl: HTMLSpanElement | null = null;
+  private drawerPositionEl: HTMLDivElement | null = null;
   private toggleBtnEl: HTMLButtonElement | null = null;
   private toggleDotEl: HTMLSpanElement | null = null;
   private toggleLabelEl: HTMLSpanElement | null = null;
@@ -153,6 +160,7 @@ export class ShortsHighlightQueueController {
 
   constructor(options: ShortsHighlightQueueOptions) {
     this.onNavigateToShort = options.onNavigateToShort;
+    this.onBeforeNavClick = options.onBeforeNavClick;
   }
 
   /**
@@ -160,7 +168,10 @@ export class ShortsHighlightQueueController {
    * YouTube's `reel_watch_sequence`) into the session timeline without ever shuffling already-
    * positioned Shorts across the active Short boundary.
    */
-  public syncTimelineOrder(orderedIds: string[]): void {
+  public syncTimelineOrder(
+    orderedIds: string[],
+    options?: { source?: 'dom' | 'sequence' }
+  ): void {
     const clean: string[] = [];
     const seen = new Set<string>();
     for (const id of orderedIds) {
@@ -183,10 +194,19 @@ export class ShortsHighlightQueueController {
     }
 
     if (firstAnchorSliceIdx === -1) {
-      // No overlap with known timeline yet -> append in exact chronological order
-      for (const id of clean) {
-        this.timelineIds.push(id);
+      // If `reel_watch_sequence` arrived BEFORE the initial active Short S0 mounted (because
+      // YouTube's `reel_watch_sequence` returns `[S1..S8]` without `S0`!), prepend the initial
+      // DOM slice at index 0 so `S0` sits BEFORE `[S1..S8]` instead of stranding all upcoming
+      // Shorts behind `S0` as "passed"!
+      if (options?.source === 'dom' && !this.hasAnchoredActive && this.timelineIds.length > 0) {
+        this.timelineIds.unshift(...clean);
         changed = true;
+      } else {
+        // No overlap with known timeline yet -> append in exact chronological order
+        for (const id of clean) {
+          this.timelineIds.push(id);
+          changed = true;
+        }
       }
     } else {
       // Splice any brand-new IDs that precede the first anchor directly before it
@@ -201,13 +221,20 @@ export class ShortsHighlightQueueController {
         }
       }
 
-      // Walk forward after the first anchor, advancing cursor across existing anchors and splicing new IDs inline
+      // Walk forward after the first anchor, advancing cursor across existing anchors, splicing new IDs inline,
+      // and actively repairing any ID that was previously inserted out of order (e.g. async Pass 1 vs Pass 2C arrival)!
       let cursor = firstAnchorTimelineIdx + 1;
       for (let i = firstAnchorSliceIdx + 1; i < clean.length; i++) {
         const id = clean[i];
         const existingIdx = this.timelineIds.indexOf(id);
         if (existingIdx !== -1) {
-          if (existingIdx >= cursor) {
+          if (existingIdx < cursor) {
+            this.timelineIds.splice(existingIdx, 1);
+            cursor--;
+            this.timelineIds.splice(cursor, 0, id);
+            cursor++;
+            changed = true;
+          } else {
             cursor = existingIdx + 1;
           }
         } else {
@@ -228,18 +255,39 @@ export class ShortsHighlightQueueController {
     return this.timelineIds.indexOf(videoId);
   }
 
+  /**
+   * Computes the current active playback position on the `timelineIds` coordinate line.
+   * Returns an exact integer when on a known organic Short, or a half-step (`idx ± 0.5`) when
+   * currently positioned on a Shorts Ad / unhydrated reel between two known organic Shorts.
+   */
+  private getActiveTimelinePosition(): number {
+    if (this.activeVideoId) {
+      const idx = this.timelineIds.indexOf(this.activeVideoId);
+      if (idx !== -1) return idx;
+    }
+    const prevIdx = this.activeAnchorPrevId
+      ? this.timelineIds.indexOf(this.activeAnchorPrevId)
+      : -1;
+    const nextIdx = this.activeAnchorNextId
+      ? this.timelineIds.indexOf(this.activeAnchorNextId)
+      : -1;
+    if (prevIdx !== -1 && nextIdx !== -1 && prevIdx < nextIdx) {
+      return (prevIdx + nextIdx) / 2;
+    }
+    if (prevIdx !== -1) return prevIdx + 0.5;
+    if (nextIdx !== -1) return nextIdx - 0.5;
+    return -1;
+  }
+
   public getItemRelation(videoId: string): ShortsTimelineRelation {
     if (this.activeVideoId && videoId === this.activeVideoId) {
       return 'playing';
     }
-    if (!this.activeVideoId) {
-      return 'upcoming';
-    }
-    const activeIdx = this.timelineIds.indexOf(this.activeVideoId);
+    const activePos = this.getActiveTimelinePosition();
     const itemIdx = this.timelineIds.indexOf(videoId);
-    if (activeIdx !== -1 && itemIdx !== -1) {
-      if (itemIdx < activeIdx) return 'passed';
-      if (itemIdx > activeIdx) return 'upcoming';
+    if (activePos !== -1 && itemIdx !== -1) {
+      if (itemIdx < activePos) return 'passed';
+      if (itemIdx > activePos) return 'upcoming';
       return 'playing';
     }
     return 'upcoming';
@@ -318,21 +366,28 @@ export class ShortsHighlightQueueController {
     this.render();
   }
 
-  public setActiveVideo(videoId: string | null): void {
-    if (videoId && !VALID_SHORT_ID_RE.test(videoId)) return;
+  public setActiveVideo(
+    videoId: string | null,
+    anchorPrevId: string | null = null,
+    anchorNextId: string | null = null
+  ): void {
+    const cleanId = videoId && VALID_SHORT_ID_RE.test(videoId) ? videoId : null;
+    const cleanPrev = anchorPrevId && VALID_SHORT_ID_RE.test(anchorPrevId) ? anchorPrevId : null;
+    const cleanNext = anchorNextId && VALID_SHORT_ID_RE.test(anchorNextId) ? anchorNextId : null;
 
     // Prevent transient mid-scroll / intermediate-hop frames from bouncing activeVideoId back
     // while stepping through `#shorts-container` toward a Prev/Next target Short.
     if (this.pendingNav) {
       if (Date.now() < this.pendingNav.until) {
-        if (videoId === this.pendingNav.targetId) {
+        if (cleanId === this.pendingNav.targetId) {
           this.pendingNav = null;
         } else if (
           document.documentElement.getAttribute('data-ytai-shorts-stepping') === 'true' ||
-          videoId === this.pendingNav.fromId
+          cleanId === this.pendingNav.fromId ||
+          !cleanId
         ) {
           return;
-        } else if (videoId) {
+        } else {
           this.pendingNav = null;
         }
       } else {
@@ -340,18 +395,44 @@ export class ShortsHighlightQueueController {
       }
     }
 
-    const prevActive = this.activeVideoId;
-    const changed = prevActive !== videoId;
-    this.activeVideoId = videoId;
+    // If neither an active organic ID nor surrounding DOM anchors are available, keep prior position
+    // instead of resetting "You are here" back to the top.
+    if (!cleanId && !cleanPrev && !cleanNext) {
+      return;
+    }
 
-    if (videoId && !this.timelineIds.includes(videoId)) {
-      const prevIdx = prevActive ? this.timelineIds.indexOf(prevActive) : -1;
-      if (prevIdx !== -1) {
-        this.timelineIds.splice(prevIdx + 1, 0, videoId);
+    const prevActive = this.activeVideoId;
+    const changed =
+      prevActive !== cleanId ||
+      this.activeAnchorPrevId !== cleanPrev ||
+      this.activeAnchorNextId !== cleanNext;
+    this.activeVideoId = cleanId;
+    this.activeAnchorPrevId = cleanPrev;
+    this.activeAnchorNextId = cleanNext;
+
+    if (cleanId && !this.timelineIds.includes(cleanId)) {
+      const nextAnchorIdx = cleanNext ? this.timelineIds.indexOf(cleanNext) : -1;
+      const prevAnchorIdx = cleanPrev ? this.timelineIds.indexOf(cleanPrev) : -1;
+      if (prevAnchorIdx !== -1) {
+        this.timelineIds.splice(prevAnchorIdx + 1, 0, cleanId);
+      } else if (nextAnchorIdx !== -1) {
+        this.timelineIds.splice(nextAnchorIdx, 0, cleanId);
       } else {
-        this.timelineIds.push(videoId);
+        const prevIdx = prevActive ? this.timelineIds.indexOf(prevActive) : -1;
+        if (prevIdx !== -1) {
+          this.timelineIds.splice(prevIdx + 1, 0, cleanId);
+        } else if (!this.hasAnchoredActive && this.timelineIds.length > 0) {
+          // First active Short arrived after unanchored `reel_watch_sequence` items `[S1..S8]`:
+          // anchor `S0` at the front so all upcoming sequence Shorts remain strictly ahead!
+          this.timelineIds.unshift(cleanId);
+        } else {
+          this.timelineIds.push(cleanId);
+        }
       }
       this.pruneTimelineIfNeeded();
+    }
+    if (cleanId) {
+      this.hasAnchoredActive = true;
     }
 
     if (changed && this.items.size > 0) {
@@ -393,6 +474,12 @@ export class ShortsHighlightQueueController {
   }
 
   public jumpToNext(): string | null {
+    if (
+      !this.pendingNav &&
+      document.documentElement.getAttribute('data-ytai-shorts-stepping') !== 'true'
+    ) {
+      this.onBeforeNavClick?.();
+    }
     const targetId = this.getNextTargetVideoId();
     if (!targetId) return null;
     this.navigateTo(targetId, 'next');
@@ -400,6 +487,12 @@ export class ShortsHighlightQueueController {
   }
 
   public jumpToPrev(): string | null {
+    if (
+      !this.pendingNav &&
+      document.documentElement.getAttribute('data-ytai-shorts-stepping') !== 'true'
+    ) {
+      this.onBeforeNavClick?.();
+    }
     const targetId = this.getPrevTargetVideoId();
     if (!targetId) return null;
     this.navigateTo(targetId, 'prev');
@@ -414,6 +507,9 @@ export class ShortsHighlightQueueController {
     this.items.clear();
     this.timelineIds.length = 0;
     this.activeVideoId = null;
+    this.hasAnchoredActive = false;
+    this.activeAnchorPrevId = null;
+    this.activeAnchorNextId = null;
     this.pendingNav = null;
     this.drawerOpen = false;
     this.nextAddedOrder = 0;
@@ -452,9 +548,12 @@ export class ShortsHighlightQueueController {
     this.pendingNav = {
       fromId: prevId,
       targetId: videoId,
-      until: Date.now() + 5000,
+      until: Date.now() + 15000,
     };
     this.activeVideoId = videoId;
+    this.hasAnchoredActive = true;
+    this.activeAnchorPrevId = null;
+    this.activeAnchorNextId = null;
     if (!this.timelineIds.includes(videoId)) {
       this.timelineIds.push(videoId);
     }
@@ -511,6 +610,9 @@ export class ShortsHighlightQueueController {
     const header = document.createElement('div');
     header.className = 'ytai-shorts-queue-header';
 
+    const headerMain = document.createElement('div');
+    headerMain.className = 'ytai-shorts-queue-header-main';
+
     const titleWrap = document.createElement('div');
     titleWrap.className = 'ytai-shorts-queue-title';
     const titleText = document.createElement('span');
@@ -518,6 +620,12 @@ export class ShortsHighlightQueueController {
     const countBadge = document.createElement('span');
     countBadge.className = 'ytai-shorts-queue-count';
     titleWrap.append(createContentIcon('sparkles', 14), titleText, countBadge);
+
+    const posSubtitle = document.createElement('div');
+    posSubtitle.className = 'ytai-shorts-queue-position';
+    posSubtitle.setAttribute('data-ytai-role', 'shorts-queue-position');
+
+    headerMain.append(titleWrap, posSubtitle);
 
     const closeBtn = document.createElement('button');
     closeBtn.type = 'button';
@@ -534,7 +642,7 @@ export class ShortsHighlightQueueController {
       this.render();
     });
 
-    header.append(titleWrap, closeBtn);
+    header.append(headerMain, closeBtn);
 
     const list = document.createElement('div');
     list.className = 'ytai-shorts-queue-list';
@@ -575,9 +683,10 @@ export class ShortsHighlightQueueController {
       if (this.drawerOpen && this.listEl) {
         const focusRow =
           this.listEl.querySelector<HTMLElement>('[data-ytai-relation="playing"]') ??
+          this.listEl.querySelector<HTMLElement>('[data-ytai-role="shorts-queue-marker"]') ??
           this.listEl.querySelector<HTMLElement>('[data-ytai-relation="upcoming"]');
         try {
-          focusRow?.scrollIntoView?.({ block: 'nearest' });
+          focusRow?.scrollIntoView?.({ block: 'center' });
         } catch {
           // Ignore scroll errors on stubbed JSDOM elements
         }
@@ -622,6 +731,7 @@ export class ShortsHighlightQueueController {
     this.drawerEl = drawer;
     this.listEl = list;
     this.drawerCountEl = countBadge;
+    this.drawerPositionEl = posSubtitle;
     this.toggleBtnEl = toggleBtn;
     this.toggleDotEl = dot;
     this.toggleLabelEl = label;
@@ -641,6 +751,7 @@ export class ShortsHighlightQueueController {
     this.drawerEl = null;
     this.listEl = null;
     this.drawerCountEl = null;
+    this.drawerPositionEl = null;
     this.toggleBtnEl = null;
     this.toggleDotEl = null;
     this.toggleLabelEl = null;
@@ -664,9 +775,10 @@ export class ShortsHighlightQueueController {
     const nextTargetId = this.getNextTargetVideoId();
     const prevTarget = prevTargetId ? this.items.get(prevTargetId) : undefined;
     const nextTarget = nextTargetId ? this.items.get(nextTargetId) : undefined;
-    const upcomingCount = ordered.filter(
-      (it) => this.getItemRelation(it.videoId) === 'upcoming'
-    ).length;
+    const relations = ordered.map((it) => this.getItemRelation(it.videoId));
+    const playingIdx = relations.indexOf('playing');
+    const passedCount = relations.filter((r) => r === 'passed').length;
+    const upcomingCount = relations.filter((r) => r === 'upcoming').length;
 
     const accentGlow =
       nextTarget?.result.topHighlighter?.glowColor ??
@@ -680,7 +792,9 @@ export class ShortsHighlightQueueController {
     }
     if (this.toggleLabelEl) {
       const total = ordered.length;
-      if (upcomingCount === total) {
+      if (playingIdx !== -1) {
+        this.toggleLabelEl.textContent = `#${playingIdx + 1}/${total} · ${total} Highlighted · ${upcomingCount} ahead`;
+      } else if (upcomingCount === total) {
         this.toggleLabelEl.textContent = `${total} Highlighted`;
       } else {
         this.toggleLabelEl.textContent = `${total} Highlighted · ${upcomingCount} ahead`;
@@ -688,6 +802,21 @@ export class ShortsHighlightQueueController {
     }
     if (this.drawerCountEl) {
       this.drawerCountEl.textContent = String(ordered.length);
+    }
+    if (this.drawerPositionEl) {
+      const total = ordered.length;
+      if (playingIdx !== -1) {
+        this.drawerPositionEl.textContent =
+          upcomingCount > 0
+            ? `Playing #${playingIdx + 1} of ${total} · ${upcomingCount} ahead`
+            : `Playing #${playingIdx + 1} of ${total} · end of list`;
+      } else if (passedCount === 0) {
+        this.drawerPositionEl.textContent = `Before #1 · ${upcomingCount} ahead`;
+      } else if (upcomingCount === 0) {
+        this.drawerPositionEl.textContent = `Past all ${total} · scroll down for more`;
+      } else {
+        this.drawerPositionEl.textContent = `Between #${passedCount} & #${passedCount + 1} · ${upcomingCount} ahead`;
+      }
     }
     if (this.toggleBtnEl) {
       this.toggleBtnEl.setAttribute('aria-expanded', String(this.drawerOpen));
@@ -742,8 +871,11 @@ export class ShortsHighlightQueueController {
 
     const renderSig = [
       this.activeVideoId ?? '',
-      ...ordered.map((it) => {
-        const rel = this.getItemRelation(it.videoId);
+      `${this.activeAnchorPrevId ?? ''}:${this.activeAnchorNextId ?? ''}`,
+      nextTargetId ?? '',
+      `${passedCount}:${playingIdx}:${upcomingCount}`,
+      ...ordered.map((it, idx) => {
+        const rel = relations[idx];
         const matchesSig = computeShortsHighlightSig(getMatchedHighlighters(it.result));
         return `${it.videoId}:${rel}:${it.title}:${it.channelName}:${matchesSig}`;
       }),
@@ -753,19 +885,45 @@ export class ShortsHighlightQueueController {
     this.lastRenderSig = renderSig;
 
     const frag = document.createDocumentFragment();
-    for (const item of ordered) {
+    const buildPositionMarker = (labelText: string): HTMLDivElement => {
+      const marker = document.createElement('div');
+      marker.className = 'ytai-shorts-queue-marker';
+      marker.setAttribute('data-ytai-role', 'shorts-queue-marker');
+      const dotEl = document.createElement('span');
+      dotEl.className = 'ytai-shorts-queue-marker-dot';
+      dotEl.setAttribute('aria-hidden', 'true');
+      const txtEl = document.createElement('span');
+      txtEl.textContent = labelText;
+      marker.append(dotEl, txtEl);
+      return marker;
+    };
+
+    let markerInserted = playingIdx !== -1;
+    for (let i = 0; i < ordered.length; i++) {
+      const item = ordered[i];
       const matched = getMatchedHighlighters(item.result);
       const glow = matched[0]?.glowColor ?? '#38bdf8';
-      const relation = this.getItemRelation(item.videoId);
+      const relation = relations[i];
       const isPlaying = relation === 'playing';
       const isPassed = relation === 'passed';
+      const isNextTarget = item.videoId === nextTargetId;
+
+      if (!markerInserted && relation === 'upcoming') {
+        frag.appendChild(
+          buildPositionMarker(
+            passedCount === 0 ? 'You are here (above #1)' : 'You are here'
+          )
+        );
+        markerInserted = true;
+      }
 
       const row = document.createElement('button');
       row.type = 'button';
-      row.className = `ytai-shorts-queue-item${isPlaying ? ' ytai-shorts-queue-item--playing' : ''}${isPassed ? ' ytai-shorts-queue-item--passed' : ''}`;
+      row.className = `ytai-shorts-queue-item${isPlaying ? ' ytai-shorts-queue-item--playing' : ''}${isPassed ? ' ytai-shorts-queue-item--passed' : ''}${isNextTarget ? ' ytai-shorts-queue-item--next' : ''}`;
       row.setAttribute('data-ytai-role', 'shorts-queue-item');
       row.setAttribute('data-ytai-video-id', item.videoId);
       row.setAttribute('data-ytai-relation', relation);
+      row.setAttribute('data-ytai-queue-index', String(i + 1));
       row.style.setProperty('--ytai-glow-color', glow);
 
       const thumbWrap = document.createElement('div');
@@ -775,7 +933,10 @@ export class ShortsHighlightQueueController {
       img.src = item.thumbnailUrl;
       img.alt = item.title || 'Highlighted Short';
       img.loading = 'lazy';
-      thumbWrap.appendChild(img);
+      const indexBadge = document.createElement('span');
+      indexBadge.className = 'ytai-shorts-queue-index';
+      indexBadge.textContent = `#${i + 1}`;
+      thumbWrap.append(img, indexBadge);
 
       const body = document.createElement('div');
       body.className = 'ytai-shorts-queue-item-body';
@@ -799,8 +960,19 @@ export class ShortsHighlightQueueController {
         ? 'ytai-shorts-queue-status ytai-shorts-queue-status--playing'
         : isPassed
           ? 'ytai-shorts-queue-status ytai-shorts-queue-status--passed'
-          : 'ytai-shorts-queue-status ytai-shorts-queue-status--upcoming';
-      status.textContent = isPlaying ? 'Playing' : isPassed ? 'Passed' : 'Up next';
+          : isNextTarget
+            ? 'ytai-shorts-queue-status ytai-shorts-queue-status--next'
+            : 'ytai-shorts-queue-status ytai-shorts-queue-status--upcoming';
+      status.textContent = isPlaying
+        ? 'Playing'
+        : isPassed
+          ? 'Passed'
+          : isNextTarget
+            ? 'Up next'
+            : 'Ahead';
+      if (isPlaying) {
+        status.style.color = getReadablePillTextColor(glow);
+      }
       metaLine.appendChild(status);
       body.appendChild(metaLine);
 
@@ -824,6 +996,10 @@ export class ShortsHighlightQueueController {
       });
 
       frag.appendChild(row);
+    }
+
+    if (!markerInserted) {
+      frag.appendChild(buildPositionMarker('You are here (scroll down for more)'));
     }
 
     this.listEl.replaceChildren(frag);

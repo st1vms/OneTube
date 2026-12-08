@@ -14,6 +14,7 @@ export type MatchSource =
   | 'title'
   | 'channel'
   | 'category'
+  | 'video_info'
   | 'description'
   | 'tag'
   | 'title_semantic'
@@ -27,6 +28,13 @@ export type MatchSource =
   | 'video_frame'
   | 'shorts_ad'
   | 'age_restricted';
+
+export type StructuredVideoInfoKind = 'game' | 'entity' | 'location';
+
+export interface StructuredVideoInfoItem {
+  kind: StructuredVideoInfoKind;
+  label: string;
+}
 
 export const SHORTS_AD_RULE_ID = 'builtin:hide-shorts-ads';
 export const SHORTS_AD_RULE_NAME = 'Hide Ads in Shorts';
@@ -62,9 +70,9 @@ export interface Rule {
   surfaces: Record<SurfaceType, boolean>;
   modalities: {
     text: boolean;
-    /** Match against authoritative YouTube category, Live, and Mix labels (defaults to true when omitted) */
+    /** Match against authoritative YouTube category, structured video info (Game/Show/Podcast/Course/Location), Live, and Mix labels (defaults to true when omitted) */
     category?: boolean;
-    /** Match against video/Short description and YouTube tags/hashtags (defaults to true when omitted) */
+    /** Match against video/Short description, chapters, and YouTube tags/hashtags (defaults to true when omitted) */
     description?: boolean;
     visual: boolean;
     captions: boolean;
@@ -86,6 +94,8 @@ export interface VideoCardInput {
   tags?: string[];
   /** Authoritative YouTube microformat category (e.g. "Music", "Gaming", "Sports") */
   category?: string;
+  /** Authoritative non-music structured YouTube video info (e.g. attached Game, Movie/Show, Podcast, Course, or Location) */
+  structuredInfo?: StructuredVideoInfoItem[];
   /** True when the video is a live stream or live premiere */
   isLive?: boolean;
   /** True when the card is a YouTube Mix/Radio playlist */

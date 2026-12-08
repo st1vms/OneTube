@@ -1,4 +1,4 @@
-import { stripCaptionStageCues } from '../../shared/description-utils';
+import { mergeStructuredVideoInfo, stripCaptionStageCues } from '../../shared/description-utils';
 import type {
   CaptionCue,
   CaptionTrackInfo,
@@ -47,6 +47,7 @@ export class WatchPageMonitor {
   private description = '';
   private tags: string[] = [];
   private category: string | undefined;
+  private structuredInfo: import('../../shared/types').StructuredVideoInfoItem[] = [];
   private isLive = false;
   private isAgeRestricted = false;
   private settings: ExtensionSettings | null = null;
@@ -122,6 +123,10 @@ export class WatchPageMonitor {
     this.channelName = '';
     this.description = '';
     this.tags = [];
+    this.category = undefined;
+    this.structuredInfo = [];
+    this.isLive = false;
+    this.isAgeRestricted = false;
     this.dismissedRuleIds.clear();
     this.captionMatches = [];
     this.captionsReceivedForVideo = false;
@@ -285,6 +290,7 @@ export class WatchPageMonitor {
       description?: string;
       tags?: string[];
       category?: string;
+      structuredInfo?: import('../../shared/types').StructuredVideoInfoItem[];
       isLive?: boolean;
       isAgeRestricted?: boolean;
     }
@@ -299,7 +305,11 @@ export class WatchPageMonitor {
       this.channelName = meta.channelName.trim();
       changed = true;
     }
-    if (meta.description && meta.description.trim() && meta.description.trim() !== this.description) {
+    if (
+      meta.description &&
+      meta.description.trim() &&
+      meta.description.trim().length > this.description.length
+    ) {
       this.description = meta.description.trim();
       changed = true;
     }
@@ -322,6 +332,15 @@ export class WatchPageMonitor {
         this.tags = [...this.tags, meta.category];
       }
       changed = true;
+    }
+    if (meta.structuredInfo && meta.structuredInfo.length > 0) {
+      const prevSig = this.structuredInfo.map((s) => `${s.kind}:${s.label}`).join('|');
+      const nextStructured = mergeStructuredVideoInfo(this.structuredInfo, meta.structuredInfo);
+      const nextSig = nextStructured.map((s) => `${s.kind}:${s.label}`).join('|');
+      if (nextSig !== prevSig) {
+        this.structuredInfo = nextStructured;
+        changed = true;
+      }
     }
     if (meta.isLive && !this.isLive) {
       this.isLive = true;
@@ -499,6 +518,7 @@ export class WatchPageMonitor {
       description: this.description || undefined,
       tags: this.tags.length > 0 ? this.tags : undefined,
       category: this.category,
+      structuredInfo: this.structuredInfo.length > 0 ? this.structuredInfo : undefined,
       isLive: this.isLive || undefined,
       isAgeRestricted: this.isAgeRestricted || undefined,
       thumbnailUrl: buildFallbackThumbnailUrl(this.videoId),

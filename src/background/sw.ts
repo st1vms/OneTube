@@ -3,6 +3,10 @@ import {
   getEffectiveRules,
 } from '../shared/builtin-rules';
 import {
+  isRichStructuredInfoCategory,
+  mergeStructuredVideoInfo,
+} from '../shared/description-utils';
+import {
   buildDiagnosticExportBundle,
   buildDiagnosticExportFilename,
   classifyYouTubePageType,
@@ -59,6 +63,7 @@ import {
   type PageStats,
   type Rule,
   type SessionStats,
+  type StructuredVideoInfoItem,
   type VideoCardInput,
   type WatchContext,
 } from '../shared/types';
@@ -70,7 +75,7 @@ import {
   extractVideoIdFromInput,
   fetchCaptionsPayload,
   fetchCardCaptionsForVideo,
-  fetchCardMusicAttribution,
+  fetchCardStructuredAttribution,
   fetchVideoMetadataForCard,
   fetchVideoThumbnailsAsBase64,
   fetchWatchCaptionsFallback,
@@ -1113,6 +1118,7 @@ function mergeCardMetadata(video: VideoCardInput, meta: CardVideoMetadata): Vide
   // badge, or single-track list=RD<videoId>&start_radio=1 URL) even when the uploader categorized
   // an anime OP / AMV / game OST under "Film & Animation" or "Gaming".
   const preservedOfficialMusic = Boolean(video.isOfficialMusicTrack || meta.isOfficialMusicTrack);
+  const mergedStructuredInfo = mergeStructuredVideoInfo(video.structuredInfo, meta.structuredInfo);
 
   return {
     ...video,
@@ -1121,6 +1127,7 @@ function mergeCardMetadata(video: VideoCardInput, meta: CardVideoMetadata): Vide
     description: descParts.join('\n') || video.description,
     tags: mergedTags.length > 0 ? mergedTags : filteredCardTags.length > 0 ? filteredCardTags : undefined,
     category: meta.category || video.category || undefined,
+    structuredInfo: mergedStructuredInfo.length > 0 ? mergedStructuredInfo : undefined,
     isLive: Boolean(video.isLive || meta.isLive) || undefined,
     isOfficialMusicTrack: preservedOfficialMusic || undefined,
     isAgeRestricted: Boolean(video.isAgeRestricted || meta.isAgeRestricted) || undefined,
@@ -1243,6 +1250,12 @@ function resolveCardFetchVideoId(video: VideoCardInput): string | null {
   return mixSeed ? mixSeed[1] : null;
 }
 
+function computeCardInputSig(video: VideoCardInput): string {
+  const structuredSig =
+    video.structuredInfo?.map((s) => `${s.kind}:${s.label}`).join(',') ?? '';
+  return `${video.title}\u0000${video.channelName}\u0000${video.category ?? ''}\u0000${structuredSig}`;
+}
+
 function mergeVideoCardInputs(prev: VideoCardInput, next: VideoCardInput): VideoCardInput {
   const mergedTags: string[] = [];
   const seen = new Set<string>();
@@ -1261,6 +1274,7 @@ function mergeVideoCardInputs(prev: VideoCardInput, next: VideoCardInput): Video
       : /-\s*topic\s*$/i.test(prev.channelName)
         ? prev.channelName
         : next.channelName || prev.channelName;
+  const mergedStructuredInfo = mergeStructuredVideoInfo(prev.structuredInfo, next.structuredInfo);
   return {
     ...prev,
     ...next,
@@ -1273,6 +1287,7 @@ function mergeVideoCardInputs(prev: VideoCardInput, next: VideoCardInput): Video
         : prev.description,
     tags: mergedTags.length > 0 ? mergedTags : undefined,
     category: next.category ?? prev.category,
+    structuredInfo: mergedStructuredInfo.length > 0 ? mergedStructuredInfo : undefined,
     isLive: Boolean(prev.isLive || next.isLive) || undefined,
     isMix: Boolean(prev.isMix || next.isMix) || undefined,
     isOfficialMusicTrack:
@@ -1455,6 +1470,7 @@ async function processPass2MetaItem(item: QueuedPass2Item): Promise<void> {
       hasMeta: Boolean(meta),
       resolvedVia: meta?.resolvedVia ?? null,
       category: meta?.category ?? null,
+      structuredInfoCount: meta?.structuredInfo?.length ?? 0,
       isMix: Boolean(item.video.isMix),
       isLive: Boolean(meta?.isLive || item.video.isLive),
       isOfficialMusicTrack: Boolean(meta?.isOfficialMusicTrack || item.video.isOfficialMusicTrack),
@@ -1463,13 +1479,21 @@ async function processPass2MetaItem(item: QueuedPass2Item): Promise<void> {
     }
   );
 
-  if (meta && (meta.description || meta.tags.length > 0 || meta.title || meta.category)) {
+  if (
+    meta &&
+    (meta.description ||
+      meta.tags.length > 0 ||
+      meta.title ||
+      meta.category ||
+      (meta.structuredInfo && meta.structuredInfo.length > 0))
+  ) {
     latestVideo = mergeCardMetadata(item.video, meta);
     updateVideoMetaIndex(latestVideo.videoId, latestVideo.title, latestVideo.channelName);
+    const metaCardKey = makeSwCardKey(tabId, navGen, jobHash, latestVideo.videoId);
+    cardInputSigByKey.set(metaCardKey, computeCardInputSig(latestVideo));
+    pass1DispatchedCardKeys.add(metaCardKey);
     if (!isSwCardFullySatisfied(tabId, navGen, jobHash, latestVideo.videoId, latestVideo.surface)) {
-      const alreadyMasked = maskedCardKeys.has(
-        makeSwCardKey(tabId, navGen, jobHash, latestVideo.videoId)
-      );
+      const alreadyMasked = maskedCardKeys.has(metaCardKey);
       const pass2MetaPriority = alreadyMasked
         ? item.video.priority + 10
         : item.video.priority <= 2
@@ -1493,13 +1517,17 @@ async function processPass2MetaItem(item: QueuedPass2Item): Promise<void> {
     return;
   }
 
-  // Queue background Content-ID / Search Music attribution in its own decoupled pool
-  // so generic "People & Blogs" / "Entertainment" cards never starve Pass 2A metadata slots!
+  // Queue background `/youtubei/v1/next` attribution in its own decoupled pool:
+  // - Generic ("People & Blogs" / "Entertainment") cards check Content-ID Music + structured video info.
+  // - Rich-entity categories (Gaming, Film & Animation, Movies, Shows, Sports, Education, Travel & Events)
+  //   check structured video info (e.g. attached Game like "Grand Theft Auto V", Location, Chapters).
   const shouldCheckMusicAttr = Boolean(
     item.fetchVid &&
-      !latestVideo.category &&
-      (!meta || (!meta.category && !meta.musicAttributionChecked)) &&
-      needsDescriptionForSurface(latestVideo.surface)
+      needsDescriptionForSurface(latestVideo.surface) &&
+      ((!latestVideo.category && (!meta || (!meta.category && !meta.musicAttributionChecked))) ||
+        (isRichStructuredInfoCategory(latestVideo.category) &&
+          !(latestVideo.structuredInfo && latestVideo.structuredInfo.length > 0) &&
+          !meta?.structuredAttrChecked))
   );
   if (shouldCheckMusicAttr) {
     upsertQueueItems(
@@ -1587,45 +1615,96 @@ async function processPass2AttrItem(item: QueuedPass2Item): Promise<void> {
   if (isSwCardFullySatisfied(tabId, navGen, jobHash, item.video.videoId, item.video.surface)) {
     return;
   }
-  if (item.video.category) return;
+  const wantsMusic = !item.video.category;
+  const wantsStructured =
+    isRichStructuredInfoCategory(item.video.category) &&
+    !(item.video.structuredInfo && item.video.structuredInfo.length > 0);
+  if (!wantsMusic && !wantsStructured) return;
 
-  const baseMeta = item.resolvedMeta ?? getCachedCardMetadata(item.fetchVid) ?? null;
-  const musicCategory = await fetchCardMusicAttribution(item.fetchVid, baseMeta);
+  const baseMeta =
+    item.resolvedMeta ??
+    getCachedCardMetadata(item.fetchVid) ??
+    (item.video.category
+      ? {
+          title: item.video.title,
+          channelName: item.video.channelName,
+          description: item.video.description ?? '',
+          tags: item.video.tags ?? [],
+          category: item.video.category,
+          structuredInfo: item.video.structuredInfo,
+          isLive: Boolean(item.video.isLive),
+          isOfficialMusicTrack: item.video.isOfficialMusicTrack,
+          isAgeRestricted: item.video.isAgeRestricted,
+        }
+      : null);
+  const attrRes = await fetchCardStructuredAttribution(item.fetchVid, baseMeta);
   if (
-    !musicCategory ||
+    !attrRes ||
     isPass2ItemStale(item) ||
     isSwCardFullySatisfied(tabId, navGen, jobHash, item.video.videoId, item.video.surface)
   ) {
     return;
   }
 
+  const promotedCategory = attrRes.promotedCategory;
+  const mergedStructuredInfo = mergeStructuredVideoInfo(
+    item.video.structuredInfo,
+    attrRes.structuredInfo
+  );
+  const prevStructuredSig =
+    item.video.structuredInfo?.map((s) => `${s.kind}:${s.label}`).join('|') ?? '';
+  const nextStructuredSig = mergedStructuredInfo.map((s) => `${s.kind}:${s.label}`).join('|');
+  const structuredAdded = nextStructuredSig !== prevStructuredSig;
+  const updatedTags = item.video.tags ? [...item.video.tags] : [];
+  let tagsAddedCount = 0;
+  for (const cand of [
+    ...attrRes.tagsAdded,
+    ...(promotedCategory ? [promotedCategory] : []),
+  ]) {
+    const clean = cand.trim();
+    if (clean && !updatedTags.some((t) => t.toLocaleLowerCase() === clean.toLocaleLowerCase())) {
+      updatedTags.push(clean);
+      tagsAddedCount++;
+    }
+  }
+  const hasChaptersAdded = Boolean(
+    attrRes.descriptionWithChapters &&
+      attrRes.descriptionWithChapters !== (item.video.description ?? '')
+  );
+
+  if (!promotedCategory && !structuredAdded && tagsAddedCount === 0 && !hasChaptersAdded) {
+    return;
+  }
+
   swDiag.log(
     'network',
     'debug',
-    'pass2_music_attr_resolved',
-    `Promoted card category via Music attribution`,
+    'pass2_card_attr_resolved',
+    'Resolved card attribution & structured video info via /next',
     {
       videoId: item.video.videoId,
       fetchVid: item.fetchVid,
       surface: item.video.surface,
-      promotedCategory: musicCategory,
+      promotedCategory: promotedCategory ?? null,
+      structuredInfoCount: mergedStructuredInfo.length,
+      structuredInfoKinds: Array.from(new Set(mergedStructuredInfo.map((s) => s.kind))),
+      tagsAddedCount,
+      hasChaptersAdded,
     }
   );
 
-  const updatedTags = item.video.tags ? [...item.video.tags] : [];
-  if (!updatedTags.some((t) => t.toLocaleLowerCase() === musicCategory.toLocaleLowerCase())) {
-    updatedTags.push(musicCategory);
-  }
   const enrichedVideo: VideoCardInput = {
     ...item.video,
-    category: musicCategory,
-    tags: updatedTags,
+    description: hasChaptersAdded ? attrRes.descriptionWithChapters : item.video.description,
+    category: item.video.category ?? promotedCategory ?? undefined,
+    structuredInfo: mergedStructuredInfo.length > 0 ? mergedStructuredInfo : undefined,
+    tags: updatedTags.length > 0 ? updatedTags.slice(0, 40) : undefined,
     isOfficialMusicTrack:
-      Boolean(item.video.isOfficialMusicTrack || musicCategory === 'Music') || undefined,
+      Boolean(item.video.isOfficialMusicTrack || promotedCategory === 'Music') || undefined,
   };
-  const alreadyMasked = maskedCardKeys.has(
-    makeSwCardKey(tabId, navGen, jobHash, enrichedVideo.videoId)
-  );
+  const attrCardKey = makeSwCardKey(tabId, navGen, jobHash, enrichedVideo.videoId);
+  cardInputSigByKey.set(attrCardKey, computeCardInputSig(enrichedVideo));
+  const alreadyMasked = maskedCardKeys.has(attrCardKey);
   const attrPriority = alreadyMasked
     ? item.video.priority + 10
     : item.video.priority <= 2
@@ -1688,7 +1767,11 @@ async function processPass2VisualItem(item: QueuedPass2Item): Promise<void> {
   const cachedMeta = item.fetchVid ? getCachedCardMetadata(item.fetchVid) : undefined;
   const latestVideo =
     cachedMeta &&
-    (cachedMeta.description || cachedMeta.tags.length > 0 || cachedMeta.title || cachedMeta.category)
+    (cachedMeta.description ||
+      cachedMeta.tags.length > 0 ||
+      cachedMeta.title ||
+      cachedMeta.category ||
+      (cachedMeta.structuredInfo && cachedMeta.structuredInfo.length > 0))
       ? mergeCardMetadata(item.video, cachedMeta)
       : item.video;
 
@@ -1782,7 +1865,11 @@ async function processPass2CaptionItem(item: QueuedPass2Item): Promise<void> {
   const latestMeta = getCachedCardMetadata(item.fetchVid) ?? cachedMeta;
   const latestVideo =
     latestMeta &&
-    (latestMeta.description || latestMeta.tags.length > 0 || latestMeta.title || latestMeta.category)
+    (latestMeta.description ||
+      latestMeta.tags.length > 0 ||
+      latestMeta.title ||
+      latestMeta.category ||
+      (latestMeta.structuredInfo && latestMeta.structuredInfo.length > 0))
       ? mergeCardMetadata(item.video, latestMeta)
       : item.video;
 
@@ -2025,7 +2112,21 @@ async function handleContentMessage(tabId: number, msg: ContentToSwMessage): Pro
         const wantsCaptions = Boolean(fetchVid && needsCaptionsForSurface(video.surface));
 
         const cardKey = makeSwCardKey(tabId, navGen, jobHash, video.videoId);
-        const inputSig = `${video.title}\u0000${video.channelName}\u0000${video.category ?? ''}`;
+        const cachedMeta =
+          fetchVid && (wantsPlayerMeta || needsDescriptionForSurface(video.surface))
+            ? getCachedCardMetadata(fetchVid)
+            : undefined;
+        const pass1Video =
+          cachedMeta &&
+          (cachedMeta.description ||
+            cachedMeta.tags.length > 0 ||
+            cachedMeta.title ||
+            cachedMeta.category ||
+            (cachedMeta.structuredInfo && cachedMeta.structuredInfo.length > 0))
+            ? mergeCardMetadata(video, cachedMeta)
+            : video;
+
+        const inputSig = computeCardInputSig(pass1Video);
         const prevInputSig = cardInputSigByKey.get(cardKey);
         const inputMetadataChanged = prevInputSig !== undefined && prevInputSig !== inputSig;
         if (cardInputSigByKey.size >= MAX_SETTLED_CARD_TRACK && !cardInputSigByKey.has(cardKey)) {
@@ -2043,13 +2144,6 @@ async function handleContentMessage(tabId: number, msg: ContentToSwMessage): Pro
           captionCompletedCardKeys.delete(cardKey);
           inFlightCaptionJobs.delete(cardKey);
         }
-
-        const cachedMeta = wantsPlayerMeta && fetchVid ? getCachedCardMetadata(fetchVid) : undefined;
-        const pass1Video =
-          cachedMeta &&
-          (cachedMeta.description || cachedMeta.tags.length > 0 || cachedMeta.title || cachedMeta.category)
-            ? mergeCardMetadata(video, cachedMeta)
-            : video;
 
         updateVideoMetaIndex(pass1Video.videoId, pass1Video.title, pass1Video.channelName);
 
@@ -2088,11 +2182,17 @@ async function handleContentMessage(tabId: number, msg: ContentToSwMessage): Pro
         }
 
         const needMusicAttr = Boolean(
-          wantsDesc &&
-            !pass1Video.category &&
-            cachedMeta &&
-            !cachedMeta.category &&
-            !cachedMeta.musicAttributionChecked
+          fetchVid &&
+            needsDescriptionForSurface(video.surface) &&
+            !needDesc &&
+            ((wantsDesc &&
+              !pass1Video.category &&
+              cachedMeta &&
+              !cachedMeta.category &&
+              !cachedMeta.musicAttributionChecked) ||
+              (isRichStructuredInfoCategory(pass1Video.category) &&
+                !(pass1Video.structuredInfo && pass1Video.structuredInfo.length > 0) &&
+                !cachedMeta?.structuredAttrChecked))
         );
         const needCaptions = Boolean(
           wantsCaptions &&
@@ -3384,6 +3484,7 @@ chrome.runtime.onMessage.addListener(
           let sampleDescription: string | undefined;
           let sampleTags: string[] | undefined;
           let sampleCategory: string | undefined;
+          let sampleStructuredInfo: StructuredVideoInfoItem[] | undefined;
           let sampleIsLive: boolean | undefined;
           let sampleIsOfficialMusicTrack: boolean | undefined;
           let sampleImageBase64 = msg.sampleImageBase64;
@@ -3450,6 +3551,7 @@ chrome.runtime.onMessage.addListener(
             sampleDescription = fetched.description;
             sampleTags = fetched.tags;
             sampleCategory = fetched.category;
+            sampleStructuredInfo = fetched.structuredInfo;
             sampleIsLive = fetched.isLive;
             sampleIsOfficialMusicTrack = fetched.isOfficialMusicTrack;
             if (!sampleIsOfficialMusicTrack && msg.sampleUrl) {
@@ -3485,6 +3587,7 @@ chrome.runtime.onMessage.addListener(
                 : undefined,
               tagsCount: fetched.tags?.length ?? 0,
               category: fetched.category,
+              structuredInfo: fetched.structuredInfo,
               hasDescription: Boolean(fetched.description?.trim()),
             };
           }
@@ -3499,6 +3602,7 @@ chrome.runtime.onMessage.addListener(
             sampleDescription,
             sampleTags,
             sampleCategory,
+            sampleStructuredInfo,
             sampleIsLive,
             sampleIsOfficialMusicTrack,
             sampleImageBase64,

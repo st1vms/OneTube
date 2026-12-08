@@ -14,6 +14,7 @@ import type {
   Rule,
   RuleMatch,
   SessionStats,
+  StructuredVideoInfoItem,
   VideoCardInput,
   VideoEvaluationResult,
   WatchCaptionMatch,
@@ -170,6 +171,7 @@ export type SwToOffscreenMessage =
       sampleDescription?: string;
       sampleTags?: string[];
       sampleCategory?: string;
+      sampleStructuredInfo?: StructuredVideoInfoItem[];
       sampleIsLive?: boolean;
       sampleIsOfficialMusicTrack?: boolean;
       sampleImageBase64?: string;
@@ -197,6 +199,7 @@ export interface TestVideoMeta {
   descriptionPreview?: string;
   tagsCount?: number;
   category?: string;
+  structuredInfo?: StructuredVideoInfoItem[];
   hasDescription?: boolean;
 }
 
@@ -391,6 +394,7 @@ export type MainWorldBridgePayload =
       description?: string;
       tags?: string[];
       category?: string;
+      structuredInfo?: StructuredVideoInfoItem[];
       isLive?: boolean;
       isAd?: boolean;
       isAgeRestricted?: boolean;
@@ -414,6 +418,10 @@ export type MainWorldBridgePayload =
     };
 
 export type MainWorldRequestPayload =
+  | {
+      channel: typeof MAIN_WORLD_CHANNEL;
+      type: 'BRIDGE_READY';
+    }
   | {
       channel: typeof MAIN_WORLD_CHANNEL;
       type: 'REQUEST_WATCH_CAPTIONS';

@@ -1,6 +1,10 @@
 import {
+  appendUniqueChaptersToDescription,
+  extractHashtagsFromText,
   extractMusicVideoIdsFromYouTubeData,
+  extractStructuredVideoInfoFromInitialData,
   extractVerifiedMusicCategoryFromInitialData,
+  mergeStructuredVideoInfo,
   normalizeYouTubeCategoryTag,
 } from '../shared/description-utils';
 import {
@@ -9,7 +13,8 @@ import {
   type MainWorldRequestPayload,
   type ShortsSequenceItem,
 } from '../shared/messages';
-import type { CaptionCue, CaptionTrackInfo } from '../shared/types';
+import type { CaptionCue, CaptionTrackInfo, StructuredVideoInfoItem } from '../shared/types';
+import { ShortsFeedNavigator } from './shorts-navigator';
 
 interface RawCaptionTrack {
   baseUrl?: string;
@@ -52,15 +57,15 @@ interface RawPlayerResponse {
 }
 
 const postedMetaSignatures = new Map<string, string>();
+const cachedVideoMetaPayloads = new Map<
+  string,
+  Extract<MainWorldBridgePayload, { type: 'SHORTS_VIDEO_META' }>
+>();
+const cachedShortsSequenceBatches: ShortsSequenceItem[][] = [];
+const MAX_CACHED_SEQUENCE_BATCHES = 25;
 let lastPostedSequenceSig = '';
 let lastShortsSeqProbeAt = 0;
 let hasSpaNavigated = false;
-let activeShortStepSession: {
-  targetVideoId: string;
-  timer: number | null;
-  savedMuteStates: Map<HTMLVideoElement, boolean>;
-  cleanupUserListeners: () => void;
-} | null = null;
 
 const tracksByVideoId = new Map<string, CaptionTrackInfo[]>();
 const payloadByVideoId = new Map<string, { rawPayload: string; format: 'json3' | 'xml' }>();
@@ -472,13 +477,25 @@ function ingestCardMusicData(data: unknown): void {
   }
 }
 
-function inspectNextData(data: unknown, explicitVideoId?: string | null): void {
+function inspectNextData(
+  data: unknown,
+  explicitVideoId?: string | null,
+  fallbackCategory?: string | null
+): void {
   if (!data || typeof data !== 'object') return;
   ingestCardMusicData(data);
+  const currentEp = (
+    data as {
+      currentVideoEndpoint?: {
+        watchEndpoint?: { videoId?: string };
+        reelWatchEndpoint?: { videoId?: string };
+      };
+    }
+  ).currentVideoEndpoint;
   const videoId =
     explicitVideoId ??
-    (data as { currentVideoEndpoint?: { watchEndpoint?: { videoId?: string } } })
-      .currentVideoEndpoint?.watchEndpoint?.videoId ??
+    currentEp?.watchEndpoint?.videoId ??
+    currentEp?.reelWatchEndpoint?.videoId ??
     getCurrentWatchVideoId();
   if (!videoId) return;
 
@@ -488,7 +505,8 @@ function inspectNextData(data: unknown, explicitVideoId?: string | null): void {
   }
 
   // Extract verified Content-ID Music attribution (e.g. when upload category was "People & Blogs")
-  // directly from in-page ytInitialData / /youtubei/v1/next on /watch with zero extra requests!
+  // PLUS non-music structured video info (Game, Movie/Show, Podcast, Course, Location, Chapters,
+  // superTitle hashtags) directly from in-page ytInitialData / /youtubei/v1/next with zero extra requests!
   const basic = extractWatchNextBasicMeta(data);
   const domTitle = document.title.replace(/ - YouTube$/, '').trim();
   const effectiveTitle = basic.title || (domTitle && domTitle !== 'YouTube' ? domTitle : '');
@@ -497,15 +515,35 @@ function inspectNextData(data: unknown, explicitVideoId?: string | null): void {
     effectiveTitle,
     basic.channelName
   );
-  if (musicCategory) {
+  const structured = extractStructuredVideoInfoFromInitialData(data, {
+    category: fallbackCategory,
+  });
+  const resolvedCategory =
+    musicCategory ?? fallbackCategory ?? structured.fallbackCategory ?? undefined;
+  const mergedTags: string[] = [];
+  for (const cand of [...structured.hashtags, ...(resolvedCategory ? [resolvedCategory] : [])]) {
+    if (!mergedTags.some((t) => t.toLocaleLowerCase() === cand.toLocaleLowerCase())) {
+      mergedTags.push(cand);
+    }
+  }
+  const mergedDesc = appendUniqueChaptersToDescription(basic.description, structured.chapters, 2500);
+  if (
+    resolvedCategory ||
+    structured.items.length > 0 ||
+    structured.hashtags.length > 0 ||
+    structured.chapters.length > 0
+  ) {
     emitShortsVideoMeta(
       videoId,
       basic.title,
       basic.channelName,
       false,
-      basic.description ? basic.description.slice(0, 2500) : undefined,
-      [musicCategory],
-      musicCategory
+      mergedDesc || undefined,
+      mergedTags.length > 0 ? mergedTags : undefined,
+      resolvedCategory,
+      undefined,
+      undefined,
+      structured.items.length > 0 ? structured.items : undefined
     );
   }
 }
@@ -654,11 +692,19 @@ function extractDescriptionAndTagsFromPlayerResponse(pr?: RawPlayerResponse): {
   const description = rawDesc.length > 2500 ? rawDesc.slice(0, 2500) : rawDesc;
   const rawKeywords = Array.isArray(pr.videoDetails?.keywords) ? pr.videoDetails.keywords : [];
   const tags: string[] = [];
-  for (const k of rawKeywords) {
-    if (typeof k === 'string') {
-      const t = k.trim();
-      if (t && tags.length < 40) tags.push(t);
-    }
+  const seenTags = new Set<string>();
+  const pushTag = (candidate: unknown) => {
+    if (typeof candidate !== 'string' || tags.length >= 40) return;
+    const t = candidate.trim();
+    if (!t) return;
+    const k = t.toLocaleLowerCase();
+    if (seenTags.has(k)) return;
+    seenTags.add(k);
+    tags.push(t);
+  };
+  for (const k of rawKeywords) pushTag(k);
+  if (rawDesc.length > 2500) {
+    for (const ht of extractHashtagsFromText(rawDesc.slice(2500))) pushTag(ht);
   }
   const mvt = pr.videoDetails?.musicVideoType;
   const isMusicType = typeof mvt === 'string' && mvt.startsWith('MUSIC_VIDEO_TYPE_');
@@ -701,36 +747,71 @@ function emitShortsVideoMeta(
   tags?: string[],
   category?: string,
   isLive?: boolean,
-  isAgeRestricted?: boolean
+  isAgeRestricted?: boolean,
+  structuredInfo?: StructuredVideoInfoItem[]
 ): void {
   const cleanDesc = (description ?? '').trim();
   const cleanTags = Array.isArray(tags) ? tags.filter(Boolean) : [];
+  const cleanStructured = Array.isArray(structuredInfo) ? structuredInfo.filter((s) => Boolean(s?.label)) : [];
   if (
     !videoId ||
-    (!title && !channelName && !isAd && !isAgeRestricted && !cleanDesc && cleanTags.length === 0)
+    (!title &&
+      !channelName &&
+      !isAd &&
+      !isAgeRestricted &&
+      !cleanDesc &&
+      cleanTags.length === 0 &&
+      cleanStructured.length === 0)
   ) {
     return;
   }
-  const sig = `${title}|${channelName}|${isAd ? '1' : '0'}|${cleanDesc.slice(0, 120)}|${cleanTags.join(',')}|${category ?? ''}|${isLive ? '1' : '0'}|${isAgeRestricted ? '1' : '0'}`;
+  const prevCached = cachedVideoMetaPayloads.get(videoId);
+  const mergedCachedTags = (() => {
+    const out = [...(prevCached?.tags ?? [])];
+    for (const t of cleanTags) {
+      if (!out.some((x) => x.toLocaleLowerCase() === t.toLocaleLowerCase())) {
+        out.push(t);
+      }
+    }
+    return out.length > 0 ? out.slice(0, 40) : undefined;
+  })();
+  const mergedCachedStructured = mergeStructuredVideoInfo(
+    prevCached?.structuredInfo,
+    cleanStructured
+  );
+  const mergedPayload: Extract<MainWorldBridgePayload, { type: 'SHORTS_VIDEO_META' }> = {
+    channel: MAIN_WORLD_CHANNEL,
+    type: 'SHORTS_VIDEO_META',
+    videoId,
+    title: title || prevCached?.title || '',
+    channelName: channelName || prevCached?.channelName || '',
+    description:
+      cleanDesc.length >= (prevCached?.description?.length ?? 0)
+        ? cleanDesc || prevCached?.description
+        : prevCached?.description,
+    tags: mergedCachedTags,
+    category: category || prevCached?.category,
+    structuredInfo: mergedCachedStructured.length > 0 ? mergedCachedStructured : undefined,
+    isLive: Boolean(isLive || prevCached?.isLive) || undefined,
+    isAd: Boolean(isAd || prevCached?.isAd),
+    isAgeRestricted: Boolean(isAgeRestricted || prevCached?.isAgeRestricted) || undefined,
+  };
+  const mergedStructuredSig = (mergedPayload.structuredInfo ?? [])
+    .map((s) => `${s.kind}:${s.label}`)
+    .join(',');
+  const sig = `${mergedPayload.title}|${mergedPayload.channelName}|${mergedPayload.isAd ? '1' : '0'}|${(mergedPayload.description ?? '').slice(0, 120)}|${(mergedPayload.tags ?? []).join(',')}|${mergedPayload.category ?? ''}|${mergedPayload.isLive ? '1' : '0'}|${mergedPayload.isAgeRestricted ? '1' : '0'}|${mergedStructuredSig}`;
   if (postedMetaSignatures.get(videoId) === sig) return;
   if (postedMetaSignatures.size > 400) {
     const oldest = postedMetaSignatures.keys().next().value;
     if (oldest) postedMetaSignatures.delete(oldest);
   }
   postedMetaSignatures.set(videoId, sig);
-  postToIsolated({
-    channel: MAIN_WORLD_CHANNEL,
-    type: 'SHORTS_VIDEO_META',
-    videoId,
-    title,
-    channelName,
-    description: cleanDesc || undefined,
-    tags: cleanTags.length > 0 ? cleanTags : undefined,
-    category,
-    isLive,
-    isAd,
-    isAgeRestricted: isAgeRestricted || undefined,
-  });
+  if (cachedVideoMetaPayloads.size >= 400 && !cachedVideoMetaPayloads.has(videoId)) {
+    const oldest = cachedVideoMetaPayloads.keys().next().value;
+    if (oldest) cachedVideoMetaPayloads.delete(oldest);
+  }
+  cachedVideoMetaPayloads.set(videoId, mergedPayload);
+  postToIsolated(mergedPayload);
 }
 
 const SHORTS_AD_POLYMER_KEYS = new Set([
@@ -754,9 +835,10 @@ const SHORTS_AD_POLYMER_KEYS = new Set([
   'sponsoredLabel',
 ]);
 
-// Skip playerResponse & generic mid-roll slot fields that exist on normal organic videos/Shorts
+// Skip playerResponse, embedded prefetch blobs, & generic mid-roll slot fields that exist on normal organic videos/Shorts
 const SKIP_AD_MARKER_SUBTREE_KEYS = new Set([
   'playerResponse',
+  'unserializedPrefetchData',
   'adPlacements',
   'playerAds',
   'adSlots',
@@ -804,7 +886,10 @@ function hasShortsAdMarker(root: unknown, maxDepth = 6): boolean {
   return walk(root, 0);
 }
 
-function inspectReelItemWatchResponse(resp: unknown): void {
+function inspectReelItemWatchResponse(
+  resp: unknown,
+  fallbackPlayerResponse?: RawPlayerResponse
+): void {
   if (!resp || typeof resp !== 'object') return;
   const obj = resp as {
     playerResponse?: RawPlayerResponse;
@@ -820,10 +905,10 @@ function inspectReelItemWatchResponse(resp: unknown): void {
       };
     };
   };
-  const pr = obj.playerResponse;
+  const pr = obj.playerResponse ?? fallbackPlayerResponse;
   const videoId = pr?.videoDetails?.videoId;
-  if (pr) {
-    inspectPlayerResponse(pr);
+  if (obj.playerResponse) {
+    inspectPlayerResponse(obj.playerResponse);
   }
   if (!videoId) return;
   const overlay = obj.overlay?.reelPlayerOverlayRenderer;
@@ -841,16 +926,27 @@ function inspectReelItemWatchResponse(resp: unknown): void {
   const channelName = (pr?.videoDetails?.author || overlayChan).trim();
   const { description, tags, category, isLive, isAgeRestricted } =
     extractDescriptionAndTagsFromPlayerResponse(pr);
+  const structured = extractStructuredVideoInfoFromInitialData(obj, { category });
+  const mergedCategory = category ?? structured.fallbackCategory ?? undefined;
+  const mergedTags = [...tags];
+  for (const ht of [...structured.hashtags, ...(mergedCategory ? [mergedCategory] : [])]) {
+    if (mergedTags.length >= 40) break;
+    if (!mergedTags.some((t) => t.toLocaleLowerCase() === ht.toLocaleLowerCase())) {
+      mergedTags.push(ht);
+    }
+  }
+  const mergedDesc = appendUniqueChaptersToDescription(description, structured.chapters, 2500);
   emitShortsVideoMeta(
     videoId,
     title,
     channelName,
     isAd,
-    description,
-    tags,
-    category,
+    mergedDesc,
+    mergedTags,
+    mergedCategory,
     isLive,
-    isAgeRestricted
+    isAgeRestricted,
+    structured.items.length > 0 ? structured.items : undefined
   );
   scheduleShortsReelSync();
 }
@@ -881,6 +977,66 @@ function extractBestThumbnailUrl(raw: unknown): string | undefined {
   return undefined;
 }
 
+function extractMetapanelShortHeader(overlay: Record<string, unknown> | undefined): {
+  title: string;
+  channelName: string;
+} {
+  if (!overlay || typeof overlay !== 'object') return { title: '', channelName: '' };
+  let title = '';
+  let channelName = '';
+  const visited = new Set<object>();
+  let visitedNodes = 0;
+
+  const readContent = (raw: unknown): string => {
+    if (typeof raw === 'string') return raw.trim();
+    if (!raw || typeof raw !== 'object') return '';
+    const obj = raw as { content?: unknown; simpleText?: unknown; runs?: Array<{ text?: unknown }> };
+    if (typeof obj.content === 'string' && obj.content.trim()) return obj.content.trim();
+    if (typeof obj.simpleText === 'string' && obj.simpleText.trim()) return obj.simpleText.trim();
+    if (Array.isArray(obj.runs)) {
+      return obj.runs
+        .map((r) => (typeof r?.text === 'string' ? r.text : ''))
+        .join('')
+        .trim();
+    }
+    return '';
+  };
+
+  const walk = (node: unknown, depth: number): void => {
+    if (!node || typeof node !== 'object' || depth > 8 || visitedNodes > 180 || (title && channelName)) {
+      return;
+    }
+    if (visited.has(node as object)) return;
+    visited.add(node as object);
+    visitedNodes++;
+    if (Array.isArray(node)) {
+      for (let i = 0; i < Math.min(node.length, 12); i++) {
+        walk(node[i], depth + 1);
+      }
+      return;
+    }
+    const rec = node as Record<string, unknown>;
+    if (!title && rec.shortsVideoTitleViewModel && typeof rec.shortsVideoTitleViewModel === 'object') {
+      const vm = rec.shortsVideoTitleViewModel as { text?: unknown };
+      title = readContent(vm.text);
+    }
+    if (!channelName && rec.reelChannelBarViewModel && typeof rec.reelChannelBarViewModel === 'object') {
+      const vm = rec.reelChannelBarViewModel as { channelName?: unknown };
+      channelName = readContent(vm.channelName);
+    }
+    for (const key of Object.keys(rec)) {
+      if (key === 'trackingParams' || key === 'loggingDirectives') continue;
+      const val = rec[key];
+      if (val && typeof val === 'object') {
+        walk(val, depth + 1);
+      }
+    }
+  };
+
+  walk(overlay.metapanel ?? overlay, 0);
+  return { title, channelName };
+}
+
 function extractShortsSequenceItemsFromData(root: unknown): ShortsSequenceItem[] {
   if (!root || typeof root !== 'object') return [];
   const items: ShortsSequenceItem[] = [];
@@ -905,14 +1061,64 @@ function extractShortsSequenceItemsFromData(root: unknown): ShortsSequenceItem[]
       return true;
     }
 
+    // Modern YouTube embeds full `playerResponse` + `reelItemWatchResponse` (including attached
+    // Game / Movie / Location structured info!) directly in `unserializedPrefetchData` on the
+    // next 1–3 prefetched entries of `reel_watch_sequence`, skipping a separate `reel_item_watch`!
+    const prefetch = rwe?.unserializedPrefetchData as
+      | {
+          playerResponse?: RawPlayerResponse;
+          reelItemWatchResponse?: Record<string, unknown>;
+        }
+      | undefined;
+    const prefetchPr =
+      prefetch?.playerResponse && typeof prefetch.playerResponse === 'object'
+        ? prefetch.playerResponse
+        : undefined;
+    const prefetchRiw =
+      prefetch?.reelItemWatchResponse && typeof prefetch.reelItemWatchResponse === 'object'
+        ? prefetch.reelItemWatchResponse
+        : undefined;
+    if (prefetchRiw) {
+      const prefetchOverlay = (
+        prefetchRiw.overlay as { reelPlayerOverlayRenderer?: Record<string, unknown> } | undefined
+      )?.reelPlayerOverlayRenderer;
+      if (prefetchOverlay?.adBadge || hasShortsAdMarker(prefetchRiw)) {
+        emitShortsVideoMeta(
+          vid,
+          (prefetchPr?.videoDetails?.title ?? '').trim(),
+          (prefetchPr?.videoDetails?.author ?? '').trim(),
+          true
+        );
+        return true;
+      }
+      inspectReelItemWatchResponse(prefetchRiw, prefetchPr);
+    } else if (prefetchPr) {
+      inspectPlayerResponse(prefetchPr);
+    }
+
     if (seenIds.has(vid)) return true;
     seenIds.add(vid);
 
     const header = (
       overlay?.reelPlayerHeaderSupportedRenderers as Record<string, unknown> | undefined
     )?.reelPlayerHeaderRenderer as Record<string, unknown> | undefined;
-    const title = extractTextFromYtRuns(header?.reelTitleText);
-    const channelName = extractTextFromYtRuns(header?.channelTitleText);
+    const prefetchOverlay = (
+      prefetchRiw?.overlay as { reelPlayerOverlayRenderer?: Record<string, unknown> } | undefined
+    )?.reelPlayerOverlayRenderer;
+    const metapanelHeader =
+      !header && !prefetchPr?.videoDetails?.title
+        ? extractMetapanelShortHeader(prefetchOverlay ?? overlay)
+        : { title: '', channelName: '' };
+    const title = (
+      prefetchPr?.videoDetails?.title ||
+      extractTextFromYtRuns(header?.reelTitleText) ||
+      metapanelHeader.title
+    ).trim();
+    const channelName = (
+      prefetchPr?.videoDetails?.author ||
+      extractTextFromYtRuns(header?.channelTitleText) ||
+      metapanelHeader.channelName
+    ).trim();
     const thumbnailUrl = extractBestThumbnailUrl(rwe?.thumbnail);
 
     items.push({
@@ -921,7 +1127,7 @@ function extractShortsSequenceItemsFromData(root: unknown): ShortsSequenceItem[]
       channelName: channelName || undefined,
       thumbnailUrl,
     });
-    if (title || channelName) {
+    if (!prefetchRiw && !prefetchPr && (title || channelName)) {
       emitShortsVideoMeta(vid, title, channelName, false);
     }
     return true;
@@ -996,11 +1202,71 @@ function emitShortsSequenceItems(items: ShortsSequenceItem[]): void {
   const sig = items.map((it) => `${it.videoId}:${it.title ?? ''}`).join('|');
   if (sig === lastPostedSequenceSig) return;
   lastPostedSequenceSig = sig;
+  const cloned = items.map((it) => ({ ...it }));
+  if (cachedShortsSequenceBatches.length >= MAX_CACHED_SEQUENCE_BATCHES) {
+    cachedShortsSequenceBatches.shift();
+  }
+  cachedShortsSequenceBatches.push(cloned);
   postToIsolated({
     channel: MAIN_WORLD_CHANNEL,
     type: 'SHORTS_SEQUENCE_ITEMS',
-    items,
+    items: cloned,
   });
+}
+
+function replayCachedBridgeStateToIsolated(): void {
+  lastBridgedInnertubeSig = '';
+  bridgeInnertubeConfig();
+
+  for (const metaPayload of cachedVideoMetaPayloads.values()) {
+    postToIsolated(metaPayload);
+  }
+  for (const [videoId, tracks] of tracksByVideoId) {
+    postToIsolated({
+      channel: MAIN_WORLD_CHANNEL,
+      type: 'CAPTION_TRACKS',
+      videoId,
+      tracks,
+    });
+  }
+  for (const [videoId, payload] of payloadByVideoId) {
+    postToIsolated({
+      channel: MAIN_WORLD_CHANNEL,
+      type: 'CAPTION_PAYLOAD',
+      videoId,
+      rawPayload: payload.rawPayload,
+      format: payload.format,
+    });
+  }
+  for (const [videoId, cues] of cuesByVideoId) {
+    if (cues.length > 0) {
+      postToIsolated({
+        channel: MAIN_WORLD_CHANNEL,
+        type: 'CAPTION_CUES',
+        videoId,
+        cues,
+      });
+    }
+  }
+
+  if (window.location.pathname.startsWith('/shorts')) {
+    for (const batch of cachedShortsSequenceBatches) {
+      if (batch.length > 0) {
+        postToIsolated({
+          channel: MAIN_WORLD_CHANNEL,
+          type: 'SHORTS_SEQUENCE_ITEMS',
+          items: batch,
+        });
+      }
+    }
+    lastPostedSequenceSig = '';
+    probeGlobalPlayer();
+    syncShortsReelAttributes();
+    probeShortsContainerSequence(true);
+  } else {
+    probeGlobalPlayer();
+    syncCardMusicAttributes();
+  }
 }
 
 function inspectReelWatchSequenceResponse(resp: unknown): void {
@@ -1041,355 +1307,25 @@ function probeShortsContainerSequence(force = false): void {
   }
 }
 
-function resolveMountedReelVideoId(reel: HTMLElement): string | null {
-  const attrCandidates = [
-    reel.getAttribute('data-ytai-short-id'),
-    reel.getAttribute('data-ytai-reel-vid'),
-    reel.getAttribute('data-video-id'),
-    reel.getAttribute('id'),
-  ];
-  for (const cand of attrCandidates) {
-    if (cand && VALID_YT_VIDEO_ID_RE.test(cand)) return cand;
-  }
-  const thumbImg = reel.querySelector<HTMLImageElement>(
-    '.reel-video-in-sequence-thumbnail img[src*="i.ytimg.com"]'
-  );
-  if (thumbImg) {
-    const m = /\/(?:vi(?:_webp)?|an_webp)\/([a-zA-Z0-9_-]{11})\//.exec(
-      thumbImg.currentSrc || thumbImg.src
-    );
-    if (m) return m[1];
-  }
-  const polymerVid = readPolymerReelInfo(reel)?.videoId;
-  return polymerVid && VALID_YT_VIDEO_ID_RE.test(polymerVid) ? polymerVid : null;
-}
-
-function findMountedShortReel(videoId: string): HTMLElement | null {
-  const reels = document.querySelectorAll<HTMLElement>('ytd-reel-video-renderer');
-  for (const reel of reels) {
-    if (resolveMountedReelVideoId(reel) === videoId) {
-      return reel;
-    }
-  }
-  return null;
-}
-
-function findShortsScrollContainer(reel?: HTMLElement | null): HTMLElement | null {
-  let cur: HTMLElement | null = reel?.parentElement ?? null;
-  while (cur && cur !== document.body && cur !== document.documentElement) {
-    try {
-      const style = window.getComputedStyle(cur);
-      if (
-        (style.overflowY === 'auto' || style.overflowY === 'scroll') &&
-        cur.scrollHeight > cur.clientHeight + 20
-      ) {
-        return cur;
-      }
-    } catch {
-      // Ignore style read errors
-    }
-    cur = cur.parentElement;
-  }
-  const byId = document.getElementById('shorts-container');
-  if (byId && byId.scrollHeight > byId.clientHeight + 20) {
-    return byId;
-  }
-  return byId;
-}
-
-function getReelSnapSlot(reel: HTMLElement): HTMLElement {
-  return reel.closest<HTMLElement>('.reel-video-in-sequence-new, .reel-video-in-sequence') ?? reel;
-}
-
-function scrollReelIntoView(reel: HTMLElement, behavior: ScrollBehavior): boolean {
-  const slot = getReelSnapSlot(reel);
-  const container = findShortsScrollContainer(slot);
-  if (container && container.scrollHeight > container.clientHeight + 20) {
-    const cRect = container.getBoundingClientRect();
-    const sRect = slot.getBoundingClientRect();
-    if (sRect.height > 0 && cRect.height > 0) {
-      const targetTop = Math.max(0, Math.round(container.scrollTop + (sRect.top - cRect.top)));
-      try {
-        container.scrollTo({ top: targetTop, behavior });
-      } catch {
-        container.scrollTop = targetTop;
-      }
-      return true;
-    }
-  }
-  try {
-    slot.scrollIntoView({ behavior, block: 'start' });
-    return true;
-  } catch {
-    slot.scrollIntoView();
-    return true;
-  }
-}
-
-function stopActiveShortStepSession(notifyFound?: boolean): void {
-  const session = activeShortStepSession;
-  if (!session) return;
-  activeShortStepSession = null;
-  document.documentElement.removeAttribute('data-ytai-shorts-stepping');
-  if (session.timer !== null) {
-    window.clearTimeout(session.timer);
-    session.timer = null;
-  }
-  session.cleanupUserListeners();
-  for (const [video, prevMuted] of session.savedMuteStates) {
-    try {
-      const hostReel = video.closest<HTMLElement>('ytd-reel-video-renderer');
-      if (hostReel?.getAttribute('data-ytai-masked') === 'true') continue;
-      video.muted = prevMuted;
-    } catch {
-      // Ignore detached video element
-    }
-  }
-  session.savedMuteStates.clear();
-  if (typeof notifyFound === 'boolean') {
+const shortsFeedNavigator = new ShortsFeedNavigator({
+  syncReelAttributes: () => syncShortsReelAttributes(),
+  readPolymerVideoId: (reel) => readPolymerReelInfo(reel)?.videoId,
+  onDone: (videoId, found) => {
     postToIsolated({
       channel: MAIN_WORLD_CHANNEL,
       type: 'SHORTS_NAVIGATE_DONE',
-      videoId: session.targetVideoId,
-      found: notifyFound,
+      videoId,
+      found,
     });
-  }
+  },
+});
+
+function stopActiveShortStepSession(notifyFound?: boolean): void {
+  shortsFeedNavigator.stop(notifyFound);
 }
 
-function clickNativeShortsNavButton(direction: 'prev' | 'next'): boolean {
-  const selectors =
-    direction === 'prev'
-      ? [
-          '#navigation-button-up button',
-          '#navigation-button-up yt-button-shape button',
-          'ytd-shorts .navigation-button-up button',
-        ]
-      : [
-          '#navigation-button-down button',
-          '#navigation-button-down yt-button-shape button',
-          'ytd-shorts .navigation-button-down button',
-        ];
-  for (const sel of selectors) {
-    const btn = document.querySelector<HTMLButtonElement>(sel);
-    if (!btn || btn.disabled || btn.getAttribute('aria-disabled') === 'true') continue;
-    const rect = btn.getBoundingClientRect();
-    if (rect.width <= 0 || rect.height <= 0) continue;
-    btn.click();
-    return true;
-  }
-  return false;
-}
-
-function getOrderedShortsReels(): HTMLElement[] {
-  const allReels = [...document.querySelectorAll<HTMLElement>('ytd-reel-video-renderer')];
-  const visibleReels = allReels.filter(
-    (r) => !r.hasAttribute('hidden') && r.getBoundingClientRect().height > 0
-  );
-  return visibleReels.length > 0 ? visibleReels : allReels;
-}
-
-function advanceOneShortInFeed(direction: 'prev' | 'next'): boolean {
-  // 1. Prefer YouTube's own visible Next/Previous Shorts navigation button (preserves native reel state)
-  if (clickNativeShortsNavButton(direction)) {
-    return true;
-  }
-
-  // 2. Scroll `#shorts-container` directly to the immediately adjacent reel slot (never overshooting!)
-  const reels = getOrderedShortsReels();
-  const activeIdx = reels.findIndex((r) => r.hasAttribute('is-active'));
-  if (activeIdx !== -1) {
-    const nextIdx = activeIdx + (direction === 'next' ? 1 : -1);
-    if (nextIdx >= 0 && nextIdx < reels.length) {
-      return scrollReelIntoView(reels[nextIdx], 'auto');
-    }
-  }
-
-  // 3. Fallback: scroll container by one viewport height & dispatch ArrowDown/ArrowUp to <ytd-shorts>
-  const container = findShortsScrollContainer(reels[0] ?? null);
-  if (container && container.scrollHeight > container.clientHeight + 20) {
-    const delta = (direction === 'next' ? 1 : -1) * Math.max(container.clientHeight, 600);
-    try {
-      container.scrollBy({ top: delta, behavior: 'auto' });
-    } catch {
-      container.scrollTop += delta;
-    }
-  }
-  const keyTarget = document.querySelector('ytd-shorts') ?? document.body;
-  try {
-    keyTarget.dispatchEvent(
-      new KeyboardEvent('keydown', {
-        key: direction === 'next' ? 'ArrowDown' : 'ArrowUp',
-        code: direction === 'next' ? 'ArrowDown' : 'ArrowUp',
-        keyCode: direction === 'next' ? 40 : 38,
-        which: direction === 'next' ? 40 : 38,
-        bubbles: true,
-        cancelable: true,
-      })
-    );
-  } catch {
-    // Ignore key dispatch errors
-  }
-  return true;
-}
-
-function isReelActiveOrSnapped(reel: HTMLElement): boolean {
-  if (reel.hasAttribute('is-active')) return true;
-  const slot = getReelSnapSlot(reel);
-  const container = findShortsScrollContainer(slot);
-  if (!container) return false;
-  const cRect = container.getBoundingClientRect();
-  const sRect = slot.getBoundingClientRect();
-  if (cRect.height <= 0 || sRect.height <= 0) return false;
-  return Math.abs(sRect.top - cRect.top) <= Math.max(48, cRect.height * 0.15);
-}
-
-/**
- * Navigates to a highlighted Short strictly INSIDE YouTube's existing `#shorts-container` reel list
- * without ever firing `yt-navigate` or `window.location.assign`, so YouTube's original Shorts
- * feed order, scroll history, and continuation sequence are never replaced or reset.
- */
 function navigateToShort(videoId: string, direction: 'prev' | 'next' = 'next'): void {
-  if (!VALID_YT_VIDEO_ID_RE.test(videoId)) return;
-  stopActiveShortStepSession();
-  syncShortsReelAttributes();
-
-  const savedMuteStates = new Map<HTMLVideoElement, boolean>();
-  let mutedForStepping = false;
-  const ensureSteppingMuted = () => {
-    if (mutedForStepping) return;
-    mutedForStepping = true;
-    document.documentElement.setAttribute('data-ytai-shorts-stepping', 'true');
-    const shortsVideos = document.querySelectorAll<HTMLVideoElement>(
-      '#shorts-player video, ytd-shorts video.html5-main-video'
-    );
-    for (const v of shortsVideos) {
-      savedMuteStates.set(v, v.muted);
-      v.muted = true;
-    }
-  };
-
-  const onUserInterrupt = (event: Event) => {
-    if (!event.isTrusted) return;
-    const target = event.target;
-    if (target instanceof Element && target.closest('[data-ytai-role="shorts-highlight-queue"]')) {
-      return;
-    }
-    stopActiveShortStepSession(false);
-  };
-  window.addEventListener('wheel', onUserInterrupt, { capture: true, passive: true });
-  window.addEventListener('touchstart', onUserInterrupt, { capture: true, passive: true });
-  window.addEventListener('keydown', onUserInterrupt, { capture: true });
-
-  const session = {
-    targetVideoId: videoId,
-    timer: null as number | null,
-    savedMuteStates,
-    cleanupUserListeners: () => {
-      window.removeEventListener('wheel', onUserInterrupt, true);
-      window.removeEventListener('touchstart', onUserInterrupt, true);
-      window.removeEventListener('keydown', onUserInterrupt, true);
-    },
-  };
-  activeShortStepSession = session;
-
-  const MAX_STEP_HOPS = 25;
-  let hops = 0;
-  let triedDirectScroll = false;
-  let directScrollPrevTop: number | null = null;
-  let lastProgressKey = '';
-  let stagnantCount = 0;
-
-  const stepTick = () => {
-    if (activeShortStepSession !== session) return;
-    if (!window.location.pathname.startsWith('/shorts')) {
-      stopActiveShortStepSession(false);
-      return;
-    }
-
-    syncShortsReelAttributes();
-    const reels = getOrderedShortsReels();
-    const activeIdx = reels.findIndex((r) => r.hasAttribute('is-active'));
-    const activeReel = activeIdx !== -1 ? reels[activeIdx] : null;
-    const activeId = activeReel ? resolveMountedReelVideoId(activeReel) : null;
-    const container = findShortsScrollContainer(activeReel ?? reels[0] ?? null);
-
-    // 1. Arrived on target Short!
-    if (activeId === videoId) {
-      stopActiveShortStepSession(true);
-      return;
-    }
-
-    const mounted = findMountedShortReel(videoId);
-    if (mounted) {
-      if (isReelActiveOrSnapped(mounted)) {
-        stopActiveShortStepSession(true);
-        return;
-      }
-      if (!triedDirectScroll) {
-        triedDirectScroll = true;
-        directScrollPrevTop = container ? Math.round(container.scrollTop) : null;
-        const mountedIdx = reels.indexOf(mounted);
-        const reelDistance =
-          mountedIdx !== -1 && activeIdx !== -1 ? Math.abs(mountedIdx - activeIdx) : 1;
-        scrollReelIntoView(mounted, reelDistance <= 2 ? 'smooth' : 'auto');
-        session.timer = window.setTimeout(stepTick, reelDistance <= 2 ? 420 : 240);
-        return;
-      }
-      // If direct smooth scroll is still visibly progressing, let it finish before stepping
-      if (
-        directScrollPrevTop !== null &&
-        container &&
-        Math.abs(Math.round(container.scrollTop) - directScrollPrevTop) > 20
-      ) {
-        directScrollPrevTop = Math.round(container.scrollTop);
-        session.timer = window.setTimeout(stepTick, 240);
-        return;
-      }
-      // Direct scroll was ignored/stalled — step 1 reel toward the mounted target via native YouTube controls
-      if (hops >= MAX_STEP_HOPS) {
-        stopActiveShortStepSession(false);
-        return;
-      }
-      hops++;
-      ensureSteppingMuted();
-      const mountedIdx = reels.indexOf(mounted);
-      const stepDir: 'prev' | 'next' =
-        mountedIdx !== -1 && activeIdx !== -1
-          ? mountedIdx > activeIdx
-            ? 'next'
-            : 'prev'
-          : direction;
-      advanceOneShortInFeed(stepDir);
-      session.timer = window.setTimeout(stepTick, 280);
-      return;
-    }
-
-    // 2. Target Short is not hydrated in DOM yet — step 1 reel at a time inside the original feed
-    //    so YouTube hydrates each upcoming reel in exact sequence order without overshooting!
-    if (hops >= MAX_STEP_HOPS) {
-      stopActiveShortStepSession(false);
-      return;
-    }
-    hops++;
-
-    const progressKey = `${activeIdx}:${activeId ?? ''}:${Math.round(container?.scrollTop ?? 0)}:${reels.length}`;
-    if (progressKey === lastProgressKey) {
-      stagnantCount++;
-      if (stagnantCount >= 5) {
-        stopActiveShortStepSession(false);
-        return;
-      }
-    } else {
-      lastProgressKey = progressKey;
-      stagnantCount = 0;
-    }
-
-    ensureSteppingMuted();
-    advanceOneShortInFeed(direction);
-    session.timer = window.setTimeout(stepTick, 280);
-  };
-
-  stepTick();
+  shortsFeedNavigator.navigateTo(videoId, direction);
 }
 
 function inspectPlayerResponse(resp: unknown): void {
@@ -1788,8 +1724,16 @@ function probeGlobalPlayer(): void {
     ytInitialData?: unknown;
     ytplayer?: { config?: { args?: { raw_player_response?: unknown } } };
   };
+  const initialPlayerResp =
+    win.ytInitialPlayerResponse && typeof win.ytInitialPlayerResponse === 'object'
+      ? (win.ytInitialPlayerResponse as RawPlayerResponse)
+      : undefined;
+  const initialVideoId = initialPlayerResp?.videoDetails?.videoId ?? null;
+  const initialCategory = initialPlayerResp
+    ? extractDescriptionAndTagsFromPlayerResponse(initialPlayerResp).category ?? null
+    : null;
   if (win.ytInitialData) {
-    inspectNextData(win.ytInitialData);
+    inspectNextData(win.ytInitialData, initialVideoId, initialCategory);
     if (!hasSpaNavigated && window.location.pathname.startsWith('/shorts')) {
       inspectReelWatchSequenceResponse(win.ytInitialData);
     }
@@ -1797,8 +1741,18 @@ function probeGlobalPlayer(): void {
   const watchFlexy = document.querySelector('ytd-watch-flexy') as
     | (HTMLElement & { data?: unknown; playerData?: unknown })
     | null;
+  const watchFlexyPlayer =
+    watchFlexy?.playerData && typeof watchFlexy.playerData === 'object'
+      ? (watchFlexy.playerData as RawPlayerResponse)
+      : undefined;
   if (watchFlexy?.data) {
-    inspectNextData(watchFlexy.data);
+    inspectNextData(
+      watchFlexy.data,
+      watchFlexyPlayer?.videoDetails?.videoId ?? null,
+      watchFlexyPlayer
+        ? extractDescriptionAndTagsFromPlayerResponse(watchFlexyPlayer).category ?? null
+        : null
+    );
   }
   if (watchFlexy?.playerData) {
     inspectPlayerResponse(watchFlexy.playerData);
@@ -1914,22 +1868,38 @@ XMLHttpRequest.prototype.send = function ytaiSend(body?: Document | XMLHttpReque
   ) {
     this.addEventListener('load', () => {
       try {
-        if (typeof this.responseText !== 'string' || !this.responseText) return;
         if (url.includes('/api/timedtext')) {
-          handleTimedtextBody(extractVideoIdFromTimedtextUrl(url), this.responseText);
-        } else if (url.includes('/youtubei/v1/reel/reel_item_watch') && this.responseText.startsWith('{')) {
-          inspectReelItemWatchResponse(JSON.parse(this.responseText));
-        } else if (url.includes('/youtubei/v1/reel/reel_watch_sequence') && this.responseText.startsWith('{')) {
-          inspectReelWatchSequenceResponse(JSON.parse(this.responseText));
-        } else if (url.includes('/youtubei/v1/player') && this.responseText.startsWith('{')) {
-          inspectPlayerResponse(JSON.parse(this.responseText));
-        } else if (url.includes('/youtubei/v1/next') && this.responseText.startsWith('{')) {
-          inspectNextData(JSON.parse(this.responseText));
+          if (
+            (this.responseType === '' || this.responseType === 'text') &&
+            typeof this.responseText === 'string' &&
+            this.responseText
+          ) {
+            handleTimedtextBody(extractVideoIdFromTimedtextUrl(url), this.responseText);
+          }
+          return;
+        }
+        let parsed: unknown = null;
+        if (this.responseType === 'json') {
+          if (this.response && typeof this.response === 'object') {
+            parsed = this.response;
+          }
         } else if (
-          (url.includes('/youtubei/v1/search') || url.includes('/youtubei/v1/browse')) &&
+          (this.responseType === '' || this.responseType === 'text') &&
+          typeof this.responseText === 'string' &&
           this.responseText.startsWith('{')
         ) {
-          const parsed = JSON.parse(this.responseText);
+          parsed = JSON.parse(this.responseText);
+        }
+        if (!parsed || typeof parsed !== 'object') return;
+        if (url.includes('/youtubei/v1/reel/reel_item_watch')) {
+          inspectReelItemWatchResponse(parsed);
+        } else if (url.includes('/youtubei/v1/reel/reel_watch_sequence')) {
+          inspectReelWatchSequenceResponse(parsed);
+        } else if (url.includes('/youtubei/v1/player')) {
+          inspectPlayerResponse(parsed);
+        } else if (url.includes('/youtubei/v1/next')) {
+          inspectNextData(parsed);
+        } else if (url.includes('/youtubei/v1/search') || url.includes('/youtubei/v1/browse')) {
           ingestCardMusicData(parsed);
           if (window.location.pathname.startsWith('/shorts')) {
             inspectReelWatchSequenceResponse(parsed);
@@ -1948,7 +1918,9 @@ window.addEventListener('message', (event: MessageEvent) => {
   if (event.source !== window || event.origin !== window.location.origin) return;
   const data = event.data as Partial<MainWorldRequestPayload> | null;
   if (!data || data.channel !== MAIN_WORLD_CHANNEL) return;
-  if (data.type === 'REQUEST_WATCH_CAPTIONS' && data.videoId) {
+  if (data.type === 'BRIDGE_READY') {
+    replayCachedBridgeStateToIsolated();
+  } else if (data.type === 'REQUEST_WATCH_CAPTIONS' && data.videoId) {
     void resolveCaptionsForVideo(data.videoId);
   } else if (data.type === 'SHORTS_PLAYER_CONTROL' && (data.action === 'pause' || data.action === 'play')) {
     controlShortsPlayer(data.action);
@@ -1962,9 +1934,23 @@ document.addEventListener('DOMContentLoaded', () => {
   probeGlobalPlayer();
   syncShortsReelAttributes();
 });
-window.addEventListener('yt-navigate-start', () => {
+window.addEventListener('yt-navigate-start', (event) => {
   hasSpaNavigated = true;
-  stopActiveShortStepSession();
+  // YouTube fires `yt-navigate-start` on EVERY Short-to-Short scroll transition inside `/shorts/*`!
+  // Only cancel an active Prev/Next step session when actually LEAVING the Shorts surface.
+  const detail = (
+    event as CustomEvent<{
+      url?: string;
+      endpoint?: { commandMetadata?: { webCommandMetadata?: { url?: string } } };
+    }>
+  ).detail;
+  const nextUrl =
+    detail?.url ?? detail?.endpoint?.commandMetadata?.webCommandMetadata?.url ?? '';
+  if (nextUrl && !nextUrl.startsWith('/shorts')) {
+    cachedShortsSequenceBatches.length = 0;
+    lastPostedSequenceSig = '';
+    stopActiveShortStepSession(false);
+  }
   scheduleCardMusicSync();
 });
 window.addEventListener('popstate', () => {
@@ -1975,23 +1961,41 @@ window.addEventListener('popstate', () => {
 });
 function inspectYouTubeNavigationEvent(event: Event): void {
   if (!window.location.pathname.startsWith('/shorts')) return;
-  const detail = (event as CustomEvent<{ response?: unknown; pageData?: { response?: unknown; playerResponse?: unknown } }>).detail;
+  const detail = (
+    event as CustomEvent<{
+      response?: unknown;
+      playerResponse?: unknown;
+      pageData?: { response?: unknown; playerResponse?: unknown };
+    }>
+  ).detail;
   if (!detail || typeof detail !== 'object') return;
+  const topPlayer =
+    detail.playerResponse && typeof detail.playerResponse === 'object'
+      ? (detail.playerResponse as RawPlayerResponse)
+      : undefined;
+  const pagePlayer =
+    detail.pageData?.playerResponse && typeof detail.pageData.playerResponse === 'object'
+      ? (detail.pageData.playerResponse as RawPlayerResponse)
+      : undefined;
+  if (topPlayer) {
+    inspectPlayerResponse(topPlayer);
+  }
+  if (pagePlayer) {
+    inspectPlayerResponse(pagePlayer);
+  }
   if (detail.response) {
-    inspectReelItemWatchResponse(detail.response);
+    inspectReelItemWatchResponse(detail.response, topPlayer ?? pagePlayer);
     inspectReelWatchSequenceResponse(detail.response);
   }
-  if (detail.pageData?.playerResponse) {
-    inspectPlayerResponse(detail.pageData.playerResponse);
-  }
   if (detail.pageData?.response) {
-    inspectReelItemWatchResponse(detail.pageData.response);
+    inspectReelItemWatchResponse(detail.pageData.response, pagePlayer ?? topPlayer);
     inspectReelWatchSequenceResponse(detail.pageData.response);
   }
 }
 
 window.addEventListener('yt-navigate-finish', (event) => {
   if (!window.location.pathname.startsWith('/shorts')) {
+    cachedShortsSequenceBatches.length = 0;
     lastPostedSequenceSig = '';
   } else {
     inspectYouTubeNavigationEvent(event);

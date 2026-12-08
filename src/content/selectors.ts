@@ -705,6 +705,7 @@ export interface ShortMetaFallback {
   description?: string;
   tags?: string[];
   category?: string;
+  structuredInfo?: import('../shared/types').StructuredVideoInfoItem[];
   isLive?: boolean;
   isAd?: boolean;
   isAgeRestricted?: boolean;
@@ -826,6 +827,45 @@ export function extractReelOwnVideoId(reelEl: HTMLElement): string | null {
   return null;
 }
 
+/**
+ * Returns true when a mounted `<ytd-reel-video-renderer>` has an authoritative preloaded media
+ * or MAIN-world Polymer identity for `videoId` (poster thumbnail inside `.reel-video-in-sequence-thumbnail`
+ * or Polymer-verified non-ad `data-ytai-reel-vid`). Lets upcoming DOM reels dispatch for Pass 2A
+ * metadata hydration before YouTube renders their `<h2>` overlay title.
+ */
+export function hasOwnReelPreloadSignal(reelEl: HTMLElement, videoId: string): boolean {
+  if (!videoId || !/^[a-zA-Z0-9_-]{11}$/.test(videoId)) return false;
+  if (reelEl.getAttribute('data-ytai-reel-vid') === videoId) {
+    return true;
+  }
+  const posterThumbImg = reelEl.querySelector<HTMLImageElement>(
+    '.reel-video-in-sequence-thumbnail img[src*="i.ytimg.com"]'
+  );
+  if (posterThumbImg && !isOutsideReelOwnMedia(posterThumbImg)) {
+    const id = extractYouTubeThumbVideoId(posterThumbImg.currentSrc || posterThumbImg.src);
+    if (id === videoId) return true;
+  }
+  const posterBgEl = reelEl.querySelector<HTMLElement>(
+    '.reel-video-in-sequence-thumbnail[style*="i.ytimg.com/vi"], .reel-video-in-sequence-thumbnail [style*="i.ytimg.com/vi"]'
+  );
+  if (posterBgEl && !isOutsideReelOwnMedia(posterBgEl)) {
+    const id = extractYouTubeThumbVideoId(posterBgEl.getAttribute('style'));
+    if (id === videoId) return true;
+  }
+  return false;
+}
+
+export function extractOwnReelThumbnailUrl(reelEl: HTMLElement, videoId: string): string {
+  const imgEl = findOwnReelThumbnailImg(reelEl);
+  const rawImgSrc = imgEl?.currentSrc || imgEl?.src || '';
+  const isUnpaddedThumb =
+    rawImgSrc.startsWith('http') &&
+    !rawImgSrc.includes('pixel') &&
+    !rawImgSrc.includes('/an_webp/') &&
+    !/\/hqdefault\.jpg$/i.test(rawImgSrc);
+  return isUnpaddedThumb ? rawImgSrc : buildFallbackThumbnailUrl(videoId);
+}
+
 export function extractPreloadedShortVideoId(reelEl: HTMLElement): string | null {
   // 1. Authoritative live signals owned by this reel (immune to #shorts-player & lagging URL)
   const ownId = extractReelOwnVideoId(reelEl);
@@ -858,7 +898,6 @@ export function extractPreloadedShortInput(
 
   const videoId = resolvedVideoId || extractPreloadedShortVideoId(reelEl);
   if (!videoId) return null;
-  const imgEl = findOwnReelThumbnailImg(reelEl);
 
   const titleEl = reelEl.querySelector(
     [
@@ -895,18 +934,21 @@ export function extractPreloadedShortInput(
     [title, description ?? ''].filter(Boolean).join('\n')
   );
 
-  // Wait until real title, channel, description, or tags hydrate (DOM or MAIN-world videoDetails) —
+  // Wait until real title, channel, description, tags, category, or structured info hydrate —
   // NEVER fabricate synthetic "Short <videoId>" strings, which collide with alphanumeric rules like "gta 6"!
-  if (!title && !channelName && !description && combinedTags.length === 0) return null;
+  if (
+    !title &&
+    !channelName &&
+    !description &&
+    combinedTags.length === 0 &&
+    !metaFallback?.category &&
+    !(metaFallback?.structuredInfo && metaFallback.structuredInfo.length > 0)
+  ) {
+    return null;
+  }
   if (title && GENERIC_AD_CTA_TITLE_REGEX.test(title)) return null;
 
-  const rawImgSrc = imgEl?.currentSrc || imgEl?.src || '';
-  const isUnpaddedThumb =
-    rawImgSrc.startsWith('http') &&
-    !rawImgSrc.includes('pixel') &&
-    !rawImgSrc.includes('/an_webp/') &&
-    !/\/hqdefault\.jpg$/i.test(rawImgSrc);
-  const thumbnailUrl = isUnpaddedThumb ? rawImgSrc : buildFallbackThumbnailUrl(videoId);
+  const thumbnailUrl = extractOwnReelThumbnailUrl(reelEl, videoId);
 
   return {
     videoId,
@@ -916,6 +958,10 @@ export function extractPreloadedShortInput(
     description,
     tags: combinedTags.length > 0 ? combinedTags : undefined,
     category: metaFallback?.category,
+    structuredInfo:
+      metaFallback?.structuredInfo && metaFallback.structuredInfo.length > 0
+        ? metaFallback.structuredInfo
+        : undefined,
     isLive: metaFallback?.isLive,
     isAgeRestricted: metaFallback?.isAgeRestricted,
     thumbnailUrl,

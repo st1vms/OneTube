@@ -1,5 +1,6 @@
 import { matchNsfwExplicitMarker } from '../shared/builtin-rules';
 import {
+  matchRuleAgainstStructuredEntity,
   matchRuleDeterministic,
   meetsThreshold,
   normalizeMultilingualText,
@@ -11,6 +12,7 @@ import {
   type MatchModality,
   type Rule,
   type RuleMatch,
+  type StructuredVideoInfoItem,
   type SurfaceType,
   type VideoEvaluationResult,
 } from '../shared/types';
@@ -1165,6 +1167,8 @@ export interface ScoreVideoParams {
   tags?: string[];
   /** Authoritative YouTube microformat category (e.g. "Music", "Gaming", "Sports") */
   category?: string;
+  /** Authoritative non-music structured YouTube video info (e.g. attached Game, Movie/Show, Podcast, Course, or Location) */
+  structuredInfo?: StructuredVideoInfoItem[];
   /** Structured YouTube Live broadcast status */
   isLive?: boolean;
   /** Structured YouTube Mix playlist status */
@@ -1213,6 +1217,7 @@ export function evaluateRulesHybrid(params: ScoreVideoParams): VideoEvaluationRe
     descriptionLines,
     tags,
     category,
+    structuredInfo,
     isLive,
     isMix,
     isOfficialMusicTrack,
@@ -1765,7 +1770,7 @@ export function evaluateRulesHybrid(params: ScoreVideoParams): VideoEvaluationRe
       });
     }
 
-    // 1B. Stage 0B: Authoritative YouTube Category / Live / Mix status (high signal, tiered below Title/Channel)
+    // 1B. Stage 0B: Authoritative YouTube Category / Structured Video Info (Game, Show, Podcast, Course, Location) / Live / Mix status
     if (categoryEnabled && structuredLabels.length > 0) {
       for (const label of structuredLabels) {
         const rawHit = matchRuleDeterministic(probeRule, label, 'description_tags');
@@ -1789,6 +1794,31 @@ export function evaluateRulesHybrid(params: ScoreVideoParams): VideoEvaluationRe
             score: scaled,
             matchSource: 'category',
             matchedExcerpt: label,
+          };
+        }
+      }
+    }
+
+    if (categoryEnabled && structuredInfo && structuredInfo.length > 0) {
+      for (const info of structuredInfo) {
+        const rawHit = matchRuleAgainstStructuredEntity(probeRule, info.label, 'description_tags');
+        if (!rawHit) continue;
+        const scaled = scaleCategoryMatchScore(rawHit.score);
+        if (
+          meetsThreshold(scaled, threshold) &&
+          (!bestRuleMatch || scaled > bestRuleMatch.score)
+        ) {
+          bestRuleMatch = {
+            ...rawHit,
+            score: scaled,
+            matchSource: 'video_info',
+            matchedExcerpt: info.label,
+            matchDetail:
+              info.kind === 'game'
+                ? 'Game'
+                : info.kind === 'location'
+                  ? 'Location'
+                  : 'Video info',
           };
         }
       }

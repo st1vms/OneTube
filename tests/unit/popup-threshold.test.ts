@@ -558,4 +558,147 @@ describe('Popup Rule Threshold Picker', () => {
       expect(icon?.getAttribute('aria-hidden')).toBe('true');
     }
   });
+
+  it('supports editing saved rules in place in the Popup (label, keywords, type, threshold, sources, glow, surfaces, cancel/escape)', async () => {
+    const r1 = createNewRule({
+      name: 'Spoilers',
+      type: 'filter',
+      keywords: ['spoiler', 'ending'],
+      threshold: 0.7,
+    });
+    const r2 = createNewRule({
+      name: 'Cooking',
+      type: 'highlighter',
+      keywords: ['cooking'],
+      threshold: 0.85,
+    });
+    const { store } = createMockChrome([r1, r2], true);
+
+    root = createRoot(container);
+    await act(async () => {
+      root!.render(React.createElement(PopupApp));
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    // 1. Open inline editor on "Spoilers"
+    const editBtn = container.querySelector<HTMLButtonElement>('button[aria-label="Edit Spoilers"]')!;
+    expect(editBtn).not.toBeNull();
+    expect(editBtn.querySelector('svg[data-ui-icon="pencil"]')).not.toBeNull();
+
+    await act(async () => {
+      editBtn.click();
+    });
+
+    const editForm = container.querySelector<HTMLFormElement>('form[aria-label="Edit Spoilers"]')!;
+    expect(editForm).not.toBeNull();
+
+    // Every button inside the inline edit form has an inline SVG icon
+    for (const btn of editForm.querySelectorAll<HTMLButtonElement>('button')) {
+      expect(btn.querySelector('svg[data-ui-icon]')).not.toBeNull();
+    }
+
+    const labelInput = editForm.querySelector<HTMLInputElement>('input[aria-label="Edit Spoilers label"]')!;
+    const keywordsInput = editForm.querySelector<HTMLInputElement>('input[aria-label="Edit Spoilers keywords"]')!;
+    const slider = editForm.querySelector<HTMLInputElement>('input[aria-label="Edit Spoilers threshold"]')!;
+    expect(labelInput.value).toBe('Spoilers');
+    expect(keywordsInput.value).toBe('spoiler, ending');
+    expect(slider.value).toBe('0.7');
+
+    // In Advanced mode, Filter rule shows Watch Playback surface toggle
+    const surfacesGroup = editForm.querySelector('[aria-label="Edit Spoilers surfaces"]')!;
+    expect([...surfacesGroup.querySelectorAll('button')].map((b) => b.textContent)).toEqual([
+      'Feed & Search',
+      'Up Next',
+      'Shorts',
+      'Watch Playback',
+    ]);
+
+    // 2. Edit label, keywords, switch to Highlight (hides Watch Playback & reveals Glow swatches),
+    //    update threshold, toggle Thumbnails OFF, pick emerald glow, and turn off Shorts surface
+    const highlightSwitchBtn = [...editForm.querySelectorAll<HTMLButtonElement>('.segmented-btn')].find(
+      (b) => b.textContent === 'Highlight'
+    )!;
+    await act(async () => {
+      highlightSwitchBtn.click();
+    });
+
+    // Switching to Highlight hides Watch Playback surface
+    expect(
+      [...editForm.querySelectorAll('[aria-label="Edit Spoilers surfaces"] button')].map(
+        (b) => b.textContent
+      )
+    ).toEqual(['Feed & Search', 'Up Next', 'Shorts']);
+
+    const thumbChip = [...editForm.querySelectorAll<HTMLButtonElement>('[aria-label="Edit Spoilers sources"] button')].find(
+      (b) => b.textContent === 'Thumbnails'
+    )!;
+    const shortsSurfaceBtn = [
+      ...editForm.querySelectorAll<HTMLButtonElement>('[aria-label="Edit Spoilers surfaces"] button'),
+    ].find((b) => b.textContent === 'Shorts')!;
+    const greenSwatch = editForm.querySelector<HTMLButtonElement>(
+      'button[aria-label="Edit Spoilers glow color #22c55e"]'
+    )!;
+
+    await act(async () => {
+      setInputValue(labelInput, 'Anime Lore');
+      setInputValue(keywordsInput, 'anime, manga, ost');
+      setInputValue(slider, '0.82');
+      thumbChip.click();
+      shortsSurfaceBtn.click();
+      greenSwatch.click();
+    });
+
+    // Blank keywords disables Save button cleanly
+    const saveBtn = editForm.querySelector<HTMLButtonElement>('button[type="submit"]')!;
+    expect(saveBtn.disabled).toBe(false);
+    await act(async () => {
+      setInputValue(keywordsInput, '   ');
+    });
+    expect(saveBtn.disabled).toBe(true);
+
+    await act(async () => {
+      setInputValue(keywordsInput, 'anime, manga, ost');
+    });
+    expect(saveBtn.disabled).toBe(false);
+
+    // 3. Submit inline edit -> persists updated rule atomically & exits edit mode without touching Cooking
+    await act(async () => {
+      editForm.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+      await Promise.resolve();
+    });
+
+    expect(container.querySelector('form[aria-label="Edit Spoilers"]')).toBeNull();
+    const rulesAfterSave = store[STORAGE_KEYS.RULES] as Rule[];
+    const updatedR1 = rulesAfterSave.find((r) => r.id === r1.id)!;
+    expect(updatedR1.name).toBe('Anime Lore');
+    expect(updatedR1.type).toBe('highlighter');
+    expect(updatedR1.keywords).toEqual(['anime', 'manga', 'ost']);
+    expect(updatedR1.threshold).toBe(0.82);
+    expect(updatedR1.glowColor).toBe('#22c55e');
+    expect(updatedR1.modalities.visual).toBe(false);
+    expect(updatedR1.surfaces).toEqual({
+      feed: true,
+      sidebar: true,
+      shorts: false,
+      watch: false,
+    });
+    // Sibling rule remains untouched
+    expect(rulesAfterSave.find((r) => r.id === r2.id)?.name).toBe('Cooking');
+
+    // 4. Pressing Escape cancels editing without persisting changes
+    const editCookingBtn = container.querySelector<HTMLButtonElement>('button[aria-label="Edit Cooking"]')!;
+    await act(async () => {
+      editCookingBtn.click();
+    });
+    const cookingForm = container.querySelector<HTMLFormElement>('form[aria-label="Edit Cooking"]')!;
+    const cookingLabel = cookingForm.querySelector<HTMLInputElement>('input[aria-label="Edit Cooking label"]')!;
+    await act(async () => {
+      setInputValue(cookingLabel, 'Should Not Save');
+      cookingForm.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    });
+    expect(container.querySelector('form[aria-label="Edit Cooking"]')).toBeNull();
+    expect((store[STORAGE_KEYS.RULES] as Rule[]).find((r) => r.id === r2.id)?.name).toBe('Cooking');
+  });
 });

@@ -1,7 +1,11 @@
 /**
- * Utilities for extracting, sanitizing, and chunking YouTube video/Shorts descriptions
- * and tags so they add high-signal topical matching with minimal boilerplate false positives.
+ * Utilities for extracting, sanitizing, and chunking YouTube video/Shorts descriptions,
+ * tags, and authoritative non-music structured video info (Game, Movie/Show, Podcast,
+ * Course, Location, Chapters) so they add high-signal topical matching with minimal
+ * boilerplate false positives.
  */
+
+import type { StructuredVideoInfoItem, StructuredVideoInfoKind } from './types';
 
 const PLATFORM_SPAM_TAGS = new Set([
   'short',
@@ -106,6 +110,818 @@ export function normalizeYouTubeCategoryTag(category?: string | null): string | 
   return trimmed;
 }
 
+const RICH_STRUCTURED_INFO_CATEGORIES = new Set([
+  'gaming',
+  'film & animation',
+  'movies',
+  'shows',
+  'trailers',
+  'sports',
+  'education',
+  'travel & events',
+]);
+
+/**
+ * Returns true when a YouTube upload category commonly carries authoritative non-music
+ * structured info cards (e.g. attached Game, Movie/Show, Sports, Course, or Location)
+ * in `/youtubei/v1/next` / `ytInitialData`.
+ */
+export function isRichStructuredInfoCategory(category?: string | null): boolean {
+  if (!category || typeof category !== 'string') return false;
+  return RICH_STRUCTURED_INFO_CATEGORIES.has(category.trim().toLocaleLowerCase());
+}
+
+const STRUCTURED_INFO_KIND_PRIORITY: Record<StructuredVideoInfoKind, number> = {
+  game: 3,
+  location: 2,
+  entity: 1,
+};
+
+const MAX_STRUCTURED_INFO_ITEMS = 12;
+
+export function mergeStructuredVideoInfo(
+  prev?: StructuredVideoInfoItem[],
+  next?: StructuredVideoInfoItem[]
+): StructuredVideoInfoItem[] {
+  const byKey = new Map<string, StructuredVideoInfoItem>();
+  for (const list of [prev, next]) {
+    if (!Array.isArray(list)) continue;
+    for (const item of list) {
+      if (!item || typeof item.label !== 'string') continue;
+      const cleanLabel = item.label.replace(/\s+/g, ' ').trim();
+      if (!cleanLabel || cleanLabel.length > 100) continue;
+      const key = cleanLabel.toLocaleLowerCase();
+      const existing = byKey.get(key);
+      if (
+        !existing ||
+        STRUCTURED_INFO_KIND_PRIORITY[item.kind] > STRUCTURED_INFO_KIND_PRIORITY[existing.kind]
+      ) {
+        byKey.set(key, { kind: item.kind, label: cleanLabel });
+      }
+      if (byKey.size >= MAX_STRUCTURED_INFO_ITEMS) break;
+    }
+    if (byKey.size >= MAX_STRUCTURED_INFO_ITEMS) break;
+  }
+  return [...byKey.values()];
+}
+
+export interface ExtractedStructuredVideoInfo {
+  items: StructuredVideoInfoItem[];
+  chapters: string[];
+  hashtags: string[];
+  fallbackCategory: string | null;
+}
+
+const YOUTUBE_GAMING_CHANNEL_ID = 'UCOpNcN46UbXVtpKMrmU4Abg';
+const YOUTUBE_MOVIES_CHANNEL_ID = 'UCuVPpxrm2VAgpH3Ktln4HXg';
+const YOUTUBE_LEARNING_CHANNEL_ID = 'UCtFRv9O2AHqOZjjynzrv-xg';
+const YOUTUBE_SPORTS_CHANNEL_ID = 'UCEgdi0XIXXZ-qJOFPf4JSKw';
+
+const SKIP_STRUCTURED_INFO_KEYS = new Set([
+  'secondaryResults',
+  'relatedResults',
+  'watchNextFeed',
+  'comments',
+  'liveChat',
+  'topbar',
+  'hotkeyDialog',
+  'menu',
+  'overflowMenu',
+  'actionMenu',
+  'responseContext',
+  'trackingParams',
+  'clickTrackingParams',
+  'loggingDirectives',
+  'serviceTrackingParams',
+  'videoDescriptionMusicSectionRenderer',
+  'merchandiseShelfRenderer',
+  'productMetadata',
+  'donationShelfRenderer',
+  'ticketShelfRenderer',
+  'offerModuleRenderer',
+  'reelWatchSequence',
+]);
+
+const COMMERCE_OR_PEOPLE_ICONS = new Set([
+  'SHOPPING',
+  'SHOPPING_BAG',
+  'SHOPPING_CART',
+  'LOCAL_MALL',
+  'STORE',
+  'STOREFRONT',
+  'MERCH',
+  'SELL',
+  'LOCAL_OFFER',
+  'CONFIRMATION_NUMBER',
+  'ACCOUNT_CIRCLE',
+  'PERSON',
+  'PEOPLE',
+  'GROUPS',
+]);
+
+const GAMING_ICONS = new Set([
+  'GAMING',
+  'YOUTUBE_GAMING',
+  'GAMING_LOGO',
+  'YOUTUBE_GAMING_LOGO',
+  'VIDEOGAME_ASSET',
+  'GAMEPAD',
+  'GAMES',
+  'SPORTS_ESPORTS',
+  'STADIA_CONTROLLER',
+]);
+const LOCATION_ICONS = new Set(['LOCATION_PIN', 'PLACE', 'MAP_PIN', 'MY_LOCATION']);
+const ENTITY_ICONS = new Set([
+  'MOVIES',
+  'CLAPPERBOARD',
+  'THEATERS',
+  'MOVIE',
+  'TV',
+  'PODCASTS',
+  'PODCAST',
+  'COURSES',
+  'LEARNING',
+  'SCHOOL',
+  'LIGHTBULB',
+  'SPORTS',
+  'TROPHY',
+]);
+
+const GENERIC_STRUCTURED_ENTITY_LABELS = new Set([
+  'youtube',
+  'youtube gaming',
+  'youtube music',
+  'youtube movies',
+  'youtube tv',
+  'youtube shorts',
+  'youtube kids',
+  'gaming',
+  'music',
+  'movies',
+  'movies & tv',
+  'film & animation',
+  'shows',
+  'podcasts',
+  'courses',
+  'learning',
+  'sports',
+  'entertainment',
+  'people & blogs',
+  'browse game',
+  'browse all gaming',
+  'explore',
+  'shorts',
+  'live',
+  'official',
+  'new',
+  'trending',
+  'members only',
+  'premiere',
+  'sponsored',
+]);
+
+const GENERIC_CHAPTER_TITLE_RE =
+  /^(?:intro(?:duction)?|outro|conclusion|credits?|sponsors?|sponsored|ad|advertisement|teaser|preview|start|beginning|ending|end|summary|recap|subscribe|thanks?\s+for\s+watching|welcome|overview|bonus|finale|chapter\s+\d+|part\s+\d+|section\s+\d+)$/i;
+
+const TRENDING_BADGE_RE = /^#?\d*\s*on\s+trending\b/i;
+
+const ALLOWED_CHAPTER_MARKER_KEYS = new Set([
+  'DESCRIPTION_CHAPTERS',
+  'AUTO_CHAPTERS',
+  'LOCKER_CHAPTERS',
+]);
+
+function readYtTextNode(node: unknown): string {
+  if (typeof node === 'string') return node.replace(/\s+/g, ' ').trim();
+  if (!node || typeof node !== 'object') return '';
+  const obj = node as {
+    simpleText?: unknown;
+    content?: unknown;
+    runs?: Array<{ text?: unknown }>;
+  };
+  if (typeof obj.simpleText === 'string' && obj.simpleText.trim()) {
+    return obj.simpleText.replace(/\s+/g, ' ').trim();
+  }
+  if (typeof obj.content === 'string' && obj.content.trim()) {
+    return obj.content.replace(/\s+/g, ' ').trim();
+  }
+  if (Array.isArray(obj.runs)) {
+    return obj.runs
+      .map((r) => (typeof r?.text === 'string' ? r.text : ''))
+      .join('')
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
+  return '';
+}
+
+function inspectStructuredNodeSignals(
+  root: unknown,
+  maxDepth = 10
+): {
+  isMusic: boolean;
+  isCommerceOrPeople: boolean;
+  isGaming: boolean;
+  isLocation: boolean;
+  isEntity: boolean;
+  hasBoxArt: boolean;
+} {
+  let isMusic = false;
+  let isCommerceOrPeople = false;
+  let isGaming = false;
+  let isLocation = false;
+  let isEntity = false;
+  let hasBoxArt = false;
+  const visited = new Set<object>();
+  let steps = 0;
+
+  const walk = (node: unknown, depth: number) => {
+    if (!node || typeof node !== 'object' || depth > maxDepth || steps > 360) return;
+    if (visited.has(node as object)) return;
+    visited.add(node as object);
+    steps++;
+
+    if (Array.isArray(node)) {
+      for (let i = 0; i < Math.min(node.length, 20); i++) walk(node[i], depth + 1);
+      return;
+    }
+
+    const obj = node as Record<string, unknown>;
+    for (const iconKey of ['iconName', 'iconType', 'imageName']) {
+      const iconVal = obj[iconKey];
+      if (typeof iconVal === 'string') {
+        const up = iconVal.toUpperCase();
+        if (up === 'MUSIC' || up === 'AUDIO_BADGE' || up === 'YOUTUBE_MUSIC') isMusic = true;
+        if (COMMERCE_OR_PEOPLE_ICONS.has(up)) isCommerceOrPeople = true;
+        if (GAMING_ICONS.has(up)) isGaming = true;
+        if (LOCATION_ICONS.has(up)) isLocation = true;
+        if (ENTITY_ICONS.has(up)) isEntity = true;
+      }
+    }
+    if (typeof obj.style === 'string' && obj.style.includes('BOX_ART')) {
+      hasBoxArt = true;
+    }
+    if (typeof obj.imageStyle === 'string' && obj.imageStyle.includes('BOX_ART')) {
+      hasBoxArt = true;
+    }
+    if (typeof obj.browseId === 'string') {
+      const bid = obj.browseId;
+      if (bid === YOUTUBE_MUSIC_CHANNEL_ID) isMusic = true;
+      if (bid === YOUTUBE_GAMING_CHANNEL_ID || bid === 'FEgaming') isGaming = true;
+      if (
+        bid === 'FEpodcasts' ||
+        bid === 'FElearning' ||
+        bid === 'FEstorefront' ||
+        bid === YOUTUBE_MOVIES_CHANNEL_ID ||
+        bid === YOUTUBE_LEARNING_CHANNEL_ID ||
+        bid === YOUTUBE_SPORTS_CHANNEL_ID
+      ) {
+        isEntity = true;
+      }
+    }
+    if (typeof obj.canonicalBaseUrl === 'string') {
+      const u = obj.canonicalBaseUrl.toLowerCase();
+      if (u.startsWith('/music') || u.includes('music.youtube.com')) isMusic = true;
+      if (u.startsWith('/gaming')) isGaming = true;
+      if (
+        u.startsWith('/movies') ||
+        u.startsWith('/shows') ||
+        u.startsWith('/podcasts') ||
+        u.startsWith('/courses') ||
+        u.startsWith('/learning') ||
+        u.startsWith('/sports') ||
+        u.startsWith('/feed/storefront')
+      ) {
+        isEntity = true;
+      }
+    }
+    if (typeof obj.url === 'string') {
+      const u = obj.url.toLowerCase();
+      if (u === '/music' || u.startsWith('/music/') || u.includes('music.youtube.com')) {
+        isMusic = true;
+      }
+      if (u === '/gaming' || u.startsWith('/gaming/')) {
+        isGaming = true;
+      }
+      if (
+        u.startsWith('/movies') ||
+        u.startsWith('/shows') ||
+        u.startsWith('/podcasts') ||
+        u.startsWith('/courses') ||
+        u.startsWith('/learning') ||
+        u.startsWith('/sports') ||
+        u.startsWith('/feed/storefront')
+      ) {
+        isEntity = true;
+      }
+      if (u.includes('google.com/maps') || u.includes('/maps')) isLocation = true;
+    }
+    if (
+      'productMetadata' in obj ||
+      'merchandiseItemRenderer' in obj ||
+      'shoppingDrawer' in obj ||
+      'ticketRenderer' in obj ||
+      'offerModuleRenderer' in obj
+    ) {
+      isCommerceOrPeople = true;
+    }
+
+    for (const key of Object.keys(obj)) {
+      if (SKIP_STRUCTURED_INFO_KEYS.has(key)) continue;
+      const val = obj[key];
+      if (val && typeof val === 'object') walk(val, depth + 1);
+    }
+  };
+
+  walk(root, 0);
+  return { isMusic, isCommerceOrPeople, isGaming, isLocation, isEntity, hasBoxArt };
+}
+
+/**
+ * Extracts authoritative non-music structured video info from YouTube `ytInitialData`,
+ * `/youtubei/v1/next`, or `/youtubei/v1/reel/reel_item_watch` payloads:
+ *  - Attached Game cards (`richMetadataRenderer` BOX_ART, `gameCardRenderer`, `videoDescriptionGamingSectionRenderer`, Gaming `videoAttributeViewModel`, `metadataRowRenderer`)
+ *  - Other structured non-music entities (Movies/Shows, Podcasts, Courses, Sports)
+ *  - Creator-tagged Video Location (`superTitleLink`, Featured Places, Location row)
+ *  - SuperTitle `#hashtags` (rescues hashtags placed past description truncation limits)
+ *  - Non-generic Video Chapters / Auto-Chapters (`macroMarkersListRenderer`, `multiMarkersPlayerBarRenderer`)
+ *
+ * Strictly skips Music attribution (handled separately by `extractVerifiedMusicCategoryFromInitialData`),
+ * shopping/merch/product shelves, and `secondaryResults` / recommended sidebar videos.
+ */
+export function extractStructuredVideoInfoFromInitialData(
+  initialData: unknown,
+  options?: { category?: string | null }
+): ExtractedStructuredVideoInfo {
+  const empty: ExtractedStructuredVideoInfo = {
+    items: [],
+    chapters: [],
+    hashtags: [],
+    fallbackCategory: null,
+  };
+  if (!initialData || typeof initialData !== 'object') return empty;
+
+  const isGamingVideoCategory = options?.category?.trim().toLocaleLowerCase() === 'gaming';
+  const itemByKey = new Map<string, StructuredVideoInfoItem>();
+  const chapters: string[] = [];
+  const seenChapters = new Set<string>();
+  const hashtags: string[] = [];
+  const seenHashtags = new Set<string>();
+  let fallbackCategory: string | null = null;
+
+  const pushItem = (kind: StructuredVideoInfoKind, rawLabel: unknown): boolean => {
+    const label = readYtTextNode(rawLabel);
+    if (!label || label.length < 2 || label.length > 100) return false;
+    if (label.startsWith('@') || TRENDING_BADGE_RE.test(label)) return false;
+    const key = label.toLocaleLowerCase();
+    if (GENERIC_STRUCTURED_ENTITY_LABELS.has(key)) return false;
+    const existing = itemByKey.get(key);
+    if (
+      !existing ||
+      STRUCTURED_INFO_KIND_PRIORITY[kind] > STRUCTURED_INFO_KIND_PRIORITY[existing.kind]
+    ) {
+      if (itemByKey.size < MAX_STRUCTURED_INFO_ITEMS || existing) {
+        itemByKey.set(key, { kind, label });
+      }
+    }
+    return true;
+  };
+
+  const pushChapter = (rawTitle: unknown) => {
+    if (chapters.length >= 20) return;
+    const cleaned = readYtTextNode(rawTitle)
+      .replace(/^\d{1,2}:\d{2}(?::\d{2})?\s*[-–—|:]?\s*/, '')
+      .trim();
+    if (!cleaned || cleaned.length < 3 || cleaned.length > 120) return;
+    if (GENERIC_CHAPTER_TITLE_RE.test(cleaned)) return;
+    if (!/[\p{L}\p{N}]/u.test(cleaned)) return;
+    const key = cleaned.toLocaleLowerCase();
+    if (seenChapters.has(key)) return;
+    seenChapters.add(key);
+    chapters.push(cleaned);
+  };
+
+  const pushHashtag = (rawTag: string) => {
+    if (hashtags.length >= 15) return;
+    const clean = rawTag.replace(/^#+/, '').replace(/\s+/g, ' ').trim();
+    if (!clean || clean.length > MAX_TAG_LENGTH || isSpamTag(clean)) return;
+    const key = normalizeTagKey(clean);
+    if (!key || seenHashtags.has(key)) return;
+    seenHashtags.add(key);
+    hashtags.push(clean);
+  };
+
+  const handleRichMetadata = (rm: Record<string, unknown>, rowIsGaming: boolean) => {
+    const style = typeof rm.style === 'string' ? rm.style : '';
+    if (style !== 'RICH_METADATA_RENDERER_STYLE_BOX_ART') return;
+    const sig = inspectStructuredNodeSignals(rm, 6);
+    if (sig.isMusic || sig.isCommerceOrPeople) return;
+    const cta = readYtTextNode(rm.callToAction).toLowerCase();
+    const isGame =
+      rowIsGaming ||
+      sig.isGaming ||
+      isGamingVideoCategory ||
+      /\b(?:browse\s+game|view\s+game|game)\b/i.test(cta);
+    pushItem(isGame ? 'game' : 'entity', rm.title);
+  };
+
+  const handleGameCard = (gc: Record<string, unknown>) => {
+    const gameDetails = (gc.game as { gameDetailsRenderer?: { title?: unknown } } | undefined)
+      ?.gameDetailsRenderer;
+    const label = readYtTextNode(gameDetails?.title) || readYtTextNode(gc.title);
+    if (label && pushItem('game', label) && !fallbackCategory) {
+      fallbackCategory = 'Gaming';
+    }
+  };
+
+  const handleVideoAttributeShelf = (
+    headerNode: unknown,
+    footerNode: unknown,
+    rawCards: unknown[],
+    inGamingSection: boolean
+  ) => {
+    if (!Array.isArray(rawCards) || rawCards.length === 0) return;
+    const shelfSig = inspectStructuredNodeSignals(
+      { header: headerNode, footerButton: footerNode },
+      10
+    );
+    const headerText = readYtTextNode(
+      (headerNode as { richListHeaderRenderer?: { title?: unknown } } | undefined)
+        ?.richListHeaderRenderer?.title ?? headerNode
+    ).toLowerCase();
+    const headerIsMusic = /\bmusic\b/.test(headerText);
+    const headerIsCommerceOrPeople =
+      /^(?:products?|merch(?:andise)?|shopping|store|featured\s+channels?|people|cast|creators?|channels?|mentions?)$/.test(
+        headerText
+      );
+    const headerIsGaming = /^(?:gaming|games?|video\s*games?)$/.test(headerText);
+    const headerIsLocation = /^(?:places?|locations?|featured\s+places?)$/.test(headerText);
+    const headerIsEntity =
+      /^(?:movies?|shows?|movies?\s*&\s*tv|podcasts?|courses?|learning|sports?)$/.test(headerText);
+
+    let shelfKind: StructuredVideoInfoKind | null = null;
+    if (
+      !shelfSig.isMusic &&
+      !shelfSig.isCommerceOrPeople &&
+      !headerIsMusic &&
+      !headerIsCommerceOrPeople
+    ) {
+      if (inGamingSection || shelfSig.isGaming || headerIsGaming) {
+        shelfKind = 'game';
+      } else if (shelfSig.isLocation || headerIsLocation) {
+        shelfKind = 'location';
+      } else if (shelfSig.isEntity || headerIsEntity) {
+        shelfKind = 'entity';
+      }
+    }
+
+    for (const rawCard of rawCards) {
+      if (!rawCard || typeof rawCard !== 'object') continue;
+      const card = rawCard as Record<string, unknown>;
+      if (
+        card.macroMarkersListItemRenderer &&
+        typeof card.macroMarkersListItemRenderer === 'object'
+      ) {
+        pushChapter((card.macroMarkersListItemRenderer as { title?: unknown }).title);
+        continue;
+      }
+      if (card.gameCardRenderer && typeof card.gameCardRenderer === 'object') {
+        handleGameCard(card.gameCardRenderer as Record<string, unknown>);
+        continue;
+      }
+      if (card.richMetadataRenderer && typeof card.richMetadataRenderer === 'object') {
+        handleRichMetadata(
+          card.richMetadataRenderer as Record<string, unknown>,
+          shelfKind === 'game' || inGamingSection
+        );
+        continue;
+      }
+      const vm =
+        card.videoAttributeViewModel && typeof card.videoAttributeViewModel === 'object'
+          ? (card.videoAttributeViewModel as Record<string, unknown>)
+          : typeof card.title === 'string' &&
+              ('imageStyle' in card || 'subtitle' in card || 'onTap' in card)
+            ? card
+            : null;
+      if (vm) {
+        if (
+          shelfSig.isMusic ||
+          shelfSig.isCommerceOrPeople ||
+          headerIsMusic ||
+          headerIsCommerceOrPeople
+        ) {
+          continue;
+        }
+        const cardSig = inspectStructuredNodeSignals(vm, 8);
+        if (cardSig.isMusic || cardSig.isCommerceOrPeople) continue;
+        const vmSecondary = readYtTextNode(vm.secondarySubtitle).toLowerCase();
+        const vmLooksLikeGame = /\b(?:browse\s+game|view\s+game|video\s+game)\b/i.test(
+          vmSecondary
+        );
+        const effectiveKind: StructuredVideoInfoKind | null =
+          shelfKind ??
+          (cardSig.isGaming || vmLooksLikeGame || (cardSig.hasBoxArt && isGamingVideoCategory)
+            ? 'game'
+            : cardSig.isLocation
+              ? 'location'
+              : cardSig.isEntity || cardSig.hasBoxArt
+                ? 'entity'
+                : null);
+        if (effectiveKind && pushItem(effectiveKind, vm.title)) {
+          if (effectiveKind === 'game' && !fallbackCategory) {
+            fallbackCategory = 'Gaming';
+          }
+        }
+      }
+    }
+  };
+
+  const visited = new Set<object>();
+  let steps = 0;
+
+  const walk = (node: unknown, depth: number, inGamingSection: boolean) => {
+    if (!node || typeof node !== 'object' || depth > 18 || steps > 25000) return;
+    if (visited.has(node as object)) return;
+    visited.add(node as object);
+    steps++;
+
+    if (Array.isArray(node)) {
+      for (const item of node) walk(item, depth + 1, inGamingSection);
+      return;
+    }
+
+    const obj = node as Record<string, unknown>;
+
+    // 1. Classic richMetadataRowRenderer (Game / Movie / Show box-art cards)
+    if (obj.richMetadataRowRenderer && typeof obj.richMetadataRowRenderer === 'object') {
+      const row = obj.richMetadataRowRenderer as { contents?: unknown[] };
+      if (Array.isArray(row.contents)) {
+        const rowIsGaming =
+          inGamingSection ||
+          row.contents.some((c) => {
+            const rm = (c as { richMetadataRenderer?: Record<string, unknown> })?.richMetadataRenderer;
+            if (!rm) return false;
+            const t = readYtTextNode(rm.title).toLowerCase();
+            if (t === 'gaming' || t === 'youtube gaming') return true;
+            return inspectStructuredNodeSignals(rm, 4).isGaming;
+          });
+        for (const c of row.contents) {
+          const rm = (c as { richMetadataRenderer?: Record<string, unknown> })?.richMetadataRenderer;
+          if (rm && typeof rm === 'object') {
+            handleRichMetadata(rm, rowIsGaming);
+          }
+        }
+      }
+    }
+
+    // 2. Direct richMetadataRenderer (outside richMetadataRowRenderer)
+    if (obj.richMetadataRenderer && typeof obj.richMetadataRenderer === 'object') {
+      handleRichMetadata(obj.richMetadataRenderer as Record<string, unknown>, inGamingSection);
+    }
+
+    // 3. Direct gameCardRenderer
+    if (obj.gameCardRenderer && typeof obj.gameCardRenderer === 'object') {
+      handleGameCard(obj.gameCardRenderer as Record<string, unknown>);
+    }
+
+    // 4. Dedicated videoDescriptionGamingSectionRenderer
+    if (
+      obj.videoDescriptionGamingSectionRenderer &&
+      typeof obj.videoDescriptionGamingSectionRenderer === 'object'
+    ) {
+      const gs = obj.videoDescriptionGamingSectionRenderer as Record<string, unknown>;
+      if (gs.gameTitle) pushItem('game', gs.gameTitle);
+      walk(gs, depth + 1, true);
+    }
+
+    // 5. Dedicated YouTube Course section renderer
+    for (const courseKey of [
+      'videoDescriptionCourseSectionRenderer',
+      'videoDescriptionCourseHeaderRenderer',
+    ]) {
+      const courseObj = obj[courseKey];
+      if (courseObj && typeof courseObj === 'object') {
+        const c = courseObj as Record<string, unknown>;
+        pushItem('entity', c.courseTitle ?? c.title);
+      }
+    }
+
+    // 6. Modern horizontalCardListRenderer (Gaming, Movies/Shows, Podcasts, Courses, Sports, Places, Chapters)
+    if (obj.horizontalCardListRenderer && typeof obj.horizontalCardListRenderer === 'object') {
+      const hcl = obj.horizontalCardListRenderer as {
+        cards?: unknown[];
+        header?: unknown;
+        footerButton?: unknown;
+      };
+      if (Array.isArray(hcl.cards) && hcl.cards.length > 0) {
+        handleVideoAttributeShelf(hcl.header, hcl.footerButton, hcl.cards, inGamingSection);
+      }
+    }
+
+    // 6B. Current YouTube videoAttributesSectionViewModel (structured description Games, Movies/Shows, Podcasts, Courses, Places)
+    if (
+      obj.videoAttributesSectionViewModel &&
+      typeof obj.videoAttributesSectionViewModel === 'object'
+    ) {
+      const vas = obj.videoAttributesSectionViewModel as {
+        headerTitle?: unknown;
+        footerButton?: unknown;
+        videoAttributeViewModels?: unknown[];
+      };
+      if (Array.isArray(vas.videoAttributeViewModels) && vas.videoAttributeViewModels.length > 0) {
+        handleVideoAttributeShelf(
+          vas.headerTitle,
+          vas.footerButton,
+          vas.videoAttributeViewModels,
+          inGamingSection
+        );
+      }
+    }
+
+    // 7. Classic metadataRowRenderer (Game, Show, Movie, Podcast, Course, Location, Category fallback)
+    if (obj.metadataRowRenderer && typeof obj.metadataRowRenderer === 'object') {
+      const row = obj.metadataRowRenderer as { title?: unknown; contents?: unknown[] };
+      const rowTitle = readYtTextNode(row.title).toLowerCase();
+      if (Array.isArray(row.contents) && rowTitle) {
+        if (rowTitle === 'game' || rowTitle === 'video game') {
+          for (const c of row.contents) pushItem('game', c);
+        } else if (
+          rowTitle === 'show' ||
+          rowTitle === 'series' ||
+          rowTitle === 'movie' ||
+          rowTitle === 'film' ||
+          rowTitle === 'podcast' ||
+          rowTitle === 'course' ||
+          rowTitle === 'sport'
+        ) {
+          for (const c of row.contents) pushItem('entity', c);
+        } else if (rowTitle === 'location' || rowTitle === 'place') {
+          for (const c of row.contents) pushItem('location', c);
+        } else if (rowTitle === 'category' && !fallbackCategory) {
+          for (const c of row.contents) {
+            const norm = normalizeYouTubeCategoryTag(readYtTextNode(c));
+            if (norm) {
+              fallbackCategory = norm;
+              break;
+            }
+          }
+        }
+      }
+    }
+
+    // 8. videoPrimaryInfoRenderer.superTitleLink (top #hashtags & Video Location)
+    if (obj.videoPrimaryInfoRenderer && typeof obj.videoPrimaryInfoRenderer === 'object') {
+      const prim = obj.videoPrimaryInfoRenderer as {
+        superTitleLink?: {
+          runs?: Array<{
+            text?: unknown;
+            navigationEndpoint?: {
+              browseEndpoint?: { browseId?: unknown; canonicalBaseUrl?: unknown };
+              searchEndpoint?: { query?: unknown };
+              urlEndpoint?: { url?: unknown };
+            };
+          }>;
+        };
+      };
+      const runs = prim.superTitleLink?.runs;
+      if (Array.isArray(runs)) {
+        for (const run of runs) {
+          const text = typeof run?.text === 'string' ? run.text.replace(/\s+/g, ' ').trim() : '';
+          if (!text || text.length < 2 || TRENDING_BADGE_RE.test(text)) continue;
+          const ep = run.navigationEndpoint;
+          const browseId = typeof ep?.browseEndpoint?.browseId === 'string' ? ep.browseEndpoint.browseId : '';
+          const canonUrl =
+            typeof ep?.browseEndpoint?.canonicalBaseUrl === 'string'
+              ? ep.browseEndpoint.canonicalBaseUrl.toLowerCase()
+              : '';
+          const extUrl = typeof ep?.urlEndpoint?.url === 'string' ? ep.urlEndpoint.url.toLowerCase() : '';
+          if (
+            browseId === 'FEtrending' ||
+            canonUrl.includes('/trending') ||
+            canonUrl.startsWith('/feed/')
+          ) {
+            continue;
+          }
+          if (text.startsWith('#') || browseId === 'FEhashtag' || canonUrl.startsWith('/hashtag/')) {
+            pushHashtag(text);
+            continue;
+          }
+          const isChannelLink =
+            canonUrl.startsWith('/@') ||
+            canonUrl.startsWith('/channel/') ||
+            canonUrl.startsWith('/c/') ||
+            canonUrl.startsWith('/user/');
+          const isLocationOrPlaceLink =
+            extUrl.includes('/maps') ||
+            Boolean(ep?.searchEndpoint?.query) ||
+            (Boolean(ep?.browseEndpoint) &&
+              !isChannelLink &&
+              !browseId.startsWith('FE') &&
+              !canonUrl.startsWith('/shorts'));
+          if (isLocationOrPlaceLink && text.length <= 60) {
+            pushItem('location', text);
+          }
+        }
+      }
+    }
+
+    // 9. Video Chapters & Auto-Chapters (macroMarkersListRenderer & multiMarkersPlayerBarRenderer)
+    if (obj.macroMarkersListRenderer && typeof obj.macroMarkersListRenderer === 'object') {
+      const list = obj.macroMarkersListRenderer as { contents?: unknown[] };
+      if (Array.isArray(list.contents)) {
+        for (const entry of list.contents) {
+          const item = (entry as { macroMarkersListItemRenderer?: { title?: unknown } })
+            ?.macroMarkersListItemRenderer;
+          if (item?.title) pushChapter(item.title);
+        }
+      }
+    }
+    if (obj.multiMarkersPlayerBarRenderer && typeof obj.multiMarkersPlayerBarRenderer === 'object') {
+      const bar = obj.multiMarkersPlayerBarRenderer as {
+        markersMap?: Array<{
+          key?: unknown;
+          value?: { chapters?: Array<{ chapterRenderer?: { title?: unknown } }> };
+        }>;
+      };
+      if (Array.isArray(bar.markersMap)) {
+        for (const entry of bar.markersMap) {
+          const key = typeof entry?.key === 'string' ? entry.key : '';
+          if (!ALLOWED_CHAPTER_MARKER_KEYS.has(key)) continue;
+          const chs = entry.value?.chapters;
+          if (Array.isArray(chs)) {
+            for (const ch of chs) {
+              if (ch?.chapterRenderer?.title) pushChapter(ch.chapterRenderer.title);
+            }
+          }
+        }
+      }
+    }
+
+    for (const key of Object.keys(obj)) {
+      if (
+        SKIP_STRUCTURED_INFO_KEYS.has(key) ||
+        key === 'videoDescriptionGamingSectionRenderer' ||
+        key === 'horizontalCardListRenderer' ||
+        key === 'videoAttributesSectionViewModel' ||
+        key === 'richMetadataRowRenderer'
+      ) {
+        continue;
+      }
+      const val = obj[key];
+      if (val && typeof val === 'object') {
+        walk(val, depth + 1, inGamingSection);
+      }
+    }
+  };
+
+  walk(initialData, 0, false);
+
+  return {
+    items: [...itemByKey.values()],
+    chapters,
+    hashtags,
+    fallbackCategory,
+  };
+}
+
+/**
+ * Appends non-duplicate YouTube chapter headings (such as Auto-Chapters absent from
+ * `shortDescription`) to a video description while respecting the character budget.
+ */
+export function appendUniqueChaptersToDescription(
+  description: string,
+  chapters?: string[],
+  maxChars = 3000
+): string {
+  const base = (description ?? '').trim();
+  if (!chapters || chapters.length === 0) {
+    return base.length > maxChars ? base.slice(0, maxChars) : base;
+  }
+  const baseLower = base.toLocaleLowerCase();
+  const extra: string[] = [];
+  for (const ch of chapters) {
+    const clean = ch.replace(/\s+/g, ' ').trim();
+    if (!clean || clean.length < 3) continue;
+    if (baseLower && baseLower.includes(clean.toLocaleLowerCase())) continue;
+    extra.push(clean);
+  }
+  if (extra.length === 0) {
+    return base.length > maxChars ? base.slice(0, maxChars) : base;
+  }
+  const suffix = extra.join('\n');
+  if (!base) {
+    return suffix.length > maxChars ? suffix.slice(0, maxChars) : suffix;
+  }
+  const budget = maxChars - base.length - 1;
+  if (budget >= 24) {
+    return `${base}\n${suffix.slice(0, budget)}`.trim();
+  }
+  // If base already filled maxChars, reserve a modest tail slice for unique chapter titles
+  const reserve = Math.min(400, suffix.length + 1);
+  const head = base.slice(0, Math.max(0, maxChars - reserve)).trimEnd();
+  return `${head}\n${suffix.slice(0, reserve - 1)}`.trim();
+}
+
 const YOUTUBE_MUSIC_CHANNEL_ID = 'UC-9-kyTW8ZkZNDHQJ6FgpwQ';
 const MUSIC_ATTRIBUTION_FORMAT_REGEX =
   /\b(?:lyrics?|lyric|testo|letras?|paroles|karaoke|instrumental|acoustic|cover|remix|mashup|medley|playlist|soundtrack|ost|sped\s+up|slowed|reverb|nightcore|unplugged|album)\b|歌詞/iu;
@@ -150,10 +966,22 @@ export function extractVerifiedMusicCategoryFromInitialData(
   };
 
   const hasMusicFooterRef = (node: unknown, depth = 0): boolean => {
-    if (!node || typeof node !== 'object' || depth > 8) return false;
+    if (!node || typeof node !== 'object' || depth > 10) return false;
     if (Array.isArray(node)) return node.some((item) => hasMusicFooterRef(item, depth + 1));
     const obj = node as Record<string, unknown>;
-    if (obj.iconName === 'MUSIC' || obj.browseId === YOUTUBE_MUSIC_CHANNEL_ID) return true;
+    if (
+      obj.iconName === 'MUSIC' ||
+      obj.iconName === 'YOUTUBE_MUSIC' ||
+      obj.browseId === YOUTUBE_MUSIC_CHANNEL_ID
+    ) {
+      return true;
+    }
+    if (typeof obj.url === 'string') {
+      const u = obj.url.toLowerCase();
+      if (u === '/music' || u.startsWith('/music/') || u.includes('music.youtube.com')) {
+        return true;
+      }
+    }
     for (const key of Object.keys(obj)) {
       if (hasMusicFooterRef(obj[key], depth + 1)) return true;
     }
@@ -176,6 +1004,31 @@ export function extractVerifiedMusicCategoryFromInitialData(
         for (const card of hcl.cards) {
           if (card?.videoAttributeViewModel) {
             pushTrack(card.videoAttributeViewModel.title, card.videoAttributeViewModel.subtitle);
+          }
+        }
+      }
+    }
+    if (
+      obj.videoAttributesSectionViewModel &&
+      typeof obj.videoAttributesSectionViewModel === 'object'
+    ) {
+      const vas = obj.videoAttributesSectionViewModel as {
+        videoAttributeViewModels?: Array<{
+          videoAttributeViewModel?: { title?: unknown; subtitle?: unknown };
+          title?: unknown;
+          subtitle?: unknown;
+        }>;
+        footerButton?: unknown;
+      };
+      if (
+        Array.isArray(vas.videoAttributeViewModels) &&
+        vas.videoAttributeViewModels.length > 0 &&
+        hasMusicFooterRef(vas.footerButton)
+      ) {
+        for (const card of vas.videoAttributeViewModels) {
+          const vm = card?.videoAttributeViewModel ?? card;
+          if (vm) {
+            pushTrack(vm.title, vm.subtitle);
           }
         }
       }
