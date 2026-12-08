@@ -27,6 +27,7 @@ export interface WatchMonitorCallbacks {
   onLiveCaptionText: (videoId: string, text: string, timestampSec: number) => void;
   onSampleFrame: (videoId: string, timestampSec: number, frameBase64: string) => void;
   onRecordWatchPause: (videoId: string, title: string, channelName: string, match: RuleMatch) => void;
+  onPageStatsChanged?: () => void;
   onDiagnostic?: (
     level: DiagnosticLevel,
     event: string,
@@ -53,6 +54,7 @@ export class WatchPageMonitor {
   private captionMatches: WatchCaptionMatch[] = [];
   private captionsReceivedForVideo = false;
   private metadataEvaluatedForVideo = false;
+  private matchedFilterForVideo = false;
   private dismissedRuleIds = new Set<string>();
   private lastLiveCaptionSent = '';
 
@@ -190,9 +192,31 @@ export class WatchPageMonitor {
     this.captionMatches = [];
     this.captionsReceivedForVideo = false;
     this.metadataEvaluatedForVideo = false;
+    this.matchedFilterForVideo = false;
     this.dismissedRuleIds.clear();
     this.lastLiveCaptionSent = '';
     this.callbacks.onWatchContext(null);
+    this.callbacks.onPageStatsChanged?.();
+  }
+
+  public getLivePageCounts(): {
+    scannedIds: Set<string>;
+    blockedIds: Set<string>;
+    highlightedIds: Set<string>;
+  } {
+    const scannedIds = new Set<string>();
+    const blockedIds = new Set<string>();
+    const highlightedIds = new Set<string>();
+    if (!this.active || !this.videoId || !this.settings?.masterEnabled) {
+      return { scannedIds, blockedIds, highlightedIds };
+    }
+    if (this.metadataEvaluatedForVideo || this.matchedFilterForVideo) {
+      scannedIds.add(this.videoId);
+    }
+    if (this.matchedFilterForVideo) {
+      blockedIds.add(this.videoId);
+    }
+    return { scannedIds, blockedIds, highlightedIds };
   }
 
   public onRulesOrSettingsUpdated(settings: ExtensionSettings, ruleSetHash: string): void {
@@ -207,10 +231,15 @@ export class WatchPageMonitor {
         window.clearInterval(this.frameTimer);
         this.frameTimer = null;
       }
+      this.callbacks.onPageStatsChanged?.();
       return;
     }
 
     this.metadataEvaluatedForVideo = false;
+    if (hashChanged) {
+      this.matchedFilterForVideo = false;
+      this.callbacks.onPageStatsChanged?.();
+    }
     this.bindVideoAndMetadata();
     this.attachLiveCaptionObserver();
     this.restartFrameSampler();
@@ -331,6 +360,10 @@ export class WatchPageMonitor {
     if (!this.active || videoId !== this.videoId) return;
     this.captionsReceivedForVideo = true;
     this.captionMatches = matches;
+    if (matches.length > 0 && !this.matchedFilterForVideo) {
+      this.matchedFilterForVideo = true;
+      this.callbacks.onPageStatsChanged?.();
+    }
     this.checkCaptionMatchAtCurrentTime();
   }
 
@@ -340,14 +373,18 @@ export class WatchPageMonitor {
     if (this.ruleSetHash && result.ruleSetHash && result.ruleSetHash !== this.ruleSetHash) return;
     this.metadataEvaluatedForVideo = true;
     if (result.topFilter) {
+      this.matchedFilterForVideo = true;
       this.triggerPauseIntervention(result.topFilter);
     }
+    this.callbacks.onPageStatsChanged?.();
   }
 
   public onFrameMatchResult(videoId: string, match: RuleMatch | null): void {
     if (!this.active || videoId !== this.videoId || !match) return;
     if (!this.settings?.masterEnabled) return;
+    this.matchedFilterForVideo = true;
     this.triggerPauseIntervention(match);
+    this.callbacks.onPageStatsChanged?.();
   }
 
   private attachLiveCaptionObserver(): void {
@@ -490,6 +527,10 @@ export class WatchPageMonitor {
 
   private triggerPauseIntervention(match: RuleMatch): void {
     if (!this.active || !this.videoId) return;
+    if (!this.matchedFilterForVideo) {
+      this.matchedFilterForVideo = true;
+      this.callbacks.onPageStatsChanged?.();
+    }
     if (this.dismissedRuleIds.has(match.ruleId)) return;
 
     const handleContinue = (dismissedRuleId: string) => {

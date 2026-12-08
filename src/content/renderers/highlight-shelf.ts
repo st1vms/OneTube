@@ -5,7 +5,12 @@ import {
   YT_SELECTORS,
   type ShelfMountPoint,
 } from '../selectors';
-import { createMaskOverlayElement, getMatchedFilters } from './mask-overlay';
+import {
+  createFilterRulePill,
+  createMaskOverlayElement,
+  createRehideChipButton,
+  getMatchedFilters,
+} from './mask-overlay';
 import {
   dismissDisconnectedTagTooltip,
   getReadablePillTextColor,
@@ -140,6 +145,8 @@ export class HighlightShelfController {
   private readonly mountResolver: () => HTMLElement | ShelfMountPoint | null;
   private readonly deduplicateOriginal: () => boolean;
   private readonly maxDisplayedItems: () => number;
+  private readonly onRevealConflict?: (videoId: string) => void;
+  private readonly onRehideConflict?: (videoId: string) => void;
   private readonly shelfId: string;
   private readonly items = new Map<string, ShelfItemRecord>();
   private readonly revealedIds = new Set<string>();
@@ -178,11 +185,15 @@ export class HighlightShelfController {
     mountResolver: () => HTMLElement | ShelfMountPoint | null;
     deduplicateOriginal?: () => boolean;
     maxDisplayedItems?: () => number;
+    onRevealConflict?: (videoId: string) => void;
+    onRehideConflict?: (videoId: string) => void;
   }) {
     this.orientation = options.orientation;
     this.mountResolver = options.mountResolver;
     this.deduplicateOriginal = options.deduplicateOriginal ?? (() => true);
     this.maxDisplayedItems = options.maxDisplayedItems ?? (() => Number.POSITIVE_INFINITY);
+    this.onRevealConflict = options.onRevealConflict;
+    this.onRehideConflict = options.onRehideConflict;
     this.shelfId =
       options.orientation === 'horizontal'
         ? 'ytai-feed-highlight-shelf'
@@ -259,6 +270,13 @@ export class HighlightShelfController {
   public markRevealed(videoId: string): void {
     if (this.revealedIds.has(videoId)) return;
     this.revealedIds.add(videoId);
+    if (this.items.has(videoId)) {
+      this.render();
+    }
+  }
+
+  public unmarkRevealed(videoId: string): void {
+    if (!this.revealedIds.delete(videoId)) return;
     if (this.items.has(videoId)) {
       this.render();
     }
@@ -797,6 +815,13 @@ export class HighlightShelfController {
     const highlighter = matchedHighlighters[0] ?? result.topHighlighter!;
     const filter = result.topFilter;
     const isMaskedConflict = Boolean(filter) && !this.revealedIds.has(card.videoId);
+    const isRevealedConflict = Boolean(filter) && this.revealedIds.has(card.videoId);
+    const matchedFilters = filter
+      ? getMatchedFilters(
+          filter,
+          result.allMatches.filter((m) => m.ruleType === 'filter')
+        )
+      : [];
 
     const cardEl = document.createElement('div');
     const compactClass = this.orientation === 'vertical' ? ' ytai-shelf-card--compact' : '';
@@ -838,6 +863,19 @@ export class HighlightShelfController {
       thumbWrap.appendChild(dur);
     }
 
+    if (isRevealedConflict && matchedFilters.length > 0) {
+      thumbWrap.appendChild(
+        createRehideChipButton(
+          matchedFilters,
+          () => {
+            this.unmarkRevealed(card.videoId);
+            this.onRehideConflict?.(card.videoId);
+          },
+          'ytai-rehide-chip--shelf'
+        )
+      );
+    }
+
     const body = document.createElement('div');
     body.className = 'ytai-shelf-body';
 
@@ -858,7 +896,7 @@ export class HighlightShelfController {
       body.appendChild(metaEl);
     }
 
-    if (!isMaskedConflict && matchedHighlighters.length > 0) {
+    if (!isMaskedConflict && (matchedHighlighters.length > 0 || matchedFilters.length > 0)) {
       const tagsRow = document.createElement('div');
       tagsRow.className = 'ytai-shelf-tags';
       for (const hl of matchedHighlighters) {
@@ -880,6 +918,11 @@ export class HighlightShelfController {
         pill.addEventListener('mouseleave', () => hideTagTooltip(pill));
         tagsRow.appendChild(pill);
       }
+      if (isRevealedConflict) {
+        for (const f of matchedFilters) {
+          tagsRow.appendChild(createFilterRulePill(f));
+        }
+      }
       body.appendChild(tagsRow);
     }
 
@@ -887,15 +930,15 @@ export class HighlightShelfController {
     cardEl.appendChild(link);
 
     if (isMaskedConflict && filter) {
-      const allFilters = result.allMatches.filter((m) => m.ruleType === 'filter');
       const mask = createMaskOverlayElement({
         match: filter,
-        allFilterMatches: allFilters.length > 0 ? allFilters : [filter],
+        allFilterMatches: matchedFilters.length > 0 ? matchedFilters : [filter],
         variant: this.orientation === 'vertical' ? 'compact' : 'feed',
         buttonLabel: 'Reveal anyway',
         onReveal: () => {
           this.revealedIds.add(card.videoId);
           this.render();
+          this.onRevealConflict?.(card.videoId);
         },
       });
       cardEl.appendChild(mask);

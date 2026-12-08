@@ -1,6 +1,6 @@
 {
   "name": "youtubeone",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
   "description": "YoutubeOne — Privacy-first local AI filter and highlighter extension for YouTube (Chromium MV3)",

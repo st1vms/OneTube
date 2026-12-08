@@ -525,6 +525,30 @@ textarea {
   color: var(--text);
 }
 
+.popup-stats-section,
+.dash-stats-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.popup-stats-header,
+.dash-stats-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.popup-open-yt {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 11px;
+}
+
 .stats-grid {
   display: grid;
   grid-template-columns: repeat(3, 1fr);

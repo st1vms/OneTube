@@ -499,5 +499,19 @@ describe('Dashboard Right-Hand Guide & Tips Side Panel', () => {
     expect((store[STORAGE_KEYS.SETTINGS] as ExtensionSettings).hideNsfwContent).toBe(true);
     expect(builtInNavBtn.textContent).toContain('Built-in Rules (2/2)');
     expect(mainBuiltIn.textContent).toContain('2 of 2 enabled');
+
+    // Recent Activity tab displays All-Time Stats from snapshot.stats & synchronized Guide copy
+    const activityNavBtn = navButtons.find((b) => b.textContent?.includes('Activity'))!;
+    await act(async () => {
+      activityNavBtn.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    const mainActivity = container.querySelector('.dash-main')!.textContent ?? '';
+    const guideActivity = container.querySelector('#dash-guide-panel')!.textContent ?? '';
+    expect(mainActivity).toContain('All-Time Stats');
+    expect(mainActivity).toContain('Total Hidden');
+    expect(mainActivity).toContain('Total Highlighted');
+    expect(guideActivity).toContain('All-Time Stats vs. Popup');
   });
 });

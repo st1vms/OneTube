@@ -591,10 +591,16 @@ export function isShortsAdElement(reelEl: HTMLElement): boolean {
   ) {
     return true;
   }
-  // Ignore our own mask overlay and the shared #shorts-player so we never self-match or cross-match reels
+  // Ignore our own mask/revealed overlays and the shared #shorts-player so we never self-match or cross-match reels
   const adNodes = reelEl.querySelectorAll(SHORTS_AD_ELEMENT_SELECTOR);
   for (const adNode of adNodes) {
-    if (adNode.closest('[data-ytai-role="mask-overlay"], #shorts-player')) continue;
+    if (
+      adNode.closest(
+        '[data-ytai-role="mask-overlay"], [data-ytai-role="revealed-shorts-frame"], [data-ytai-role="rehide-chip"], [data-ytai-role="revealed-filter-pills"], #shorts-player'
+      )
+    ) {
+      continue;
+    }
     return true;
   }
   // Check lightweight badge/subtitle/metapanel nodes inside the reel overlay for localized "Sponsored"/"Sponsorizzato"
@@ -622,7 +628,7 @@ export function isShortsAdElement(reelEl: HTMLElement): boolean {
   for (const node of badgeNodes) {
     if (
       node.closest(
-        '[data-ytai-role="mask-overlay"], #shorts-player, yt-shorts-video-title-view-model, h2'
+        '[data-ytai-role="mask-overlay"], [data-ytai-role="revealed-shorts-frame"], [data-ytai-role="rehide-chip"], [data-ytai-role="revealed-filter-pills"], #shorts-player, yt-shorts-video-title-view-model, h2'
       )
     ) {
       continue;
@@ -647,7 +653,13 @@ export function extractShortsAdMeta(
   const findOwnText = (selector: string): string => {
     const nodes = reelEl.querySelectorAll(selector);
     for (const node of nodes) {
-      if (node.closest('[data-ytai-role="mask-overlay"], #shorts-player')) continue;
+      if (
+        node.closest(
+          '[data-ytai-role="mask-overlay"], [data-ytai-role="revealed-shorts-frame"], [data-ytai-role="rehide-chip"], [data-ytai-role="revealed-filter-pills"], #shorts-player'
+        )
+      ) {
+        continue;
+      }
       const txt = getCleanText(node);
       if (txt && !SPONSORED_BADGE_TEXT_REGEX.test(txt)) {
         return txt;

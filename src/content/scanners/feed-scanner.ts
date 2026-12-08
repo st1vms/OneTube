@@ -15,8 +15,10 @@ import {
   showTagTooltip,
 } from '../renderers/highlight-shelf';
 import {
+  applyRevealedBlockedState,
   mountMaskOnCard,
   removeMaskFromCard,
+  removeRevealedBlockedState,
   type MaskOverlayVariant,
 } from '../renderers/mask-overlay';
 import {
@@ -69,7 +71,7 @@ function clearMismatchedStampedMusicAttrs(
 }
 
 const OWN_OVERLAY_SELECTOR =
-  '.ytai-shelf, [data-ytai-role="mask-overlay"], [data-ytai-role="inline-pill"], [data-ytai-role="highlight-toast"], [data-ytai-role="tag-tooltip"]';
+  '.ytai-shelf, [data-ytai-role="mask-overlay"], [data-ytai-role="inline-pill"], [data-ytai-role="rehide-chip"], [data-ytai-role="revealed-filter-pills"], [data-ytai-role="highlight-toast"], [data-ytai-role="tag-tooltip"]';
 
 const FILTER_CHIP_CONTAINER_SELECTOR =
   'ytd-feed-filter-chip-bar-renderer, yt-chip-cloud-renderer, yt-tab-group-shape, tp-yt-paper-tabs';
@@ -177,6 +179,7 @@ export class CardSurfaceScanner {
   private readonly shelf: HighlightShelfController;
   private readonly onRequestEvaluate: (videos: VideoCardInput[]) => void;
   private readonly onFilterChipChanged?: () => void;
+  private readonly onPageStatsChanged?: () => void;
   private readonly onDiagnostic?: (
     level: DiagnosticLevel,
     event: string,
@@ -222,6 +225,7 @@ export class CardSurfaceScanner {
     maxShelfItems?: () => number;
     onRequestEvaluate: (videos: VideoCardInput[]) => void;
     onFilterChipChanged?: () => void;
+    onPageStatsChanged?: () => void;
     onDiagnostic?: (
       level: DiagnosticLevel,
       event: string,
@@ -235,13 +239,80 @@ export class CardSurfaceScanner {
     this.deduplicateOriginal = options.deduplicateOriginal ?? (() => true);
     this.onRequestEvaluate = options.onRequestEvaluate;
     this.onFilterChipChanged = options.onFilterChipChanged;
+    this.onPageStatsChanged = options.onPageStatsChanged;
     this.onDiagnostic = options.onDiagnostic;
     this.shelf = new HighlightShelfController({
       orientation: options.surface === 'sidebar' ? 'vertical' : 'horizontal',
       mountResolver: options.mountResolver,
       deduplicateOriginal: this.deduplicateOriginal,
       maxDisplayedItems: options.maxShelfItems,
+      onRevealConflict: (videoId) => {
+        const rec = this.trackedByVideoId.get(videoId);
+        if (!rec?.lastResult) return;
+        const allFilters = rec.lastResult.allMatches.filter((m) => m.ruleType === 'filter');
+        const activeFilters =
+          allFilters.length > 0
+            ? allFilters
+            : rec.lastResult.topFilter
+              ? [rec.lastResult.topFilter]
+              : [];
+        for (const f of activeFilters) {
+          this.revealedFeedMasks.add(`${videoId}:${f.ruleId}`);
+        }
+        this.applyEvaluationResult(rec.lastResult, true);
+      },
+      onRehideConflict: (videoId) => {
+        this.rehideVideo(videoId);
+      },
     });
+  }
+
+  public getLivePageCounts(): {
+    scannedIds: Set<string>;
+    blockedIds: Set<string>;
+    highlightedIds: Set<string>;
+  } {
+    const scannedIds = new Set<string>();
+    const blockedIds = new Set<string>();
+    const highlightedIds = new Set<string>();
+    if (!this.active || !this.masterEnabled) {
+      return { scannedIds, blockedIds, highlightedIds };
+    }
+    for (const rec of this.trackedByVideoId.values()) {
+      const res = rec.lastResult;
+      if (!res) continue;
+      if (this.ruleSetHash && res.ruleSetHash && res.ruleSetHash !== this.ruleSetHash) continue;
+      let hasVisibleEl = false;
+      for (const el of rec.elements) {
+        if (el.isConnected && !isInsideHiddenYouTubePage(el)) {
+          hasVisibleEl = true;
+          break;
+        }
+      }
+      if (!hasVisibleEl) continue;
+      scannedIds.add(rec.videoId);
+      if (res.topFilter) {
+        blockedIds.add(rec.videoId);
+      } else if (res.topHighlighter) {
+        highlightedIds.add(rec.videoId);
+      }
+    }
+    return { scannedIds, blockedIds, highlightedIds };
+  }
+
+  private rehideVideo(videoId: string): void {
+    this.clearRevealedForVideo(videoId);
+    this.shelf.unmarkRevealed(videoId);
+    const rec = this.trackedByVideoId.get(videoId);
+    if (!rec) return;
+    for (const targetEl of rec.elements) {
+      if (targetEl.isConnected) {
+        removeRevealedBlockedState(targetEl);
+      }
+    }
+    if (rec.lastResult && (!this.ruleSetHash || rec.lastResult.ruleSetHash === this.ruleSetHash)) {
+      this.applyEvaluationResult(rec.lastResult, true);
+    }
   }
 
   public start(ruleSetHash: string, masterEnabled: boolean): void {
@@ -472,6 +543,7 @@ export class CardSurfaceScanner {
     for (const rec of this.trackedByVideoId.values()) {
       for (const el of rec.elements) {
         removeMaskFromCard(el);
+        removeRevealedBlockedState(el);
         removeInlineHighlight(el);
         el.removeAttribute('data-ytai-deduped');
       }
@@ -481,6 +553,7 @@ export class CardSurfaceScanner {
     this.revealedFeedMasks.clear();
     this.lastActiveChipSignature = null;
     this.shelf.clear();
+    this.onPageStatsChanged?.();
   }
 
   private clearRevealedForVideo(videoId: string): void {
@@ -517,10 +590,12 @@ export class CardSurfaceScanner {
       for (const rec of this.trackedByVideoId.values()) {
         for (const el of rec.elements) {
           removeMaskFromCard(el);
+          removeRevealedBlockedState(el);
           removeInlineHighlight(el);
         }
       }
       this.shelf.clear();
+      this.onPageStatsChanged?.();
       return;
     }
 
@@ -531,7 +606,11 @@ export class CardSurfaceScanner {
       rec.inFlightAt = 0;
       rec.lastResult = undefined;
       for (const el of [...rec.elements]) {
-        if (!el.isConnected) rec.elements.delete(el);
+        if (!el.isConnected) {
+          rec.elements.delete(el);
+        } else {
+          removeRevealedBlockedState(el);
+        }
       }
       if (rec.elements.size === 0) {
         this.shelf.removeVideo(videoId);
@@ -540,6 +619,7 @@ export class CardSurfaceScanner {
         rec.element = rec.elements.values().next().value!;
       }
     }
+    this.onPageStatsChanged?.();
     this.scanNow();
     this.scheduleUnevaluatedRetry(true);
   }
@@ -678,6 +758,24 @@ export class CardSurfaceScanner {
     );
 
     const shouldDedup = this.deduplicateOriginal();
+    const applyFilterRevealedOnElements = (
+      els: HTMLElement[],
+      opts: { skipOutline?: boolean; skipFilterPills?: boolean } = {}
+    ) => {
+      if (!effectiveResult.topFilter || activeFilters.length === 0) return;
+      for (const el of els) {
+        if (!el.isConnected) continue;
+        const variant = this.resolveMaskVariant(el) === 'compact' ? 'compact' : 'card';
+        applyRevealedBlockedState(el, {
+          match: activeFilters[0],
+          allFilterMatches: activeFilters,
+          variant,
+          skipOutline: opts.skipOutline,
+          skipFilterPills: opts.skipFilterPills,
+          onRehide: () => this.rehideVideo(effectiveResult.videoId),
+        });
+      }
+    };
 
     // 1. Highlighted video -> goes into dedicated Highlighted Shelf.
     //    On Home/Subs/Sidebar, original slot is deduplicated via attribute.
@@ -691,6 +789,7 @@ export class CardSurfaceScanner {
       if (shouldDedup) {
         for (const el of connectedEls) {
           removeMaskFromCard(el);
+          removeRevealedBlockedState(el);
           removeInlineHighlight(el);
         }
       } else if (effectiveResult.topFilter && unrevealedFilters.length > 0) {
@@ -707,13 +806,17 @@ export class CardSurfaceScanner {
                 this.revealedFeedMasks.add(`${effectiveResult.videoId}:${f.ruleId}`);
               }
               this.shelf.markRevealed(effectiveResult.videoId);
-              for (const targetEl of rec.elements) {
-                if (!targetEl.isConnected) continue;
+              const liveEls = [...rec.elements].filter((targetEl) => targetEl.isConnected);
+              for (const targetEl of liveEls) {
                 removeMaskFromCard(targetEl);
                 if (matchedHighlighters.length > 0) {
                   applyInlineHighlight(targetEl, matchedHighlighters);
                 }
               }
+              applyFilterRevealedOnElements(liveEls, {
+                skipOutline: matchedHighlighters.length > 0,
+                skipFilterPills: matchedHighlighters.length > 0,
+              });
             },
           });
         }
@@ -722,7 +825,18 @@ export class CardSurfaceScanner {
           removeMaskFromCard(el);
           applyInlineHighlight(el, matchedHighlighters);
         }
+        if (effectiveResult.topFilter && activeFilters.length > 0) {
+          applyFilterRevealedOnElements(connectedEls, {
+            skipOutline: matchedHighlighters.length > 0,
+            skipFilterPills: matchedHighlighters.length > 0,
+          });
+        } else {
+          for (const el of connectedEls) {
+            removeRevealedBlockedState(el);
+          }
+        }
       }
+      this.onPageStatsChanged?.();
       return;
     }
 
@@ -745,19 +859,34 @@ export class CardSurfaceScanner {
             for (const f of activeFilters) {
               this.revealedFeedMasks.add(`${effectiveResult.videoId}:${f.ruleId}`);
             }
-            for (const targetEl of rec.elements) {
-              if (targetEl.isConnected) removeMaskFromCard(targetEl);
+            const liveEls = [...rec.elements].filter((targetEl) => targetEl.isConnected);
+            for (const targetEl of liveEls) {
+              removeMaskFromCard(targetEl);
             }
+            applyFilterRevealedOnElements(liveEls);
           },
         });
       }
+      this.onPageStatsChanged?.();
       return;
     }
 
-    // 3. Clean video -> remove any stale overlay
+    // 2B. Filter matched but already revealed by user -> keep rose highlight + top-right Hide chip
+    if (effectiveResult.topFilter && activeFilters.length > 0) {
+      for (const el of connectedEls) {
+        removeMaskFromCard(el);
+      }
+      applyFilterRevealedOnElements(connectedEls);
+      this.onPageStatsChanged?.();
+      return;
+    }
+
+    // 3. Clean video -> remove any stale overlay or revealed-blocked highlight
     for (const el of connectedEls) {
       removeMaskFromCard(el);
+      removeRevealedBlockedState(el);
     }
+    this.onPageStatsChanged?.();
   }
 
   public markVisualEvaluated(videoId: string, ruleSetHash: string): void {
@@ -849,6 +978,7 @@ export class CardSurfaceScanner {
     }
 
     // Prune tracked cards detached or hidden by in-place YouTube filter chips (e.g. Video/Shorts)
+    let prunedTracked = false;
     for (const [vid, rec] of [...this.trackedByVideoId]) {
       for (const prevEl of [...rec.elements]) {
         if (!prevEl.isConnected || isInsideHiddenYouTubePage(prevEl)) {
@@ -859,9 +989,13 @@ export class CardSurfaceScanner {
         this.shelf.removeVideo(vid);
         this.clearRevealedForVideo(vid);
         this.trackedByVideoId.delete(vid);
+        prunedTracked = true;
       } else if (!rec.element.isConnected || isInsideHiddenYouTubePage(rec.element)) {
         rec.element = rec.elements.values().next().value!;
       }
+    }
+    if (prunedTracked) {
+      this.onPageStatsChanged?.();
     }
 
     if (this.shelf.getSortedEntries().length > 0) {
@@ -892,6 +1026,7 @@ export class CardSurfaceScanner {
       const prevIdOnElement = this.elementToVideoId.get(el);
       if (prevIdOnElement && prevIdOnElement !== input.videoId) {
         removeMaskFromCard(el);
+        removeRevealedBlockedState(el);
         removeInlineHighlight(el);
         el.removeAttribute('data-ytai-deduped');
         clearMismatchedStampedMusicAttrs(el, input.videoId, input.seedVideoId);

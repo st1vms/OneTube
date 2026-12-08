@@ -213,6 +213,23 @@ export interface SessionStats {
   modelState: ModelStatus['state'];
 }
 
+export interface PageStats {
+  /** Active YouTube route ('feed' | 'watch' | 'shorts' | 'other') */
+  route: 'feed' | 'watch' | 'shorts' | 'other';
+  /** Privacy-safe YouTube page bucket ('home' | 'search' | 'subscriptions' | 'watch' | 'shorts' | 'channel' | 'explore' | 'other') */
+  pageType: string;
+  /** Unique videos/Shorts on the current page matched by active Hide rules (including built-in rules) */
+  videosBlocked: number;
+  /** Unique videos on the current page matched by active Highlight rules (excluding Hide+Highlight conflicts) */
+  videosHighlighted: number;
+  /** Unique videos/Shorts evaluated on the current page under the active ruleset */
+  videosScanned: number;
+  /** Average local inference latency (ms) observed on this page */
+  avgInferenceMs: number;
+  /** Effective ruleset hash corresponding to these page counts */
+  ruleSetHash: string;
+}
+
 export interface ActivityLogEntry {
   id?: number;
   timestamp: number;

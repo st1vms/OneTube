@@ -38,6 +38,13 @@ Activity history (`ActivityLogEntry`) and diagnostic logs/exports (`src/shared/d
      - `ActivityLogEntry`, `formatMatchReason` (`src/shared/match-reason.ts`), and `src/ui/dashboard/LogsView.tsx` so users see accurate match reasons and actionable troubleshooting feedback.
    - Add or update unit tests in `tests/unit/diagnostics.test.ts` for any logging, redaction, or disclaimer changes.
 
-## Include a Short Commit Message on Completion
+## Include a Short Commit Message and Update `CHANGELOG.md` on Completion
 
-Whenever you finish making code or workspace changes, include a short, ready-to-use commit message (concise single-line summary) at the end of your final response.
+Whenever you finish making code or workspace changes:
+
+1. **Provide a short commit message:** Include a ready-to-use, concise single-line commit message at the end of your final response.
+2. **Maintain `CHANGELOG.md` (git-ignored):**
+   - Read the current package version from `package.json`.
+   - `CHANGELOG.md` at the repository root is git-ignored and persists task history locally across agent sessions. If `CHANGELOG.md` does not exist yet, create it before writing your entry.
+   - Ensure a section heading exists for the current version (e.g., `## v0.2.0`), keeping newer versions at the top.
+   - Add an entry under the current version heading using the **exact same single-line commit message** provided in your final response so each changelog item matches its commit.

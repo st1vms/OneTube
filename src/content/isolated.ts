@@ -15,6 +15,7 @@ import {
   type CaptionCue,
   type CaptionTrackInfo,
   type ExtensionSettings,
+  type PageStats,
   type Rule,
   type VideoCardInput,
 } from '../shared/types';
@@ -39,6 +40,10 @@ let currentRuleSetHash = '';
 let currentUserRules: Rule[] = [];
 let hasReceivedInitialRules = false;
 let currentSettings: ExtensionSettings = { ...DEFAULT_SETTINGS };
+let pageInferences = 0;
+let pageInferenceMsTotal = 0;
+let pageStatsPublishTimer: number | null = null;
+let lastPublishedPageStatsSig = '';
 
 // Cache intercepted caption & video metadata in case MAIN world fires before route handler finishes
 const pendingCaptionTracksByVideo = new Map<string, CaptionTrackInfo[]>();
@@ -117,6 +122,74 @@ const contentDiag = new DiagnosticBuffer({
   maxBatchSize: 20,
 });
 
+function resetPageInferenceStats(): void {
+  pageInferences = 0;
+  pageInferenceMsTotal = 0;
+}
+
+function collectLivePageStats(): PageStats {
+  const pageType = classifyYouTubePageType(window.location.pathname);
+  const scannedIds = new Set<string>();
+  const blockedIds = new Set<string>();
+  const highlightedIds = new Set<string>();
+
+  const mergeCounts = (counts: {
+    scannedIds: Set<string>;
+    blockedIds: Set<string>;
+    highlightedIds: Set<string>;
+  }) => {
+    for (const id of counts.scannedIds) scannedIds.add(id);
+    for (const id of counts.blockedIds) blockedIds.add(id);
+    for (const id of counts.highlightedIds) highlightedIds.add(id);
+  };
+
+  if (currentSettings.masterEnabled) {
+    if (currentRoute === 'feed') {
+      mergeCounts(feedScanner.getLivePageCounts());
+    } else if (currentRoute === 'watch') {
+      mergeCounts(watchMonitor.getLivePageCounts());
+      mergeCounts(sidebarScanner.getLivePageCounts());
+    } else if (currentRoute === 'shorts') {
+      mergeCounts(shortsScanner.getLivePageCounts());
+    }
+  }
+
+  // Ensure Hide takes precedence over Highlight if a video appeared in both Watch & Sidebar
+  for (const id of blockedIds) {
+    highlightedIds.delete(id);
+  }
+
+  return {
+    route: currentRoute,
+    pageType,
+    videosBlocked: blockedIds.size,
+    videosHighlighted: highlightedIds.size,
+    videosScanned: scannedIds.size,
+    avgInferenceMs: pageInferences > 0 ? Math.round(pageInferenceMsTotal / pageInferences) : 0,
+    ruleSetHash: currentRuleSetHash,
+  };
+}
+
+function publishLivePageStatsNow(force = false): void {
+  if (pageStatsPublishTimer !== null) {
+    window.clearTimeout(pageStatsPublishTimer);
+    pageStatsPublishTimer = null;
+  }
+  const stats = collectLivePageStats();
+  const sig = `${stats.route}|${stats.pageType}|${stats.videosBlocked}|${stats.videosHighlighted}|${stats.videosScanned}|${stats.avgInferenceMs}|${stats.ruleSetHash}`;
+  if (!force && sig === lastPublishedPageStatsSig) return;
+  lastPublishedPageStatsSig = sig;
+  postToSw({ type: 'PAGE_STATS_UPDATED', stats });
+}
+
+function schedulePublishLivePageStats(): void {
+  if (pageStatsPublishTimer !== null) return;
+  pageStatsPublishTimer = window.setTimeout(() => {
+    pageStatsPublishTimer = null;
+    publishLivePageStatsNow(false);
+  }, 80);
+}
+
 const feedScanner = new CardSurfaceScanner({
   surface: 'feed',
   cardSelector: YT_SELECTORS.feedCards,
@@ -124,7 +197,12 @@ const feedScanner = new CardSurfaceScanner({
   mountResolver: findFeedShelfMountPoint,
   deduplicateOriginal: () => !isSearchResultsPage(),
   onRequestEvaluate: sendVideoBatch,
-  onFilterChipChanged: () => postToSw({ type: 'FEED_VIEW_RESET', surface: 'feed' }),
+  onFilterChipChanged: () => {
+    resetPageInferenceStats();
+    postToSw({ type: 'FEED_VIEW_RESET', surface: 'feed' });
+    schedulePublishLivePageStats();
+  },
+  onPageStatsChanged: () => schedulePublishLivePageStats(),
   onDiagnostic: (level, event, message, data) => contentDiag.log('dom', level, event, message, data),
 });
 
@@ -134,6 +212,7 @@ const sidebarScanner = new CardSurfaceScanner({
   scanRootResolver: findSidebarScanRoot,
   mountResolver: findSidebarShelfMountTarget,
   onRequestEvaluate: sendVideoBatch,
+  onPageStatsChanged: () => schedulePublishLivePageStats(),
   onDiagnostic: (level, event, message, data) => contentDiag.log('dom', level, event, message, data),
 });
 
@@ -147,7 +226,8 @@ const shortsScanner = new PreloadedShortsScanner(
       title: adInfo.title,
       channelName: adInfo.channelName,
     });
-  }
+  },
+  () => schedulePublishLivePageStats()
 );
 
 const watchMonitor = new WatchPageMonitor({
@@ -179,6 +259,7 @@ const watchMonitor = new WatchPageMonitor({
   onRecordWatchPause: (videoId, title, channelName, match) => {
     postToSw({ type: 'RECORD_WATCH_PAUSE', videoId, title, channelName, match });
   },
+  onPageStatsChanged: () => schedulePublishLivePageStats(),
   onDiagnostic: (level, event, message, data) => contentDiag.log('dom', level, event, message, data),
 });
 
@@ -234,12 +315,14 @@ function applyRulesOrSettingsUpdate(
 
   if (isReconnectNoop) {
     // Port reconnected after MV3 service worker idle sleep with unchanged rules/settings:
-    // avoid resetting already-evaluated masks/shelves (prevents periodic unhide flicker) and
-    // only scan any newly hydrated/pending cards.
+    // avoid resetting already-evaluated masks/shelves (prevents periodic unhide flicker),
+    // re-push live current-page stats to the freshly woken SW, and scan any newly hydrated cards.
+    publishLivePageStatsNow(true);
     rescanActiveRoute();
     return;
   }
 
+  resetPageInferenceStats();
   feedScanner.onRulesOrSettingsUpdated(currentRuleSetHash, currentSettings.masterEnabled);
   sidebarScanner.onRulesOrSettingsUpdated(currentRuleSetHash, currentSettings.masterEnabled);
   shortsScanner.onRulesOrSettingsUpdated(
@@ -248,6 +331,7 @@ function applyRulesOrSettingsUpdate(
     currentSettings.hideShortsAds
   );
   watchMonitor.onRulesOrSettingsUpdated(currentSettings, currentRuleSetHash);
+  publishLivePageStatsNow(true);
 }
 
 function handleSwMessage(msg: SwToContentMessage): void {
@@ -260,6 +344,12 @@ function handleSwMessage(msg: SwToContentMessage): void {
 
     case 'VIDEO_EVALUATED': {
       const { result } = msg;
+      if (!currentRuleSetHash || !result.ruleSetHash || result.ruleSetHash === currentRuleSetHash) {
+        if (result.inferenceMs >= 0) {
+          pageInferences++;
+          pageInferenceMsTotal += result.inferenceMs;
+        }
+      }
       if (result.surface === 'feed') {
         feedScanner.applyEvaluationResult(result);
       } else if (result.surface === 'sidebar') {
@@ -351,6 +441,7 @@ function activateRoute(force = false): void {
   }
 
   postToSw({ type: 'PAGE_NAVIGATED', url: href, surface: route });
+  resetPageInferenceStats();
   const pageType = classifyYouTubePageType(window.location.pathname);
   contentDiag.log('dom', 'info', 'route_activated', `Activated YouTube route "${route}" (${pageType})`, {
     route,
@@ -388,6 +479,7 @@ function activateRoute(force = false): void {
       currentSettings.hideShortsAds
     );
   }
+  publishLivePageStatsNow(true);
 }
 
 // Listen for caption tracks, payloads & transcripts posted from MAIN world bridge
@@ -557,6 +649,18 @@ document.addEventListener('visibilitychange', () => {
     rescanActiveRoute();
   }
 });
+
+if (typeof chrome !== 'undefined' && chrome.runtime?.onMessage) {
+  chrome.runtime.onMessage.addListener(
+    (msg: { type?: string } | null, _sender, sendResponse: (res: unknown) => void) => {
+      if (msg?.type === 'YTAI_GET_PAGE_STATS') {
+        sendResponse(collectLivePageStats());
+        return false;
+      }
+      return undefined;
+    }
+  );
+}
 
 connectPort();
 activateRoute();

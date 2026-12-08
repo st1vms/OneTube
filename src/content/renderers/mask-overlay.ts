@@ -33,6 +33,17 @@ export interface MaskOverlayOptions {
   onReveal: () => void;
 }
 
+export interface RevealedBlockedOptions {
+  match: RuleMatch;
+  allFilterMatches?: RuleMatch[];
+  variant?: 'card' | 'compact' | 'shorts';
+  /** Set true when another highlight (e.g. Search inline highlighter) already owns the card outline */
+  skipOutline?: boolean;
+  /** Set true when top-left pills are already occupied by highlighter pills */
+  skipFilterPills?: boolean;
+  onRehide: () => void;
+}
+
 const HOVER_ISOLATION_EVENTS = [
   'mouseover',
   'mouseenter',
@@ -244,7 +255,137 @@ function computeMaskSignature(options: MaskOverlayOptions): string {
   return `${variant}|${filterSig}|${buttonLabel}`;
 }
 
+export function createRehideChipButton(
+  matchedFilters: RuleMatch[],
+  onRehide: () => void,
+  extraClass = ''
+): HTMLButtonElement {
+  const rulesText = buildRuleSummary(matchedFilters);
+  const btn = document.createElement('button') as HTMLButtonElement & {
+    __ytaiOnRehide?: () => void;
+  };
+  btn.type = 'button';
+  btn.className = `ytai-rehide-chip${extraClass ? ` ${extraClass}` : ''}`;
+  btn.setAttribute('data-ytai-role', 'rehide-chip');
+  btn.setAttribute('aria-label', `Hide video again (${rulesText})`);
+  btn.title = `Hide again (${rulesText})`;
+  btn.textContent = '⊘ Hide';
+  btn.__ytaiOnRehide = onRehide;
+  btn.addEventListener('pointerdown', (e) => {
+    e.stopPropagation();
+  });
+  btn.addEventListener('click', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    btn.__ytaiOnRehide?.();
+  });
+  return btn;
+}
+
+function computeRevealedSignature(options: RevealedBlockedOptions): string {
+  const matchedFilters = getMatchedFilters(options.match, options.allFilterMatches);
+  const filterSig = matchedFilters
+    .map(
+      (m) =>
+        `${m.ruleId}:${m.ruleName}:${Math.round(m.score * 100)}:${m.modality}:${m.matchSource ?? ''}:${m.matchedExcerpt ?? ''}:${m.matchDetail ?? ''}`
+    )
+    .join(',');
+  return `${options.variant ?? 'card'}|${options.skipOutline ? 1 : 0}|${options.skipFilterPills ? 1 : 0}|${filterSig}`;
+}
+
+/**
+ * Renders the coherent revealed-blocked visual state: a rose filter highlight echoing
+ * highlighted cards, matched Hide-rule pills with tooltips, and a top-right "⊘ Hide" chip
+ * button allowing the user to immediately re-mask the video.
+ */
+export function applyRevealedBlockedState(
+  host: HTMLElement,
+  options: RevealedBlockedOptions
+): void {
+  const sig = computeRevealedSignature(options);
+  const variant = options.variant ?? 'card';
+  const matchedFilters = getMatchedFilters(options.match, options.allFilterMatches);
+
+  if (host.dataset.ytaiRevealedSig === sig) {
+    const existingBtn = host.querySelector<
+      HTMLButtonElement & { __ytaiOnRehide?: () => void }
+    >('[data-ytai-role="rehide-chip"]');
+    if (existingBtn) {
+      existingBtn.__ytaiOnRehide = options.onRehide;
+      if (!options.skipOutline) {
+        host.setAttribute('data-ytai-revealed-blocked', 'true');
+      }
+      return;
+    }
+  }
+
+  removeRevealedBlockedState(host);
+  host.dataset.ytaiRevealedSig = sig;
+
+  if (!options.skipOutline) {
+    host.setAttribute('data-ytai-revealed-blocked', 'true');
+  }
+
+  if (variant === 'shorts') {
+    const overlay = document.createElement('div');
+    overlay.className = 'ytai-revealed-shorts-overlay';
+    overlay.setAttribute('data-ytai-role', 'revealed-shorts-frame');
+
+    const box = document.createElement('div');
+    box.className = 'ytai-revealed-shorts-box';
+
+    if (!options.skipFilterPills && matchedFilters.length > 0) {
+      const pillsWrap = document.createElement('div');
+      pillsWrap.className = 'ytai-revealed-pills';
+      pillsWrap.setAttribute('data-ytai-role', 'revealed-filter-pills');
+      for (const f of matchedFilters) {
+        pillsWrap.appendChild(createFilterRulePill(f));
+      }
+      box.appendChild(pillsWrap);
+    }
+
+    box.appendChild(createRehideChipButton(matchedFilters, options.onRehide));
+    overlay.appendChild(box);
+    host.appendChild(overlay);
+    return;
+  }
+
+  if (!options.skipFilterPills && matchedFilters.length > 0) {
+    const pillsWrap = document.createElement('div');
+    pillsWrap.className =
+      variant === 'compact' ? 'ytai-revealed-pills ytai-revealed-pills--compact' : 'ytai-revealed-pills';
+    pillsWrap.setAttribute('data-ytai-role', 'revealed-filter-pills');
+    for (const f of matchedFilters) {
+      pillsWrap.appendChild(createFilterRulePill(f));
+    }
+    host.appendChild(pillsWrap);
+  }
+
+  host.appendChild(
+    createRehideChipButton(
+      matchedFilters,
+      options.onRehide,
+      variant === 'compact' ? 'ytai-rehide-chip--compact' : ''
+    )
+  );
+}
+
+export function removeRevealedBlockedState(host: HTMLElement): void {
+  host.removeAttribute('data-ytai-revealed-blocked');
+  delete host.dataset.ytaiRevealedSig;
+  const nodes = host.querySelectorAll(
+    ':scope > [data-ytai-role="rehide-chip"], :scope > [data-ytai-role="revealed-filter-pills"], :scope > [data-ytai-role="revealed-shorts-frame"]'
+  );
+  if (nodes.length > 0) {
+    for (const node of nodes) {
+      node.remove();
+    }
+    dismissDisconnectedTagTooltip();
+  }
+}
+
 export function mountMaskOnCard(host: HTMLElement, options: MaskOverlayOptions): void {
+  removeRevealedBlockedState(host);
   const sig = computeMaskSignature(options);
   const existing = host.querySelector<
     HTMLElement & { __ytaiOnReveal?: () => void }

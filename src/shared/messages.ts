@@ -9,6 +9,7 @@ import type {
   ExtensionSettings,
   ModelPackId,
   ModelStatus,
+  PageStats,
   Rule,
   RuleMatch,
   SessionStats,
@@ -64,6 +65,10 @@ export type ContentToSwMessage =
       type: 'YT_INNERTUBE_CONFIG';
       apiKey?: string;
       clientVersion?: string;
+    }
+  | {
+      type: 'PAGE_STATS_UPDATED';
+      stats: PageStats;
     }
   | {
       type: 'DIAGNOSTIC_LOG_BATCH';
@@ -303,7 +308,7 @@ export interface UiSnapshotResponse {
   rules: Rule[];
   settings: ExtensionSettings;
   stats: SessionStats;
-  pageStats: SessionStats | null;
+  pageStats: PageStats | null;
   modelStatus: ModelStatus;
   cacheStats: CacheStats;
   activeWatchContext: WatchContext | null;

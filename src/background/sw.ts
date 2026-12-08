@@ -56,6 +56,7 @@ import {
   type DiagnosticRuntimeState,
   type ExtensionSettings,
   type ModelStatus,
+  type PageStats,
   type Rule,
   type SessionStats,
   type VideoCardInput,
@@ -101,6 +102,7 @@ const activeWatchContexts = new Map<number, WatchContext>();
 const videoMetaIndex = new Map<string, { title: string; channelName: string }>();
 const loggedSessionEvents = new Set<string>();
 const tabPageStats = new Map<number, TabPageStats>();
+const tabReportedPageStats = new Map<number, PageStats>();
 const tabNavGeneration = new Map<number, number>();
 // Tracks per-card Pass 1 / Pass 2A / Pass 2B resolution state so Pass 2 skips redundant metadata &
 // CLIP fetches when all active surface rules already matched, bounds in-flight worker visual jobs,
@@ -286,6 +288,7 @@ function clearTabSessionLogKeys(tabId: number): void {
 
 function resetTabStats(tabId: number): void {
   tabPageStats.set(tabId, createEmptyTabStats(currentRuleSetHash));
+  tabReportedPageStats.delete(tabId);
   clearTabSessionLogKeys(tabId);
 }
 
@@ -293,6 +296,7 @@ function resetAllTabStats(): void {
   for (const tabId of contentPorts.keys()) {
     tabPageStats.set(tabId, createEmptyTabStats(currentRuleSetHash));
   }
+  tabReportedPageStats.clear();
   loggedSessionEvents.clear();
 }
 
@@ -879,20 +883,68 @@ function buildSessionStats(): SessionStats {
   };
 }
 
-function buildTabStatsSnapshot(tabId: number): SessionStats | null {
+function classifyRouteFromPathname(pathname: string): PageStats['route'] {
+  const clean = (pathname || '/').trim();
+  if (clean.startsWith('/watch')) return 'watch';
+  if (clean.startsWith('/shorts')) return 'shorts';
+  if (
+    clean === '/' ||
+    clean === '' ||
+    clean.startsWith('/results') ||
+    clean.startsWith('/feed') ||
+    clean.startsWith('/@') ||
+    clean.startsWith('/channel/') ||
+    clean.startsWith('/c/') ||
+    clean.startsWith('/user/') ||
+    clean.startsWith('/gaming') ||
+    clean.startsWith('/playlist')
+  ) {
+    return 'feed';
+  }
+  return 'other';
+}
+
+function buildTabStatsSnapshot(tabId: number, tabUrl?: string): PageStats | null {
+  const swAvgMs = (() => {
+    const swStat = tabPageStats.get(tabId);
+    return swStat && swStat.inferences > 0
+      ? Math.round(swStat.inferenceMsTotal / swStat.inferences)
+      : 0;
+  })();
+
+  const reported = tabReportedPageStats.get(tabId);
+  if (
+    reported &&
+    (!currentRuleSetHash || !reported.ruleSetHash || reported.ruleSetHash === currentRuleSetHash)
+  ) {
+    return {
+      ...reported,
+      avgInferenceMs: reported.avgInferenceMs > 0 ? reported.avgInferenceMs : swAvgMs,
+    };
+  }
+
   if (!hasLiveContentPort(tabId)) return null;
   const stats = getOrCreateTabStats(tabId);
+  let pathname = '/';
+  if (tabUrl) {
+    try {
+      pathname = new URL(tabUrl).pathname;
+    } catch {
+      pathname = '/';
+    }
+  }
+  let highlightedOnlyCount = 0;
+  for (const id of stats.highlightedIds) {
+    if (!stats.blockedIds.has(id)) highlightedOnlyCount++;
+  }
   return {
+    route: classifyRouteFromPathname(pathname),
+    pageType: classifyYouTubePageType(pathname),
     videosScanned: stats.scannedIds.size,
     videosBlocked: stats.blockedIds.size,
-    videosHighlighted: stats.highlightedIds.size,
-    watchPauses: stats.watchPauses,
-    avgInferenceMs:
-      stats.inferences > 0 ? Math.round(stats.inferenceMsTotal / stats.inferences) : 0,
-    cacheHitRate:
-      stats.inferences > 0 ? Math.round((stats.cacheHits / stats.inferences) * 100) : 0,
-    activeBackend: currentModelStatus.activeBackend,
-    modelState: currentModelStatus.state,
+    videosHighlighted: highlightedOnlyCount,
+    avgInferenceMs: swAvgMs,
+    ruleSetHash: currentRuleSetHash,
   };
 }
 
@@ -1621,6 +1673,7 @@ async function handleContentMessage(tabId: number, msg: ContentToSwMessage): Pro
     case 'FEED_VIEW_RESET': {
       if (msg.surface !== 'feed') break;
       tabNavGeneration.set(tabId, (tabNavGeneration.get(tabId) ?? 0) + 1);
+      resetTabStats(tabId);
       clearSwCardProgressForTab(tabId);
       clearPass2QueueForTab(tabId);
       sendToOffscreen({ type: 'CANCEL_TAB_JOBS', tabId });
@@ -1970,6 +2023,11 @@ async function handleContentMessage(tabId: number, msg: ContentToSwMessage): Pro
       break;
     }
 
+    case 'PAGE_STATS_UPDATED': {
+      tabReportedPageStats.set(tabId, msg.stats);
+      break;
+    }
+
     case 'DIAGNOSTIC_LOG_BATCH': {
       void persistDiagnosticEntries(msg.entries);
       break;
@@ -2175,13 +2233,14 @@ function handleOffscreenMessage(msg: OffscreenToSwMessage): void {
       tabStat.scannedIds.add(result.videoId);
       if (result.topFilter) {
         tabStat.blockedIds.add(result.videoId);
+        tabStat.highlightedIds.delete(result.videoId);
       } else {
         tabStat.blockedIds.delete(result.videoId);
-      }
-      if (result.topHighlighter) {
-        tabStat.highlightedIds.add(result.videoId);
-      } else {
-        tabStat.highlightedIds.delete(result.videoId);
+        if (result.topHighlighter) {
+          tabStat.highlightedIds.add(result.videoId);
+        } else {
+          tabStat.highlightedIds.delete(result.videoId);
+        }
       }
       tabStat.inferences++;
       tabStat.inferenceMsTotal += result.inferenceMs;
@@ -2455,6 +2514,7 @@ chrome.runtime.onConnect.addListener((port) => {
           tabDisconnectTimers.delete(tabId);
           if (hasLiveContentPort(tabId)) return;
           tabPageStats.delete(tabId);
+          tabReportedPageStats.delete(tabId);
           tabNavGeneration.delete(tabId);
           clearSwCardProgressForTab(tabId);
           clearPass2QueueForTab(tabId);
@@ -2588,11 +2648,26 @@ chrome.storage.onChanged.addListener((changes, areaName) => {
   })();
 });
 
-async function getActiveTabId(): Promise<number | null> {
+interface ActiveTabInfo {
+  tabId: number;
+  url?: string;
+  isYouTube: boolean;
+}
+
+function isYouTubePageUrl(url?: string): boolean {
+  if (!url) return false;
+  return /^https:\/\/(?:www\.|m\.)?youtube\.com(?:\/|$)/i.test(url);
+}
+
+async function getActiveTabInfo(): Promise<ActiveTabInfo | null> {
   try {
     const [activeTab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
     if (activeTab?.id !== undefined) {
-      return activeTab.id;
+      return {
+        tabId: activeTab.id,
+        url: activeTab.url,
+        isYouTube: hasLiveContentPort(activeTab.id) || isYouTubePageUrl(activeTab.url),
+      };
     }
   } catch {
     // Fallback if tabs query unavailable
@@ -2600,12 +2675,78 @@ async function getActiveTabId(): Promise<number | null> {
   return null;
 }
 
-async function getActiveTabWatchContext(activeTabId: number | null): Promise<WatchContext | null> {
-  if (activeTabId !== null && activeWatchContexts.has(activeTabId)) {
-    return activeWatchContexts.get(activeTabId) ?? null;
+async function queryLivePageStatsFromTab(tabId: number): Promise<PageStats | null> {
+  if (typeof chrome === 'undefined' || !chrome.tabs?.sendMessage) {
+    return null;
   }
-  const values = [...activeWatchContexts.values()];
-  return values.length > 0 ? values[values.length - 1] : null;
+  return new Promise<PageStats | null>((resolve) => {
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (!settled) {
+        settled = true;
+        resolve(null);
+      }
+    }, 300);
+    try {
+      void Promise.resolve(chrome.tabs.sendMessage(tabId, { type: 'YTAI_GET_PAGE_STATS' }))
+        .then((res) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          if (
+            res &&
+            typeof res === 'object' &&
+            typeof (res as Partial<PageStats>).videosBlocked === 'number' &&
+            typeof (res as Partial<PageStats>).videosHighlighted === 'number' &&
+            typeof (res as Partial<PageStats>).videosScanned === 'number'
+          ) {
+            resolve(res as PageStats);
+          } else {
+            resolve(null);
+          }
+        })
+        .catch(() => {
+          if (!settled) {
+            settled = true;
+            clearTimeout(timer);
+            resolve(null);
+          }
+        });
+    } catch {
+      if (!settled) {
+        settled = true;
+        clearTimeout(timer);
+        resolve(null);
+      }
+    }
+  });
+}
+
+async function resolveActiveTabPageStats(activeTab: ActiveTabInfo | null): Promise<PageStats | null> {
+  if (!activeTab || !activeTab.isYouTube) return null;
+
+  const existing = tabReportedPageStats.get(activeTab.tabId);
+  if (
+    existing &&
+    hasLiveContentPort(activeTab.tabId) &&
+    (!currentRuleSetHash || !existing.ruleSetHash || existing.ruleSetHash === currentRuleSetHash)
+  ) {
+    return buildTabStatsSnapshot(activeTab.tabId, activeTab.url);
+  }
+
+  // Pull live stats directly from the active YouTube tab (recovers instantly after MV3 SW cold start!)
+  const pulled = await queryLivePageStatsFromTab(activeTab.tabId);
+  if (pulled) {
+    tabReportedPageStats.set(activeTab.tabId, pulled);
+    return buildTabStatsSnapshot(activeTab.tabId, activeTab.url);
+  }
+
+  return buildTabStatsSnapshot(activeTab.tabId, activeTab.url);
+}
+
+function getActiveTabWatchContext(activeTab: ActiveTabInfo | null): WatchContext | null {
+  if (!activeTab || !activeTab.isYouTube) return null;
+  return activeWatchContexts.get(activeTab.tabId) ?? null;
 }
 
 chrome.runtime.onMessage.addListener(
@@ -2615,12 +2756,12 @@ chrome.runtime.onMessage.addListener(
         await loadInitialState();
         switch (msg.type) {
         case 'UI_GET_SNAPSHOT': {
-          const [freshRules, freshSettings, cacheStats, activeTabId, cacheInventory] =
+          const [freshRules, freshSettings, cacheStats, activeTab, cacheInventory] =
             await Promise.all([
               getRules(),
               getSettings(),
               getCacheStats(),
-              getActiveTabId(),
+              getActiveTabInfo(),
               currentModelStatus.state === 'deleting' || currentModelStatus.state === 'downloading'
                 ? Promise.resolve(null)
                 : inspectTransformersCache(),
@@ -2629,8 +2770,8 @@ chrome.runtime.onMessage.addListener(
           cachedSettings = freshSettings;
           currentRuleSetHash = computeEffectiveRuleSetHash(freshRules, freshSettings);
 
-          const activeWatchContext = await getActiveTabWatchContext(activeTabId);
-          const pageStats = activeTabId !== null ? buildTabStatsSnapshot(activeTabId) : null;
+          const activeWatchContext = getActiveTabWatchContext(activeTab);
+          const pageStats = await resolveActiveTabPageStats(activeTab);
 
           await ensureOffscreenDocument();
           if (currentModelStatus.state !== 'deleting') {
@@ -2736,12 +2877,13 @@ chrome.runtime.onMessage.addListener(
           for (const [tabId] of contentPorts) {
             if (!hasLiveContentPort(tabId)) continue;
             const st = getOrCreateTabStats(tabId);
+            const reported = tabReportedPageStats.get(tabId);
             activeTabs.push({
               tabIndex: tabIndex++,
               hasWatchContext: activeWatchContexts.has(tabId),
-              scanned: st.scannedIds.size,
-              blocked: st.blockedIds.size,
-              highlighted: st.highlightedIds.size,
+              scanned: reported ? reported.videosScanned : st.scannedIds.size,
+              blocked: reported ? reported.videosBlocked : st.blockedIds.size,
+              highlighted: reported ? reported.videosHighlighted : st.highlightedIds.size,
               watchPauses: st.watchPauses,
               inferences: st.inferences,
               cacheHits: st.cacheHits,

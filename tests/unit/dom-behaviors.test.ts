@@ -4037,4 +4037,256 @@ describe('Feed Card Masking, Multi-Filter Support & Hover Isolation', () => {
     );
     expect(twoRowSpanCard?.channelName).toBe('Shinobi Clips');
   });
+
+  it('applies a rose revealed-blocked highlight with top-right Hide re-hide chip on Feed cards and keeps live page stats aligned with rules', () => {
+    document.body.innerHTML = `
+      <ytd-browse role="main">
+        <div id="mount"></div>
+        <div id="grid">
+          <ytd-rich-item-renderer id="card-block">
+            <a id="video-title-link" href="/watch?v=blkCard0001">Spoiler Finale Leaked</a>
+            <ytd-channel-name><a href="/@leaks">Leaks</a></ytd-channel-name>
+          </ytd-rich-item-renderer>
+          <ytd-rich-item-renderer id="card-hl">
+            <a id="video-title-link" href="/watch?v=hlCard00002">Woodworking Desk Build</a>
+            <ytd-channel-name><a href="/@craft">Craft</a></ytd-channel-name>
+          </ytd-rich-item-renderer>
+          <ytd-rich-item-renderer id="card-conflict">
+            <a id="video-title-link" href="/watch?v=cnfCard0003">Woodworking Spoiler Finale</a>
+            <ytd-channel-name><a href="/@craft">Craft</a></ytd-channel-name>
+          </ytd-rich-item-renderer>
+        </div>
+      </ytd-browse>
+    `;
+
+    let statsNotifications = 0;
+    const scanner = new CardSurfaceScanner({
+      surface: 'feed',
+      cardSelector: 'ytd-rich-item-renderer',
+      mountResolver: () => document.getElementById('mount'),
+      onRequestEvaluate: () => {},
+      onPageStatsChanged: () => {
+        statsNotifications++;
+      },
+    });
+
+    try {
+      scanner.start('hash-reveal-rehide', true);
+
+      const filterMatch = {
+        ruleId: 'r-spoilers',
+        ruleName: 'Spoilers',
+        ruleType: 'filter' as const,
+        score: 0.96,
+        modality: 'exact_text' as const,
+        matchSource: 'title' as const,
+        matchedExcerpt: 'spoiler',
+      };
+      const hlMatch = {
+        ruleId: 'r-wood',
+        ruleName: 'Woodworking',
+        ruleType: 'highlighter' as const,
+        score: 0.95,
+        modality: 'exact_text' as const,
+        matchSource: 'title' as const,
+        matchedExcerpt: 'woodworking',
+        glowColor: '#38bdf8',
+      };
+
+      scanner.applyEvaluationResult({
+        videoId: 'blkCard0001',
+        surface: 'feed',
+        ruleSetHash: 'hash-reveal-rehide',
+        topFilter: filterMatch,
+        topHighlighter: null,
+        allMatches: [filterMatch],
+        inferenceMs: 3,
+        fromCache: false,
+      });
+      scanner.applyEvaluationResult({
+        videoId: 'hlCard00002',
+        surface: 'feed',
+        ruleSetHash: 'hash-reveal-rehide',
+        topFilter: null,
+        topHighlighter: hlMatch,
+        allMatches: [hlMatch],
+        inferenceMs: 2,
+        fromCache: false,
+      });
+      scanner.applyEvaluationResult({
+        videoId: 'cnfCard0003',
+        surface: 'feed',
+        ruleSetHash: 'hash-reveal-rehide',
+        topFilter: filterMatch,
+        topHighlighter: hlMatch,
+        allMatches: [filterMatch, hlMatch],
+        inferenceMs: 4,
+        fromCache: false,
+      });
+
+      expect(statsNotifications).toBeGreaterThan(0);
+
+      // Hide + Highlight conflict counts under blockedIds ONLY (not double-counted in highlightedIds)
+      const initialCounts = scanner.getLivePageCounts();
+      expect(initialCounts.scannedIds.size).toBe(3);
+      expect(initialCounts.blockedIds.size).toBe(2);
+      expect(initialCounts.highlightedIds.size).toBe(1);
+      expect(initialCounts.highlightedIds.has('hlCard00002')).toBe(true);
+      expect(initialCounts.highlightedIds.has('cnfCard0003')).toBe(false);
+
+      // 1. Reveal filter-only card -> mask disappears, rose revealed highlight + top-right Hide chip appear
+      const blockCard = document.getElementById('card-block')!;
+      const revealBtn = blockCard.querySelector<HTMLButtonElement>(
+        '[data-ytai-role="mask-overlay"] button'
+      )!;
+      revealBtn.click();
+
+      expect(blockCard.querySelector('[data-ytai-role="mask-overlay"]')).toBeNull();
+      expect(blockCard.getAttribute('data-ytai-revealed-blocked')).toBe('true');
+      expect(
+        blockCard.querySelector('[data-ytai-role="revealed-filter-pills"]')?.textContent
+      ).toContain('Spoilers');
+      const rehideChip = blockCard.querySelector<HTMLButtonElement>('[data-ytai-role="rehide-chip"]')!;
+      expect(rehideChip).not.toBeNull();
+      expect(rehideChip.textContent).toContain('Hide');
+
+      // Live page counts STILL reflect the Hide rule after revealing!
+      const afterRevealCounts = scanner.getLivePageCounts();
+      expect(afterRevealCounts.blockedIds.size).toBe(2);
+
+      // Click top-right Hide chip -> immediately re-masks the video & removes revealed highlight
+      rehideChip.click();
+      expect(blockCard.getAttribute('data-ytai-revealed-blocked')).toBeNull();
+      expect(blockCard.querySelector('[data-ytai-role="rehide-chip"]')).toBeNull();
+      expect(blockCard.querySelector('[data-ytai-role="mask-overlay"]')).not.toBeNull();
+
+      // 2. Conflict card inside Highlighted Shelf: Reveal shows glow + top-right Hide chip -> Hide re-masks it!
+      const shelfConflictCard = document.querySelector<HTMLElement>(
+        '.ytai-shelf-card[data-ytai-video-id="cnfCard0003"]'
+      )!;
+      expect(shelfConflictCard.classList.contains('ytai-shelf-card--masked')).toBe(true);
+      shelfConflictCard
+        .querySelector<HTMLButtonElement>('[data-ytai-role="mask-overlay"] button')!
+        .click();
+
+      const revealedShelfCard = document.querySelector<HTMLElement>(
+        '.ytai-shelf-card[data-ytai-video-id="cnfCard0003"]'
+      )!;
+      expect(revealedShelfCard.classList.contains('ytai-shelf-card--glow')).toBe(true);
+      const shelfRehideChip = revealedShelfCard.querySelector<HTMLButtonElement>(
+        '[data-ytai-role="rehide-chip"]'
+      )!;
+      expect(shelfRehideChip).not.toBeNull();
+      expect(revealedShelfCard.textContent).toContain('Spoilers');
+
+      shelfRehideChip.click();
+      const reMaskedShelfCard = document.querySelector<HTMLElement>(
+        '.ytai-shelf-card[data-ytai-video-id="cnfCard0003"]'
+      )!;
+      expect(reMaskedShelfCard.classList.contains('ytai-shelf-card--masked')).toBe(true);
+      expect(reMaskedShelfCard.querySelector('[data-ytai-role="mask-overlay"]')).not.toBeNull();
+
+      // 3. Removing a card from the DOM (e.g. Home filter chip swap) immediately updates live page counts
+      document.getElementById('card-hl')!.remove();
+      scanner.scanNow();
+      const afterPrune = scanner.getLivePageCounts();
+      expect(afterPrune.scannedIds.size).toBe(2);
+      expect(afterPrune.blockedIds.size).toBe(2);
+      expect(afterPrune.highlightedIds.size).toBe(0);
+    } finally {
+      scanner.stop();
+    }
+  });
+
+  it('shows revealed-blocked highlight and top-right Hide re-hide chip on Shorts (rule-blocked and Shorts Ads) while preserving live page counts', () => {
+    window.history.pushState({}, '', '/shorts/shtActv0000');
+    document.body.innerHTML = `
+      <ytd-shorts id="shorts-container">
+        <ytd-reel-video-renderer id="short-active" is-active data-ytai-reel-vid="shtActv0000">
+          <h2 class="title">Welcome Short</h2>
+          <video></video>
+        </ytd-reel-video-renderer>
+        <ytd-reel-video-renderer id="short-rule" data-ytai-reel-vid="shtRule0001">
+          <h2 class="title">Spoiler Short</h2>
+          <video></video>
+        </ytd-reel-video-renderer>
+        <ytd-reel-video-renderer id="short-ad">
+          <ytd-ad-slot-renderer><span>Sponsored</span></ytd-ad-slot-renderer>
+          <video></video>
+        </ytd-reel-video-renderer>
+      </ytd-shorts>
+    `;
+
+    const activeReel = document.getElementById('short-active')!;
+    const ruleReel = document.getElementById('short-rule')!;
+    const adReel = document.getElementById('short-ad')!;
+    const activeVid = activeReel.querySelector('video')!;
+    const ruleVid = ruleReel.querySelector('video')!;
+    const adVid = adReel.querySelector('video')!;
+    vi.spyOn(activeVid, 'pause').mockImplementation(() => {});
+    vi.spyOn(activeVid, 'play').mockImplementation(() => Promise.resolve());
+    vi.spyOn(ruleVid, 'pause').mockImplementation(() => {});
+    vi.spyOn(ruleVid, 'play').mockImplementation(() => Promise.resolve());
+    vi.spyOn(adVid, 'pause').mockImplementation(() => {});
+    vi.spyOn(adVid, 'play').mockImplementation(() => Promise.resolve());
+
+    const scanner = new PreloadedShortsScanner(() => {});
+    try {
+      scanner.start('hash-shorts-rehide', true, true);
+
+      // Apply rule block on preloaded organic Short
+      const filterMatch = {
+        ruleId: 'r-spoilers',
+        ruleName: 'Spoilers',
+        ruleType: 'filter' as const,
+        score: 0.95,
+        modality: 'exact_text' as const,
+        matchSource: 'title' as const,
+        matchedExcerpt: 'spoiler',
+      };
+      scanner.applyEvaluationResult({
+        videoId: 'shtRule0001',
+        surface: 'shorts',
+        ruleSetHash: 'hash-shorts-rehide',
+        topFilter: filterMatch,
+        topHighlighter: null,
+        allMatches: [filterMatch],
+        inferenceMs: 2,
+        fromCache: false,
+      });
+
+      // Both the rule-blocked Short AND the Sponsored Short Ad are counted in live page stats
+      expect(scanner.getLivePageCounts().blockedIds.size).toBe(2);
+
+      // 1. Reveal rule-blocked Short -> shows revealed frame + top-right Hide chip, keeps count = 2
+      ruleReel
+        .querySelector<HTMLButtonElement>('[data-ytai-role="mask-overlay"] button')!
+        .click();
+      expect(ruleReel.querySelector('[data-ytai-role="mask-overlay"]')).toBeNull();
+      expect(ruleReel.getAttribute('data-ytai-revealed-blocked')).toBe('true');
+      const ruleRehide = ruleReel.querySelector<HTMLButtonElement>('[data-ytai-role="rehide-chip"]')!;
+      expect(ruleRehide).not.toBeNull();
+      expect(scanner.getLivePageCounts().blockedIds.size).toBe(2);
+
+      // Clicking Hide chip re-masks the rule-blocked Short immediately!
+      ruleRehide.click();
+      expect(ruleReel.getAttribute('data-ytai-revealed-blocked')).toBeNull();
+      expect(ruleReel.querySelector('[data-ytai-role="mask-overlay"]')).not.toBeNull();
+
+      // 2. Reveal Shorts Ad -> shows revealed frame + top-right Hide chip, clicking Hide re-masks it!
+      adReel.querySelector<HTMLButtonElement>('[data-ytai-role="mask-overlay"] button')!.click();
+      expect(adReel.querySelector('[data-ytai-role="mask-overlay"]')).toBeNull();
+      expect(adReel.getAttribute('data-ytai-revealed-blocked')).toBe('true');
+      const adRehide = adReel.querySelector<HTMLButtonElement>('[data-ytai-role="rehide-chip"]')!;
+      expect(adRehide).not.toBeNull();
+      expect(scanner.getLivePageCounts().blockedIds.size).toBe(2);
+
+      adRehide.click();
+      expect(adReel.getAttribute('data-ytai-revealed-blocked')).toBeNull();
+      expect(adReel.querySelector('[data-ytai-role="mask-overlay"]')).not.toBeNull();
+    } finally {
+      scanner.stop();
+      window.history.replaceState({}, '', '/');
+    }
+  });
 });

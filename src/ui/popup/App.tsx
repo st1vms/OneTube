@@ -26,7 +26,37 @@ import {
   type Rule,
   type RuleType,
 } from '../../shared/types';
-import { fetchUiSnapshot, openDashboardTab, requestClassifyKeywordsVisual } from '../shared/api';
+import {
+  fetchUiSnapshot,
+  openDashboardTab,
+  openYouTubeTab,
+  requestClassifyKeywordsVisual,
+} from '../shared/api';
+
+function formatPageTypeLabel(pageType: string): string {
+  switch (pageType) {
+    case 'home':
+      return 'Home';
+    case 'search':
+      return 'Search';
+    case 'subscriptions':
+      return 'Subscriptions';
+    case 'watch':
+      return 'Watch';
+    case 'shorts':
+      return 'Shorts';
+    case 'channel':
+      return 'Channel';
+    case 'explore':
+      return 'Explore';
+    case 'live':
+      return 'Live';
+    case 'playlist':
+      return 'Playlist';
+    default:
+      return 'YouTube';
+  }
+}
 
 type ModalityKey = keyof Rule['modalities'];
 
@@ -491,7 +521,7 @@ export function PopupApp(): React.JSX.Element {
     await refresh();
   };
 
-  const stats = snapshot?.pageStats ?? snapshot?.stats;
+  const pageStats = snapshot?.pageStats ?? null;
   const modelStatus = snapshot?.modelStatus;
   const settings = snapshot?.settings ?? DEFAULT_SETTINGS;
   const masterEnabled = settings.masterEnabled;
@@ -591,30 +621,49 @@ export function PopupApp(): React.JSX.Element {
         </div>
       )}
 
-      <div className={`stats-grid ${advancedMode ? 'stats-grid--4' : ''}`}>
-        <div className="stat-tile">
-          <div className="stat-value" style={{ color: 'var(--hide)' }}>
-            {stats?.videosBlocked ?? 0}
+      {pageStats ? (
+        <div className="popup-stats-section">
+          <div className="popup-stats-header">
+            <span className="field-label">This page</span>
+            <span className="badge badge-neutral" style={{ fontSize: 10, padding: '1px 7px' }}>
+              {formatPageTypeLabel(pageStats.pageType)}
+            </span>
           </div>
-          <div className="stat-label">Hidden</div>
-        </div>
-        <div className="stat-tile">
-          <div className="stat-value" style={{ color: 'var(--accent)' }}>
-            {stats?.videosHighlighted ?? 0}
+          <div className={`stats-grid ${advancedMode ? 'stats-grid--4' : ''}`}>
+            <div className="stat-tile">
+              <div className="stat-value" style={{ color: 'var(--hide)' }}>
+                {pageStats.videosBlocked}
+              </div>
+              <div className="stat-label">Hidden</div>
+            </div>
+            <div className="stat-tile">
+              <div className="stat-value" style={{ color: 'var(--accent)' }}>
+                {pageStats.videosHighlighted}
+              </div>
+              <div className="stat-label">Highlighted</div>
+            </div>
+            <div className="stat-tile">
+              <div className="stat-value">{pageStats.videosScanned}</div>
+              <div className="stat-label">Checked</div>
+            </div>
+            {advancedMode && (
+              <div className="stat-tile">
+                <div className="stat-value">{pageStats.avgInferenceMs}ms</div>
+                <div className="stat-label">Latency</div>
+              </div>
+            )}
           </div>
-          <div className="stat-label">Highlighted</div>
         </div>
-        <div className="stat-tile">
-          <div className="stat-value">{stats?.videosScanned ?? 0}</div>
-          <div className="stat-label">Checked</div>
+      ) : (
+        <div className="card-soft popup-open-yt">
+          <span className="muted" style={{ fontSize: 12 }}>
+            Live page stats appear on YouTube
+          </span>
+          <button type="button" className="btn btn-sm btn-primary" onClick={openYouTubeTab}>
+            Open YouTube
+          </button>
         </div>
-        {advancedMode && (
-          <div className="stat-tile">
-            <div className="stat-value">{stats?.avgInferenceMs ?? 0}ms</div>
-            <div className="stat-label">Latency</div>
-          </div>
-        )}
-      </div>
+      )}
 
       <div className="builtin-panel">
         <button

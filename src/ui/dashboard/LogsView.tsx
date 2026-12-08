@@ -336,44 +336,52 @@ export function LogsView({
         </div>
       )}
 
-      <div
-        className="stats-grid"
-        style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))' }}
-      >
-        <div className="stat-tile">
-          <div className="stat-value" style={{ color: 'var(--hide)' }}>
-            {stats.videosBlocked}
-          </div>
-          <div className="stat-label">Videos Hidden</div>
+      <div className="dash-stats-section">
+        <div className="dash-stats-header">
+          <span className="field-label">All-Time Stats</span>
+          <span className="muted" style={{ fontSize: 11 }}>
+            Cumulative totals across all YouTube pages (separate from current-page Popup counts)
+          </span>
         </div>
-        <div className="stat-tile">
-          <div className="stat-value" style={{ color: 'var(--accent)' }}>
-            {stats.videosHighlighted}
+        <div
+          className="stats-grid"
+          style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))' }}
+        >
+          <div className="stat-tile">
+            <div className="stat-value" style={{ color: 'var(--hide)' }}>
+              {stats.videosBlocked}
+            </div>
+            <div className="stat-label">Total Hidden</div>
           </div>
-          <div className="stat-label">Videos Highlighted</div>
-        </div>
-        <div className="stat-tile">
-          <div className="stat-value" style={{ color: 'var(--warn)' }}>
-            {stats.watchPauses}
+          <div className="stat-tile">
+            <div className="stat-value" style={{ color: 'var(--accent)' }}>
+              {stats.videosHighlighted}
+            </div>
+            <div className="stat-label">Total Highlighted</div>
           </div>
-          <div className="stat-label">Paused on Watch</div>
+          <div className="stat-tile">
+            <div className="stat-value" style={{ color: 'var(--warn)' }}>
+              {stats.watchPauses}
+            </div>
+            <div className="stat-label">Paused on Watch</div>
+          </div>
+          {advancedMode && (
+            <>
+              <div className="stat-tile">
+                <div className="stat-value">{stats.videosScanned}</div>
+                <div className="stat-label">Total Scanned</div>
+              </div>
+              <div className="stat-tile">
+                <div className="stat-value">{stats.cacheHitRate}%</div>
+                <div className="stat-label">Cache Hit Rate</div>
+              </div>
+              <div className="stat-tile">
+                <div className="stat-value">{stats.avgInferenceMs}ms</div>
+                <div className="stat-label">Avg Latency</div>
+              </div>
+            </>
+          )}
         </div>
-        {advancedMode && (
-          <>
-            <div className="stat-tile">
-              <div className="stat-value">{stats.videosScanned}</div>
-              <div className="stat-label">Total Scanned</div>
-            </div>
-            <div className="stat-tile">
-              <div className="stat-value">{stats.cacheHitRate}%</div>
-              <div className="stat-label">Cache Hit Rate</div>
-            </div>
-            <div className="stat-tile">
-              <div className="stat-value">{stats.avgInferenceMs}ms</div>
-              <div className="stat-label">Avg Latency</div>
-            </div>
-          </>
-        )}
       </div>
 
       {advancedMode && (

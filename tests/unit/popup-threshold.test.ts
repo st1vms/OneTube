@@ -9,12 +9,19 @@ import {
   updateRuleModalitiesAtomic,
   updateRuleThresholdAtomic,
 } from '../../src/shared/storage';
-import { DEFAULT_SETTINGS, type Rule } from '../../src/shared/types';
+import { DEFAULT_SETTINGS, type PageStats, type Rule } from '../../src/shared/types';
 import { PopupApp } from '../../src/ui/popup/App';
 
 (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-function createMockChrome(initialRules: Rule[], advancedMode: boolean) {
+function createMockChrome(
+  initialRules: Rule[],
+  advancedMode: boolean,
+  options: {
+    pageStats?: PageStats | null;
+    allTimeStats?: Partial<UiSnapshotResponse['stats']>;
+  } = {}
+) {
   const store: Record<string, unknown> = {
     [STORAGE_KEYS.RULES]: initialRules,
     [STORAGE_KEYS.SETTINGS]: { ...DEFAULT_SETTINGS, advancedMode },
@@ -32,8 +39,9 @@ function createMockChrome(initialRules: Rule[], advancedMode: boolean) {
       cacheHitRate: 0,
       activeBackend: 'keyword-only',
       modelState: 'ready',
+      ...(options.allTimeStats ?? {}),
     },
-    pageStats: null,
+    pageStats: options.pageStats ?? null,
     modelStatus: {
       state: 'ready',
       buildMode: 'cws',
@@ -56,6 +64,9 @@ function createMockChrome(initialRules: Rule[], advancedMode: boolean) {
           Object.assign(store, patch);
         }),
       },
+    },
+    tabs: {
+      create: vi.fn(async () => ({})),
     },
     runtime: {
       sendMessage: vi.fn(async (msg: { type: string }) => {
@@ -431,5 +442,81 @@ describe('Popup Rule Threshold Picker', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('strictly separates Popup current-page stats from Dashboard all-time totals and shows Open YouTube on non-YouTube tabs', async () => {
+    // 1. On a non-YouTube tab (pageStats: null), Popup must NEVER fall back to Dashboard all-time totals
+    const { chromeMock } = createMockChrome([], false, {
+      pageStats: null,
+      allTimeStats: {
+        videosBlocked: 42,
+        videosHighlighted: 18,
+        videosScanned: 210,
+      },
+    });
+
+    root = createRoot(container);
+    await act(async () => {
+      root!.render(React.createElement(PopupApp));
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(container.querySelector('.stats-grid')).toBeNull();
+    expect(container.textContent).not.toContain('42');
+    expect(container.textContent).not.toContain('210');
+    const openYtBtn = [...container.querySelectorAll<HTMLButtonElement>('button')].find(
+      (b) => b.textContent === 'Open YouTube'
+    )!;
+    expect(openYtBtn).toBeDefined();
+
+    await act(async () => {
+      openYtBtn.click();
+    });
+    expect(chromeMock.tabs.create).toHaveBeenCalledWith({ url: 'https://www.youtube.com/' });
+
+    await act(async () => {
+      root!.unmount();
+    });
+
+    // 2. On an active YouTube tab, Popup shows strictly current-page counts, never Dashboard totals
+    createMockChrome([], true, {
+      pageStats: {
+        route: 'feed',
+        pageType: 'search',
+        videosBlocked: 2,
+        videosHighlighted: 1,
+        videosScanned: 9,
+        avgInferenceMs: 11,
+        ruleSetHash: 'h-search',
+      },
+      allTimeStats: {
+        videosBlocked: 99,
+        videosHighlighted: 50,
+        videosScanned: 400,
+        avgInferenceMs: 35,
+      },
+    });
+
+    root = createRoot(container);
+    await act(async () => {
+      root!.render(React.createElement(PopupApp));
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(container.querySelector('.popup-open-yt')).toBeNull();
+    const header = container.querySelector('.popup-stats-header')!;
+    expect(header.textContent).toContain('This page');
+    expect(header.textContent).toContain('Search');
+
+    const values = [...container.querySelectorAll('.stats-grid .stat-value')].map(
+      (el) => el.textContent
+    );
+    expect(values).toEqual(['2', '1', '9', '11ms']);
+    expect(container.textContent).not.toContain('99');
+    expect(container.textContent).not.toContain('400');
   });
 });

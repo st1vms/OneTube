@@ -308,3 +308,11 @@ export function openDashboardTab(): void {
     window.open(chrome.runtime.getURL('ui/dashboard/index.html'), '_blank');
   }
 }
+
+export function openYouTubeTab(): void {
+  if (typeof chrome !== 'undefined' && chrome.tabs?.create) {
+    void chrome.tabs.create({ url: 'https://www.youtube.com/' });
+  } else {
+    window.open('https://www.youtube.com/', '_blank', 'noopener,noreferrer');
+  }
+}

@@ -52,7 +52,7 @@ export const DASHBOARD_TAB_GUIDES: Record<DashboardTabKey, TabGuideSpec> = {
         items: [
           {
             label: 'Hide (Filter)',
-            text: 'Masks matching cards on Home, Subscriptions, Search, Explore hubs (e.g. Music, Gaming, Podcasts), channel pages, and Up Next with a placeholder overlay showing descriptive match tags and hover tooltips for every triggered rule (click "Reveal anyway" anytime; reveals reset when you switch pages or Home filter chips), pre-masks preloaded Shorts before you scroll to them, and can pause & blur Watch playback.',
+            text: 'Masks matching cards on Home, Subscriptions, Search, Explore hubs (e.g. Music, Gaming, Podcasts), channel pages, and Up Next with a placeholder overlay showing descriptive match tags and hover tooltips for every triggered rule (click "Reveal anyway" anytime to inspect the video with a rose filter highlight and a top-right "⊘ Hide" chip button to re-hide it back; reveals reset when you switch pages or Home filter chips), pre-masks preloaded Shorts before you scroll to them (with a top-right "⊘ Hide" chip after revealing), and can pause & blur Watch playback.',
           },
           {
             label: 'Highlight & Pin',
@@ -314,6 +314,10 @@ export const DASHBOARD_TAB_GUIDES: Record<DashboardTabKey, TabGuideSpec> = {
         defaultOpen: true,
         items: [
           {
+            label: 'All-Time Stats vs. Popup',
+            text: 'This page tracks cumulative All-Time Stats across all YouTube pages until you click Clear History, whereas the toolbar popup displays live "This page" rule-matched counts strictly for the active YouTube tab.',
+          },
+          {
             label: 'Filter & search',
             text: 'Filter by Hidden, Highlighted, or Paused, or search by video title, channel name, video ID, topic name, surface, or match source.',
           },
@@ -373,7 +377,7 @@ export const DASHBOARD_TAB_GUIDES: Record<DashboardTabKey, TabGuideSpec> = {
 export const GLOBAL_QUICK_TIPS: GuideItem[] = [
   {
     label: 'Popup quick controls',
-    text: 'Click the YoutubeOne toolbar icon while on YouTube to pause filtering, expand the Built-in Rules selector (Hide Ads in Shorts, Hide NSFW Content), add a topic, pick per-rule sources (Title, Category, Desc/Tags, Thumbnails, Captions) before or after creation (with automatic visual detection for Thumbnails), or adjust sensitivity on the fly.',
+    text: 'Click the YoutubeOne toolbar icon while on YouTube to see live "This page" rule-matched stats (or click "Open YouTube" from other tabs), pause filtering, expand the Built-in Rules selector (Hide Ads in Shorts, Hide NSFW Content), add a topic, pick per-rule sources (Title, Category, Desc/Tags, Thumbnails, Captions) before or after creation (with automatic visual detection for Thumbnails), or adjust sensitivity on the fly.',
   },
   {
     label: 'Advanced mode',
