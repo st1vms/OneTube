@@ -332,12 +332,22 @@ export class HighlightShelfController {
       isAtTargetSlot;
     if (existing && existing.signature === signature && isShelfHealthy) {
       existing.originalElement = originalElement;
+      const nextDuration = card.durationText || existing.card.durationText;
+      const nextMeta = card.metaText || existing.card.metaText;
+      if (nextDuration !== existing.card.durationText || nextMeta !== existing.card.metaText) {
+        existing.card = {
+          ...existing.card,
+          durationText: nextDuration,
+          metaText: nextMeta,
+        };
+      }
       if (card.channelUrl || card.animatedPreviewUrl) {
         this.updateCardInteractionMeta(card.videoId, {
           channelUrl: card.channelUrl,
           animatedPreviewUrl: card.animatedPreviewUrl,
         });
       }
+      this.syncCardHydratedFields(card.videoId);
       return;
     }
 
@@ -345,6 +355,8 @@ export class HighlightShelfController {
     const mergedCard: VideoCardInput = existing
       ? {
           ...card,
+          durationText: card.durationText || existing.card.durationText,
+          metaText: card.metaText || existing.card.metaText,
           channelUrl: card.isMix
             ? undefined
             : card.channelUrl?.includes('/@')
@@ -446,6 +458,87 @@ export class HighlightShelfController {
       chanLink.title = entry.card.channelName;
     }
     chanNode.replaceWith(chanLink);
+  }
+
+  /**
+   * Patches late-hydrating Polymer fields (`⋮` menu button, duration badge, views/date meta)
+   * onto an already-rendered shelf card in place without recreating its `<img>` thumbnail.
+   */
+  private syncCardHydratedFields(videoId: string): void {
+    const entry = this.items.get(videoId);
+    const rendered = this.renderedCards.get(videoId);
+    if (!entry || !rendered || !rendered.el.isConnected) return;
+
+    const isMaskedConflict = Boolean(entry.result.topFilter) && !this.revealedIds.has(videoId);
+    if (!isMaskedConflict) {
+      const titleRow = rendered.el.querySelector<HTMLElement>('.ytai-shelf-title-row');
+      if (
+        titleRow &&
+        !titleRow.querySelector('.ytai-shelf-menu-btn') &&
+        this.findLiveOriginalCardForMenu(videoId)
+      ) {
+        titleRow.appendChild(this.createCardMenuButton(videoId));
+      }
+    }
+
+    if (entry.card.durationText) {
+      const thumbLink = rendered.el.querySelector<HTMLElement>('.ytai-shelf-thumb-link');
+      if (thumbLink) {
+        let durEl = thumbLink.querySelector<HTMLElement>('.ytai-shelf-duration');
+        if (!durEl) {
+          durEl = document.createElement('span');
+          durEl.className = 'ytai-shelf-duration';
+          thumbLink.appendChild(durEl);
+        }
+        if (durEl.textContent !== entry.card.durationText) {
+          durEl.textContent = entry.card.durationText;
+        }
+      }
+    }
+
+    if (entry.card.metaText) {
+      const body = rendered.el.querySelector<HTMLElement>('.ytai-shelf-body');
+      if (body) {
+        let metaEl = body.querySelector<HTMLElement>('.ytai-shelf-meta');
+        if (!metaEl) {
+          metaEl = document.createElement('div');
+          metaEl.className = 'ytai-shelf-meta';
+          const tagsRow = body.querySelector('.ytai-shelf-tags');
+          body.insertBefore(metaEl, tagsRow ?? null);
+        }
+        if (metaEl.textContent !== entry.card.metaText) {
+          metaEl.textContent = entry.card.metaText;
+        }
+      }
+    }
+  }
+
+  private createCardMenuButton(videoId: string): HTMLButtonElement {
+    const menuBtn = document.createElement('button');
+    menuBtn.type = 'button';
+    menuBtn.className = 'ytai-shelf-menu-btn';
+    menuBtn.setAttribute('aria-label', 'Action menu');
+    menuBtn.title = 'More actions';
+    menuBtn.appendChild(createContentIcon('more-vertical', 15));
+    menuBtn.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const sourceCard = this.findLiveOriginalCardForMenu(videoId);
+      if (!sourceCard) return;
+      if (this.onOpenNativeMenu) {
+        const latestCard = this.items.get(videoId)?.card;
+        if (latestCard) {
+          this.onOpenNativeMenu(sourceCard, menuBtn, {
+            videoId: latestCard.videoId,
+            channelName: latestCard.channelName,
+            channelUrl: latestCard.channelUrl,
+          });
+          return;
+        }
+      }
+      findNativeCardMenuButton(sourceCard)?.click();
+    });
+    return menuBtn;
   }
 
   public removeVideo(videoId: string, options?: { preserveDeduped?: boolean }): void {
@@ -1017,6 +1110,7 @@ export class HighlightShelfController {
       let cardEl: HTMLDivElement;
       if (cached && cached.renderSig === renderSig) {
         cardEl = cached.el;
+        this.syncCardHydratedFields(vid);
       } else {
         cardEl = this.renderCard(entry);
         if (cached) {
@@ -1655,29 +1749,7 @@ export class HighlightShelfController {
     titleRow.appendChild(titleEl);
 
     if (!isMaskedConflict && this.findLiveOriginalCardForMenu(card.videoId)) {
-      const menuBtn = document.createElement('button');
-      menuBtn.type = 'button';
-      menuBtn.className = 'ytai-shelf-menu-btn';
-      menuBtn.setAttribute('aria-label', 'Action menu');
-      menuBtn.title = 'More actions';
-      menuBtn.appendChild(createContentIcon('more-vertical', 15));
-      menuBtn.addEventListener('click', (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        const sourceCard = this.findLiveOriginalCardForMenu(card.videoId);
-        if (!sourceCard) return;
-        if (this.onOpenNativeMenu) {
-          const latestCard = this.items.get(card.videoId)?.card ?? card;
-          this.onOpenNativeMenu(sourceCard, menuBtn, {
-            videoId: latestCard.videoId,
-            channelName: latestCard.channelName,
-            channelUrl: latestCard.channelUrl,
-          });
-        } else {
-          findNativeCardMenuButton(sourceCard)?.click();
-        }
-      });
-      titleRow.appendChild(menuBtn);
+      titleRow.appendChild(this.createCardMenuButton(card.videoId));
     }
 
     let channelEl: HTMLElement;

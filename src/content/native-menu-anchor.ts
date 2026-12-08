@@ -29,18 +29,59 @@
  *    settles.
  */
 
+const EXCLUDED_MENU_BUTTON_ANCESTOR_SELECTOR =
+  '.ytai-shelf, [data-ytai-role], #top-level-buttons-computed, #flexible-item-buttons, ytd-thumbnail, #thumbnail';
+
 export const NATIVE_CARD_MENU_SELECTORS = [
+  // Modern lockup view model (Home, Watch Sidebar, newer Search)
   '.ytLockupMetadataViewModelMenuButton button',
   '.yt-lockup-metadata-view-model__menu-button button',
   '.yt-lockup-metadata-view-model-wiz__menu-button button',
   'yt-lockup-metadata-view-model [class*="menu-button"] button',
   'yt-lockup-metadata-view-model [class*="MenuButton"] button',
+  'yt-lockup-metadata-view-model button-view-model button',
+  // Modern Shorts lockup cards (Search /results Shorts shelves & Home Shorts shelves)
+  '.shortsLockupViewModelHostOutsideMetadataMenu button',
+  '.shortsLockupViewModelHostMetadataMenu button',
+  '[class*="shortsLockupViewModel"][class*="Menu"] button',
+  '[class*="shorts-lockup-view-model"][class*="menu"] button',
+  'ytm-shorts-lockup-view-model button-view-model button',
+  'ytm-shorts-lockup-view-model yt-button-shape button',
+  'ytm-shorts-lockup-view-model button[aria-label]',
+  'ytd-reel-item-renderer ytd-menu-renderer button',
+  // Classic Polymer ytd-menu-renderer (Search ytd-video-renderer, playlists, compact cards)
+  'ytd-menu-renderer yt-icon-button.dropdown-trigger button',
   'ytd-menu-renderer button#button',
   'ytd-menu-renderer yt-icon-button button',
+  'ytd-menu-renderer #button-shape button',
+  'ytd-menu-renderer yt-button-shape button',
+  'ytd-menu-renderer button-view-model button',
   'ytd-menu-renderer button[aria-label]',
+  'ytd-menu-renderer button',
   '#menu ytd-menu-renderer button',
   '#menu button[aria-label]',
+  '#menu button',
 ] as const;
+
+const NATIVE_CARD_MENU_HOST_FALLBACK_SELECTORS = [
+  'ytd-menu-renderer yt-icon-button.dropdown-trigger',
+  'ytd-menu-renderer yt-icon-button#button',
+  'ytd-menu-renderer #button-shape',
+  '.ytLockupMetadataViewModelMenuButton button-view-model',
+  '.shortsLockupViewModelHostOutsideMetadataMenu button-view-model',
+  '.shortsLockupViewModelHostMetadataMenu button-view-model',
+] as const;
+
+function isHiddenStrictlyInsideCard(node: Element, sourceCard: Element): boolean {
+  let cur: Element | null = node;
+  while (cur && cur !== sourceCard) {
+    if (cur.hasAttribute('hidden')) return true;
+    const styleAttr = cur.getAttribute('style');
+    if (styleAttr && /display\s*:\s*none/i.test(styleAttr)) return true;
+    cur = cur.parentElement;
+  }
+  return false;
+}
 
 type IronDropdownElement = HTMLElement & {
   positionTarget?: Element | null;
@@ -357,11 +398,26 @@ export function notifyYouTubeFeedbackRequest(responseData?: unknown): void {
   });
 }
 
-export function findNativeMenuButtonInCard(sourceCard: HTMLElement): HTMLButtonElement | null {
+export function findNativeMenuButtonInCard(
+  sourceCard: HTMLElement | null | undefined
+): HTMLElement | null {
+  if (!sourceCard || !sourceCard.isConnected) return null;
   for (const sel of NATIVE_CARD_MENU_SELECTORS) {
     for (const btn of sourceCard.querySelectorAll<HTMLButtonElement>(sel)) {
-      if (btn.closest('.ytai-shelf, [data-ytai-role]')) continue;
+      if (btn.closest(EXCLUDED_MENU_BUTTON_ANCESTOR_SELECTOR)) continue;
+      if (isHiddenStrictlyInsideCard(btn, sourceCard)) continue;
       return btn;
+    }
+  }
+  for (const sel of NATIVE_CARD_MENU_HOST_FALLBACK_SELECTORS) {
+    for (const host of sourceCard.querySelectorAll<HTMLElement>(sel)) {
+      if (host.closest(EXCLUDED_MENU_BUTTON_ANCESTOR_SELECTOR)) continue;
+      if (isHiddenStrictlyInsideCard(host, sourceCard)) continue;
+      const shadowBtn = host.shadowRoot?.querySelector<HTMLButtonElement>('button');
+      if (shadowBtn && !shadowBtn.hasAttribute('hidden')) return shadowBtn;
+      const lightBtn = host.querySelector<HTMLButtonElement>('button');
+      if (lightBtn && !isHiddenStrictlyInsideCard(lightBtn, sourceCard)) return lightBtn;
+      return host;
     }
   }
   return null;
@@ -538,7 +594,7 @@ function installGeometryProxyChain(
   };
 }
 
-function dispatchAnchoredClick(nativeMenuBtn: HTMLButtonElement, anchorBtn: HTMLElement): void {
+function dispatchAnchoredClick(nativeMenuBtn: HTMLElement, anchorBtn: HTMLElement): void {
   const rect = anchorBtn.getBoundingClientRect();
   const cx = Math.round(rect.left + rect.width / 2);
   const cy = Math.round(rect.top + rect.height / 2);
@@ -546,6 +602,8 @@ function dispatchAnchoredClick(nativeMenuBtn: HTMLButtonElement, anchorBtn: HTML
     bubbles: true,
     cancelable: true,
     composed: true,
+    button: 0,
+    detail: 1,
     clientX: cx,
     clientY: cy,
   };

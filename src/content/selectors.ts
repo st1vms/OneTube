@@ -5,6 +5,7 @@ import {
   sanitizeVideoTags,
 } from '../shared/description-utils';
 import type { SurfaceType, VideoCardInput } from '../shared/types';
+import { findNativeMenuButtonInCard } from './native-menu-anchor';
 
 export type PageRoute = 'feed' | 'watch' | 'shorts' | 'other';
 
@@ -318,28 +319,10 @@ export function extractCardAnimatedPreviewUrl(cardEl: HTMLElement): string | und
   return undefined;
 }
 
-const NATIVE_CARD_MENU_BUTTON_SELECTORS = [
-  '.ytLockupMetadataViewModelMenuButton button',
-  '.yt-lockup-metadata-view-model__menu-button button',
-  '.yt-lockup-metadata-view-model-wiz__menu-button button',
-  'yt-lockup-metadata-view-model [class*="menu-button"] button',
-  'yt-lockup-metadata-view-model [class*="MenuButton"] button',
-  'ytd-menu-renderer button#button',
-  'ytd-menu-renderer yt-icon-button button',
-  'ytd-menu-renderer button[aria-label]',
-  '#menu ytd-menu-renderer button',
-  '#menu button[aria-label]',
-] as const;
-
-export function findNativeCardMenuButton(cardEl: HTMLElement | null | undefined): HTMLButtonElement | null {
-  if (!cardEl || !cardEl.isConnected) return null;
-  for (const selector of NATIVE_CARD_MENU_BUTTON_SELECTORS) {
-    for (const btn of cardEl.querySelectorAll<HTMLButtonElement>(selector)) {
-      if (btn.closest('.ytai-shelf, [data-ytai-role]')) continue;
-      return btn;
-    }
-  }
-  return null;
+export function findNativeCardMenuButton(
+  cardEl: HTMLElement | null | undefined
+): HTMLElement | null {
+  return findNativeMenuButtonInCard(cardEl);
 }
 
 export function extractCardInput(
@@ -516,7 +499,11 @@ export function extractCardInput(
       '.yt-content-metadata-view-model-wiz__metadata-row:nth-of-type(2)',
     ].join(', ')
   );
-  const metaText = getCleanText(metaEl) || undefined;
+  const rawMetaText = getCleanText(metaEl);
+  const metaText =
+    rawMetaText && !/^[·•|,:\-\s]+$/.test(rawMetaText)
+      ? rawMetaText.replace(/^[·•\s]+|[·•\s]+$/g, '').trim() || undefined
+      : undefined;
 
   const isShort = href.includes('/shorts/');
   const isLiveUrl = href.includes('/live/');
@@ -1095,6 +1082,14 @@ export function isSearchResultsPage(): boolean {
 export interface ShelfMountPoint {
   parent: HTMLElement;
   insertBefore: Element | null;
+}
+
+export function isInsideSearchSecondaryPanel(el: Element): boolean {
+  return Boolean(
+    el.closest(
+      'ytd-secondary-search-container-renderer, ytd-universal-watch-card-renderer, ytd-search #secondary'
+    )
+  );
 }
 
 export function findFeedScanRoot(): ParentNode | null {

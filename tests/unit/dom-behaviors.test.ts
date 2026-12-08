@@ -6732,4 +6732,163 @@ describe('Feed Card Masking, Multi-Filter Support & Hover Isolation', () => {
       vi.useRealTimers();
     }
   });
+
+  it('excludes /results #secondary Knowledge/Watch Card side panel from highlights and enables /results video & Shorts options even after late Polymer hydration', () => {
+    window.history.pushState({}, '', '/results?search_query=gta+6');
+    document.body.innerHTML = `
+      <ytd-search role="main">
+        <ytd-two-column-search-results-renderer>
+          <div id="primary">
+            <ytd-section-list-renderer>
+              <div id="header">Filter Chips</div>
+              <div id="contents">
+                <ytd-video-renderer id="sr-late-video">
+                  <a id="video-title" href="/watch?v=resVid00001" title="GTA 6 New Patch Breakdown">GTA 6 New Patch Breakdown</a>
+                  <ytd-channel-name><a href="/@tgg">TGG</a></ytd-channel-name>
+                  <div id="metadata-line"><span></span>·<span></span></div>
+                  <div id="menu"><ytd-menu-renderer></ytd-menu-renderer></div>
+                </ytd-video-renderer>
+                <grid-shelf-view-model>
+                  <ytm-shorts-lockup-view-model id="sr-short-card">
+                    <a href="/shorts/resShrt0001"><h3>GTA 6 DLSS Comparison #shorts</h3></a>
+                    <div class="shortsLockupViewModelHostOutsideMetadataMenu">
+                      <button-view-model>
+                        <button id="short-native-menu" type="button" aria-label="Altre azioni">⋮</button>
+                      </button-view-model>
+                    </div>
+                  </ytm-shorts-lockup-view-model>
+                </grid-shelf-view-model>
+              </div>
+            </ytd-section-list-renderer>
+          </div>
+          <div id="secondary">
+            <ytd-secondary-search-container-renderer>
+              <ytd-universal-watch-card-renderer>
+                <ytd-watch-card-compact-video-renderer id="side-watch-card-1">
+                  <a href="/watch?v=sideCard001">
+                    <span id="title" class="ytd-watch-card-compact-video-renderer">Grand Theft Auto VI: Pre-Load Now</span>
+                    <span id="subtitle" class="ytd-watch-card-compact-video-renderer">Rockstar Games</span>
+                  </a>
+                </ytd-watch-card-compact-video-renderer>
+                <ytd-watch-card-compact-video-renderer id="side-watch-card-2">
+                  <a href="/watch?v=sideCard002">
+                    <span id="title" class="ytd-watch-card-compact-video-renderer">Grand Theft Auto VI Launch Trailer</span>
+                    <span id="subtitle" class="ytd-watch-card-compact-video-renderer">Rockstar Games</span>
+                  </a>
+                </ytd-watch-card-compact-video-renderer>
+              </ytd-universal-watch-card-renderer>
+            </ytd-secondary-search-container-renderer>
+          </div>
+        </ytd-two-column-search-results-renderer>
+      </ytd-search>
+      <ytd-popup-container>
+        <tp-yt-iron-dropdown id="res-dd" style="display: none; position: fixed; left: 0px; top: 0px;">
+          <ytd-menu-popup-renderer></ytd-menu-popup-renderer>
+        </tp-yt-iron-dropdown>
+      </ytd-popup-container>
+    `;
+
+    const requested: VideoCardInput[] = [];
+    const clickedNativeIds: string[] = [];
+    const menuCleanups: Array<() => void> = [];
+
+    document.getElementById('short-native-menu')!.addEventListener('click', () => {
+      clickedNativeIds.push('short-native-menu');
+    });
+
+    const scanner = new CardSurfaceScanner({
+      surface: 'feed',
+      cardSelector: YT_SELECTORS.feedCards,
+      scanRootResolver: findFeedScanRoot,
+      mountResolver: findFeedShelfMountPoint,
+      deduplicateOriginal: () => !isSearchResultsPage(),
+      onRequestEvaluate: (batch) => requested.push(...batch),
+      onOpenNativeMenu: (source, anchor, card) => {
+        menuCleanups.push(
+          openNativeCardMenuForElements(source, anchor, {
+            immediate: true,
+            cardMeta: card,
+          })
+        );
+      },
+    });
+
+    try {
+      scanner.start('hash-results-fix', true);
+
+      // 1. Secondary Knowledge/Watch Card videos on the side of /results MUST NOT be scanned or highlighted
+      expect(requested.map((v) => v.videoId)).toEqual(['resVid00001', 'resShrt0001']);
+      expect(document.getElementById('side-watch-card-1')!.hasAttribute('data-ytai-inline-highlight')).toBe(false);
+      expect(document.getElementById('side-watch-card-2')!.hasAttribute('data-ytai-inline-highlight')).toBe(false);
+
+      const hl = (videoId: string): VideoEvaluationResult => ({
+        videoId,
+        surface: 'feed',
+        ruleSetHash: 'hash-results-fix',
+        topFilter: null,
+        topHighlighter: {
+          ruleId: 'h-gta6',
+          ruleName: 'Gta 6',
+          ruleType: 'highlighter',
+          score: 0.98,
+          modality: 'exact_text',
+          matchSource: 'title',
+          matchedExcerpt: 'gta 6',
+          glowColor: '#38bdf8',
+        },
+        allMatches: [],
+        inferenceMs: 1,
+        fromCache: false,
+      });
+
+      scanner.applyEvaluationResult(hl('resVid00001'));
+      scanner.applyEvaluationResult(hl('resShrt0001'));
+
+      const shelf = document.getElementById('ytai-feed-highlight-shelf')!;
+      const videoShelfCard = shelf.querySelector<HTMLElement>('[data-ytai-video-id="resVid00001"]')!;
+      const shortShelfCard = shelf.querySelector<HTMLElement>('[data-ytai-video-id="resShrt0001"]')!;
+      const originalThumbImg = videoShelfCard.querySelector<HTMLImageElement>('.ytai-shelf-thumb')!;
+
+      // Before hydration: lone "·" separator is NOT shown as metaText, and Shorts card ALREADY has its ⋮ button
+      expect(videoShelfCard.querySelector('.ytai-shelf-meta')).toBeNull();
+      expect(videoShelfCard.querySelector('.ytai-shelf-menu-btn')).toBeNull();
+      const shortMenuBtn = shortShelfCard.querySelector<HTMLButtonElement>('.ytai-shelf-menu-btn')!;
+      expect(shortMenuBtn).not.toBeNull();
+      shortMenuBtn.click();
+      expect(clickedNativeIds).toContain('short-native-menu');
+
+      // 2. Polymer hydrates ytd-video-renderer asynchronously with duration, views/date,
+      //    a hidden legacy yt-icon-button AND the active modern yt-button-shape menu button
+      const videoRow = document.getElementById('sr-late-video')!;
+      videoRow.querySelector('#metadata-line')!.innerHTML =
+        '<span class="inline-metadata-item">525K</span> · <span class="inline-metadata-item">4 h fa</span>';
+      const durBadge = document.createElement('ytd-thumbnail-overlay-time-status-renderer');
+      durBadge.innerHTML = '<span id="text">12:34</span>';
+      videoRow.appendChild(durBadge);
+      videoRow.querySelector('ytd-menu-renderer')!.innerHTML = `
+        <yt-icon-button id="button" hidden=""><button id="button" type="button" aria-label="Hidden legacy"></button></yt-icon-button>
+        <yt-button-shape id="button-shape"><button id="active-video-menu" type="button" aria-label="Menu delle azioni">⋮</button></yt-button-shape>
+      `;
+      document.getElementById('active-video-menu')!.addEventListener('click', () => {
+        clickedNativeIds.push('active-video-menu');
+      });
+
+      scanner.scanNow();
+
+      // Upgraded IN PLACE without replacing the thumbnail <img>!
+      expect(videoShelfCard.querySelector('.ytai-shelf-thumb')).toBe(originalThumbImg);
+      expect(videoShelfCard.querySelector('.ytai-shelf-duration')?.textContent).toBe('12:34');
+      expect(videoShelfCard.querySelector('.ytai-shelf-meta')?.textContent).toBe('525K · 4 h fa');
+      const videoMenuBtn = videoShelfCard.querySelector<HTMLButtonElement>('.ytai-shelf-menu-btn')!;
+      expect(videoMenuBtn).not.toBeNull();
+
+      // Clicking ⋮ hits the active non-hidden button (NOT the hidden legacy yt-icon-button!)
+      videoMenuBtn.click();
+      expect(clickedNativeIds).toContain('active-video-menu');
+    } finally {
+      for (const fn of menuCleanups) fn();
+      scanner.stop();
+      window.history.pushState({}, '', '/');
+    }
+  });
 });

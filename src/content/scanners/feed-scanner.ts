@@ -29,6 +29,7 @@ import {
 import {
   extractCardInput,
   isInsideHiddenYouTubePage,
+  isInsideSearchSecondaryPanel,
   isSearchResultsPage,
   type ShelfMountPoint,
 } from '../selectors';
@@ -1181,7 +1182,12 @@ export class CardSurfaceScanner {
         if (elDismissed) {
           dismissedInDom = true;
         }
-        if (!prevEl.isConnected || isInsideHiddenYouTubePage(prevEl) || elDismissed) {
+        if (
+          !prevEl.isConnected ||
+          isInsideHiddenYouTubePage(prevEl) ||
+          (this.surface === 'feed' && isInsideSearchSecondaryPanel(prevEl)) ||
+          elDismissed
+        ) {
           rec.elements.delete(prevEl);
         }
       }
@@ -1222,6 +1228,7 @@ export class CardSurfaceScanner {
     for (const el of elements) {
       if (el.closest('.ytai-shelf')) continue;
       if (isInsideHiddenYouTubePage(el)) continue;
+      if (this.surface === 'feed' && isInsideSearchSecondaryPanel(el)) continue;
       if (isYouTubeCardElementDismissed(el)) continue;
       // Avoid nested card matching (e.g., yt-lockup inside ytd-rich-item-renderer)
       if (el.parentElement?.closest(this.cardSelector)) continue;
@@ -1317,6 +1324,8 @@ export class CardSurfaceScanner {
         existing.element = el;
         existing.input = {
           ...input,
+          durationText: input.durationText || existing.input.durationText,
+          metaText: input.metaText || existing.input.metaText,
           channelUrl: input.isMix
             ? undefined
             : preferChannelUrl(existing.input.channelUrl, input.channelUrl),
