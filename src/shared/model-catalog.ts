@@ -178,10 +178,19 @@ function urlHasFilename(url: string, repoId: string, filename: string): boolean 
   return cleanUrl.endsWith(`/${filename}`) || cleanUrl === filename;
 }
 
+export function hasCachedVisionDtype(
+  visionRepoId: string,
+  urls: readonly string[],
+  dtype: string
+): boolean {
+  const tag = onnxFilenameForDtype('vision_model', dtype);
+  return urls.some((url) => urlHasFilename(url, visionRepoId, tag));
+}
+
 export function isPackCachedInUrls(
   pack: ModelPackDescriptor,
   urls: readonly string[],
-  options?: { preferWebGpuFp16?: boolean }
+  options?: { preferWebGpuFp16?: boolean; requirePreferredVisionVariant?: boolean }
 ): boolean {
   const textTag = onnxFilenameForDtype('model', pack.textDtype);
   const hasText = urls.some((url) => urlHasFilename(url, pack.textRepoId, textTag));
@@ -205,10 +214,13 @@ export function isPackCachedInUrls(
   );
   if (!hasVisionText) return false;
 
-  // When WebGPU+shader-f16 is active and this pack specifies an fp16 GPU vision model,
-  // require that fp16 file to be cached; otherwise either configured vision variant counts.
+  // By default, any configured vision variant (fp16 or q4) counts as cached so toggling
+  // browser graphics acceleration ON/OFF never hides an already-installed pack.
+  // Only require fp16 exclusively when explicitly checking for the preferred WebGPU variant.
   const requiredVisionImgTags =
-    options?.preferWebGpuFp16 && pack.webgpuVisionDtype === 'fp16'
+    options?.requirePreferredVisionVariant &&
+    options?.preferWebGpuFp16 &&
+    pack.webgpuVisionDtype === 'fp16'
       ? [onnxFilenameForDtype('vision_model', 'fp16')]
       : [
           ...new Set(
@@ -229,7 +241,7 @@ export function isPackCachedInUrls(
 
 export function detectCachedPacksFromUrls(
   urls: readonly string[],
-  options?: { preferWebGpuFp16?: boolean }
+  options?: { preferWebGpuFp16?: boolean; requirePreferredVisionVariant?: boolean }
 ): ModelPackId[] {
   return ALL_MODEL_PACK_IDS.filter((id) => isPackCachedInUrls(MODEL_CATALOG[id], urls, options));
 }

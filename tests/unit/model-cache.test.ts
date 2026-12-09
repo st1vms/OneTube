@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import {
   clearTransformersBrowserCache,
   inspectCachedModelPacks,
+  resolveVisionCandidates,
   type CacheDeleteProgress,
 } from '../../src/offscreen/model-loader';
 import {
@@ -99,7 +100,8 @@ describe('Model Cache Inspection, Switching & Progressive Deletion', () => {
       )
     ).toEqual(['multilingual-lite', 'text-only-lite']);
 
-    // High Precision pack requires q8 EmbeddingGemma (.onnx + .onnx_data); without WebGPU+f16, vision falls back to q4
+    // High Precision pack requires q8 EmbeddingGemma (.onnx + .onnx_data) and either q4 or fp16 SigLIP2 vision;
+    // toggling browser graphics acceleration (WebGPU) ON or OFF must never hide an already-installed pack.
     expect(
       isPackCachedInUrls(
         MODEL_CATALOG['multilingual-balanced'],
@@ -113,9 +115,16 @@ describe('Model Cache Inspection, Switching & Progressive Deletion', () => {
         [gemmaQ8Url, gemmaQ8DataUrl, siglipTextUrl, siglipVisionQ4Url],
         { preferWebGpuFp16: true }
       )
+    ).toBe(true);
+    expect(
+      isPackCachedInUrls(
+        MODEL_CATALOG['multilingual-balanced'],
+        [gemmaQ8Url, gemmaQ8DataUrl, siglipTextUrl, siglipVisionQ4Url],
+        { preferWebGpuFp16: true, requirePreferredVisionVariant: true }
+      )
     ).toBe(false);
 
-    // Once q8 text + fp16 vision weights are cached, balanced is detected on WebGPU+f16 systems
+    // Once q8 text + fp16 vision weights are cached, balanced is detected under both WebGPU+f16 and WASM-only
     expect(
       isPackCachedInUrls(
         MODEL_CATALOG['multilingual-balanced'],
@@ -123,6 +132,92 @@ describe('Model Cache Inspection, Switching & Progressive Deletion', () => {
         { preferWebGpuFp16: true }
       )
     ).toBe(true);
+    expect(
+      isPackCachedInUrls(
+        MODEL_CATALOG['multilingual-balanced'],
+        [gemmaQ8Url, gemmaQ8DataUrl, siglipTextUrl, siglipVisionFp16Url],
+        { preferWebGpuFp16: false }
+      )
+    ).toBe(true);
+    expect(
+      isPackCachedInUrls(
+        MODEL_CATALOG['multilingual-balanced'],
+        [gemmaQ8Url, gemmaQ8DataUrl, siglipTextUrl, siglipVisionFp16Url],
+        { preferWebGpuFp16: true, requirePreferredVisionVariant: true }
+      )
+    ).toBe(true);
+  });
+
+  it('selects already-cached vision weights across WebGPU/WASM graphics acceleration toggles', () => {
+    const balancedPack = MODEL_CATALOG['multilingual-balanced'];
+    const siglipVisionQ4Url =
+      'https://huggingface.co/onnx-community/siglip2-base-patch16-224-ONNX/resolve/main/onnx/vision_model_q4.onnx';
+    const siglipVisionFp16Url =
+      'https://huggingface.co/onnx-community/siglip2-base-patch16-224-ONNX/resolve/main/onnx/vision_model_fp16.onnx';
+
+    // Installed with graphics acceleration OFF (q4 cached), then restarted with WebGPU+f16 ON:
+    // loads cached q4 on WebGPU/WASM before attempting uncached fp16
+    expect(
+      resolveVisionCandidates({
+        pack: balancedPack,
+        backendPreference: 'auto',
+        webgpuCaps: { available: true, hasF16: true },
+        bundled: false,
+        cachedUrls: [siglipVisionQ4Url],
+        downloadIfMissing: false,
+      })
+    ).toEqual([
+      { device: 'webgpu', dtype: 'q4' },
+      { device: 'wasm', dtype: 'q4' },
+      { device: 'webgpu', dtype: 'fp16' },
+    ]);
+
+    // Installed with graphics acceleration ON (fp16 cached), then restarted with graphics acceleration OFF:
+    // tries cached fp16 on WASM before falling back to q4
+    expect(
+      resolveVisionCandidates({
+        pack: balancedPack,
+        backendPreference: 'auto',
+        webgpuCaps: { available: false, hasF16: false },
+        bundled: false,
+        cachedUrls: [siglipVisionFp16Url],
+        downloadIfMissing: false,
+      })
+    ).toEqual([
+      { device: 'wasm', dtype: 'fp16' },
+      { device: 'wasm', dtype: 'q4' },
+    ]);
+
+    // Installed with graphics acceleration ON (fp16 cached) and WebGPU+f16 ON: uses webgpu/fp16 first
+    expect(
+      resolveVisionCandidates({
+        pack: balancedPack,
+        backendPreference: 'auto',
+        webgpuCaps: { available: true, hasF16: true },
+        bundled: false,
+        cachedUrls: [siglipVisionFp16Url],
+        downloadIfMissing: false,
+      })
+    ).toEqual([
+      { device: 'webgpu', dtype: 'fp16' },
+      { device: 'wasm', dtype: 'fp16' },
+      { device: 'wasm', dtype: 'q4' },
+    ]);
+
+    // Fresh download with graphics acceleration ON prefers downloading webgpu/fp16 first
+    expect(
+      resolveVisionCandidates({
+        pack: balancedPack,
+        backendPreference: 'auto',
+        webgpuCaps: { available: true, hasF16: true },
+        bundled: false,
+        cachedUrls: [],
+        downloadIfMissing: true,
+      })
+    ).toEqual([
+      { device: 'webgpu', dtype: 'fp16' },
+      { device: 'wasm', dtype: 'q4' },
+    ]);
   });
 
   it('deletes cached model files with incremental progress and leaves no empty cache bucket behind', async () => {
