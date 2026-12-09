@@ -14,7 +14,7 @@ Use this document as your exact copy-and-paste reference when filling out the Ch
    npm test
    npm run package:cws
    ```
-   Verify `onetube-cws-v0.2.0.zip` contains:
+   Verify `onetube-cws-v0.2.1.zip` contains:
    - `manifest.json` (`name: "OneTube"`, `description` <= 132 chars, `minimum_chrome_version: "116"`, no `yt3.ggpht.com`)
    - `icons/` (`16`, `32`, `48`, `128` PNGs generated from the blue OneTube icon)
    - `ort/` (local ONNX Runtime Web `.wasm` and `.mjs` files — zero remote runtime code)
