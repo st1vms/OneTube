@@ -1,11 +1,9 @@
 # OneTube Terms of Use
 
-**Effective Date:** December 9, 2026  
-**Publisher / Licensor:** Stefano Raneri  
-**Contact:** `[INSERT CONTACT EMAIL / SUPPORT URL]`  
-**Governing Law / Jurisdiction:** `[INSERT JURISDICTION, e.g., Italy / European Union]`
-
-> **Note to Publisher:** Before commercial release on the Chrome Web Store, replace `[INSERT CONTACT EMAIL / SUPPORT URL]` and `[INSERT JURISDICTION]` with your actual legal contact and jurisdiction details, and have these Terms reviewed by qualified legal counsel.
+**Effective Date:** December 9, 2026
+**Publisher / Licensor:** Stefano Raneri
+**Contact:** `stefano.maria.salvatore@gmail.com`
+**Governing Law / Jurisdiction:** `Italy / European Union`
 
 ## 1. Acceptance of Terms
 

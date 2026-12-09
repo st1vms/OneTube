@@ -1,10 +1,8 @@
 # OneTube Privacy Policy
 
-**Effective Date:** December 9, 2026  
-**Publisher / Controller:** Stefano Raneri  
-**Contact:** `[INSERT CONTACT EMAIL / SUPPORT URL]`
-
-> **Note to Publisher:** Before submitting to the Chrome Web Store, replace `[INSERT CONTACT EMAIL / SUPPORT URL]` above and host this document at a publicly accessible HTTPS URL (no login required) to enter in the Chrome Web Store Developer Dashboard.
+**Effective Date:** December 9, 2026
+**Publisher / Controller:** Stefano Raneri
+**Contact:** `stefano.maria.salvatore@gmail.com`
 
 ## 1. Overview & Privacy-First Architecture
 
