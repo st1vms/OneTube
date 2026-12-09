@@ -8,6 +8,7 @@ export type UiIconName =
   | 'captions'
   | 'check'
   | 'chevron-right'
+  | 'clock'
   | 'copy'
   | 'download'
   | 'eraser'
@@ -19,6 +20,7 @@ export type UiIconName =
   | 'list-filter'
   | 'loader'
   | 'panel-right-close'
+  | 'pause'
   | 'pencil'
   | 'play'
   | 'plus'
@@ -82,6 +84,13 @@ function renderIconGeometry(name: UiIconName): React.ReactNode {
       return <polyline points="20 6 9 17 4 12" />;
     case 'chevron-right':
       return <path d="m9 18 6-6-6-6" />;
+    case 'clock':
+      return (
+        <>
+          <circle cx="12" cy="12" r="10" />
+          <polyline points="12 6 12 12 16 14" />
+        </>
+      );
     case 'copy':
       return (
         <>
@@ -177,6 +186,13 @@ function renderIconGeometry(name: UiIconName): React.ReactNode {
         <>
           <path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z" />
           <path d="m15 5 4 4" />
+        </>
+      );
+    case 'pause':
+      return (
+        <>
+          <rect x="6" y="4" width="4" height="16" rx="1" />
+          <rect x="14" y="4" width="4" height="16" rx="1" />
         </>
       );
     case 'play':

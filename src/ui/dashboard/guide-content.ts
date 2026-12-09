@@ -114,7 +114,7 @@ export const DASHBOARD_TAB_GUIDES: Record<DashboardTabKey, TabGuideSpec> = {
           },
           {
             label: 'Thumbnails & Video Frames',
-            text: 'Requires a Visual Smart AI pack. Scans the cover thumbnail and mid-video keyframes on cards (plus live sampled frames on /watch). When adding a new topic, the AI checks whether any keyword is visual and auto-toggles Thumbnails accordingly; during scoring, non-visual keywords (e.g. "music" inside "music, anime") are skipped visually while visual keywords ("anime") still match.',
+            text: 'Requires a Visual Smart AI pack (Recommended or High Precision). When Smart AI is off, set to Text Only, or a visual model pack is not enabled yet, the Thumbnails source button and checkbox are disabled with a hover tooltip reminding you to enable a visual Smart AI model (while preserving your saved rule setting if you enable vision later). When active, scans the cover thumbnail and mid-video keyframes on cards (plus live sampled frames on /watch); when adding a new topic, the AI checks whether any keyword is visual and auto-toggles Thumbnails accordingly.',
           },
           {
             label: 'Captions & Transcript',
@@ -268,7 +268,7 @@ export const DASHBOARD_TAB_GUIDES: Record<DashboardTabKey, TabGuideSpec> = {
           },
           {
             label: 'Fast & Lightweight (Text Only)',
-            text: 'Smallest download (~188 MB) and lowest RAM usage for older laptops or when you only want text, channel, description, and caption matching.',
+            text: 'Smallest download (~209 MB) and lowest RAM usage for older laptops or when you only want text, channel, description, and caption matching.',
           },
           {
             label: 'High Precision (q8 Text + WebGPU Visual)',
@@ -283,6 +283,10 @@ export const DASHBOARD_TAB_GUIDES: Record<DashboardTabKey, TabGuideSpec> = {
         badgeTone: 'success',
         defaultOpen: true,
         items: [
+          {
+            label: 'Resumable parallel downloader',
+            text: 'Model files download up to 3 streams in parallel with live MB/s throughput, ETA, setup stage stepper, and per-file progress. You can Pause anytime (even close Chrome and pick up later via HTTP Range resume), Resume where you left off, or Cancel cleanly from either Smart AI or the toolbar popup.',
+          },
           {
             label: 'Works offline after download',
             text: 'Weights stay cached locally in browser Cache Storage. You can switch packs or delete cached models here at any time.',

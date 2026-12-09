@@ -1043,6 +1043,7 @@ function needsVisualForSurface(surface: VideoCardInput['surface']): boolean {
   // aren't silently dropped before MODEL_STATUS syncs back from the already-ready offscreen worker.
   if (
     currentModelStatus.state === 'not_downloaded' ||
+    currentModelStatus.state === 'paused' ||
     currentModelStatus.state === 'deleting' ||
     currentModelStatus.state === 'error'
   ) {
@@ -2371,6 +2372,7 @@ async function handleContentMessage(tabId: number, msg: ContentToSwMessage): Pro
       if (!hasWatchVisualRule) return;
       if (
         currentModelStatus.state === 'not_downloaded' ||
+        currentModelStatus.state === 'paused' ||
         currentModelStatus.state === 'deleting' ||
         currentModelStatus.state === 'error'
       ) {
@@ -2501,7 +2503,10 @@ function handleOffscreenMessage(msg: OffscreenToSwMessage): void {
         let hasQueuedDownload = false;
         for (let i = pendingOffscreenQueue.length - 1; i >= 0; i--) {
           const queued = pendingOffscreenQueue[i];
-          if (queued.type === 'DOWNLOAD_MODEL_PACK') {
+          if (
+            queued.type === 'DOWNLOAD_MODEL_PACK' ||
+            queued.type === 'RESUME_MODEL_DOWNLOAD'
+          ) {
             hasQueuedDownload = true;
             pendingOffscreenQueue.splice(i, 1);
           } else if (
@@ -2620,6 +2625,15 @@ function handleOffscreenMessage(msg: OffscreenToSwMessage): void {
       const prevError = currentModelStatus.error;
       const prevWarning = currentModelStatus.warning;
       currentModelStatus = msg.status;
+
+      if (
+        msg.status.state === 'ready' &&
+        msg.status.modelPack !== cachedSettings.modelPack &&
+        cachedSettings.aiEnabled
+      ) {
+        cachedSettings = { ...cachedSettings, modelPack: msg.status.modelPack };
+        void saveSettings({ modelPack: msg.status.modelPack });
+      }
 
       if (
         prevState !== msg.status.state ||
@@ -3497,6 +3511,76 @@ chrome.runtime.onMessage.addListener(
           break;
         }
 
+        case 'UI_PAUSE_MODEL_DOWNLOAD': {
+          if (currentModelStatus.state === 'downloading') {
+            currentModelStatus = {
+              ...currentModelStatus,
+              state: 'paused',
+              downloadDetails: currentModelStatus.downloadDetails
+                ? {
+                    ...currentModelStatus.downloadDetails,
+                    phase: 'paused',
+                    speedBytesPerSec: 0,
+                    etaSeconds: null,
+                    activeConnections: 0,
+                    canPause: false,
+                    canResume: true,
+                    canCancel: true,
+                  }
+                : undefined,
+            };
+          }
+          await ensureOffscreenDocument();
+          sendToOffscreen({ type: 'PAUSE_MODEL_DOWNLOAD' });
+          sendResponse({ ok: true });
+          break;
+        }
+
+        case 'UI_RESUME_MODEL_DOWNLOAD': {
+          const packId = msg.modelPack ?? currentModelStatus.modelPack ?? cachedSettings.modelPack;
+          const targetPack = getModelPack(packId);
+          cachedSettings = {
+            ...cachedSettings,
+            modelPack: packId,
+            aiEnabled: true,
+          };
+          const nextSettings = await saveSettings({
+            modelPack: packId,
+            aiEnabled: true,
+          });
+          cachedSettings = nextSettings;
+          currentModelStatus = {
+            ...currentModelStatus,
+            state: 'downloading',
+            modelPack: packId,
+            modelId: targetPack.repoId,
+            visionReady: false,
+            downloadFile: 'Resuming Smart AI download...',
+            downloadDetails: currentModelStatus.downloadDetails
+              ? {
+                  ...currentModelStatus.downloadDetails,
+                  phase: 'downloading',
+                  canPause: true,
+                  canResume: false,
+                  canCancel: true,
+                }
+              : undefined,
+            warning: undefined,
+            error: undefined,
+          };
+          await ensureOffscreenDocument();
+          sendToOffscreen({ type: 'RESUME_MODEL_DOWNLOAD', modelPack: packId });
+          sendResponse({ ok: true });
+          break;
+        }
+
+        case 'UI_CANCEL_MODEL_DOWNLOAD': {
+          await ensureOffscreenDocument();
+          sendToOffscreen({ type: 'CANCEL_MODEL_DOWNLOAD' });
+          sendResponse({ ok: true });
+          break;
+        }
+
         case 'UI_CLEAR_MODEL_CACHE': {
           const requestId = crypto.randomUUID();
           currentModelStatus = {
@@ -3748,7 +3832,11 @@ chrome.runtime.onMessage.addListener(
             sendResponse({ anyVisual: true, perKeyword: [], source: 'fallback' } satisfies UiClassifyKeywordsVisualResponse);
             break;
           }
-          if (!cachedSettings.aiEnabled || currentModelStatus.state === 'not_downloaded') {
+          if (
+            !cachedSettings.aiEnabled ||
+            currentModelStatus.state === 'not_downloaded' ||
+            currentModelStatus.state === 'paused'
+          ) {
             sendResponse(fallbackClassifyKeywordsVisual(cleaned));
             break;
           }

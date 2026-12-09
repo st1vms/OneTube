@@ -194,11 +194,53 @@ export interface ExtensionSettings {
   maxDiagnosticEntries: number;
 }
 
+export type ModelDownloadPhase =
+  | 'preparing'
+  | 'downloading'
+  | 'paused'
+  | 'verifying'
+  | 'initializing_text'
+  | 'initializing_vision'
+  | 'warming_up';
+
+export interface DownloadFileProgress {
+  id: string;
+  file: string;
+  label: string;
+  stage: 'text' | 'vision-text' | 'vision-image';
+  loadedBytes: number;
+  totalBytes: number;
+  progress: number; // 0 - 100
+  status: 'queued' | 'cached' | 'downloading' | 'paused' | 'done' | 'error';
+  speedBytesPerSec?: number;
+}
+
+export interface ModelDownloadDetails {
+  packId: ModelPackId;
+  phase: ModelDownloadPhase;
+  loadedBytes: number;
+  totalBytes: number;
+  networkLoadedBytes: number;
+  networkTotalBytes: number;
+  speedBytesPerSec: number;
+  etaSeconds: number | null;
+  completedFiles: number;
+  totalFiles: number;
+  cachedFiles: number;
+  activeConnections: number;
+  startedAt: number;
+  files: DownloadFileProgress[];
+  canPause: boolean;
+  canResume: boolean;
+  canCancel: boolean;
+}
+
 export interface ModelStatus {
   state:
     | 'uninitialized'
     | 'not_downloaded'
     | 'downloading'
+    | 'paused'
     | 'loading'
     | 'deleting'
     | 'ready'
@@ -211,6 +253,7 @@ export interface ModelStatus {
   visionReady?: boolean;
   downloadProgress: number; // 0 - 100
   downloadFile?: string;
+  downloadDetails?: ModelDownloadDetails;
   warning?: string;
   error?: string;
   bundledModels: string[];

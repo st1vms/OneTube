@@ -9,7 +9,13 @@ import {
   updateRuleModalitiesAtomic,
   updateRuleThresholdAtomic,
 } from '../../src/shared/storage';
-import { DEFAULT_SETTINGS, type PageStats, type Rule } from '../../src/shared/types';
+import {
+  DEFAULT_SETTINGS,
+  type ExtensionSettings,
+  type ModelStatus,
+  type PageStats,
+  type Rule,
+} from '../../src/shared/types';
 import { PopupApp } from '../../src/ui/popup/App';
 
 (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -20,11 +26,17 @@ function createMockChrome(
   options: {
     pageStats?: PageStats | null;
     allTimeStats?: Partial<UiSnapshotResponse['stats']>;
+    settings?: Partial<ExtensionSettings>;
+    modelStatus?: Partial<ModelStatus>;
   } = {}
 ) {
   const store: Record<string, unknown> = {
     [STORAGE_KEYS.RULES]: initialRules,
-    [STORAGE_KEYS.SETTINGS]: { ...DEFAULT_SETTINGS, advancedMode },
+    [STORAGE_KEYS.SETTINGS]: {
+      ...DEFAULT_SETTINGS,
+      advancedMode,
+      ...(options.settings ?? {}),
+    },
   };
 
   const buildSnapshot = (): UiSnapshotResponse => ({
@@ -49,8 +61,10 @@ function createMockChrome(
       modelId: 'test',
       activeBackend: 'wasm',
       webgpuAvailable: false,
+      visionReady: true,
       downloadProgress: 100,
       bundledModels: [],
+      ...(options.modelStatus ?? {}),
     },
     cacheStats: { cachedVideos: 0, cachedRules: 0, logEntries: 0 },
     activeWatchContext: null,
@@ -700,5 +714,179 @@ describe('Popup Rule Threshold Picker', () => {
     });
     expect(container.querySelector('form[aria-label="Edit Cooking"]')).toBeNull();
     expect((store[STORAGE_KEYS.RULES] as Rule[]).find((r) => r.id === r2.id)?.name).toBe('Cooking');
+  });
+
+  it('disables Thumbnail source buttons with a Smart AI vision tooltip whenever vision detection is disabled', async () => {
+    const r1 = createNewRule({ name: 'Spiders', type: 'filter', keywords: ['spider'] });
+    expect(r1.modalities.visual).toBe(true);
+
+    // Case 1: Text-Only pack selected (vision unsupported even though AI is on)
+    const { store } = createMockChrome([r1], false, {
+      settings: { aiEnabled: true, modelPack: 'text-only-lite' },
+      modelStatus: { state: 'ready', modelPack: 'text-only-lite', visionReady: false },
+    });
+
+    root = createRoot(container);
+    await act(async () => {
+      root!.render(React.createElement(PopupApp));
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    const checkDisabledThumbButton = (groupSelector: string) => {
+      const group = container.querySelector(groupSelector)!;
+      const thumbBtn = [...group.querySelectorAll('button')].find(
+        (b) => b.textContent === 'Thumbnails'
+      )!;
+      expect(thumbBtn.disabled).toBe(true);
+      expect(thumbBtn.getAttribute('aria-pressed')).toBe('false');
+      expect(thumbBtn.title.toLowerCase()).toContain('smart ai');
+      expect(thumbBtn.title.toLowerCase()).toContain('vision');
+      const slot = thumbBtn.closest('.source-chip-slot')!;
+      expect(slot.classList.contains('source-chip-slot--disabled')).toBe(true);
+      expect(slot.getAttribute('data-tooltip')).toBe(thumbBtn.title);
+      return thumbBtn;
+    };
+
+    const newThumbBtn = checkDisabledThumbButton('[aria-label="New topic sources"]');
+    const savedThumbBtn = checkDisabledThumbButton('[aria-label="Spiders sources"]');
+
+    // Clicking disabled Thumbnail button does not alter saved rule.modalities.visual
+    await act(async () => {
+      newThumbBtn.click();
+      savedThumbBtn.click();
+      await Promise.resolve();
+    });
+    expect((store[STORAGE_KEYS.RULES] as Rule[])[0].modalities.visual).toBe(true);
+
+    // Inline Edit also shows Thumbnails disabled with tooltip
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('button[aria-label="Edit Spiders"]')!.click();
+    });
+    checkDisabledThumbButton('[aria-label="Edit Spiders sources"]');
+
+    // Case 2: Smart AI disabled (aiEnabled: false) also disables Thumbnails
+    store[STORAGE_KEYS.SETTINGS] = {
+      ...DEFAULT_SETTINGS,
+      aiEnabled: false,
+      modelPack: 'multilingual-lite',
+    };
+    await act(async () => {
+      root!.unmount();
+    });
+    root = createRoot(container);
+    await act(async () => {
+      root!.render(React.createElement(PopupApp));
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    checkDisabledThumbButton('[aria-label="Spiders sources"]');
+  });
+
+  it('displays download progress telemetry and Pause/Resume/Cancel buttons inside the Popup', async () => {
+    const dlDetails = {
+      packId: 'text-only-lite' as const,
+      phase: 'downloading' as const,
+      loadedBytes: 100 * 1024 * 1024,
+      totalBytes: 209 * 1024 * 1024,
+      networkLoadedBytes: 100 * 1024 * 1024,
+      networkTotalBytes: 209 * 1024 * 1024,
+      speedBytesPerSec: 10 * 1024 * 1024,
+      etaSeconds: 11,
+      completedFiles: 2,
+      totalFiles: 5,
+      cachedFiles: 1,
+      activeConnections: 2,
+      startedAt: Date.now() - 5000,
+      files: [],
+      canPause: true,
+      canResume: false,
+      canCancel: true,
+    };
+
+    const { chromeMock } = createMockChrome([], false, {
+      settings: { aiEnabled: true, modelPack: 'text-only-lite' },
+      modelStatus: {
+        state: 'downloading',
+        modelPack: 'text-only-lite',
+        downloadProgress: 48,
+        downloadDetails: dlDetails,
+      },
+    });
+
+    root = createRoot(container);
+    await act(async () => {
+      root!.render(React.createElement(PopupApp));
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    const banner = container.querySelector('.popup-download-banner')!;
+    expect(banner.textContent).toContain('Downloading Smart AI · 48%');
+    expect(banner.textContent).toContain('100.0 MB / 209.0 MB');
+    expect(banner.textContent).toContain('10.0 MB/s');
+    expect(banner.textContent).toContain('~11s left');
+
+    const pauseBtn = [...banner.querySelectorAll('button')].find((b) => b.textContent === 'Pause')!;
+    const cancelBtn = [...banner.querySelectorAll('button')].find(
+      (b) => b.textContent === 'Cancel'
+    )!;
+    await act(async () => {
+      pauseBtn.click();
+      cancelBtn.click();
+      await Promise.resolve();
+    });
+    expect(chromeMock.runtime.sendMessage).toHaveBeenCalledWith({
+      type: 'UI_PAUSE_MODEL_DOWNLOAD',
+    });
+    expect(chromeMock.runtime.sendMessage).toHaveBeenCalledWith({
+      type: 'UI_CANCEL_MODEL_DOWNLOAD',
+    });
+
+    await act(async () => {
+      root!.unmount();
+    });
+    const { chromeMock: pausedMock } = createMockChrome([], false, {
+      settings: { aiEnabled: true, modelPack: 'text-only-lite' },
+      modelStatus: {
+        state: 'paused',
+        modelPack: 'text-only-lite',
+        downloadProgress: 48,
+        downloadDetails: {
+          ...dlDetails,
+          phase: 'paused',
+          speedBytesPerSec: 0,
+          etaSeconds: null,
+          activeConnections: 0,
+          canPause: false,
+          canResume: true,
+          canCancel: true,
+        },
+      },
+    });
+    root = createRoot(container);
+    await act(async () => {
+      root!.render(React.createElement(PopupApp));
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    const pausedBanner = container.querySelector('.popup-download-banner')!;
+    expect(pausedBanner.textContent).toContain('Smart AI download paused · 48%');
+    const resumeBtn = [...pausedBanner.querySelectorAll('button')].find(
+      (b) => b.textContent === 'Resume'
+    )!;
+    await act(async () => {
+      resumeBtn.click();
+      await Promise.resolve();
+    });
+    expect(pausedMock.runtime.sendMessage).toHaveBeenCalledWith({
+      type: 'UI_RESUME_MODEL_DOWNLOAD',
+      modelPack: 'text-only-lite',
+    });
   });
 });

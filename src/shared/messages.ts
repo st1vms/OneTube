@@ -182,6 +182,9 @@ export type SwToOffscreenMessage =
       videoMeta?: TestVideoMeta;
     }
   | { type: 'DOWNLOAD_MODEL_PACK'; modelPack: ModelPackId }
+  | { type: 'PAUSE_MODEL_DOWNLOAD' }
+  | { type: 'RESUME_MODEL_DOWNLOAD'; modelPack?: ModelPackId }
+  | { type: 'CANCEL_MODEL_DOWNLOAD' }
   | { type: 'CLEAR_MODEL_CACHE'; requestId?: string }
   | { type: 'CLEAR_EMBEDDING_CACHE' }
   | { type: 'GET_STATUS' }
@@ -308,6 +311,9 @@ export type UiRequestMessage =
     }
   | { type: 'UI_CLEAR_EMBEDDINGS' }
   | { type: 'UI_DOWNLOAD_MODELS'; modelPack: ModelPackId }
+  | { type: 'UI_PAUSE_MODEL_DOWNLOAD' }
+  | { type: 'UI_RESUME_MODEL_DOWNLOAD'; modelPack?: ModelPackId }
+  | { type: 'UI_CANCEL_MODEL_DOWNLOAD' }
   | { type: 'UI_CLEAR_MODEL_CACHE' }
   | {
       type: 'UI_TEST_RULE';

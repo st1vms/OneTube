@@ -261,6 +261,18 @@ export function requestDownloadModelPack(modelPack: ModelPackId): Promise<{ ok: 
   return sendUiMessage<{ ok: boolean }>({ type: 'UI_DOWNLOAD_MODELS', modelPack });
 }
 
+export function requestPauseModelDownload(): Promise<{ ok: boolean }> {
+  return sendUiMessage<{ ok: boolean }>({ type: 'UI_PAUSE_MODEL_DOWNLOAD' });
+}
+
+export function requestResumeModelDownload(modelPack?: ModelPackId): Promise<{ ok: boolean }> {
+  return sendUiMessage<{ ok: boolean }>({ type: 'UI_RESUME_MODEL_DOWNLOAD', modelPack });
+}
+
+export function requestCancelModelDownload(): Promise<{ ok: boolean }> {
+  return sendUiMessage<{ ok: boolean }>({ type: 'UI_CANCEL_MODEL_DOWNLOAD' });
+}
+
 export function requestClearModelCache(): Promise<UiClearModelCacheResponse> {
   return sendUiMessage<UiClearModelCacheResponse>({ type: 'UI_CLEAR_MODEL_CACHE' });
 }

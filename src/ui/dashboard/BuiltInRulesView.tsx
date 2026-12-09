@@ -7,7 +7,7 @@ import {
   type BuiltInRuleCategory,
   type BuiltInRuleSettingKey,
 } from '../../shared/builtin-rules';
-import { getModelPack } from '../../shared/model-catalog';
+import { getModelPack, getVisionAvailability } from '../../shared/model-catalog';
 import type { ExtensionSettings, ModelStatus, SurfaceType } from '../../shared/types';
 import { UiIcon, type UiIconName } from '../shared/Icons';
 
@@ -46,12 +46,7 @@ export function BuiltInRulesView({
       : BUILT_IN_RULES.filter((rule) => rule.category === selectedCategory);
 
   const selectedPack = getModelPack(settings.modelPack);
-  const visionAvailable =
-    settings.aiEnabled &&
-    selectedPack.supportsVision &&
-    (modelStatus.state === 'ready'
-      ? Boolean(modelStatus.visionReady)
-      : modelStatus.state === 'downloading' || modelStatus.state === 'loading');
+  const { available: visionAvailable } = getVisionAvailability(settings, modelStatus);
 
   return (
     <>

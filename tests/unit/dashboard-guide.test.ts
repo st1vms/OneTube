@@ -4,12 +4,20 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import packageJson from '../../package.json';
 import type { UiSnapshotResponse } from '../../src/shared/messages';
 import { STORAGE_KEYS } from '../../src/shared/storage';
-import { DEFAULT_SETTINGS, type ExtensionSettings, type Rule } from '../../src/shared/types';
+import {
+  DEFAULT_SETTINGS,
+  type ExtensionSettings,
+  type ModelStatus,
+  type Rule,
+} from '../../src/shared/types';
 import { DashboardApp } from '../../src/ui/dashboard/App';
 
 (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-function createMockChrome(initialSettings: Partial<ExtensionSettings> = {}) {
+function createMockChrome(
+  initialSettings: Partial<ExtensionSettings> = {},
+  initialModelStatus: Partial<ModelStatus> = {}
+) {
   const store: Record<string, unknown> = {
     [STORAGE_KEYS.RULES]: [] as Rule[],
     [STORAGE_KEYS.SETTINGS]: { ...DEFAULT_SETTINGS, ...initialSettings },
@@ -42,6 +50,7 @@ function createMockChrome(initialSettings: Partial<ExtensionSettings> = {}) {
       cachedPacks: ['multilingual-lite'],
       cacheFileCount: 4,
       cacheTotalBytes: 1024 * 1024 * 60,
+      ...initialModelStatus,
     },
     cacheStats: { cachedVideos: 8, cachedRules: 2, logEntries: 3, diagnosticLogEntries: 5 },
     activeWatchContext: null,
@@ -575,5 +584,215 @@ describe('Dashboard Right-Hand Guide & Tips Side Panel', () => {
       });
       assertAllButtonsHaveIcons(label);
     }
+  });
+
+  it('disables the Thumbnails checkbox and Sandbox Thumbnails button with a tooltip when visual Smart AI is disabled', async () => {
+    createMockChrome(
+      { advancedMode: true, aiEnabled: true, modelPack: 'text-only-lite' },
+      { state: 'ready', modelPack: 'text-only-lite', visionReady: false }
+    );
+
+    root = createRoot(container);
+    await act(async () => {
+      root!.render(React.createElement(DashboardApp));
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    const thumbLabel = [...container.querySelectorAll<HTMLLabelElement>('label.checkbox-item')].find(
+      (l) => l.textContent?.includes('Thumbnails & Video Frames')
+    )!;
+    const thumbCheckbox = thumbLabel.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
+    expect(thumbCheckbox.disabled).toBe(true);
+    expect(thumbCheckbox.checked).toBe(false);
+    expect(thumbLabel.classList.contains('checkbox-item--disabled')).toBe(true);
+    expect(thumbCheckbox.title.toLowerCase()).toContain('smart ai');
+    expect(thumbCheckbox.title.toLowerCase()).toContain('vision');
+    expect(thumbLabel.getAttribute('data-tooltip')).toBe(thumbCheckbox.title);
+
+    const sandboxGroup = container.querySelector('[aria-label="Sandbox active sources"]')!;
+    const sandboxThumbBtn = [...sandboxGroup.querySelectorAll('button')].find(
+      (b) => b.textContent === 'Thumbnails'
+    )!;
+    expect(sandboxThumbBtn.disabled).toBe(true);
+    expect(sandboxThumbBtn.getAttribute('aria-pressed')).toBe('false');
+    expect(sandboxThumbBtn.title.toLowerCase()).toContain('smart ai');
+    expect(sandboxThumbBtn.title.toLowerCase()).toContain('vision');
+    const slot = sandboxThumbBtn.closest('.source-chip-slot')!;
+    expect(slot.classList.contains('source-chip-slot--disabled')).toBe(true);
+    expect(slot.getAttribute('data-tooltip')).toBe(sandboxThumbBtn.title);
+  });
+
+  it('displays rich download telemetry, stage stepper, per-file breakdown, and working Pause/Resume/Cancel buttons in Smart AI', async () => {
+    const downloadDetails = {
+      packId: 'multilingual-lite' as const,
+      phase: 'downloading' as const,
+      loadedBytes: 280 * 1024 * 1024,
+      totalBytes: 572 * 1024 * 1024,
+      networkLoadedBytes: 280 * 1024 * 1024,
+      networkTotalBytes: 572 * 1024 * 1024,
+      speedBytesPerSec: 12.5 * 1024 * 1024,
+      etaSeconds: 23,
+      completedFiles: 4,
+      totalFiles: 11,
+      cachedFiles: 2,
+      activeConnections: 3,
+      startedAt: Date.now() - 10_000,
+      files: [
+        {
+          id: 'config',
+          file: 'config.json',
+          label: 'Text AI config',
+          stage: 'text' as const,
+          loadedBytes: 1765,
+          totalBytes: 1765,
+          progress: 100,
+          status: 'cached' as const,
+        },
+        {
+          id: 'weights',
+          file: 'onnx/model_q4.onnx_data',
+          label: 'EmbeddingGemma-300M weights (q4)',
+          stage: 'text' as const,
+          loadedBytes: 120 * 1024 * 1024,
+          totalBytes: 188 * 1024 * 1024,
+          progress: 64,
+          status: 'downloading' as const,
+          speedBytesPerSec: 8.2 * 1024 * 1024,
+        },
+      ],
+      canPause: true,
+      canResume: false,
+      canCancel: true,
+    };
+
+    const { chromeMock } = createMockChrome(
+      { advancedMode: false, aiEnabled: true, modelPack: 'multilingual-lite' },
+      {
+        state: 'downloading',
+        modelPack: 'multilingual-lite',
+        visionReady: false,
+        downloadProgress: 49,
+        downloadFile: 'EmbeddingGemma-300M weights (q4)',
+        downloadDetails,
+      }
+    );
+
+    root = createRoot(container);
+    await act(async () => {
+      root!.render(React.createElement(DashboardApp));
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    const smartAiNav = [...container.querySelectorAll<HTMLButtonElement>('.dash-nav-btn')].find((b) =>
+      b.textContent?.includes('Smart AI')
+    )!;
+    await act(async () => {
+      smartAiNav.click();
+    });
+
+    const mainText = container.querySelector('.dash-main')!.textContent ?? '';
+    expect(mainText).toContain('1. Download Weights');
+    expect(mainText).toContain('2. Load Text AI');
+    expect(mainText).toContain('3. Load Vision AI');
+    expect(mainText).toContain('280.0 MB / 572.0 MB');
+    expect(mainText).toContain('12.5 MB/s');
+    expect(mainText).toContain('~23s');
+    expect(mainText).toContain('4 / 11');
+    expect(mainText).toContain('2 from cache');
+    expect(mainText).toContain('EmbeddingGemma-300M weights (q4)');
+
+    const pauseBtn = [...container.querySelectorAll<HTMLButtonElement>('.download-controls button')].find(
+      (b) => b.textContent === 'Pause'
+    )!;
+    const cancelBtn = [...container.querySelectorAll<HTMLButtonElement>('.download-controls button')].find(
+      (b) => b.textContent === 'Cancel'
+    )!;
+    expect(pauseBtn).toBeDefined();
+    expect(cancelBtn).toBeDefined();
+
+    await act(async () => {
+      pauseBtn.click();
+      cancelBtn.click();
+      await Promise.resolve();
+    });
+    expect(chromeMock.runtime.sendMessage).toHaveBeenCalledWith({
+      type: 'UI_PAUSE_MODEL_DOWNLOAD',
+    });
+    expect(chromeMock.runtime.sendMessage).toHaveBeenCalledWith({
+      type: 'UI_CANCEL_MODEL_DOWNLOAD',
+    });
+
+    // Also test Paused state shows Resume button and triggers UI_RESUME_MODEL_DOWNLOAD
+    await act(async () => {
+      root!.unmount();
+    });
+    createMockChrome(
+      { advancedMode: false, aiEnabled: true, modelPack: 'multilingual-lite' },
+      {
+        state: 'paused',
+        modelPack: 'multilingual-lite',
+        visionReady: false,
+        downloadProgress: 49,
+        downloadDetails: {
+          ...downloadDetails,
+          phase: 'paused',
+          speedBytesPerSec: 0,
+          etaSeconds: null,
+          activeConnections: 0,
+          canPause: false,
+          canResume: true,
+          canCancel: true,
+        },
+      }
+    );
+    const { chromeMock: pausedMock } = createMockChrome(
+      { advancedMode: false, aiEnabled: true, modelPack: 'multilingual-lite' },
+      {
+        state: 'paused',
+        modelPack: 'multilingual-lite',
+        visionReady: false,
+        downloadProgress: 49,
+        downloadDetails: {
+          ...downloadDetails,
+          phase: 'paused',
+          speedBytesPerSec: 0,
+          etaSeconds: null,
+          activeConnections: 0,
+          canPause: false,
+          canResume: true,
+          canCancel: true,
+        },
+      }
+    );
+    root = createRoot(container);
+    await act(async () => {
+      root!.render(React.createElement(DashboardApp));
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    const smartAiNavPaused = [
+      ...container.querySelectorAll<HTMLButtonElement>('.dash-nav-btn'),
+    ].find((b) => b.textContent?.includes('Smart AI'))!;
+    await act(async () => {
+      smartAiNavPaused.click();
+    });
+
+    const resumeBtn = [
+      ...container.querySelectorAll<HTMLButtonElement>('.download-controls button'),
+    ].find((b) => b.textContent === 'Resume')!;
+    expect(resumeBtn).toBeDefined();
+    await act(async () => {
+      resumeBtn.click();
+      await Promise.resolve();
+    });
+    expect(pausedMock.runtime.sendMessage).toHaveBeenCalledWith({
+      type: 'UI_RESUME_MODEL_DOWNLOAD',
+      modelPack: 'multilingual-lite',
+    });
   });
 });

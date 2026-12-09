@@ -6,7 +6,7 @@ import {
   type BuiltInRuleSettingKey,
 } from '../../shared/builtin-rules';
 import type { UiSnapshotResponse } from '../../shared/messages';
-import { getModelPack } from '../../shared/model-catalog';
+import { getVisionAvailability } from '../../shared/model-catalog';
 import { APP_VERSION } from '../../shared/version';
 import {
   addRuleAtomic,
@@ -31,9 +31,33 @@ import {
   fetchUiSnapshot,
   openDashboardTab,
   openYouTubeTab,
+  requestCancelModelDownload,
   requestClassifyKeywordsVisual,
+  requestPauseModelDownload,
+  requestResumeModelDownload,
 } from '../shared/api';
 import { UiIcon, type UiIconName } from '../shared/Icons';
+
+function formatCompactBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 MB';
+  if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function formatCompactSpeed(bytesPerSec: number): string {
+  if (!Number.isFinite(bytesPerSec) || bytesPerSec <= 0) return '—';
+  if (bytesPerSec < 1024 * 1024) return `${Math.max(1, Math.round(bytesPerSec / 1024))} KB/s`;
+  return `${(bytesPerSec / (1024 * 1024)).toFixed(1)} MB/s`;
+}
+
+function formatCompactEta(sec: number | null | undefined): string {
+  if (sec === null || sec === undefined || !Number.isFinite(sec)) return 'Calculating...';
+  if (sec <= 1) return 'Almost done';
+  if (sec < 60) return `~${Math.round(sec)}s left`;
+  const mins = Math.floor(sec / 60);
+  const rem = Math.round(sec % 60);
+  return rem > 0 ? `~${mins}m ${rem}s left` : `~${mins}m left`;
+}
 
 function formatPageTypeLabel(pageType: string): string {
   switch (pageType) {
@@ -184,6 +208,8 @@ interface SourcePickerProps {
   compact?: boolean;
   ariaLabelPrefix: string;
   hint?: string | null;
+  visionAvailable?: boolean;
+  visionDisabledReason?: string | null;
   onToggle: (key: ModalityKey, nextValue: boolean) => void;
 }
 
@@ -192,6 +218,8 @@ function SourcePicker({
   compact = false,
   ariaLabelPrefix,
   hint,
+  visionAvailable = true,
+  visionDisabledReason = null,
   onToggle,
 }: SourcePickerProps): React.JSX.Element {
   const visibleSources = SOURCE_OPTIONS;
@@ -199,7 +227,9 @@ function SourcePicker({
     key === 'description' || key === 'category'
       ? modalities[key] !== false
       : Boolean(modalities[key]);
-  const activeCount = visibleSources.filter((s) => isEnabled(s.key)).length;
+  const isEffectiveActive = (key: ModalityKey): boolean =>
+    isEnabled(key) && (key !== 'visual' || visionAvailable);
+  const activeCount = visibleSources.filter((s) => isEffectiveActive(s.key)).length;
 
   return (
     <div className="source-picker">
@@ -220,18 +250,35 @@ function SourcePicker({
       >
         {visibleSources.map((src) => {
           const active = isEnabled(src.key);
+          const isDisabled = src.key === 'visual' && !visionAvailable;
+          const effectiveActive = !isDisabled && active;
+          const tooltipText = isDisabled
+            ? (visionDisabledReason ??
+              'Enable a visual Smart AI model (Recommended or High Precision) in Dashboard → Smart AI for vision recognition.')
+            : `${src.title} (${active ? 'on' : 'off'})`;
           return (
-            <button
+            <span
               key={src.key}
-              type="button"
-              className={`source-chip ${active ? 'source-chip--active' : ''}`}
-              aria-pressed={active}
-              title={`${src.title} (${active ? 'on' : 'off'})`}
-              onClick={() => onToggle(src.key, !active)}
+              className={`source-chip-slot${isDisabled ? ' source-chip-slot--disabled' : ''}`}
+              data-tooltip={isDisabled ? tooltipText : undefined}
             >
-              <UiIcon name={src.icon} size={11} />
-              <span>{src.label}</span>
-            </button>
+              <button
+                type="button"
+                disabled={isDisabled}
+                aria-disabled={isDisabled || undefined}
+                className={`source-chip ${effectiveActive ? 'source-chip--active' : ''} ${
+                  isDisabled ? 'source-chip--disabled' : ''
+                }`}
+                aria-pressed={effectiveActive}
+                title={tooltipText}
+                onClick={() => {
+                  if (!isDisabled) onToggle(src.key, !active);
+                }}
+              >
+                <UiIcon name={src.icon} size={11} />
+                <span>{src.label}</span>
+              </button>
+            </span>
           );
         })}
       </div>
@@ -467,6 +514,7 @@ export function PopupApp(): React.JSX.Element {
     key: ModalityKey,
     nextValue: boolean
   ) => {
+    if (key === 'visual' && !visionAvailable) return;
     setSnapshot((prev) => {
       if (!prev) return prev;
       return {
@@ -602,7 +650,9 @@ export function PopupApp(): React.JSX.Element {
       .filter(Boolean);
     if (keywords.length === 0) return;
 
-    const hasAnySource = SOURCE_OPTIONS.some((s) => editDraft.modalities[s.key]);
+    const hasAnySource = SOURCE_OPTIONS.some(
+      (s) => editDraft.modalities[s.key] && (s.key !== 'visual' || visionAvailable)
+    );
     if (!hasAnySource) return;
 
     const autoName = keywords[0].charAt(0).toUpperCase() + keywords[0].slice(1);
@@ -711,13 +761,12 @@ export function PopupApp(): React.JSX.Element {
   const masterEnabled = settings.masterEnabled;
   const advancedMode = settings.advancedMode;
   const enabledBuiltInCount = countEnabledBuiltInRules(settings);
-  const selectedPack = getModelPack(settings.modelPack);
-  const visionActive =
-    settings.aiEnabled &&
-    selectedPack.supportsVision &&
-    (modelStatus?.state === 'ready'
-      ? Boolean(modelStatus.visionReady)
-      : modelStatus?.state === 'downloading' || modelStatus?.state === 'loading');
+  const visionState = snapshot
+    ? getVisionAvailability(settings, modelStatus)
+    : { available: true, disabledReason: null };
+  const visionAvailable = visionState.available;
+  const visionDisabledReason = visionState.disabledReason;
+  const visionActive = visionAvailable;
 
   return (
     <div className="popup-root">
@@ -785,25 +834,92 @@ export function PopupApp(): React.JSX.Element {
       )}
 
       {(modelStatus?.state === 'downloading' ||
+        modelStatus?.state === 'paused' ||
         modelStatus?.state === 'loading' ||
         modelStatus?.state === 'deleting') && (
-        <div className="banner banner-soft">
-          <span>
-            {modelStatus.state === 'deleting'
-              ? `Deleting downloaded models (${modelStatus.downloadProgress}%)...`
-              : modelStatus.state === 'downloading'
-                ? `Setting up Smart AI (${modelStatus.downloadProgress}%)...`
-                : 'Getting Smart AI ready...'}
-          </span>
+        <div
+          className={`banner ${
+            modelStatus.state === 'paused' ? 'banner-warn' : 'banner-soft'
+          } popup-download-banner`}
+        >
+          <div className="popup-download-header">
+            <span>
+              {modelStatus.state === 'deleting'
+                ? `Deleting downloaded models (${modelStatus.downloadProgress}%)...`
+                : modelStatus.state === 'paused'
+                  ? `Smart AI download paused · ${modelStatus.downloadProgress}%`
+                  : modelStatus.state === 'downloading'
+                    ? `Downloading Smart AI · ${modelStatus.downloadProgress}%`
+                    : `Getting Smart AI ready · ${modelStatus.downloadProgress}%`}
+            </span>
+          </div>
+          {modelStatus.downloadDetails && modelStatus.state !== 'deleting' && (
+            <div className="popup-download-meta">
+              {formatCompactBytes(modelStatus.downloadDetails.loadedBytes)} /{' '}
+              {formatCompactBytes(modelStatus.downloadDetails.totalBytes)}
+              {modelStatus.state === 'downloading'
+                ? ` · ${formatCompactSpeed(modelStatus.downloadDetails.speedBytesPerSec)} · ${formatCompactEta(modelStatus.downloadDetails.etaSeconds)}`
+                : modelStatus.state === 'paused'
+                  ? ` · ${modelStatus.downloadDetails.completedFiles}/${modelStatus.downloadDetails.totalFiles} files`
+                  : ` · Initializing runtime`}
+            </div>
+          )}
           <div className="progress-bar">
             <div
-              className="progress-bar-fill"
+              className={`progress-bar-fill ${
+                modelStatus.state === 'paused'
+                  ? 'progress-bar-fill--paused'
+                  : modelStatus.state === 'loading'
+                    ? 'progress-bar-fill--loading'
+                    : ''
+              }`}
               style={{
-                width: `${Math.max(8, modelStatus.downloadProgress)}%`,
+                width: `${Math.max(4, modelStatus.downloadProgress)}%`,
                 background: modelStatus.state === 'deleting' ? 'var(--hide)' : undefined,
               }}
             />
           </div>
+          {modelStatus.state !== 'deleting' && (
+            <div className="popup-download-actions">
+              {modelStatus.state === 'downloading' &&
+                modelStatus.downloadDetails?.canPause !== false && (
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={() =>
+                      void requestPauseModelDownload().then(() => refresh())
+                    }
+                  >
+                    <UiIcon name="pause" size={12} />
+                    <span>Pause</span>
+                  </button>
+                )}
+              {modelStatus.state === 'paused' && (
+                <button
+                  type="button"
+                  className="btn btn-sm btn-primary"
+                  onClick={() =>
+                    void requestResumeModelDownload(
+                      modelStatus.downloadDetails?.packId ?? modelStatus.modelPack
+                    ).then(() => refresh())
+                  }
+                >
+                  <UiIcon name="play" size={12} />
+                  <span>Resume</span>
+                </button>
+              )}
+              <button
+                type="button"
+                className="btn btn-sm btn-hide"
+                onClick={() =>
+                  void requestCancelModelDownload().then(() => refresh())
+                }
+              >
+                <UiIcon name="x" size={12} />
+                <span>Cancel</span>
+              </button>
+            </div>
+          )}
         </div>
       )}
 
@@ -999,7 +1115,9 @@ export function PopupApp(): React.JSX.Element {
         <SourcePicker
           modalities={quickModalities}
           ariaLabelPrefix="New topic"
-          hint={quickVisualHint}
+          hint={visionAvailable ? quickVisualHint : null}
+          visionAvailable={visionAvailable}
+          visionDisabledReason={visionDisabledReason}
           onToggle={(key, nextVal) => {
             if (key === 'visual') {
               quickVisualManualRef.current = true;
@@ -1020,7 +1138,9 @@ export function PopupApp(): React.JSX.Element {
         <button
           type="submit"
           className={`btn btn-sm ${quickType === 'filter' ? 'btn-hide' : 'btn-primary'}`}
-          disabled={!SOURCE_OPTIONS.some((s) => quickModalities[s.key])}
+          disabled={
+            !SOURCE_OPTIONS.some((s) => quickModalities[s.key] && (s.key !== 'visual' || visionAvailable))
+          }
         >
           <UiIcon name={quickType === 'filter' ? 'eye-off' : 'sparkles'} size={13} />
           <span>{quickType === 'filter' ? 'Hide this topic' : 'Highlight this topic'}</span>
@@ -1060,7 +1180,9 @@ export function PopupApp(): React.JSX.Element {
                   .filter(Boolean);
                 const canSaveEdit =
                   parsedEditKeywords.length > 0 &&
-                  SOURCE_OPTIONS.some((s) => editDraft.modalities[s.key]);
+                  SOURCE_OPTIONS.some(
+                    (s) => editDraft.modalities[s.key] && (s.key !== 'visual' || visionAvailable)
+                  );
                 const visibleSurfaces = SURFACE_OPTIONS.filter(
                   (s) => !s.filterOnly || editDraft.type === 'filter'
                 );
@@ -1178,6 +1300,8 @@ export function PopupApp(): React.JSX.Element {
                       compact
                       modalities={editDraft.modalities}
                       ariaLabelPrefix={`Edit ${rule.name}`}
+                      visionAvailable={visionAvailable}
+                      visionDisabledReason={visionDisabledReason}
                       onToggle={(key, nextVal) =>
                         setEditDraft((prev) =>
                           prev
@@ -1332,6 +1456,8 @@ export function PopupApp(): React.JSX.Element {
                       compact
                       modalities={rule.modalities}
                       ariaLabelPrefix={rule.name}
+                      visionAvailable={visionAvailable}
+                      visionDisabledReason={visionDisabledReason}
                       onToggle={(key, nextVal) =>
                         void handleRuleModalityToggle(rule.id, key, nextVal)
                       }

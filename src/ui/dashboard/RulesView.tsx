@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { formatMatchReason } from '../../shared/match-reason';
 import type { TestRuleResultPayload } from '../../shared/messages';
+import { getVisionAvailability } from '../../shared/model-catalog';
 import {
   addRuleAtomic,
   appendRulesAtomic,
@@ -15,6 +16,8 @@ import {
   DEFAULT_RULE_THRESHOLD,
   getSensitivityPresetKey,
   SENSITIVITY_PRESETS,
+  type ExtensionSettings,
+  type ModelStatus,
   type Rule,
   type RuleType,
   type SurfaceType,
@@ -41,6 +44,8 @@ const SANDBOX_SOURCE_ICONS: Record<
 
 interface RulesViewProps {
   rules: Rule[];
+  settings: ExtensionSettings;
+  modelStatus: ModelStatus;
   advancedMode: boolean;
   onRefresh: () => Promise<void>;
 }
@@ -101,9 +106,13 @@ function formatTimestamp(sec: number | null | undefined): string {
 
 export function RulesView({
   rules,
+  settings,
+  modelStatus,
   advancedMode,
   onRefresh,
 }: RulesViewProps): React.JSX.Element {
+  const { available: visionAvailable, disabledReason: visionDisabledReason } =
+    getVisionAvailability(settings, modelStatus);
   const [draft, setDraft] = useState<DraftState>(() => createEmptyDraft('filter'));
   const [visualAutoHint, setVisualAutoHint] = useState<string | null>(null);
   const visualManualOverrideRef = useRef(false);
@@ -738,11 +747,18 @@ export function RulesView({
                     />
                     Descriptions &amp; Tags
                   </label>
-                  <label className="checkbox-item">
+                  <label
+                    className={`checkbox-item${!visionAvailable ? ' checkbox-item--disabled' : ''}`}
+                    data-tooltip={!visionAvailable ? (visionDisabledReason ?? undefined) : undefined}
+                  >
                     <input
                       type="checkbox"
-                      checked={draft.modalities.visual}
+                      checked={visionAvailable && draft.modalities.visual}
+                      disabled={!visionAvailable}
+                      aria-disabled={!visionAvailable || undefined}
+                      title={!visionAvailable ? (visionDisabledReason ?? undefined) : undefined}
                       onChange={(e) => {
+                        if (!visionAvailable) return;
                         visualManualOverrideRef.current = true;
                         setVisualAutoHint(null);
                         const checked = e.target.checked;
@@ -768,7 +784,7 @@ export function RulesView({
                     Captions &amp; Transcript
                   </label>
                 </div>
-                {visualAutoHint && (
+                {visionAvailable && visualAutoHint && (
                   <span className="field-hint" style={{ color: 'var(--accent)' }}>
                     {visualAutoHint}
                   </span>
@@ -858,27 +874,43 @@ export function RulesView({
                     ['captions', 'Captions'],
                   ] as const
                 ).map(([key, label]) => {
-                  const active = draft.modalities[key];
+                  const isDisabled = key === 'visual' && !visionAvailable;
+                  const active = !isDisabled && draft.modalities[key];
+                  const tooltipText = isDisabled
+                    ? (visionDisabledReason ??
+                      'Enable a visual Smart AI model (Recommended or High Precision) in Dashboard → Smart AI for vision recognition.')
+                    : undefined;
                   return (
-                    <button
+                    <span
                       key={key}
-                      type="button"
-                      className={`source-chip ${active ? 'source-chip--active' : ''}`}
-                      aria-pressed={active}
-                      onClick={() => {
-                        if (key === 'visual') {
-                          visualManualOverrideRef.current = true;
-                          setVisualAutoHint(null);
-                        }
-                        setDraft((prev) => ({
-                          ...prev,
-                          modalities: { ...prev.modalities, [key]: !prev.modalities[key] },
-                        }));
-                      }}
+                      className={`source-chip-slot${isDisabled ? ' source-chip-slot--disabled' : ''}`}
+                      data-tooltip={tooltipText}
                     >
-                      <UiIcon name={SANDBOX_SOURCE_ICONS[key]} size={11} />
-                      <span>{label}</span>
-                    </button>
+                      <button
+                        type="button"
+                        disabled={isDisabled}
+                        aria-disabled={isDisabled || undefined}
+                        className={`source-chip ${active ? 'source-chip--active' : ''} ${
+                          isDisabled ? 'source-chip--disabled' : ''
+                        }`}
+                        aria-pressed={active}
+                        title={tooltipText}
+                        onClick={() => {
+                          if (isDisabled) return;
+                          if (key === 'visual') {
+                            visualManualOverrideRef.current = true;
+                            setVisualAutoHint(null);
+                          }
+                          setDraft((prev) => ({
+                            ...prev,
+                            modalities: { ...prev.modalities, [key]: !prev.modalities[key] },
+                          }));
+                        }}
+                      >
+                        <UiIcon name={SANDBOX_SOURCE_ICONS[key]} size={11} />
+                        <span>{label}</span>
+                      </button>
+                    </span>
                   );
                 })}
               </div>

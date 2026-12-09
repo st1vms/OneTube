@@ -44,13 +44,22 @@ import {
   selectCaptionSemanticChunks,
 } from './caption-parser';
 import {
+  clearAllPartialDownloads,
+  clearPartialDownloadsForUrls,
+  ModelPackDownloader,
+} from './model-downloader';
+import {
   clearTransformersBrowserCache,
+  detectWebGpuCapabilities,
   inspectCachedModelPacks,
   isClipCompatibleKeyword,
+  isPackBundled,
   loadInferenceEngine,
+  readBuildMeta,
   type LoadedEngine,
   type LoaderPaths,
 } from './model-loader';
+import { getPackDownloadFiles } from '../shared/model-catalog';
 import {
   cosineSimilarity,
   evaluateRulesHybrid,
@@ -114,6 +123,8 @@ function safeIdb<T>(promise: Promise<T>, fallback: T, timeoutMs = 4000): Promise
 let loaderPaths: LoaderPaths | null = null;
 let engine: LoadedEngine | null = null;
 let loadGeneration = 0;
+let activeDownloader: ModelPackDownloader | null = null;
+let previousReadyPackId: ModelPackId | null = null;
 
 let currentSettings: ExtensionSettings = { ...DEFAULT_SETTINGS };
 let currentRules: Rule[] = [];
@@ -514,6 +525,17 @@ async function initEngine(downloadIfMissing: boolean): Promise<void> {
   if (!loaderPaths) return;
   const myGen = ++loadGeneration;
 
+  if (activeDownloader) {
+    const staleDownloader = activeDownloader;
+    activeDownloader = null;
+    try {
+      await staleDownloader.cancel();
+    } catch {
+      // Ignore abort errors
+    }
+    if (myGen !== loadGeneration) return;
+  }
+
   if (!currentSettings.aiEnabled) {
     if (engine) {
       const prevEngine = engine;
@@ -533,6 +555,7 @@ async function initEngine(downloadIfMissing: boolean): Promise<void> {
       visionReady: false,
       downloadProgress: 100,
       downloadFile: undefined,
+      downloadDetails: undefined,
       warning: undefined,
       error: undefined,
       cachedPacks: inventory.cachedPacks,
@@ -549,6 +572,111 @@ async function initEngine(downloadIfMissing: boolean): Promise<void> {
   }
   ruleEmbeddingsMemory.clear();
 
+  const pack = getModelPack(currentSettings.modelPack);
+  const webgpuCaps = await detectWebGpuCapabilities();
+  const preferWebGpuFp16 =
+    currentSettings.backendPreference !== 'wasm' && webgpuCaps.available && webgpuCaps.hasF16;
+  const [buildMeta, preInventory] = await Promise.all([
+    readBuildMeta(loaderPaths.buildMetaUrl),
+    inspectCachedModelPacks({ preferWebGpuFp16 }),
+  ]);
+  if (myGen !== loadGeneration) return;
+
+  const isPackAlreadyLocal =
+    isPackBundled(pack, buildMeta.bundledModels) || preInventory.cachedPacks.includes(pack.id);
+
+  let completedDownloadDetails: ModelStatus['downloadDetails'];
+
+  if (downloadIfMissing && !isPackAlreadyLocal) {
+    const downloader = new ModelPackDownloader({
+      pack,
+      preferWebGpuFp16,
+      concurrency: 3,
+      onProgress: (details, overallPct, summary) => {
+        if (myGen !== loadGeneration) return;
+        updateStatus({
+          ...currentStatus,
+          state: details.phase === 'paused' ? 'paused' : 'downloading',
+          buildMode: buildMeta.mode,
+          modelPack: pack.id,
+          modelId: pack.repoId,
+          activeBackend: 'keyword-only',
+          webgpuAvailable: webgpuCaps.available,
+          visionReady: false,
+          downloadProgress: overallPct,
+          downloadFile: summary,
+          downloadDetails: details,
+          warning: undefined,
+          error: undefined,
+          bundledModels: buildMeta.bundledModels,
+          cachedPacks: preInventory.cachedPacks,
+          cacheFileCount: preInventory.fileCount,
+          cacheTotalBytes: preInventory.totalBytes,
+        });
+      },
+      onDiagnostic: (level, event, message, data) => {
+        workerDiag.log('model', level, event, message, data);
+      },
+    });
+    activeDownloader = downloader;
+    try {
+      const outcome = await downloader.start();
+      if (activeDownloader === downloader) {
+        activeDownloader = null;
+      }
+      if (myGen !== loadGeneration || outcome === 'cancelled') {
+        return;
+      }
+      if (outcome === 'paused') {
+        const pausedSnap = downloader.getSnapshot();
+        const pct =
+          pausedSnap.totalBytes > 0
+            ? Math.max(1, Math.min(99, Math.round((pausedSnap.loadedBytes / pausedSnap.totalBytes) * 100)))
+            : currentStatus.downloadProgress;
+        updateStatus({
+          ...currentStatus,
+          state: 'paused',
+          buildMode: buildMeta.mode,
+          modelPack: pack.id,
+          modelId: pack.repoId,
+          activeBackend: 'keyword-only',
+          webgpuAvailable: webgpuCaps.available,
+          visionReady: false,
+          downloadProgress: pct,
+          downloadFile: `Download paused (${pausedSnap.completedFiles}/${pausedSnap.totalFiles} files)`,
+          downloadDetails: pausedSnap,
+          warning: undefined,
+          error: undefined,
+          bundledModels: buildMeta.bundledModels,
+        });
+        return;
+      }
+      completedDownloadDetails = downloader.getSnapshot();
+    } catch (dlErr) {
+      if (activeDownloader === downloader) {
+        activeDownloader = null;
+      }
+      if (myGen !== loadGeneration) return;
+      const errMsg = dlErr instanceof Error ? dlErr.message : String(dlErr);
+      updateStatus({
+        ...currentStatus,
+        state: 'error',
+        buildMode: buildMeta.mode,
+        modelPack: pack.id,
+        modelId: pack.repoId,
+        activeBackend: 'keyword-only',
+        webgpuAvailable: webgpuCaps.available,
+        visionReady: false,
+        downloadProgress: currentStatus.downloadProgress,
+        downloadFile: currentStatus.downloadFile,
+        downloadDetails: downloader.getSnapshot(),
+        error: errMsg,
+        bundledModels: buildMeta.bundledModels,
+      });
+      return;
+    }
+  }
+
   const activeKeywords = currentRules
     .filter((r) => r.enabled)
     .flatMap((r) => r.keywords);
@@ -558,13 +686,14 @@ async function initEngine(downloadIfMissing: boolean): Promise<void> {
     backendPreference: currentSettings.backendPreference,
     paths: loaderPaths,
     downloadIfMissing,
+    completedDownloadDetails,
     initialVisualKeywords: activeKeywords,
     deferReadyStatus: true,
     isCancelled: () => myGen !== loadGeneration,
     onTextEngineReady: (partialEngine) => {
       if (myGen !== loadGeneration) return;
       engine = partialEngine;
-      // Pre-encode MiniLM rule vectors immediately while visual encoder loads
+      // Pre-encode EmbeddingGemma rule vectors immediately while visual encoder loads
       void ensureRuleEmbeddings();
     },
     onStatus: (st) => {
@@ -585,10 +714,10 @@ async function initEngine(downloadIfMissing: boolean): Promise<void> {
   if (engine) {
     // Populate rule embeddings (using Step 2 pre-encoded visual vectors with zero reload!)
     // BEFORE emitting MODEL_STATUS: ready so Pass 2 thumbnail jobs never race empty visualVectors!
-    // Existing MiniLM text vectors stay available in ruleEmbeddingsMemory while visual vectors fill in.
     await ensureRuleEmbeddings();
   }
   if (myGen === loadGeneration && status.state === 'ready') {
+    previousReadyPackId = status.modelPack;
     updateStatus(status);
   }
 }
@@ -3000,6 +3129,7 @@ self.onmessage = (event: MessageEvent<WorkerInbound>) => {
         sameModelConfig &&
         currentStatus.modelPack === currentSettings.modelPack &&
         (currentStatus.state === 'downloading' ||
+          currentStatus.state === 'paused' ||
           currentStatus.state === 'loading' ||
           (currentStatus.state === 'ready' && (engine !== null || !currentSettings.aiEnabled)));
 
@@ -3057,6 +3187,84 @@ self.onmessage = (event: MessageEvent<WorkerInbound>) => {
       break;
     }
 
+    case 'PAUSE_MODEL_DOWNLOAD': {
+      if (activeDownloader) {
+        activeDownloader.pause();
+      }
+      break;
+    }
+
+    case 'RESUME_MODEL_DOWNLOAD': {
+      const targetPack = (msg.modelPack ?? currentSettings.modelPack) as ModelPackId;
+      currentSettings = {
+        ...currentSettings,
+        modelPack: targetPack,
+        aiEnabled: true,
+      };
+      workerDiag.log('model', 'info', 'model_download_resumed', `Resuming download for "${targetPack}"`, {
+        packId: targetPack,
+      });
+      void initEngine(true);
+      break;
+    }
+
+    case 'CANCEL_MODEL_DOWNLOAD': {
+      const cancelGen = ++loadGeneration;
+      const targetPackId = currentSettings.modelPack;
+      const dl = activeDownloader;
+      activeDownloader = null;
+      void (async () => {
+        if (dl) {
+          try {
+            await dl.cancel();
+          } catch {
+            // Ignore
+          }
+        }
+        const webgpuCaps = await detectWebGpuCapabilities();
+        const preferWebGpuFp16 =
+          currentSettings.backendPreference !== 'wasm' && webgpuCaps.available && webgpuCaps.hasF16;
+        const assets = getPackDownloadFiles(getModelPack(targetPackId), { preferWebGpuFp16 });
+        await clearPartialDownloadsForUrls(assets.map((a) => a.url));
+        if (cancelGen !== loadGeneration) return;
+
+        const inventory = await inspectCachedModelPacks({ preferWebGpuFp16 });
+        if (cancelGen !== loadGeneration) return;
+
+        if (
+          previousReadyPackId &&
+          previousReadyPackId !== targetPackId &&
+          inventory.cachedPacks.includes(previousReadyPackId)
+        ) {
+          currentSettings = {
+            ...currentSettings,
+            modelPack: previousReadyPackId,
+          };
+          await initEngine(false);
+          return;
+        }
+        if (inventory.cachedPacks.includes(targetPackId)) {
+          await initEngine(false);
+          return;
+        }
+        updateStatus({
+          ...currentStatus,
+          state: 'not_downloaded',
+          activeBackend: 'keyword-only',
+          visionReady: false,
+          downloadProgress: 0,
+          downloadFile: undefined,
+          downloadDetails: undefined,
+          warning: undefined,
+          error: undefined,
+          cachedPacks: inventory.cachedPacks,
+          cacheFileCount: inventory.fileCount,
+          cacheTotalBytes: inventory.totalBytes,
+        });
+      })();
+      break;
+    }
+
     case 'CLEAR_MODEL_CACHE': {
       const requestId = msg.requestId;
       void (async () => {
@@ -3064,6 +3272,16 @@ self.onmessage = (event: MessageEvent<WorkerInbound>) => {
         const clearGen = ++loadGeneration;
         globalJobGeneration++;
         jobQueue.length = 0;
+        if (activeDownloader) {
+          const dl = activeDownloader;
+          activeDownloader = null;
+          try {
+            await dl.cancel();
+          } catch {
+            // Ignore
+          }
+        }
+        await clearAllPartialDownloads();
 
         let deletedFiles = 0;
         let freedBytes = 0;

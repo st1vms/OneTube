@@ -1,4 +1,4 @@
-import type { ModelPackId } from './types';
+import type { ExtensionSettings, ModelPackId, ModelStatus } from './types';
 
 export type ModelKind = 'dual-multimodal' | 'text-embedding';
 
@@ -41,7 +41,7 @@ export const MODEL_CATALOG: Record<ModelPackId, ModelPackDescriptor> = {
     kind: 'dual-multimodal',
     supportsVision: true,
     supportsMultilingual: true,
-    estimatedDownloadMb: 518,
+    estimatedDownloadMb: 572,
     textDtype: 'q4',
     textHasExternalData: true,
     visionTextDtype: 'q8',
@@ -60,7 +60,7 @@ export const MODEL_CATALOG: Record<ModelPackId, ModelPackDescriptor> = {
     kind: 'dual-multimodal',
     supportsVision: true,
     supportsMultilingual: true,
-    estimatedDownloadMb: 742,
+    estimatedDownloadMb: 796,
     textDtype: 'q8',
     textHasExternalData: true,
     visionTextDtype: 'q8',
@@ -78,7 +78,7 @@ export const MODEL_CATALOG: Record<ModelPackId, ModelPackDescriptor> = {
     kind: 'text-embedding',
     supportsVision: false,
     supportsMultilingual: true,
-    estimatedDownloadMb: 188,
+    estimatedDownloadMb: 209,
     textDtype: 'q4',
     textHasExternalData: true,
   },
@@ -86,6 +86,68 @@ export const MODEL_CATALOG: Record<ModelPackId, ModelPackDescriptor> = {
 
 export function getModelPack(packId: ModelPackId): ModelPackDescriptor {
   return MODEL_CATALOG[packId] ?? MODEL_CATALOG['multilingual-lite'];
+}
+
+export interface VisionAvailability {
+  available: boolean;
+  disabledReason: string | null;
+}
+
+/**
+ * Returns whether visual recognition (thumbnails & live frames) is currently active
+ * under the user's Smart AI settings and model runtime status, plus an actionable
+ * tooltip reason when disabled.
+ */
+export function getVisionAvailability(
+  settings: Pick<ExtensionSettings, 'aiEnabled' | 'modelPack'>,
+  modelStatus?: Pick<ModelStatus, 'state' | 'visionReady'> | null
+): VisionAvailability {
+  const selectedPack = getModelPack(settings.modelPack);
+  const available = Boolean(
+    settings.aiEnabled &&
+      selectedPack.supportsVision &&
+      (modelStatus?.state === 'ready'
+        ? Boolean(modelStatus.visionReady)
+        : modelStatus?.state === 'downloading' || modelStatus?.state === 'loading')
+  );
+
+  if (available) {
+    return { available: true, disabledReason: null };
+  }
+
+  if (!settings.aiEnabled) {
+    return {
+      available: false,
+      disabledReason:
+        'Enable Smart AI with a visual model (Recommended or High Precision) in Dashboard → Smart AI for vision recognition.',
+    };
+  }
+  if (!selectedPack.supportsVision) {
+    return {
+      available: false,
+      disabledReason:
+        'Enable a visual Smart AI model (Recommended or High Precision) in Dashboard → Smart AI for vision recognition.',
+    };
+  }
+  if (modelStatus?.state === 'not_downloaded') {
+    return {
+      available: false,
+      disabledReason:
+        'Download and enable a visual Smart AI model (Recommended or High Precision) in Dashboard → Smart AI for vision recognition.',
+    };
+  }
+  if (modelStatus?.state === 'paused') {
+    return {
+      available: false,
+      disabledReason:
+        'Resume downloading a visual Smart AI model (Recommended or High Precision) in Dashboard → Smart AI for vision recognition.',
+    };
+  }
+  return {
+    available: false,
+    disabledReason:
+      'Enable a visual Smart AI model (Recommended or High Precision) in Dashboard → Smart AI for vision recognition.',
+  };
 }
 
 export const ALL_MODEL_PACK_IDS: readonly ModelPackId[] = [
@@ -170,4 +232,120 @@ export function detectCachedPacksFromUrls(
   options?: { preferWebGpuFp16?: boolean }
 ): ModelPackId[] {
   return ALL_MODEL_PACK_IDS.filter((id) => isPackCachedInUrls(MODEL_CATALOG[id], urls, options));
+}
+
+export interface PackDownloadAsset {
+  id: string;
+  repoId: string;
+  file: string;
+  url: string;
+  label: string;
+  stage: 'text' | 'vision-text' | 'vision-image';
+  expectedBytes: number;
+}
+
+const KNOWN_ASSET_SIZES: Record<string, number> = {
+  [`${EMBEDDING_GEMMA_REPO}:config.json`]: 1765,
+  [`${EMBEDDING_GEMMA_REPO}:tokenizer_config.json`]: 1156830,
+  [`${EMBEDDING_GEMMA_REPO}:tokenizer.json`]: 20323312,
+  [`${EMBEDDING_GEMMA_REPO}:onnx/model_q4.onnx`]: 519322,
+  [`${EMBEDDING_GEMMA_REPO}:onnx/model_q4.onnx_data`]: 196725760,
+  [`${EMBEDDING_GEMMA_REPO}:onnx/model_quantized.onnx`]: 567874,
+  [`${EMBEDDING_GEMMA_REPO}:onnx/model_quantized.onnx_data`]: 308890624,
+  [`${SIGLIP2_REPO}:config.json`]: 435,
+  [`${SIGLIP2_REPO}:preprocessor_config.json`]: 394,
+  [`${SIGLIP2_REPO}:tokenizer_config.json`]: 47240,
+  [`${SIGLIP2_REPO}:tokenizer.json`]: 34363039,
+  [`${SIGLIP2_REPO}:onnx/text_model_quantized.onnx`]: 283438275,
+  [`${SIGLIP2_REPO}:onnx/vision_model_q4.onnx`]: 63267466,
+  [`${SIGLIP2_REPO}:onnx/vision_model_fp16.onnx`]: 186039516,
+};
+
+function makePackAsset(
+  repoId: string,
+  file: string,
+  label: string,
+  stage: PackDownloadAsset['stage'],
+  fallbackBytes = 1024 * 1024
+): PackDownloadAsset {
+  return {
+    id: `${repoId}/${file}`,
+    repoId,
+    file,
+    url: `https://huggingface.co/${repoId}/resolve/main/${file}`,
+    label,
+    stage,
+    expectedBytes: KNOWN_ASSET_SIZES[`${repoId}:${file}`] ?? fallbackBytes,
+  };
+}
+
+/**
+ * Returns the exact list of Hugging Face files required for a model pack, using
+ * `@huggingface/transformers` v3.8.1's canonical `transformers-cache` URL format so
+ * pre-downloaded assets load offline with zero duplicate fetches.
+ */
+export function getPackDownloadFiles(
+  pack: ModelPackDescriptor,
+  options?: { preferWebGpuFp16?: boolean }
+): PackDownloadAsset[] {
+  const textModelFile = `onnx/${onnxFilenameForDtype('model', pack.textDtype)}`;
+  const assets: PackDownloadAsset[] = [
+    makePackAsset(pack.textRepoId, 'config.json', 'Text AI config', 'text'),
+    makePackAsset(pack.textRepoId, 'tokenizer_config.json', 'Text tokenizer config', 'text'),
+    makePackAsset(pack.textRepoId, 'tokenizer.json', 'Multilingual text tokenizer', 'text'),
+    makePackAsset(pack.textRepoId, textModelFile, `Text AI graph (${pack.textDtype})`, 'text'),
+  ];
+
+  if (pack.textHasExternalData) {
+    assets.push(
+      makePackAsset(
+        pack.textRepoId,
+        `${textModelFile}_data`,
+        `EmbeddingGemma-300M weights (${pack.textDtype})`,
+        'text'
+      )
+    );
+  }
+
+  if (pack.visionRepoId) {
+    const visionTextDtype = pack.visionTextDtype ?? 'q8';
+    const visionTextFile = `onnx/${onnxFilenameForDtype('text_model', visionTextDtype)}`;
+    const useFp16Vision = Boolean(options?.preferWebGpuFp16 && pack.webgpuVisionDtype === 'fp16');
+    const visionImgDtype = useFp16Vision ? 'fp16' : (pack.wasmVisionDtype ?? 'q4');
+    const visionImgFile = `onnx/${onnxFilenameForDtype('vision_model', visionImgDtype)}`;
+    const visionImgLabel = useFp16Vision
+      ? 'SigLIP 2 image encoder (FP16 WebGPU)'
+      : `SigLIP 2 image encoder (${visionImgDtype})`;
+
+    assets.push(
+      makePackAsset(pack.visionRepoId, 'config.json', 'Vision AI config', 'vision-text'),
+      makePackAsset(
+        pack.visionRepoId,
+        'preprocessor_config.json',
+        'Image processor config',
+        'vision-image'
+      ),
+      makePackAsset(
+        pack.visionRepoId,
+        'tokenizer_config.json',
+        'Vision tokenizer config',
+        'vision-text'
+      ),
+      makePackAsset(
+        pack.visionRepoId,
+        'tokenizer.json',
+        'Multilingual vision tokenizer',
+        'vision-text'
+      ),
+      makePackAsset(
+        pack.visionRepoId,
+        visionTextFile,
+        `SigLIP 2 visual prompts (${visionTextDtype})`,
+        'vision-text'
+      ),
+      makePackAsset(pack.visionRepoId, visionImgFile, visionImgLabel, 'vision-image')
+    );
+  }
+
+  return assets;
 }

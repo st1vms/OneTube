@@ -667,6 +667,10 @@ export function computeDiagnosticHints(params: {
     hints.push(
       'Smart AI is enabled, but the selected model pack has not been downloaded yet—YoutubeOne is currently running in Basic keyword-only mode. Open the Smart AI tab to download the pack.'
     );
+  } else if (modelStatus.state === 'paused') {
+    hints.push(
+      'Smart AI model download is paused. Open the Smart AI tab (or toolbar popup) to resume or cancel it.'
+    );
   } else if (modelStatus.state === 'error') {
     hints.push(
       `Smart AI reported an initialization or worker error (${modelStatus.error || 'unknown'}). Try switching to Fast & Lightweight (Text Only) or WASM backend in Smart AI.`

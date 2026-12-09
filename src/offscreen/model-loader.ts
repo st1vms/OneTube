@@ -20,9 +20,15 @@ import type {
   ActiveBackend,
   DiagnosticLevel,
   HardwareBackend,
+  ModelDownloadDetails,
+  ModelDownloadPhase,
   ModelPackId,
   ModelStatus,
 } from '../shared/types';
+import {
+  clearAllPartialDownloads,
+  inspectResumablePackProgress,
+} from './model-downloader';
 import {
   buildCenteredAnchorBank,
   classifyKeywordVisualFromEmbeddings,
@@ -240,7 +246,7 @@ interface WebGpuCapabilities {
   hasF16: boolean;
 }
 
-async function detectWebGpuCapabilities(): Promise<WebGpuCapabilities> {
+export async function detectWebGpuCapabilities(): Promise<WebGpuCapabilities> {
   try {
     const gpu = (
       navigator as Navigator & {
@@ -454,6 +460,7 @@ export async function clearTransformersBrowserCache(
     }
   }
 
+  await clearAllPartialDownloads();
   return { deletedFiles, freedBytes };
 }
 
@@ -574,6 +581,7 @@ export async function loadInferenceEngine(options: {
   backendPreference: HardwareBackend;
   paths: LoaderPaths;
   downloadIfMissing: boolean;
+  completedDownloadDetails?: ModelDownloadDetails;
   initialVisualKeywords?: string[];
   deferReadyStatus?: boolean;
   isCancelled?: () => boolean;
@@ -591,6 +599,7 @@ export async function loadInferenceEngine(options: {
     backendPreference,
     paths,
     downloadIfMissing,
+    completedDownloadDetails,
     initialVisualKeywords = [],
     deferReadyStatus = false,
     isCancelled,
@@ -660,6 +669,27 @@ export async function loadInferenceEngine(options: {
   };
 
   if (!isCached && !downloadIfMissing) {
+    const resumable = await inspectResumablePackProgress(pack, { preferWebGpuFp16 });
+    if (resumable) {
+      const pct =
+        resumable.totalBytes > 0
+          ? Math.max(1, Math.min(99, Math.round((resumable.loadedBytes / resumable.totalBytes) * 100)))
+          : 0;
+      const status: ModelStatus = {
+        ...baseStatus,
+        state: 'paused',
+        downloadProgress: pct,
+        downloadFile: `Download paused (${resumable.completedFiles}/${resumable.totalFiles} files)`,
+        downloadDetails: resumable,
+      };
+      onDiagnostic?.('info', 'model_download_resumable', `Found paused download for "${packId}" (${pct}%)`, {
+        packId,
+        loadedBytes: resumable.loadedBytes,
+        totalBytes: resumable.totalBytes,
+      });
+      onStatus(status);
+      return { engine: null, status };
+    }
     const status: ModelStatus = {
       ...baseStatus,
       state: 'not_downloaded',
@@ -683,12 +713,31 @@ export async function loadInferenceEngine(options: {
   ) => {
     if (isCancelled?.()) return;
     highestProgress = Math.max(highestProgress, Math.min(99, Math.round(pct)));
+    let phase: ModelDownloadPhase = 'initializing_text';
+    if (fileLabel.includes('Step 2') || fileLabel.includes('Step 3') || fileLabel.includes('Vision')) {
+      phase = 'initializing_vision';
+    } else if (fileLabel.includes('Warming') || fileLabel.includes('domains')) {
+      phase = 'warming_up';
+    }
+    const downloadDetails: ModelDownloadDetails | undefined = completedDownloadDetails
+      ? {
+          ...completedDownloadDetails,
+          phase: state === 'downloading' ? 'downloading' : phase,
+          speedBytesPerSec: 0,
+          etaSeconds: null,
+          activeConnections: 0,
+          canPause: false,
+          canResume: false,
+          canCancel: state === 'loading' || state === 'downloading',
+        }
+      : undefined;
     onStatus({
       ...baseStatus,
       state,
       activeBackend: backend,
       downloadProgress: highestProgress,
       downloadFile: fileLabel,
+      downloadDetails,
     });
   };
 

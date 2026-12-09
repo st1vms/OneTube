@@ -261,6 +261,8 @@ export function DashboardApp(): React.JSX.Element {
         ) : tab === 'rules' ? (
           <RulesView
             rules={snapshot.rules}
+            settings={snapshot.settings}
+            modelStatus={snapshot.modelStatus}
             advancedMode={advancedMode}
             onRefresh={refresh}
           />

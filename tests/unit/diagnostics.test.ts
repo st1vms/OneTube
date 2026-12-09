@@ -875,4 +875,22 @@ describe('Diagnostic Logging, Sanitization & Privacy-Safe Export', () => {
     expect(evStructured[1].kind).toBe('location');
     expect(evStructured[1].label).toContain('[redacted videoInfo');
   });
+
+  it('emits an actionable hint when a Smart AI model download is paused', () => {
+    const hints = computeDiagnosticHints({
+      settings: { ...DEFAULT_SETTINGS, aiEnabled: true },
+      modelStatus: {
+        state: 'paused',
+        buildMode: 'cws',
+        modelPack: 'multilingual-lite',
+        modelId: 'test',
+        activeBackend: 'keyword-only',
+        webgpuAvailable: false,
+        downloadProgress: 40,
+        bundledModels: [],
+      },
+      rules: [],
+    });
+    expect(hints.some((h) => h.toLowerCase().includes('paused'))).toBe(true);
+  });
 });

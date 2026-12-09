@@ -153,7 +153,12 @@ function connectToServiceWorker(): void {
         lastKnownSettingsMsg = { type: 'UPDATE_SETTINGS', settings: msg.settings };
         lastKnownRulesMsg = { type: 'UPDATE_RULES', rules: msg.rules, ruleSetHash: '' };
         diagnosticLoggingEnabled = msg.settings.diagnosticLoggingEnabled ?? true;
-      } else if (msg.type === 'DOWNLOAD_MODEL_PACK' || msg.type === 'CLEAR_MODEL_CACHE') {
+      } else if (
+        msg.type === 'DOWNLOAD_MODEL_PACK' ||
+        msg.type === 'RESUME_MODEL_DOWNLOAD' ||
+        msg.type === 'CANCEL_MODEL_DOWNLOAD' ||
+        msg.type === 'CLEAR_MODEL_CACHE'
+      ) {
         lastCrashStatus = null;
       } else if (msg.type === 'GET_STATUS' && lastCrashStatus) {
         try {
