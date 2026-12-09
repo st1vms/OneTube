@@ -6,7 +6,7 @@ import type {
   DownloadFileProgress,
   ExtensionSettings,
   HardwareBackend,
-  ModelDownloadDetails,
+  ModelDownloadPhase,
   ModelPackId,
   ModelStatus,
 } from '../../shared/types';
@@ -70,7 +70,7 @@ function formatSpeed(bytesPerSec: number): string {
 
 function formatEta(etaSeconds: number | null | undefined, state: ModelStatus['state']): string {
   if (state === 'paused') return 'Paused';
-  if (state === 'loading') return 'Loading local cache';
+  if (state === 'loading') return 'Initializing';
   if (etaSeconds === null || etaSeconds === undefined || !Number.isFinite(etaSeconds)) {
     return 'Calculating...';
   }
@@ -81,10 +81,15 @@ function formatEta(etaSeconds: number | null | undefined, state: ModelStatus['st
   return secs > 0 ? `~${mins}m ${secs}s` : `~${mins}m`;
 }
 
-function formatDownloadPhaseLabel(details: ModelDownloadDetails | undefined, state: ModelStatus['state']): string {
+function formatDownloadPhaseLabel(
+  phase: ModelDownloadPhase | undefined,
+  state: ModelStatus['state']
+): string {
   if (state === 'paused') return 'Download paused — progress saved locally';
   if (state === 'deleting') return 'Removing cached model files';
-  switch (details?.phase) {
+  switch (phase) {
+    case 'preparing':
+      return 'Preparing Smart AI download...';
     case 'paused':
       return 'Download paused — progress saved locally';
     case 'verifying':
@@ -94,7 +99,7 @@ function formatDownloadPhaseLabel(details: ModelDownloadDetails | undefined, sta
     case 'initializing_vision':
       return 'Initializing SigLIP 2 vision engine...';
     case 'warming_up':
-      return 'Warming up AI runtime & semantic anchors...';
+      return 'Finalizing Smart AI runtime & rules...';
     default:
       return state === 'loading' ? 'Loading local AI runtime...' : 'Downloading model weights in parallel...';
   }
@@ -364,15 +369,34 @@ export function ModelsView({
     modelStatus.state === 'downloading' ||
     modelStatus.state === 'paused' ||
     modelStatus.state === 'loading';
+  const effectivePhase = downloadDetails?.phase ?? modelStatus.loadPhase;
+  const hasVisionStage = Boolean(activePack?.supportsVision);
+  const isLoadingState = modelStatus.state === 'loading';
   const stageDownloadDone =
-    modelStatus.state === 'loading' ||
+    isLoadingState ||
+    effectivePhase === 'verifying' ||
+    effectivePhase === 'initializing_text' ||
+    effectivePhase === 'initializing_vision' ||
+    effectivePhase === 'warming_up' ||
     (downloadDetails !== undefined &&
       downloadDetails.totalFiles > 0 &&
       downloadDetails.completedFiles === downloadDetails.totalFiles);
   const stageTextDone =
-    downloadDetails?.phase === 'initializing_vision' || downloadDetails?.phase === 'warming_up';
-  const stageVisionDone =
-    Boolean(modelStatus.visionReady) || downloadDetails?.phase === 'warming_up';
+    stageDownloadDone &&
+    hasVisionStage &&
+    (effectivePhase === 'initializing_vision' || effectivePhase === 'warming_up');
+  const stageTextActive = stageDownloadDone && !stageTextDone;
+  const stageVisionDone = false;
+  const stageVisionActive = hasVisionStage && stageTextDone;
+  const allBytesDownloaded = Boolean(
+    downloadDetails &&
+      downloadDetails.totalBytes > 0 &&
+      downloadDetails.loadedBytes >= downloadDetails.totalBytes
+  );
+  const downloadedBytesPct =
+    downloadDetails && downloadDetails.totalBytes > 0
+      ? Math.min(100, Math.round((downloadDetails.loadedBytes / downloadDetails.totalBytes) * 100))
+      : modelStatus.downloadProgress;
 
   return (
     <>
@@ -428,7 +452,7 @@ export function ModelsView({
                   {activePackCopy?.title ?? 'Smart AI Pack'} · {modelStatus.downloadProgress}%
                 </strong>
                 <span className="muted" style={{ fontSize: 12 }}>
-                  {formatDownloadPhaseLabel(downloadDetails, modelStatus.state)}
+                  {formatDownloadPhaseLabel(effectivePhase, modelStatus.state)}
                   {modelStatus.downloadFile ? ` — ${modelStatus.downloadFile}` : ''}
                 </span>
               </div>
@@ -490,26 +514,34 @@ export function ModelsView({
                 className={`download-step ${
                   stageTextDone
                     ? 'download-step--done'
-                    : modelStatus.state === 'loading'
+                    : stageTextActive
                       ? 'download-step--active'
                       : ''
                 }`}
               >
-                <UiIcon name={stageTextDone ? 'check' : 'type'} size={11} />
+                <UiIcon
+                  name={stageTextDone ? 'check' : stageTextActive ? 'loader' : 'type'}
+                  size={11}
+                  spin={stageTextActive}
+                />
                 <span>2. Load Text AI</span>
               </span>
-              {activePack?.supportsVision && (
+              {hasVisionStage && (
                 <span
                   role="listitem"
                   className={`download-step ${
                     stageVisionDone
                       ? 'download-step--done'
-                      : stageTextDone && modelStatus.state === 'loading'
+                      : stageVisionActive
                         ? 'download-step--active'
                         : ''
                   }`}
                 >
-                  <UiIcon name={stageVisionDone ? 'check' : 'image'} size={11} />
+                  <UiIcon
+                    name={stageVisionDone ? 'check' : stageVisionActive ? 'loader' : 'image'}
+                    size={11}
+                    spin={stageVisionActive}
+                  />
                   <span>3. Load Vision AI</span>
                 </span>
               )}
@@ -539,9 +571,15 @@ export function ModelsView({
                       <span>Downloaded</span>
                     </span>
                     <span className="download-metric-value">
-                      {formatBytes(downloadDetails.loadedBytes)} / {formatBytes(downloadDetails.totalBytes)}
+                      {isLoadingState && allBytesDownloaded
+                        ? `${formatBytes(downloadDetails.totalBytes)} cached`
+                        : `${formatBytes(downloadDetails.loadedBytes)} / ${formatBytes(downloadDetails.totalBytes)}`}
                     </span>
-                    <span className="download-metric-sub">{modelStatus.downloadProgress}% complete</span>
+                    <span className="download-metric-sub">
+                      {isLoadingState && allBytesDownloaded
+                        ? '100% downloaded'
+                        : `${downloadedBytesPct}% complete`}
+                    </span>
                   </div>
 
                   <div className="download-metric-tile">
@@ -552,7 +590,7 @@ export function ModelsView({
                     <span className="download-metric-value">
                       {modelStatus.state === 'paused'
                         ? 'Paused'
-                        : modelStatus.state === 'loading'
+                        : isLoadingState
                           ? 'Local cache'
                           : formatSpeed(downloadDetails.speedBytesPerSec)}
                     </span>
@@ -561,7 +599,11 @@ export function ModelsView({
                         ? `${Math.max(1, downloadDetails.activeConnections)} parallel stream${downloadDetails.activeConnections === 1 ? '' : 's'}`
                         : modelStatus.state === 'paused'
                           ? 'Saved on disk'
-                          : 'Initializing'}
+                          : effectivePhase === 'initializing_vision'
+                            ? 'Loading Vision AI'
+                            : effectivePhase === 'warming_up'
+                              ? 'Finalizing rules'
+                              : 'Loading Text AI'}
                     </span>
                   </div>
 
@@ -576,7 +618,7 @@ export function ModelsView({
                     <span className="download-metric-sub">
                       {modelStatus.state === 'paused'
                         ? 'Resume anytime'
-                        : modelStatus.state === 'loading'
+                        : isLoadingState
                           ? 'Preparing runtime'
                           : 'Estimated'}
                     </span>
@@ -593,7 +635,9 @@ export function ModelsView({
                     <span className="download-metric-sub">
                       {downloadDetails.cachedFiles > 0
                         ? `${downloadDetails.cachedFiles} from cache`
-                        : 'Hugging Face Hub'}
+                        : isLoadingState
+                          ? 'All files ready'
+                          : 'Hugging Face Hub'}
                     </span>
                   </div>
                 </div>

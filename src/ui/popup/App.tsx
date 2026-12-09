@@ -853,15 +853,29 @@ export function PopupApp(): React.JSX.Element {
                     : `Getting Smart AI ready · ${modelStatus.downloadProgress}%`}
             </span>
           </div>
-          {modelStatus.downloadDetails && modelStatus.state !== 'deleting' && (
+          {modelStatus.downloadDetails && modelStatus.state !== 'deleting' && (() => {
+            const loadingPhase = modelStatus.downloadDetails.phase ?? modelStatus.loadPhase;
+            const loadingLabel =
+              loadingPhase === 'initializing_vision'
+                ? 'Loading Vision AI'
+                : loadingPhase === 'warming_up'
+                  ? 'Finalizing Smart AI'
+                  : 'Loading Text AI';
+            return (
+              <div className="popup-download-meta">
+                {formatCompactBytes(modelStatus.downloadDetails.loadedBytes)} /{' '}
+                {formatCompactBytes(modelStatus.downloadDetails.totalBytes)}
+                {modelStatus.state === 'downloading'
+                  ? ` · ${formatCompactSpeed(modelStatus.downloadDetails.speedBytesPerSec)} · ${formatCompactEta(modelStatus.downloadDetails.etaSeconds)}`
+                  : modelStatus.state === 'paused'
+                    ? ` · ${modelStatus.downloadDetails.completedFiles}/${modelStatus.downloadDetails.totalFiles} files`
+                    : ` · ${loadingLabel}`}
+              </div>
+            );
+          })()}
+          {!modelStatus.downloadDetails && modelStatus.state === 'loading' && (
             <div className="popup-download-meta">
-              {formatCompactBytes(modelStatus.downloadDetails.loadedBytes)} /{' '}
-              {formatCompactBytes(modelStatus.downloadDetails.totalBytes)}
-              {modelStatus.state === 'downloading'
-                ? ` · ${formatCompactSpeed(modelStatus.downloadDetails.speedBytesPerSec)} · ${formatCompactEta(modelStatus.downloadDetails.etaSeconds)}`
-                : modelStatus.state === 'paused'
-                  ? ` · ${modelStatus.downloadDetails.completedFiles}/${modelStatus.downloadDetails.totalFiles} files`
-                  : ` · Initializing runtime`}
+              {modelStatus.downloadFile || 'Loading local cache...'}
             </div>
           )}
           <div className="progress-bar">

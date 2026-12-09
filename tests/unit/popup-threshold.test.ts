@@ -888,5 +888,39 @@ describe('Popup Rule Threshold Picker', () => {
       type: 'UI_RESUME_MODEL_DOWNLOAD',
       modelPack: 'text-only-lite',
     });
+
+    await act(async () => {
+      root!.unmount();
+    });
+    createMockChrome([], false, {
+      settings: { aiEnabled: true, modelPack: 'multilingual-balanced' },
+      modelStatus: {
+        state: 'loading',
+        modelPack: 'multilingual-balanced',
+        downloadProgress: 74,
+        downloadFile: 'Step 3/3: Vision AI (WEBGPU)',
+        loadPhase: 'initializing_vision',
+        downloadDetails: {
+          ...dlDetails,
+          packId: 'multilingual-balanced',
+          phase: 'initializing_vision',
+          loadedBytes: 679.1 * 1024 * 1024,
+          totalBytes: 679.1 * 1024 * 1024,
+          speedBytesPerSec: 0,
+          etaSeconds: null,
+          canPause: false,
+        },
+      },
+    });
+    root = createRoot(container);
+    await act(async () => {
+      root!.render(React.createElement(PopupApp));
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    const loadingBanner = container.querySelector('.popup-download-banner')!;
+    expect(loadingBanner.textContent).toContain('Getting Smart AI ready · 74%');
+    expect(loadingBanner.textContent).toContain('Loading Vision AI');
   });
 });

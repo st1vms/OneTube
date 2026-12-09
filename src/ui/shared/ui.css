@@ -1702,7 +1702,9 @@ textarea {
 }
 
 .progress-bar-fill--loading {
-  background: linear-gradient(90deg, #38bdf8, #2dd4bf);
+  background-size: 200% 100%;
+  background-image: linear-gradient(90deg, #38bdf8 0%, #2dd4bf 50%, #38bdf8 100%);
+  animation: ytaiProgressShimmer 1.8s linear infinite;
 }
 
 .progress-bar-fill--shimmer {

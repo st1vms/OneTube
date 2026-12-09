@@ -680,6 +680,7 @@ export async function loadInferenceEngine(options: {
         state: 'paused',
         downloadProgress: pct,
         downloadFile: `Download paused (${resumable.completedFiles}/${resumable.totalFiles} files)`,
+        loadPhase: 'paused',
         downloadDetails: resumable,
       };
       onDiagnostic?.('info', 'model_download_resumable', `Found paused download for "${packId}" (${pct}%)`, {
@@ -709,20 +710,16 @@ export async function loadInferenceEngine(options: {
     state: 'downloading' | 'loading',
     pct: number,
     fileLabel: string,
-    backend: ActiveBackend = 'wasm'
+    backend: ActiveBackend = 'wasm',
+    phase: ModelDownloadPhase = 'initializing_text'
   ) => {
     if (isCancelled?.()) return;
     highestProgress = Math.max(highestProgress, Math.min(99, Math.round(pct)));
-    let phase: ModelDownloadPhase = 'initializing_text';
-    if (fileLabel.includes('Step 2') || fileLabel.includes('Step 3') || fileLabel.includes('Vision')) {
-      phase = 'initializing_vision';
-    } else if (fileLabel.includes('Warming') || fileLabel.includes('domains')) {
-      phase = 'warming_up';
-    }
+    const resolvedPhase: ModelDownloadPhase = state === 'downloading' ? 'downloading' : phase;
     const downloadDetails: ModelDownloadDetails | undefined = completedDownloadDetails
       ? {
           ...completedDownloadDetails,
-          phase: state === 'downloading' ? 'downloading' : phase,
+          phase: resolvedPhase,
           speedBytesPerSec: 0,
           etaSeconds: null,
           activeConnections: 0,
@@ -737,12 +734,19 @@ export async function loadInferenceEngine(options: {
       activeBackend: backend,
       downloadProgress: highestProgress,
       downloadFile: fileLabel,
+      loadPhase: resolvedPhase,
       downloadDetails,
     });
   };
 
   const makeProgress =
-    (stageLabel: string, basePct: number, spanPct: number, backend: ActiveBackend) =>
+    (
+      stageLabel: string,
+      basePct: number,
+      spanPct: number,
+      backend: ActiveBackend,
+      phase: ModelDownloadPhase
+    ) =>
     (info: { status?: string; progress?: number; file?: string; loaded?: number; total?: number }) => {
       if (isCancelled?.()) return;
       if (info.file) {
@@ -774,7 +778,8 @@ export async function loadInferenceEngine(options: {
           state,
           weightedPct,
           `${stageLabel}${info.file ? ` (${info.file})` : ''}`,
-          backend
+          backend,
+          phase
         );
       }
     };
@@ -789,11 +794,18 @@ export async function loadInferenceEngine(options: {
       isCached ? 'loading' : 'downloading',
       2,
       `Step 1/${totalSteps}: Multilingual text AI`,
-      'wasm'
+      'wasm',
+      'initializing_text'
     );
 
     const textTokenizer = (await AutoTokenizer.from_pretrained(pack.textRepoId, {
-      progress_callback: makeProgress(`Step 1/${totalSteps}: Text tokenizer`, 2, 4, 'wasm'),
+      progress_callback: makeProgress(
+        `Step 1/${totalSteps}: Text tokenizer`,
+        2,
+        4,
+        'wasm',
+        'initializing_text'
+      ),
     })) as PreTrainedTokenizer;
 
     const canUseWebGpuText =
@@ -825,7 +837,8 @@ export async function loadInferenceEngine(options: {
             `Step 1/${totalSteps}: Text AI (${cand.device.toUpperCase()})`,
             6,
             Math.max(8, textSpan - 4),
-            cand.device
+            cand.device,
+            'initializing_text'
           ),
         })) as PreTrainedModel;
 
@@ -838,7 +851,8 @@ export async function loadInferenceEngine(options: {
           'loading',
           2 + textSpan,
           `Step 1/${totalSteps}: Warming up text AI (${cand.device.toUpperCase()})...`,
-          cand.device
+          cand.device,
+          'initializing_text'
         );
         const warmupOut = (await withTimeout(
           (candidateModel as unknown as (inp: unknown) => Promise<Record<string, unknown>>)(
@@ -909,6 +923,13 @@ export async function loadInferenceEngine(options: {
     };
 
     // Warmup + encode UI noise anchors in 'document' space and topic/geo/code/visual anchors in 'query' space
+    emitStage(
+      'loading',
+      pack.visionRepoId ? 37 : 97,
+      `Step 1/${totalSteps}: Preparing text semantic anchors...`,
+      activeTextBackend,
+      'initializing_text'
+    );
     const textAnchorVectors = await withTimeout(
       encodeText(TEXT_NOISE_ANCHOR_PROMPTS, 'document'),
       30000,
@@ -1088,12 +1109,17 @@ export async function loadInferenceEngine(options: {
     onTextEngineReady?.(engine);
 
     if (!pack.visionRepoId) {
+      if (deferReadyStatus) {
+        emitStage('loading', 98, 'Finalizing topic rules...', activeTextBackend, 'warming_up');
+      }
       const readyStatus: ModelStatus = {
         ...baseStatus,
         state: 'ready',
         activeBackend: activeTextBackend,
         visionReady: false,
         downloadProgress: 100,
+        loadPhase: undefined,
+        downloadDetails: undefined,
       };
       if (!deferReadyStatus) onStatus(readyStatus);
       return { engine, status: readyStatus };
@@ -1110,11 +1136,18 @@ export async function loadInferenceEngine(options: {
         isCached ? 'loading' : 'downloading',
         38,
         'Step 2/3: Multilingual visual AI (SigLIP 2)',
-        activeTextBackend
+        activeTextBackend,
+        'initializing_vision'
       );
 
       const siglipTokenizer = (await AutoTokenizer.from_pretrained(visionRepo, {
-        progress_callback: makeProgress('Step 2/3: SigLIP 2 tokenizer', 38, 4, activeTextBackend),
+        progress_callback: makeProgress(
+          'Step 2/3: SigLIP 2 tokenizer',
+          38,
+          4,
+          activeTextBackend,
+          'initializing_vision'
+        ),
       })) as PreTrainedTokenizer;
 
       let siglipTextModel: PreTrainedModel | null = (await SiglipTextModel.from_pretrained(
@@ -1122,7 +1155,13 @@ export async function loadInferenceEngine(options: {
         {
           device: 'wasm',
           dtype: visionTextDtype as never,
-          progress_callback: makeProgress('Step 2/3: Visual prompts AI', 42, 24, 'wasm'),
+          progress_callback: makeProgress(
+            'Step 2/3: Visual prompts AI',
+            42,
+            24,
+            'wasm',
+            'initializing_vision'
+          ),
         }
       )) as PreTrainedModel;
 
@@ -1183,7 +1222,13 @@ export async function loadInferenceEngine(options: {
         ...uniqueInitKeywords,
       ];
 
-      emitStage('loading', 68, 'Step 2/3: Encoding visual domains & topics...', 'wasm');
+      emitStage(
+        'loading',
+        68,
+        'Step 2/3: Encoding visual domains & topics...',
+        'wasm',
+        'initializing_vision'
+      );
       const step2Vecs = await withTimeout(
         encodeEnsembledSiglipLabels(step2Labels),
         35000,
@@ -1267,11 +1312,18 @@ export async function loadInferenceEngine(options: {
         isCached ? 'loading' : 'downloading',
         70,
         'Step 3/3: Thumbnail & video vision AI',
-        'wasm'
+        'wasm',
+        'initializing_vision'
       );
 
       const siglipImageProcessor = (await AutoImageProcessor.from_pretrained(visionRepo, {
-        progress_callback: makeProgress('Step 3/3: Image processor', 70, 3, 'wasm'),
+        progress_callback: makeProgress(
+          'Step 3/3: Image processor',
+          70,
+          3,
+          'wasm',
+          'initializing_vision'
+        ),
       })) as ImageProcessor;
 
       // Only attempt WebGPU fp16 if the adapter exposes shader-f16; avoid buggy q8 vision and fall back to q4
@@ -1304,7 +1356,8 @@ export async function loadInferenceEngine(options: {
               `Step 3/3: Vision AI (${cand.device.toUpperCase()})`,
               73,
               23,
-              cand.device
+              cand.device,
+              'initializing_vision'
             ),
           })) as PreTrainedModel;
 
@@ -1312,7 +1365,8 @@ export async function loadInferenceEngine(options: {
             'loading',
             96,
             `Step 3/3: Warming up Vision AI (${cand.device.toUpperCase()})...`,
-            cand.device
+            cand.device,
+            'initializing_vision'
           );
           const warmupOut = (await withTimeout(
             (candidateModel as unknown as (inp: unknown) => Promise<Record<string, unknown>>)(
@@ -1474,6 +1528,9 @@ export async function loadInferenceEngine(options: {
       console.warn('[ytai-loader] Vision stage skipped; EmbeddingGemma text AI remains active:', visionErr);
     }
 
+    if (deferReadyStatus) {
+      emitStage('loading', 98, 'Finalizing topic rules...', activeBackend, 'warming_up');
+    }
     const finalInventory = await inspectCachedModelPacks({ preferWebGpuFp16 });
     const readyStatus: ModelStatus = {
       ...baseStatus,
@@ -1482,6 +1539,8 @@ export async function loadInferenceEngine(options: {
       visionReady: Boolean(engine.encodeImage),
       warning: visionWarning,
       downloadProgress: 100,
+      loadPhase: undefined,
+      downloadDetails: undefined,
       cachedPacks: finalInventory.cachedPacks,
       cacheFileCount: finalInventory.fileCount,
       cacheTotalBytes: finalInventory.totalBytes,
@@ -1509,6 +1568,8 @@ export async function loadInferenceEngine(options: {
       state: 'error',
       activeBackend: 'keyword-only',
       visionReady: false,
+      loadPhase: undefined,
+      downloadDetails: undefined,
       error: errMsg,
       cachedPacks: errInventory.cachedPacks,
       cacheFileCount: errInventory.fileCount,

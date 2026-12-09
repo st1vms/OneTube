@@ -253,6 +253,7 @@ export interface ModelStatus {
   visionReady?: boolean;
   downloadProgress: number; // 0 - 100
   downloadFile?: string;
+  loadPhase?: ModelDownloadPhase;
   downloadDetails?: ModelDownloadDetails;
   warning?: string;
   error?: string;

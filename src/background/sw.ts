@@ -3498,10 +3498,12 @@ chrome.runtime.onMessage.addListener(
             modelPack: msg.modelPack,
             modelId: targetPack.repoId,
             visionReady: false,
-            downloadProgress: isAlreadyCached ? 15 : 1,
+            downloadProgress: isAlreadyCached ? 2 : 1,
             downloadFile: isAlreadyCached
               ? `Switching to ${targetPack.label}...`
               : 'Starting Smart AI download...',
+            loadPhase: isAlreadyCached ? 'initializing_text' : 'preparing',
+            downloadDetails: undefined,
             warning: undefined,
             error: undefined,
           };
@@ -3516,6 +3518,7 @@ chrome.runtime.onMessage.addListener(
             currentModelStatus = {
               ...currentModelStatus,
               state: 'paused',
+              loadPhase: 'paused',
               downloadDetails: currentModelStatus.downloadDetails
                 ? {
                     ...currentModelStatus.downloadDetails,
@@ -3556,6 +3559,7 @@ chrome.runtime.onMessage.addListener(
             modelId: targetPack.repoId,
             visionReady: false,
             downloadFile: 'Resuming Smart AI download...',
+            loadPhase: 'downloading',
             downloadDetails: currentModelStatus.downloadDetails
               ? {
                   ...currentModelStatus.downloadDetails,
@@ -3590,6 +3594,8 @@ chrome.runtime.onMessage.addListener(
             visionReady: false,
             downloadProgress: 5,
             downloadFile: 'Preparing to delete downloaded models...',
+            loadPhase: undefined,
+            downloadDetails: undefined,
             warning: undefined,
             error: undefined,
           };
@@ -3618,6 +3624,8 @@ chrome.runtime.onMessage.addListener(
                 visionReady: false,
                 downloadProgress: 0,
                 downloadFile: undefined,
+                loadPhase: undefined,
+                downloadDetails: undefined,
                 warning: undefined,
                 error: undefined,
                 cachedPacks: [],

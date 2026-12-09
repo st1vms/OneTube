@@ -841,4 +841,152 @@ describe('Dashboard Right-Hand Guide & Tips Side Panel', () => {
       modelPack: 'multilingual-lite',
     });
   });
+
+  it('keeps unfinished setup stages active rather than completed while loading and switching models', async () => {
+    const baseCompletedDetails = {
+      packId: 'multilingual-balanced' as const,
+      phase: 'initializing_text' as const,
+      loadedBytes: 679.1 * 1024 * 1024,
+      totalBytes: 679.1 * 1024 * 1024,
+      networkLoadedBytes: 679.1 * 1024 * 1024,
+      networkTotalBytes: 679.1 * 1024 * 1024,
+      speedBytesPerSec: 0,
+      etaSeconds: null,
+      completedFiles: 11,
+      totalFiles: 11,
+      cachedFiles: 0,
+      activeConnections: 0,
+      startedAt: Date.now() - 20_000,
+      files: [],
+      canPause: false,
+      canResume: false,
+      canCancel: true,
+    };
+
+    const renderSmartAi = async (modelStatusOverride: Record<string, unknown>, modelPack = 'multilingual-balanced') => {
+      if (root) {
+        await act(async () => {
+          root!.unmount();
+        });
+      }
+      createMockChrome(
+        { advancedMode: false, aiEnabled: true, modelPack: modelPack as 'multilingual-balanced' | 'text-only-lite' },
+        modelStatusOverride
+      );
+      root = createRoot(container);
+      await act(async () => {
+        root!.render(React.createElement(DashboardApp));
+      });
+      await act(async () => {
+        await Promise.resolve();
+      });
+      const smartAiNav = [...container.querySelectorAll<HTMLButtonElement>('.dash-nav-btn')].find(
+        (b) => b.textContent?.includes('Smart AI')
+      )!;
+      await act(async () => {
+        smartAiNav.click();
+      });
+    };
+
+    const getStepClasses = () =>
+      [...container.querySelectorAll<HTMLElement>('.download-stepper .download-step')].map((el) => ({
+        text: el.textContent ?? '',
+        done: el.classList.contains('download-step--done'),
+        active: el.classList.contains('download-step--active'),
+      }));
+
+    // 1. Step 1/3 text AI warmup at 36%: only Download Weights is done; Load Text AI is active; Load Vision AI is pending
+    await renderSmartAi({
+      state: 'loading',
+      modelPack: 'multilingual-balanced',
+      visionReady: false,
+      downloadProgress: 36,
+      downloadFile: 'Step 1/3: Warming up text AI (WASM)...',
+      loadPhase: 'initializing_text',
+      downloadDetails: baseCompletedDetails,
+    });
+
+    const step1States = getStepClasses();
+    expect(step1States).toHaveLength(3);
+    expect(step1States[0]).toMatchObject({ text: '1. Download Weights', done: true, active: false });
+    expect(step1States[1]).toMatchObject({ text: '2. Load Text AI', done: false, active: true });
+    expect(step1States[2]).toMatchObject({ text: '3. Load Vision AI', done: false, active: false });
+
+    const step1Text = container.querySelector('.download-panel')!.textContent ?? '';
+    expect(step1Text).toContain('Initializing EmbeddingGemma text engine...');
+    expect(step1Text).toContain('100% downloaded');
+    expect(step1Text).not.toContain('36% complete');
+    expect(step1Text).toContain('Loading Text AI');
+    expect(step1Text).toContain('Initializing');
+
+    // 2. Step 2/3 & 3/3 vision init at 72%: Download Weights and Load Text AI are done; Load Vision AI is active
+    await renderSmartAi({
+      state: 'loading',
+      modelPack: 'multilingual-balanced',
+      visionReady: false,
+      downloadProgress: 72,
+      downloadFile: 'Step 3/3: Vision AI (WEBGPU) (vision_model_fp16.onnx)',
+      loadPhase: 'initializing_vision',
+      downloadDetails: { ...baseCompletedDetails, phase: 'initializing_vision' },
+    });
+
+    const step2States = getStepClasses();
+    expect(step2States[0]).toMatchObject({ done: true, active: false });
+    expect(step2States[1]).toMatchObject({ done: true, active: false });
+    expect(step2States[2]).toMatchObject({ done: false, active: true });
+
+    // 3. Finalizing rules (warming_up) at 98%: final step remains active until state === 'ready'
+    await renderSmartAi({
+      state: 'loading',
+      modelPack: 'multilingual-balanced',
+      visionReady: true,
+      downloadProgress: 98,
+      downloadFile: 'Finalizing topic rules...',
+      loadPhase: 'warming_up',
+      downloadDetails: { ...baseCompletedDetails, phase: 'warming_up' },
+    });
+
+    const step3States = getStepClasses();
+    expect(step3States[0]).toMatchObject({ done: true, active: false });
+    expect(step3States[1]).toMatchObject({ done: true, active: false });
+    expect(step3States[2]).toMatchObject({ done: false, active: true });
+
+    // 4. Text-only pack during warming_up at 98%: Step 2 remains active (never all steps done while loading)
+    await renderSmartAi(
+      {
+        state: 'loading',
+        modelPack: 'text-only-lite',
+        visionReady: false,
+        downloadProgress: 98,
+        downloadFile: 'Finalizing topic rules...',
+        loadPhase: 'warming_up',
+        downloadDetails: { ...baseCompletedDetails, packId: 'text-only-lite', phase: 'warming_up' },
+      },
+      'text-only-lite'
+    );
+
+    const textOnlyStates = getStepClasses();
+    expect(textOnlyStates).toHaveLength(2);
+    expect(textOnlyStates[0]).toMatchObject({ text: '1. Download Weights', done: true, active: false });
+    expect(textOnlyStates[1]).toMatchObject({ text: '2. Load Text AI', done: false, active: true });
+
+    // 5. Switching between already-cached packs (no downloadDetails, uses ModelStatus.loadPhase)
+    await renderSmartAi({
+      state: 'loading',
+      modelPack: 'multilingual-balanced',
+      visionReady: false,
+      downloadProgress: 70,
+      downloadFile: 'Step 3/3: Thumbnail & video vision AI',
+      loadPhase: 'initializing_vision',
+      downloadDetails: undefined,
+    });
+
+    const cachedSwitchStates = getStepClasses();
+    expect(cachedSwitchStates[0]).toMatchObject({ done: true, active: false });
+    expect(cachedSwitchStates[1]).toMatchObject({ done: true, active: false });
+    expect(cachedSwitchStates[2]).toMatchObject({ done: false, active: true });
+    expect(container.querySelector('.download-panel')!.textContent).toContain(
+      'Initializing SigLIP 2 vision engine...'
+    );
+  });
 });
