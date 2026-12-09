@@ -7,8 +7,15 @@ import {
   type BuiltInRuleCategory,
   type BuiltInRuleSettingKey,
 } from '../../shared/builtin-rules';
-import { getModelPack } from '../../shared/model-catalog';
+import { getModelPack, getVisionAvailability } from '../../shared/model-catalog';
 import type { ExtensionSettings, ModelStatus, SurfaceType } from '../../shared/types';
+import { UiIcon, type UiIconName } from '../shared/Icons';
+
+const CATEGORY_ICONS: Record<'all' | BuiltInRuleCategory, UiIconName> = {
+  all: 'layout-grid',
+  ads: 'ban',
+  safety: 'shield-check',
+};
 
 interface BuiltInRulesViewProps {
   settings: ExtensionSettings;
@@ -39,12 +46,7 @@ export function BuiltInRulesView({
       : BUILT_IN_RULES.filter((rule) => rule.category === selectedCategory);
 
   const selectedPack = getModelPack(settings.modelPack);
-  const visionAvailable =
-    settings.aiEnabled &&
-    selectedPack.supportsVision &&
-    (modelStatus.state === 'ready'
-      ? Boolean(modelStatus.visionReady)
-      : modelStatus.state === 'downloading' || modelStatus.state === 'loading');
+  const { available: visionAvailable } = getVisionAvailability(settings, modelStatus);
 
   return (
     <>
@@ -58,7 +60,7 @@ export function BuiltInRulesView({
           </div>
         </div>
         <p className="section-subtitle">
-          Ready-to-use filters maintained by YoutubeOne. Toggle them on or off anytime—updates
+          Ready-to-use filters maintained by OneTube. Toggle them on or off anytime—updates
           apply live to open YouTube tabs without cluttering My Topics.
         </p>
       </div>
@@ -88,7 +90,8 @@ export function BuiltInRulesView({
                   className={`segmented-btn ${active ? 'segmented-btn--active' : ''}`}
                   onClick={() => setSelectedCategory(cat.key)}
                 >
-                  {cat.label}
+                  <UiIcon name={CATEGORY_ICONS[cat.key]} size={12} />
+                  <span>{cat.label}</span>
                 </button>
               );
             })}
@@ -167,7 +170,8 @@ export function BuiltInRulesView({
                       style={{ alignSelf: 'flex-start' }}
                       onClick={onOpenSmartAi}
                     >
-                      Open Smart AI
+                      <UiIcon name="sparkles" size={13} />
+                      <span>Open Smart AI</span>
                     </button>
                   </div>
                 )}

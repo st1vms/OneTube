@@ -177,9 +177,15 @@ export function scoreKeywordAgainstText(rawKeyword: string, rawText: string): nu
             return 0.97;
           }
         }
-        // Compound hashtag/attached prefix match like "gta6news", "gta6trailer", "gtavileak"
+        // Compound hashtag/attached prefix match like "gta6news", "gta6trailer", "gtavileak", "spiderman2"
+        // (restricted to alphanumeric codes with digits or joined multi-word phrases so plain single words
+        // like "train" / "inter" / "super" never bypass the strict 0.72 stem ratio guard below!).
         const tok = textTokens[start];
-        if ((hasDigit || compactKw.length >= 5) && tok.startsWith(compactKw) && tok.length > compactKw.length) {
+        if (
+          (hasDigit || (variantTokens.length >= 2 && compactKw.length >= 5)) &&
+          tok.startsWith(compactKw) &&
+          tok.length > compactKw.length
+        ) {
           const rest = tok.slice(compactKw.length);
           // Avoid matching "gta6" inside "gta60"
           if (!endsWithDigit || !/^\d/.test(rest)) {
@@ -282,6 +288,177 @@ export function matchRuleDeterministic(
 
   for (const kw of rule.keywords) {
     const score = scoreKeywordAgainstText(kw, text);
+    if (score > bestScore) {
+      bestScore = score;
+      bestKeyword = kw;
+    }
+  }
+
+  if (meetsThreshold(bestScore, rule.threshold)) {
+    return {
+      ruleId: rule.id,
+      ruleName: rule.name,
+      ruleType: rule.type,
+      score: bestScore,
+      modality,
+      matchedExcerpt: bestKeyword,
+      glowColor: rule.type === 'highlighter' ? rule.glowColor : undefined,
+    };
+  }
+  return null;
+}
+
+function toArabicSequelNumeral(token: string): string | null {
+  if (ARABIC_TO_ROMAN[token]) return token;
+  if (ROMAN_TO_ARABIC[token]) return ROMAN_TO_ARABIC[token];
+  return null;
+}
+
+function tokenizeEntityForInitials(rawEntity: string): string[] {
+  const withoutPossessives = rawEntity
+    .replace(/['’]s\b/gi, 's')
+    .replace(/['’]/g, '');
+  return tokenizeNormalized(normalizeMultilingualText(withoutPossessives));
+}
+
+function extractInitialismCandidates(entityTokens: string[]): {
+  prefixes: Array<{ initials: string; trailingNumeral: string | null }>;
+  fullInitials: string;
+} {
+  const prefixes: Array<{ initials: string; trailingNumeral: string | null }> = [];
+  const collect = (tokens: string[]) => {
+    if (tokens.length < 2) return;
+    // Scan consecutive leading alphabetic words (2..6) and note any sequel numeral right after
+    // or at the end of the title (e.g. "Grand Theft Auto V" -> "gta" + "5", "Call of Duty: Black Ops 6" -> "cod" + "6").
+    let acc = '';
+    const lastNumeral = toArabicSequelNumeral(tokens[tokens.length - 1]);
+    for (let i = 0; i < tokens.length && acc.length < 6; i++) {
+      const tok = tokens[i];
+      if (!/^[a-z]/.test(tok) || toArabicSequelNumeral(tok) !== null) break;
+      acc += tok[0];
+      if (acc.length >= 2) {
+        const nextTok = tokens[i + 1];
+        const nextNum = nextTok ? toArabicSequelNumeral(nextTok) : null;
+        prefixes.push({
+          initials: acc,
+          trailingNumeral: nextNum ?? lastNumeral,
+        });
+      }
+    }
+  };
+
+  collect(entityTokens);
+  if (entityTokens.length >= 3 && /^(?:the|a|an)$/.test(entityTokens[0])) {
+    collect(entityTokens.slice(1));
+  }
+
+  const fullTokens =
+    entityTokens.length >= 3 && /^(?:the|a|an)$/.test(entityTokens[0])
+      ? entityTokens.slice(1)
+      : entityTokens;
+  const fullInitials = fullTokens
+    .filter((t) => /^[a-z]/.test(t))
+    .map((t) => t[0])
+    .join('');
+
+  return { prefixes, fullInitials };
+}
+
+/**
+ * Scores a rule keyword against a short authoritative YouTube structured entity label
+ * (such as an attached Game like "Grand Theft Auto V", Movie/Show, Podcast, Course, or Location).
+ * Combines standard deterministic matching with strict, low-false-positive acronym/initialism matching:
+ *  - Acronym + exact sequel numeral (`gta 5`, `gta v`, `gtav`, `rdr2`, `cs2`, `bg3`)
+ *  - 4+ letter initialism (`csgo`, `lotr`, `gtav`)
+ *  - Explicitly ALL-CAPS 3+ letter acronym in the rule (`GTA`, `COD`, `RDR`, `LOL`, `WOW`)
+ */
+export function scoreKeywordAgainstStructuredEntity(
+  rawKeyword: string,
+  rawEntityLabel: string
+): number {
+  const base = scoreKeywordAgainstText(rawKeyword, rawEntityLabel);
+  if (base >= 0.94) return base;
+
+  const entityTokens = tokenizeEntityForInitials(rawEntityLabel);
+  if (entityTokens.length < 2) return base;
+
+  const kwNorm = normalizeMultilingualText(rawKeyword);
+  const kwTokens = tokenizeNormalized(kwNorm);
+  if (kwTokens.length === 0) return base;
+
+  const { prefixes, fullInitials } = extractInitialismCandidates(entityTokens);
+  if (prefixes.length === 0) return base;
+
+  let best = base;
+
+  // 1. Two-token acronym + sequel numeral (e.g. "gta 5", "gta v", "rdr 2", "cs 2")
+  if (kwTokens.length === 2) {
+    const [alpha, rawNum] = kwTokens;
+    const kwNum = toArabicSequelNumeral(rawNum);
+    if (kwNum && /^[a-z]{2,6}$/.test(alpha)) {
+      if (prefixes.some((p) => p.initials === alpha && p.trailingNumeral === kwNum)) {
+        best = Math.max(best, 0.95);
+      }
+    }
+    return best;
+  }
+
+  if (kwTokens.length === 1) {
+    const tok = kwTokens[0];
+
+    // 2. Joined acronym + Arabic digit (e.g. "gta5", "rdr2", "cs2", "bg3", "ff7")
+    const joinedDigit = /^([a-z]{2,6})(\d{1,2})$/.exec(tok);
+    if (joinedDigit && ARABIC_TO_ROMAN[joinedDigit[2]]) {
+      const [, alpha, num] = joinedDigit;
+      if (prefixes.some((p) => p.initials === alpha && p.trailingNumeral === num)) {
+        best = Math.max(best, 0.95);
+      }
+      return best;
+    }
+
+    // 3. Joined acronym + Roman numeral (e.g. "gtav" -> "Grand Theft Auto V", "gtavi" -> "Grand Theft Auto VI")
+    const joinedRoman = /^([a-z]{2,5})(i|ii|iii|iv|v|vi|vii|viii|ix|x)$/.exec(tok);
+    if (joinedRoman) {
+      const [, alpha, roman] = joinedRoman;
+      const num = ROMAN_TO_ARABIC[roman];
+      if (num && prefixes.some((p) => p.initials === alpha && p.trailingNumeral === num)) {
+        best = Math.max(best, 0.95);
+      }
+    }
+
+    // 4. Bare initialism: 4+ letters ("csgo", "lotr") OR explicitly ALL-CAPS 3+ letters ("GTA", "COD", "RDR")
+    if (/^[a-z]{3,6}$/.test(tok)) {
+      const rawStripped = rawKeyword.trim().replace(/\./g, '');
+      const isExplicitUpperAcronym =
+        rawStripped.length >= 3 &&
+        rawStripped.length <= 6 &&
+        /^\p{Lu}+$/u.test(rawStripped);
+      if (tok.length >= 4 || isExplicitUpperAcronym) {
+        if (
+          fullInitials === tok ||
+          prefixes.some((p) => p.initials === tok)
+        ) {
+          best = Math.max(best, 0.94);
+        }
+      }
+    }
+  }
+
+  return best;
+}
+
+export function matchRuleAgainstStructuredEntity(
+  rule: Rule,
+  entityLabel: string,
+  modality: MatchModality = 'description_tags'
+): RuleMatch | null {
+  if (!rule.enabled || !entityLabel || rule.keywords.length === 0) return null;
+
+  let bestScore = 0;
+  let bestKeyword = '';
+
+  for (const kw of rule.keywords) {
+    const score = scoreKeywordAgainstStructuredEntity(kw, entityLabel);
     if (score > bestScore) {
       bestScore = score;
       bestKeyword = kw;

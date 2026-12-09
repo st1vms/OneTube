@@ -4,12 +4,20 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import packageJson from '../../package.json';
 import type { UiSnapshotResponse } from '../../src/shared/messages';
 import { STORAGE_KEYS } from '../../src/shared/storage';
-import { DEFAULT_SETTINGS, type ExtensionSettings, type Rule } from '../../src/shared/types';
+import {
+  DEFAULT_SETTINGS,
+  type ExtensionSettings,
+  type ModelStatus,
+  type Rule,
+} from '../../src/shared/types';
 import { DashboardApp } from '../../src/ui/dashboard/App';
 
 (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-function createMockChrome(initialSettings: Partial<ExtensionSettings> = {}) {
+function createMockChrome(
+  initialSettings: Partial<ExtensionSettings> = {},
+  initialModelStatus: Partial<ModelStatus> = {}
+) {
   const store: Record<string, unknown> = {
     [STORAGE_KEYS.RULES]: [] as Rule[],
     [STORAGE_KEYS.SETTINGS]: { ...DEFAULT_SETTINGS, ...initialSettings },
@@ -42,6 +50,7 @@ function createMockChrome(initialSettings: Partial<ExtensionSettings> = {}) {
       cachedPacks: ['multilingual-lite'],
       cacheFileCount: 4,
       cacheTotalBytes: 1024 * 1024 * 60,
+      ...initialModelStatus,
     },
     cacheStats: { cachedVideos: 8, cachedRules: 2, logEntries: 3, diagnosticLogEntries: 5 },
     activeWatchContext: null,
@@ -103,7 +112,9 @@ describe('Dashboard Right-Hand Guide & Tips Side Panel', () => {
     });
 
     const sidebar = container.querySelector('.dash-sidebar')!;
+    expect(sidebar.textContent).toContain('OneTube');
     expect(sidebar.textContent).toContain(`v${packageJson.version}`);
+    expect(sidebar.textContent).toContain('Not affiliated with Google LLC or YouTube.');
 
     const panel = container.querySelector('#dash-guide-panel')!;
     expect(panel).not.toBeNull();
@@ -375,12 +386,33 @@ describe('Dashboard Right-Hand Guide & Tips Side Panel', () => {
       expect(testCalls).toHaveLength(2);
       expect(testCalls[1].modalities.category).toBe(false);
       expect(container.textContent).toContain('YouTube Category unchecked');
+      // Watch Playback (/watch) checkbox is present on Hide rules and omitted on Highlight rules
+      expect(findCheckbox('Watch Playback (/watch)')).toBeDefined();
+
+      // Switch to Highlight rule -> Captions & Transcript checkbox and Sandbox Captions chip remain enabled,
+      // while Watch Playback (/watch) surface checkbox is omitted!
+      const highlightModeBtn = [...container.querySelectorAll<HTMLButtonElement>('.segmented-btn')].find(
+        (b) => b.textContent?.includes('Highlight & pin to top')
+      )!;
+      await act(async () => {
+        highlightModeBtn.click();
+      });
+      expect(findCheckbox('Watch Playback (/watch)')).toBeUndefined();
+      const captionsCheckbox = findCheckbox('Captions & Transcript')!;
+      expect(captionsCheckbox).not.toBeNull();
+      expect(captionsCheckbox.disabled).toBe(false);
+      expect(captionsCheckbox.checked).toBe(true);
+      const sandboxSourceLabels = [
+        ...container.querySelectorAll<HTMLButtonElement>('[aria-label="Sandbox active sources"] button'),
+      ].map((b) => b.textContent);
+      expect(sandboxSourceLabels).toContain('Captions');
+      expect(container.querySelector('#dash-guide-panel')?.textContent).toContain('Captions & Transcript');
     } finally {
       vi.useRealTimers();
     }
   });
 
-  it('describes the High Visual Precision pack accurately as a WebGPU visual-only precision upgrade sharing the same multilingual text encoder', async () => {
+  it('describes the High Precision pack accurately as a higher-precision 8-bit text + FP16 WebGPU visual upgrade', async () => {
     createMockChrome({ advancedMode: false });
 
     root = createRoot(container);
@@ -400,14 +432,58 @@ describe('Dashboard Right-Hand Guide & Tips Side Panel', () => {
     const mainText = container.querySelector('.dash-main')?.textContent ?? '';
     const guideText = container.querySelector('#dash-guide-panel')?.textContent ?? '';
 
-    expect(mainText).toContain('High Visual Precision (WebGPU)');
-    expect(mainText).toContain('same multilingual text AI as Recommended');
+    expect(mainText).toContain('High Precision (q8 Text + WebGPU Visual)');
+    expect(mainText).toContain('8-bit EmbeddingGemma text AI');
     expect(mainText).toContain('FP16');
     expect(mainText).not.toContain('Extra visual and language accuracy');
+    expect(mainText).toContain('huggingface.co');
+    expect(mainText).toContain('ai.google.dev/gemma/terms');
 
-    expect(guideText).toContain('High Visual Precision (WebGPU)');
-    expect(guideText).toContain('same multilingual text encoder as Recommended');
+    expect(guideText).toContain('High Precision (q8 Text + WebGPU Visual)');
+    expect(guideText).toContain('8-bit EmbeddingGemma text AI');
     expect(guideText).not.toContain('Extra visual and language accuracy');
+  });
+
+  it('opens the Privacy & Legal modal with mandatory model notices, non-affiliation disclaimer, and icon-bearing close button', async () => {
+    createMockChrome({ advancedMode: false });
+
+    root = createRoot(container);
+    await act(async () => {
+      root!.render(React.createElement(DashboardApp));
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    const legalBtn = [...container.querySelectorAll<HTMLButtonElement>('.dash-sidebar button')].find(
+      (b) => b.textContent?.includes('Privacy & Legal')
+    )!;
+    expect(legalBtn).toBeDefined();
+    expect(legalBtn.querySelector('svg[data-ui-icon]')).not.toBeNull();
+
+    await act(async () => {
+      legalBtn.click();
+    });
+
+    const dialog = container.querySelector('[role="dialog"]')!;
+    expect(dialog).not.toBeNull();
+    expect(dialog.textContent).toContain('Privacy, Terms & Licenses');
+    expect(dialog.textContent).toContain(
+      'Gemma is provided under and subject to the Gemma Terms of Use found at ai.google.dev/gemma/terms'
+    );
+    expect(dialog.textContent).toContain('Apache License, Version 2.0');
+    expect(dialog.textContent).toContain('not affiliated with, endorsed by, or sponsored by Google LLC or YouTube');
+
+    const closeBtn = dialog.querySelector<HTMLButtonElement>(
+      'button[aria-label="Close Privacy and Legal dialog"]'
+    )!;
+    expect(closeBtn).not.toBeNull();
+    expect(closeBtn.querySelector('svg[data-ui-icon]')).not.toBeNull();
+
+    await act(async () => {
+      closeBtn.click();
+    });
+    expect(container.querySelector('[role="dialog"]')).toBeNull();
   });
 
   it('organizes built-in rules into a dedicated Built-in Rules Dashboard tab and syncs the 4-tab Guide panel', async () => {
@@ -499,5 +575,418 @@ describe('Dashboard Right-Hand Guide & Tips Side Panel', () => {
     expect((store[STORAGE_KEYS.SETTINGS] as ExtensionSettings).hideNsfwContent).toBe(true);
     expect(builtInNavBtn.textContent).toContain('Built-in Rules (2/2)');
     expect(mainBuiltIn.textContent).toContain('2 of 2 enabled');
+
+    // Recent Activity tab displays All-Time Stats from snapshot.stats & synchronized Guide copy
+    const activityNavBtn = navButtons.find((b) => b.textContent?.includes('Activity'))!;
+    await act(async () => {
+      activityNavBtn.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    const mainActivity = container.querySelector('.dash-main')!.textContent ?? '';
+    const guideActivity = container.querySelector('#dash-guide-panel')!.textContent ?? '';
+    expect(mainActivity).toContain('All-Time Stats');
+    expect(mainActivity).toContain('Total Hidden');
+    expect(mainActivity).toContain('Total Highlighted');
+    expect(guideActivity).toContain('All-Time Stats vs. Popup');
+  });
+
+  it('renders a decorative inline SVG icon inside every Dashboard and Guide button across all tabs', async () => {
+    createMockChrome({ advancedMode: true });
+
+    root = createRoot(container);
+    await act(async () => {
+      root!.render(React.createElement(DashboardApp));
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    const assertAllButtonsHaveIcons = (contextLabel: string) => {
+      const controls = [
+        ...container.querySelectorAll<HTMLElement>('button, label.btn'),
+      ];
+      expect(controls.length).toBeGreaterThan(0);
+      for (const ctrl of controls) {
+        const icon = ctrl.querySelector('svg[data-ui-icon]');
+        expect(
+          icon,
+          `Missing icon in ${contextLabel} control "${ctrl.textContent || ctrl.getAttribute('aria-label')}"`
+        ).not.toBeNull();
+        expect(icon?.getAttribute('aria-hidden')).toBe('true');
+      }
+    };
+
+    // Check every Dashboard tab in Advanced mode (including Sandbox, Built-in Rules, Smart AI, Diagnostics)
+    assertAllButtonsHaveIcons('My Topics');
+
+    const navButtons = [...container.querySelectorAll<HTMLButtonElement>('.dash-nav-btn')];
+    for (const navBtn of navButtons.slice(1)) {
+      const label = navBtn.textContent ?? 'tab';
+      await act(async () => {
+        navBtn.click();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      assertAllButtonsHaveIcons(label);
+    }
+  });
+
+  it('disables the Thumbnails checkbox and Sandbox Thumbnails button with a tooltip when visual Smart AI is disabled', async () => {
+    createMockChrome(
+      { advancedMode: true, aiEnabled: true, modelPack: 'text-only-lite' },
+      { state: 'ready', modelPack: 'text-only-lite', visionReady: false }
+    );
+
+    root = createRoot(container);
+    await act(async () => {
+      root!.render(React.createElement(DashboardApp));
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    const thumbLabel = [...container.querySelectorAll<HTMLLabelElement>('label.checkbox-item')].find(
+      (l) => l.textContent?.includes('Thumbnails & Video Frames')
+    )!;
+    const thumbCheckbox = thumbLabel.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
+    expect(thumbCheckbox.disabled).toBe(true);
+    expect(thumbCheckbox.checked).toBe(false);
+    expect(thumbLabel.classList.contains('checkbox-item--disabled')).toBe(true);
+    expect(thumbCheckbox.title.toLowerCase()).toContain('smart ai');
+    expect(thumbCheckbox.title.toLowerCase()).toContain('vision');
+    expect(thumbLabel.getAttribute('data-tooltip')).toBe(thumbCheckbox.title);
+
+    const sandboxGroup = container.querySelector('[aria-label="Sandbox active sources"]')!;
+    const sandboxThumbBtn = [...sandboxGroup.querySelectorAll('button')].find(
+      (b) => b.textContent === 'Thumbnails'
+    )!;
+    expect(sandboxThumbBtn.disabled).toBe(true);
+    expect(sandboxThumbBtn.getAttribute('aria-pressed')).toBe('false');
+    expect(sandboxThumbBtn.title.toLowerCase()).toContain('smart ai');
+    expect(sandboxThumbBtn.title.toLowerCase()).toContain('vision');
+    const slot = sandboxThumbBtn.closest('.source-chip-slot')!;
+    expect(slot.classList.contains('source-chip-slot--disabled')).toBe(true);
+    expect(slot.getAttribute('data-tooltip')).toBe(sandboxThumbBtn.title);
+  });
+
+  it('displays rich download telemetry, stage stepper, per-file breakdown, and working Pause/Resume/Cancel buttons in Smart AI', async () => {
+    const downloadDetails = {
+      packId: 'multilingual-lite' as const,
+      phase: 'downloading' as const,
+      loadedBytes: 280 * 1024 * 1024,
+      totalBytes: 572 * 1024 * 1024,
+      networkLoadedBytes: 280 * 1024 * 1024,
+      networkTotalBytes: 572 * 1024 * 1024,
+      speedBytesPerSec: 12.5 * 1024 * 1024,
+      etaSeconds: 23,
+      completedFiles: 4,
+      totalFiles: 11,
+      cachedFiles: 2,
+      activeConnections: 3,
+      startedAt: Date.now() - 10_000,
+      files: [
+        {
+          id: 'config',
+          file: 'config.json',
+          label: 'Text AI config',
+          stage: 'text' as const,
+          loadedBytes: 1765,
+          totalBytes: 1765,
+          progress: 100,
+          status: 'cached' as const,
+        },
+        {
+          id: 'weights',
+          file: 'onnx/model_q4.onnx_data',
+          label: 'EmbeddingGemma-300M weights (q4)',
+          stage: 'text' as const,
+          loadedBytes: 120 * 1024 * 1024,
+          totalBytes: 188 * 1024 * 1024,
+          progress: 64,
+          status: 'downloading' as const,
+          speedBytesPerSec: 8.2 * 1024 * 1024,
+        },
+      ],
+      canPause: true,
+      canResume: false,
+      canCancel: true,
+    };
+
+    const { chromeMock } = createMockChrome(
+      { advancedMode: false, aiEnabled: true, modelPack: 'multilingual-lite' },
+      {
+        state: 'downloading',
+        modelPack: 'multilingual-lite',
+        visionReady: false,
+        downloadProgress: 49,
+        downloadFile: 'EmbeddingGemma-300M weights (q4)',
+        downloadDetails,
+      }
+    );
+
+    root = createRoot(container);
+    await act(async () => {
+      root!.render(React.createElement(DashboardApp));
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    const smartAiNav = [...container.querySelectorAll<HTMLButtonElement>('.dash-nav-btn')].find((b) =>
+      b.textContent?.includes('Smart AI')
+    )!;
+    await act(async () => {
+      smartAiNav.click();
+    });
+
+    const mainText = container.querySelector('.dash-main')!.textContent ?? '';
+    expect(mainText).toContain('1. Download Weights');
+    expect(mainText).toContain('2. Load Text AI');
+    expect(mainText).toContain('3. Load Vision AI');
+    expect(mainText).toContain('280.0 MB / 572.0 MB');
+    expect(mainText).toContain('12.5 MB/s');
+    expect(mainText).toContain('~23s');
+    expect(mainText).toContain('4 / 11');
+    expect(mainText).toContain('2 from cache');
+    expect(mainText).toContain('EmbeddingGemma-300M weights (q4)');
+
+    const pauseBtn = [...container.querySelectorAll<HTMLButtonElement>('.download-controls button')].find(
+      (b) => b.textContent === 'Pause'
+    )!;
+    const cancelBtn = [...container.querySelectorAll<HTMLButtonElement>('.download-controls button')].find(
+      (b) => b.textContent === 'Cancel'
+    )!;
+    expect(pauseBtn).toBeDefined();
+    expect(cancelBtn).toBeDefined();
+
+    await act(async () => {
+      pauseBtn.click();
+      cancelBtn.click();
+      await Promise.resolve();
+    });
+    expect(chromeMock.runtime.sendMessage).toHaveBeenCalledWith({
+      type: 'UI_PAUSE_MODEL_DOWNLOAD',
+    });
+    expect(chromeMock.runtime.sendMessage).toHaveBeenCalledWith({
+      type: 'UI_CANCEL_MODEL_DOWNLOAD',
+    });
+
+    // Also test Paused state shows Resume button and triggers UI_RESUME_MODEL_DOWNLOAD
+    await act(async () => {
+      root!.unmount();
+    });
+    createMockChrome(
+      { advancedMode: false, aiEnabled: true, modelPack: 'multilingual-lite' },
+      {
+        state: 'paused',
+        modelPack: 'multilingual-lite',
+        visionReady: false,
+        downloadProgress: 49,
+        downloadDetails: {
+          ...downloadDetails,
+          phase: 'paused',
+          speedBytesPerSec: 0,
+          etaSeconds: null,
+          activeConnections: 0,
+          canPause: false,
+          canResume: true,
+          canCancel: true,
+        },
+      }
+    );
+    const { chromeMock: pausedMock } = createMockChrome(
+      { advancedMode: false, aiEnabled: true, modelPack: 'multilingual-lite' },
+      {
+        state: 'paused',
+        modelPack: 'multilingual-lite',
+        visionReady: false,
+        downloadProgress: 49,
+        downloadDetails: {
+          ...downloadDetails,
+          phase: 'paused',
+          speedBytesPerSec: 0,
+          etaSeconds: null,
+          activeConnections: 0,
+          canPause: false,
+          canResume: true,
+          canCancel: true,
+        },
+      }
+    );
+    root = createRoot(container);
+    await act(async () => {
+      root!.render(React.createElement(DashboardApp));
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    const smartAiNavPaused = [
+      ...container.querySelectorAll<HTMLButtonElement>('.dash-nav-btn'),
+    ].find((b) => b.textContent?.includes('Smart AI'))!;
+    await act(async () => {
+      smartAiNavPaused.click();
+    });
+
+    const resumeBtn = [
+      ...container.querySelectorAll<HTMLButtonElement>('.download-controls button'),
+    ].find((b) => b.textContent === 'Resume')!;
+    expect(resumeBtn).toBeDefined();
+    await act(async () => {
+      resumeBtn.click();
+      await Promise.resolve();
+    });
+    expect(pausedMock.runtime.sendMessage).toHaveBeenCalledWith({
+      type: 'UI_RESUME_MODEL_DOWNLOAD',
+      modelPack: 'multilingual-lite',
+    });
+  });
+
+  it('keeps unfinished setup stages active rather than completed while loading and switching models', async () => {
+    const baseCompletedDetails = {
+      packId: 'multilingual-balanced' as const,
+      phase: 'initializing_text' as const,
+      loadedBytes: 679.1 * 1024 * 1024,
+      totalBytes: 679.1 * 1024 * 1024,
+      networkLoadedBytes: 679.1 * 1024 * 1024,
+      networkTotalBytes: 679.1 * 1024 * 1024,
+      speedBytesPerSec: 0,
+      etaSeconds: null,
+      completedFiles: 11,
+      totalFiles: 11,
+      cachedFiles: 0,
+      activeConnections: 0,
+      startedAt: Date.now() - 20_000,
+      files: [],
+      canPause: false,
+      canResume: false,
+      canCancel: true,
+    };
+
+    const renderSmartAi = async (modelStatusOverride: Record<string, unknown>, modelPack = 'multilingual-balanced') => {
+      if (root) {
+        await act(async () => {
+          root!.unmount();
+        });
+      }
+      createMockChrome(
+        { advancedMode: false, aiEnabled: true, modelPack: modelPack as 'multilingual-balanced' | 'text-only-lite' },
+        modelStatusOverride
+      );
+      root = createRoot(container);
+      await act(async () => {
+        root!.render(React.createElement(DashboardApp));
+      });
+      await act(async () => {
+        await Promise.resolve();
+      });
+      const smartAiNav = [...container.querySelectorAll<HTMLButtonElement>('.dash-nav-btn')].find(
+        (b) => b.textContent?.includes('Smart AI')
+      )!;
+      await act(async () => {
+        smartAiNav.click();
+      });
+    };
+
+    const getStepClasses = () =>
+      [...container.querySelectorAll<HTMLElement>('.download-stepper .download-step')].map((el) => ({
+        text: el.textContent ?? '',
+        done: el.classList.contains('download-step--done'),
+        active: el.classList.contains('download-step--active'),
+      }));
+
+    // 1. Step 1/3 text AI warmup at 36%: only Download Weights is done; Load Text AI is active; Load Vision AI is pending
+    await renderSmartAi({
+      state: 'loading',
+      modelPack: 'multilingual-balanced',
+      visionReady: false,
+      downloadProgress: 36,
+      downloadFile: 'Step 1/3: Warming up text AI (WASM)...',
+      loadPhase: 'initializing_text',
+      downloadDetails: baseCompletedDetails,
+    });
+
+    const step1States = getStepClasses();
+    expect(step1States).toHaveLength(3);
+    expect(step1States[0]).toMatchObject({ text: '1. Download Weights', done: true, active: false });
+    expect(step1States[1]).toMatchObject({ text: '2. Load Text AI', done: false, active: true });
+    expect(step1States[2]).toMatchObject({ text: '3. Load Vision AI', done: false, active: false });
+
+    const step1Text = container.querySelector('.download-panel')!.textContent ?? '';
+    expect(step1Text).toContain('Initializing EmbeddingGemma text engine...');
+    expect(step1Text).toContain('100% downloaded');
+    expect(step1Text).not.toContain('36% complete');
+    expect(step1Text).toContain('Loading Text AI');
+    expect(step1Text).toContain('Initializing');
+
+    // 2. Step 2/3 & 3/3 vision init at 72%: Download Weights and Load Text AI are done; Load Vision AI is active
+    await renderSmartAi({
+      state: 'loading',
+      modelPack: 'multilingual-balanced',
+      visionReady: false,
+      downloadProgress: 72,
+      downloadFile: 'Step 3/3: Vision AI (WEBGPU) (vision_model_fp16.onnx)',
+      loadPhase: 'initializing_vision',
+      downloadDetails: { ...baseCompletedDetails, phase: 'initializing_vision' },
+    });
+
+    const step2States = getStepClasses();
+    expect(step2States[0]).toMatchObject({ done: true, active: false });
+    expect(step2States[1]).toMatchObject({ done: true, active: false });
+    expect(step2States[2]).toMatchObject({ done: false, active: true });
+
+    // 3. Finalizing rules (warming_up) at 98%: final step remains active until state === 'ready'
+    await renderSmartAi({
+      state: 'loading',
+      modelPack: 'multilingual-balanced',
+      visionReady: true,
+      downloadProgress: 98,
+      downloadFile: 'Finalizing topic rules...',
+      loadPhase: 'warming_up',
+      downloadDetails: { ...baseCompletedDetails, phase: 'warming_up' },
+    });
+
+    const step3States = getStepClasses();
+    expect(step3States[0]).toMatchObject({ done: true, active: false });
+    expect(step3States[1]).toMatchObject({ done: true, active: false });
+    expect(step3States[2]).toMatchObject({ done: false, active: true });
+
+    // 4. Text-only pack during warming_up at 98%: Step 2 remains active (never all steps done while loading)
+    await renderSmartAi(
+      {
+        state: 'loading',
+        modelPack: 'text-only-lite',
+        visionReady: false,
+        downloadProgress: 98,
+        downloadFile: 'Finalizing topic rules...',
+        loadPhase: 'warming_up',
+        downloadDetails: { ...baseCompletedDetails, packId: 'text-only-lite', phase: 'warming_up' },
+      },
+      'text-only-lite'
+    );
+
+    const textOnlyStates = getStepClasses();
+    expect(textOnlyStates).toHaveLength(2);
+    expect(textOnlyStates[0]).toMatchObject({ text: '1. Download Weights', done: true, active: false });
+    expect(textOnlyStates[1]).toMatchObject({ text: '2. Load Text AI', done: false, active: true });
+
+    // 5. Switching between already-cached packs (no downloadDetails, uses ModelStatus.loadPhase)
+    await renderSmartAi({
+      state: 'loading',
+      modelPack: 'multilingual-balanced',
+      visionReady: false,
+      downloadProgress: 70,
+      downloadFile: 'Step 3/3: Thumbnail & video vision AI',
+      loadPhase: 'initializing_vision',
+      downloadDetails: undefined,
+    });
+
+    const cachedSwitchStates = getStepClasses();
+    expect(cachedSwitchStates[0]).toMatchObject({ done: true, active: false });
+    expect(cachedSwitchStates[1]).toMatchObject({ done: true, active: false });
+    expect(cachedSwitchStates[2]).toMatchObject({ done: false, active: true });
+    expect(container.querySelector('.download-panel')!.textContent).toContain(
+      'Initializing SigLIP 2 vision engine...'
+    );
   });
 });

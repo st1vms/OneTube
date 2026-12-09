@@ -1,5 +1,6 @@
 import { classifyYouTubePageType } from '../../shared/diagnostics';
 import { formatMatchReason } from '../../shared/match-reason';
+import type { CardInteractionMetaItem } from '../../shared/messages';
 import type {
   DiagnosticLevel,
   RuleMatch,
@@ -8,6 +9,10 @@ import type {
   VideoEvaluationResult,
 } from '../../shared/types';
 import {
+  hasCardLostVideoLinkToNotice,
+  isYouTubeCardElementDismissed,
+} from '../native-menu-anchor';
+import {
   getMatchedHighlighters,
   getReadablePillTextColor,
   hideTagTooltip,
@@ -15,13 +20,16 @@ import {
   showTagTooltip,
 } from '../renderers/highlight-shelf';
 import {
+  applyRevealedBlockedState,
   mountMaskOnCard,
   removeMaskFromCard,
+  removeRevealedBlockedState,
   type MaskOverlayVariant,
 } from '../renderers/mask-overlay';
 import {
   extractCardInput,
   isInsideHiddenYouTubePage,
+  isInsideSearchSecondaryPanel,
   isSearchResultsPage,
   type ShelfMountPoint,
 } from '../selectors';
@@ -69,7 +77,7 @@ function clearMismatchedStampedMusicAttrs(
 }
 
 const OWN_OVERLAY_SELECTOR =
-  '.ytai-shelf, [data-ytai-role="mask-overlay"], [data-ytai-role="inline-pill"], [data-ytai-role="highlight-toast"], [data-ytai-role="tag-tooltip"]';
+  '.ytai-shelf, [data-ytai-role="mask-overlay"], [data-ytai-role="inline-pill"], [data-ytai-role="rehide-chip"], [data-ytai-role="revealed-filter-pills"], [data-ytai-role="highlight-toast"], [data-ytai-role="tag-tooltip"]';
 
 const FILTER_CHIP_CONTAINER_SELECTOR =
   'ytd-feed-filter-chip-bar-renderer, yt-chip-cloud-renderer, yt-tab-group-shape, tp-yt-paper-tabs';
@@ -169,14 +177,48 @@ function removeInlineHighlight(el: HTMLElement): void {
   }
 }
 
+const GENERIC_CHANNEL_NAMES = new Set(['youtube', 'mix', 'unknown', 'music']);
+
+function collectNormalizedChannelKeys(channelUrl?: string, channelName?: string): string[] {
+  const keys: string[] = [];
+  if (channelUrl) {
+    try {
+      const parsed = new URL(channelUrl, 'https://www.youtube.com');
+      const path = parsed.pathname.replace(/\/+$/, '').toLowerCase();
+      if (path && path !== '/') {
+        keys.push(`url:${path}`);
+      }
+    } catch {
+      const clean = channelUrl.trim().replace(/\/+$/, '').toLowerCase();
+      if (clean) keys.push(`url:${clean}`);
+    }
+  }
+  if (channelName) {
+    const clean = channelName.replace(/\s+/g, ' ').trim().toLocaleLowerCase();
+    if (clean.length >= 2 && !GENERIC_CHANNEL_NAMES.has(clean)) {
+      keys.push(`name:${clean}`);
+    }
+  }
+  return keys;
+}
+
+function preferChannelUrl(prev?: string, next?: string): string | undefined {
+  if (!next) return prev;
+  if (!prev) return next;
+  if (next.includes('/@') && !prev.includes('/@')) return next;
+  return prev;
+}
+
 export class CardSurfaceScanner {
   private readonly surface: Extract<SurfaceType, 'feed' | 'sidebar'>;
   private readonly cardSelector: string;
   private readonly scanRootResolver: () => ParentNode | null;
   private readonly deduplicateOriginal: () => boolean;
   private readonly shelf: HighlightShelfController;
+  private readonly interactionMetaByVideoId = new Map<string, CardInteractionMetaItem>();
   private readonly onRequestEvaluate: (videos: VideoCardInput[]) => void;
   private readonly onFilterChipChanged?: () => void;
+  private readonly onPageStatsChanged?: () => void;
   private readonly onDiagnostic?: (
     level: DiagnosticLevel,
     event: string,
@@ -188,6 +230,8 @@ export class CardSurfaceScanner {
   private readonly trackedByVideoId = new Map<string, TrackedCard>();
   private readonly elementToVideoId = new WeakMap<HTMLElement, string>();
   private readonly revealedFeedMasks = new Set<string>();
+  private readonly dismissedVideoIds = new Set<string>();
+  private readonly dismissedChannelKeys = new Set<string>();
   private readonly recentResultsByKey = new Map<string, CachedCardResult>();
   private readonly visibleElements = new WeakSet<Element>();
 
@@ -221,7 +265,13 @@ export class CardSurfaceScanner {
     deduplicateOriginal?: () => boolean;
     maxShelfItems?: () => number;
     onRequestEvaluate: (videos: VideoCardInput[]) => void;
+    onOpenNativeMenu?: (
+      sourceCard: HTMLElement,
+      anchorBtn: HTMLElement,
+      card: Pick<VideoCardInput, 'videoId' | 'channelName' | 'channelUrl'>
+    ) => void;
     onFilterChipChanged?: () => void;
+    onPageStatsChanged?: () => void;
     onDiagnostic?: (
       level: DiagnosticLevel,
       event: string,
@@ -235,13 +285,213 @@ export class CardSurfaceScanner {
     this.deduplicateOriginal = options.deduplicateOriginal ?? (() => true);
     this.onRequestEvaluate = options.onRequestEvaluate;
     this.onFilterChipChanged = options.onFilterChipChanged;
+    this.onPageStatsChanged = options.onPageStatsChanged;
     this.onDiagnostic = options.onDiagnostic;
     this.shelf = new HighlightShelfController({
       orientation: options.surface === 'sidebar' ? 'vertical' : 'horizontal',
       mountResolver: options.mountResolver,
       deduplicateOriginal: this.deduplicateOriginal,
       maxDisplayedItems: options.maxShelfItems,
+      onRevealConflict: (videoId) => {
+        const rec = this.trackedByVideoId.get(videoId);
+        if (!rec?.lastResult) return;
+        const allFilters = rec.lastResult.allMatches.filter((m) => m.ruleType === 'filter');
+        const activeFilters =
+          allFilters.length > 0
+            ? allFilters
+            : rec.lastResult.topFilter
+              ? [rec.lastResult.topFilter]
+              : [];
+        for (const f of activeFilters) {
+          this.revealedFeedMasks.add(`${videoId}:${f.ruleId}`);
+        }
+        this.applyEvaluationResult(rec.lastResult, true);
+      },
+      onRehideConflict: (videoId) => {
+        this.rehideVideo(videoId);
+      },
+      onOpenNativeMenu: options.onOpenNativeMenu,
     });
+  }
+
+  public ingestCardInteractionMeta(items: CardInteractionMetaItem[]): void {
+    for (const item of items) {
+      if (!item?.videoId || (!item.channelUrl && !item.animatedPreviewUrl)) continue;
+      const prev = this.interactionMetaByVideoId.get(item.videoId);
+      const merged: CardInteractionMetaItem = {
+        videoId: item.videoId,
+        channelUrl: preferChannelUrl(prev?.channelUrl, item.channelUrl),
+        animatedPreviewUrl: item.animatedPreviewUrl || prev?.animatedPreviewUrl,
+      };
+      if (
+        this.interactionMetaByVideoId.size >= 1500 &&
+        !this.interactionMetaByVideoId.has(item.videoId)
+      ) {
+        const oldest = this.interactionMetaByVideoId.keys().next().value;
+        if (oldest) this.interactionMetaByVideoId.delete(oldest);
+      }
+      this.interactionMetaByVideoId.set(item.videoId, merged);
+
+      const tracked = this.trackedByVideoId.get(item.videoId);
+      if (tracked) {
+        const nextChannelUrl = tracked.input.isMix
+          ? undefined
+          : preferChannelUrl(tracked.input.channelUrl, merged.channelUrl);
+        const nextPreviewUrl = merged.animatedPreviewUrl || tracked.input.animatedPreviewUrl;
+        if (
+          nextChannelUrl !== tracked.input.channelUrl ||
+          nextPreviewUrl !== tracked.input.animatedPreviewUrl
+        ) {
+          tracked.input = {
+            ...tracked.input,
+            channelUrl: nextChannelUrl,
+            animatedPreviewUrl: nextPreviewUrl,
+          };
+          this.shelf.updateCardInteractionMeta(item.videoId, {
+            channelUrl: nextChannelUrl,
+            animatedPreviewUrl: nextPreviewUrl,
+          });
+        }
+      }
+    }
+  }
+
+  private isInputDismissed(
+    input: Pick<VideoCardInput, 'videoId' | 'channelName' | 'channelUrl' | 'isMix'>
+  ): boolean {
+    if (this.dismissedVideoIds.has(input.videoId)) return true;
+    if (!input.isMix && this.dismissedChannelKeys.size > 0) {
+      for (const key of collectNormalizedChannelKeys(input.channelUrl, input.channelName)) {
+        if (this.dismissedChannelKeys.has(key)) return true;
+      }
+    }
+    return false;
+  }
+
+  private disposeDismissedVideo(videoId: string, preserveDeduped: boolean): boolean {
+    const rec = this.trackedByVideoId.get(videoId);
+    const wasInShelf = this.shelf.getSortedEntries().some((e) => e.card.videoId === videoId);
+    this.shelf.removeVideo(videoId, { preserveDeduped });
+    this.clearRevealedForVideo(videoId);
+    if (this.ruleSetHash) {
+      this.recentResultsByKey.delete(`${this.ruleSetHash}:${videoId}`);
+    }
+    if (!rec) {
+      return wasInShelf;
+    }
+    for (const el of rec.elements) {
+      if (!el.isConnected) continue;
+      removeMaskFromCard(el);
+      removeRevealedBlockedState(el);
+      removeInlineHighlight(el);
+      if (!preserveDeduped) {
+        el.removeAttribute('data-ytai-deduped');
+      }
+    }
+    this.trackedByVideoId.delete(videoId);
+    return true;
+  }
+
+  /**
+   * Immediately disposes a video (or all videos from the same channel on this page)
+   * when the user clicks "Not interested" or "Don't recommend channel" in YouTube's
+   * native options menu from the Highlighted Shelf.
+   */
+  public dismissVideoOrChannel(info: {
+    videoId: string;
+    scope: 'video' | 'channel';
+    channelName?: string;
+    channelUrl?: string;
+  }): void {
+    if (!info.videoId) return;
+    const preserveDeduped = this.deduplicateOriginal();
+    const primaryRec = this.trackedByVideoId.get(info.videoId);
+    this.dismissedVideoIds.add(info.videoId);
+
+    const channelKeys = new Set<string>();
+    if (info.scope === 'channel' && !primaryRec?.input.isMix) {
+      for (const key of collectNormalizedChannelKeys(info.channelUrl, info.channelName)) {
+        channelKeys.add(key);
+      }
+      if (primaryRec) {
+        for (const key of collectNormalizedChannelKeys(
+          primaryRec.input.channelUrl,
+          primaryRec.input.channelName
+        )) {
+          channelKeys.add(key);
+        }
+      }
+      for (const key of channelKeys) {
+        this.dismissedChannelKeys.add(key);
+      }
+    }
+
+    let changed = this.disposeDismissedVideo(info.videoId, preserveDeduped);
+
+    if (channelKeys.size > 0) {
+      for (const [vid, rec] of [...this.trackedByVideoId]) {
+        if (rec.input.isMix) continue;
+        const recKeys = collectNormalizedChannelKeys(rec.input.channelUrl, rec.input.channelName);
+        if (recKeys.some((k) => channelKeys.has(k))) {
+          this.dismissedVideoIds.add(vid);
+          if (this.disposeDismissedVideo(vid, preserveDeduped)) {
+            changed = true;
+          }
+        }
+      }
+    }
+
+    if (changed) {
+      this.onPageStatsChanged?.();
+    }
+  }
+
+  public getLivePageCounts(): {
+    scannedIds: Set<string>;
+    blockedIds: Set<string>;
+    highlightedIds: Set<string>;
+  } {
+    const scannedIds = new Set<string>();
+    const blockedIds = new Set<string>();
+    const highlightedIds = new Set<string>();
+    if (!this.active || !this.masterEnabled) {
+      return { scannedIds, blockedIds, highlightedIds };
+    }
+    for (const rec of this.trackedByVideoId.values()) {
+      const res = rec.lastResult;
+      if (!res) continue;
+      if (this.ruleSetHash && res.ruleSetHash && res.ruleSetHash !== this.ruleSetHash) continue;
+      let hasVisibleEl = false;
+      for (const el of rec.elements) {
+        if (el.isConnected && !isInsideHiddenYouTubePage(el)) {
+          hasVisibleEl = true;
+          break;
+        }
+      }
+      if (!hasVisibleEl) continue;
+      scannedIds.add(rec.videoId);
+      if (res.topFilter) {
+        blockedIds.add(rec.videoId);
+      } else if (res.topHighlighter) {
+        highlightedIds.add(rec.videoId);
+      }
+    }
+    return { scannedIds, blockedIds, highlightedIds };
+  }
+
+  private rehideVideo(videoId: string): void {
+    this.clearRevealedForVideo(videoId);
+    this.shelf.unmarkRevealed(videoId);
+    const rec = this.trackedByVideoId.get(videoId);
+    if (!rec) return;
+    for (const targetEl of rec.elements) {
+      if (targetEl.isConnected) {
+        removeRevealedBlockedState(targetEl);
+      }
+    }
+    if (rec.lastResult && (!this.ruleSetHash || rec.lastResult.ruleSetHash === this.ruleSetHash)) {
+      this.applyEvaluationResult(rec.lastResult, true);
+    }
   }
 
   public start(ruleSetHash: string, masterEnabled: boolean): void {
@@ -328,6 +578,8 @@ export class CardSurfaceScanner {
         'title',
         'src',
         'hidden',
+        'is-dismissed',
+        'dismissed',
         'role',
         'selected',
         'aria-selected',
@@ -472,15 +724,19 @@ export class CardSurfaceScanner {
     for (const rec of this.trackedByVideoId.values()) {
       for (const el of rec.elements) {
         removeMaskFromCard(el);
+        removeRevealedBlockedState(el);
         removeInlineHighlight(el);
         el.removeAttribute('data-ytai-deduped');
       }
     }
     this.trackedByVideoId.clear();
-    // Reset manual "Reveal anyway" state whenever switching pages/routes
+    // Reset manual "Reveal anyway" and page dismissal state whenever switching pages/routes
     this.revealedFeedMasks.clear();
+    this.dismissedVideoIds.clear();
+    this.dismissedChannelKeys.clear();
     this.lastActiveChipSignature = null;
     this.shelf.clear();
+    this.onPageStatsChanged?.();
   }
 
   private clearRevealedForVideo(videoId: string): void {
@@ -517,10 +773,12 @@ export class CardSurfaceScanner {
       for (const rec of this.trackedByVideoId.values()) {
         for (const el of rec.elements) {
           removeMaskFromCard(el);
+          removeRevealedBlockedState(el);
           removeInlineHighlight(el);
         }
       }
       this.shelf.clear();
+      this.onPageStatsChanged?.();
       return;
     }
 
@@ -531,7 +789,11 @@ export class CardSurfaceScanner {
       rec.inFlightAt = 0;
       rec.lastResult = undefined;
       for (const el of [...rec.elements]) {
-        if (!el.isConnected) rec.elements.delete(el);
+        if (!el.isConnected) {
+          rec.elements.delete(el);
+        } else {
+          removeRevealedBlockedState(el);
+        }
       }
       if (rec.elements.size === 0) {
         this.shelf.removeVideo(videoId);
@@ -540,6 +802,7 @@ export class CardSurfaceScanner {
         rec.element = rec.elements.values().next().value!;
       }
     }
+    this.onPageStatsChanged?.();
     this.scanNow();
     this.scheduleUnevaluatedRetry(true);
   }
@@ -571,7 +834,11 @@ export class CardSurfaceScanner {
     return 'feed';
   }
 
-  public applyEvaluationResult(result: VideoEvaluationResult, fromLocalCache = false): void {
+  public applyEvaluationResult(
+    result: VideoEvaluationResult,
+    fromLocalCache = false,
+    resolvedMeta?: { title?: string; channelName?: string; channelUrl?: string }
+  ): void {
     if (!this.active || result.surface !== this.surface) return;
     if (!this.masterEnabled) return;
     // Ignore stale in-flight or pre-boot empty-hash results from a previous ruleset
@@ -579,6 +846,12 @@ export class CardSurfaceScanner {
 
     const rec = this.trackedByVideoId.get(result.videoId);
     if (!rec) return;
+    if (resolvedMeta?.channelUrl && !rec.input.isMix) {
+      const nextChannelUrl = preferChannelUrl(rec.input.channelUrl, resolvedMeta.channelUrl);
+      if (nextChannelUrl !== rec.input.channelUrl) {
+        rec.input = { ...rec.input, channelUrl: nextChannelUrl };
+      }
+    }
 
     const connectedEls: HTMLElement[] = [];
     for (const el of [...rec.elements]) {
@@ -678,6 +951,24 @@ export class CardSurfaceScanner {
     );
 
     const shouldDedup = this.deduplicateOriginal();
+    const applyFilterRevealedOnElements = (
+      els: HTMLElement[],
+      opts: { skipOutline?: boolean; skipFilterPills?: boolean } = {}
+    ) => {
+      if (!effectiveResult.topFilter || activeFilters.length === 0) return;
+      for (const el of els) {
+        if (!el.isConnected) continue;
+        const variant = this.resolveMaskVariant(el) === 'compact' ? 'compact' : 'card';
+        applyRevealedBlockedState(el, {
+          match: activeFilters[0],
+          allFilterMatches: activeFilters,
+          variant,
+          skipOutline: opts.skipOutline,
+          skipFilterPills: opts.skipFilterPills,
+          onRehide: () => this.rehideVideo(effectiveResult.videoId),
+        });
+      }
+    };
 
     // 1. Highlighted video -> goes into dedicated Highlighted Shelf.
     //    On Home/Subs/Sidebar, original slot is deduplicated via attribute.
@@ -691,6 +982,7 @@ export class CardSurfaceScanner {
       if (shouldDedup) {
         for (const el of connectedEls) {
           removeMaskFromCard(el);
+          removeRevealedBlockedState(el);
           removeInlineHighlight(el);
         }
       } else if (effectiveResult.topFilter && unrevealedFilters.length > 0) {
@@ -707,13 +999,17 @@ export class CardSurfaceScanner {
                 this.revealedFeedMasks.add(`${effectiveResult.videoId}:${f.ruleId}`);
               }
               this.shelf.markRevealed(effectiveResult.videoId);
-              for (const targetEl of rec.elements) {
-                if (!targetEl.isConnected) continue;
+              const liveEls = [...rec.elements].filter((targetEl) => targetEl.isConnected);
+              for (const targetEl of liveEls) {
                 removeMaskFromCard(targetEl);
                 if (matchedHighlighters.length > 0) {
                   applyInlineHighlight(targetEl, matchedHighlighters);
                 }
               }
+              applyFilterRevealedOnElements(liveEls, {
+                skipOutline: matchedHighlighters.length > 0,
+                skipFilterPills: matchedHighlighters.length > 0,
+              });
             },
           });
         }
@@ -722,7 +1018,18 @@ export class CardSurfaceScanner {
           removeMaskFromCard(el);
           applyInlineHighlight(el, matchedHighlighters);
         }
+        if (effectiveResult.topFilter && activeFilters.length > 0) {
+          applyFilterRevealedOnElements(connectedEls, {
+            skipOutline: matchedHighlighters.length > 0,
+            skipFilterPills: matchedHighlighters.length > 0,
+          });
+        } else {
+          for (const el of connectedEls) {
+            removeRevealedBlockedState(el);
+          }
+        }
       }
+      this.onPageStatsChanged?.();
       return;
     }
 
@@ -745,19 +1052,34 @@ export class CardSurfaceScanner {
             for (const f of activeFilters) {
               this.revealedFeedMasks.add(`${effectiveResult.videoId}:${f.ruleId}`);
             }
-            for (const targetEl of rec.elements) {
-              if (targetEl.isConnected) removeMaskFromCard(targetEl);
+            const liveEls = [...rec.elements].filter((targetEl) => targetEl.isConnected);
+            for (const targetEl of liveEls) {
+              removeMaskFromCard(targetEl);
             }
+            applyFilterRevealedOnElements(liveEls);
           },
         });
       }
+      this.onPageStatsChanged?.();
       return;
     }
 
-    // 3. Clean video -> remove any stale overlay
+    // 2B. Filter matched but already revealed by user -> keep rose highlight + top-right Hide chip
+    if (effectiveResult.topFilter && activeFilters.length > 0) {
+      for (const el of connectedEls) {
+        removeMaskFromCard(el);
+      }
+      applyFilterRevealedOnElements(connectedEls);
+      this.onPageStatsChanged?.();
+      return;
+    }
+
+    // 3. Clean video -> remove any stale overlay or revealed-blocked highlight
     for (const el of connectedEls) {
       removeMaskFromCard(el);
+      removeRevealedBlockedState(el);
     }
+    this.onPageStatsChanged?.();
   }
 
   public markVisualEvaluated(videoId: string, ruleSetHash: string): void {
@@ -848,20 +1170,48 @@ export class CardSurfaceScanner {
       }
     }
 
-    // Prune tracked cards detached or hidden by in-place YouTube filter chips (e.g. Video/Shorts)
+    // Prune tracked cards detached, hidden by filter chips, or dismissed via YouTube's native menu
+    let prunedTracked = false;
+    const preserveDedupedOnDismiss = this.deduplicateOriginal();
     for (const [vid, rec] of [...this.trackedByVideoId]) {
+      let dismissedInDom = false;
       for (const prevEl of [...rec.elements]) {
-        if (!prevEl.isConnected || isInsideHiddenYouTubePage(prevEl)) {
+        const elDismissed =
+          prevEl.isConnected &&
+          (isYouTubeCardElementDismissed(prevEl) || hasCardLostVideoLinkToNotice(prevEl));
+        if (elDismissed) {
+          dismissedInDom = true;
+        }
+        if (
+          !prevEl.isConnected ||
+          isInsideHiddenYouTubePage(prevEl) ||
+          (this.surface === 'feed' && isInsideSearchSecondaryPanel(prevEl)) ||
+          elDismissed
+        ) {
           rec.elements.delete(prevEl);
         }
       }
       if (rec.elements.size === 0) {
-        this.shelf.removeVideo(vid);
+        if (dismissedInDom) {
+          this.dismissedVideoIds.add(vid);
+        }
+        this.shelf.removeVideo(vid, {
+          preserveDeduped: dismissedInDom && preserveDedupedOnDismiss,
+        });
         this.clearRevealedForVideo(vid);
         this.trackedByVideoId.delete(vid);
-      } else if (!rec.element.isConnected || isInsideHiddenYouTubePage(rec.element)) {
+        prunedTracked = true;
+      } else if (
+        !rec.element.isConnected ||
+        isInsideHiddenYouTubePage(rec.element) ||
+        isYouTubeCardElementDismissed(rec.element) ||
+        hasCardLostVideoLinkToNotice(rec.element)
+      ) {
         rec.element = rec.elements.values().next().value!;
       }
+    }
+    if (prunedTracked) {
+      this.onPageStatsChanged?.();
     }
 
     if (this.shelf.getSortedEntries().length > 0) {
@@ -878,13 +1228,33 @@ export class CardSurfaceScanner {
     for (const el of elements) {
       if (el.closest('.ytai-shelf')) continue;
       if (isInsideHiddenYouTubePage(el)) continue;
+      if (this.surface === 'feed' && isInsideSearchSecondaryPanel(el)) continue;
+      if (isYouTubeCardElementDismissed(el)) continue;
       // Avoid nested card matching (e.g., yt-lockup inside ytd-rich-item-renderer)
       if (el.parentElement?.closest(this.cardSelector)) continue;
 
       this.intersectionObserver?.observe(el);
       const priority = this.isElementNearViewport(el) ? 2 : 3;
-      const input = extractCardInput(el, this.surface, priority);
-      if (!input) {
+      const rawInput = extractCardInput(el, this.surface, priority);
+      if (!rawInput) {
+        continue;
+      }
+      const cachedInteraction =
+        this.interactionMetaByVideoId.get(rawInput.videoId) ??
+        (rawInput.seedVideoId
+          ? this.interactionMetaByVideoId.get(rawInput.seedVideoId)
+          : undefined);
+      const input: VideoCardInput = cachedInteraction
+        ? {
+            ...rawInput,
+            channelUrl: rawInput.isMix
+              ? undefined
+              : preferChannelUrl(rawInput.channelUrl, cachedInteraction.channelUrl),
+            animatedPreviewUrl:
+              rawInput.animatedPreviewUrl || cachedInteraction.animatedPreviewUrl,
+          }
+        : rawInput;
+      if (this.isInputDismissed(input)) {
         continue;
       }
 
@@ -892,6 +1262,7 @@ export class CardSurfaceScanner {
       const prevIdOnElement = this.elementToVideoId.get(el);
       if (prevIdOnElement && prevIdOnElement !== input.videoId) {
         removeMaskFromCard(el);
+        removeRevealedBlockedState(el);
         removeInlineHighlight(el);
         el.removeAttribute('data-ytai-deduped');
         clearMismatchedStampedMusicAttrs(el, input.videoId, input.seedVideoId);
@@ -951,7 +1322,15 @@ export class CardSurfaceScanner {
           (!existing.lastResult || (needsVisualPending && now - existing.inFlightAt >= 4000));
 
         existing.element = el;
-        existing.input = input;
+        existing.input = {
+          ...input,
+          durationText: input.durationText || existing.input.durationText,
+          metaText: input.metaText || existing.input.metaText,
+          channelUrl: input.isMix
+            ? undefined
+            : preferChannelUrl(existing.input.channelUrl, input.channelUrl),
+          animatedPreviewUrl: input.animatedPreviewUrl || existing.input.animatedPreviewUrl,
+        };
 
         if (hydratedOrChanged) {
           existing.lastEvaluatedHash = '';

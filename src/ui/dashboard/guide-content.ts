@@ -52,19 +52,19 @@ export const DASHBOARD_TAB_GUIDES: Record<DashboardTabKey, TabGuideSpec> = {
         items: [
           {
             label: 'Hide (Filter)',
-            text: 'Masks matching cards on Home, Subscriptions, Search, Explore hubs (e.g. Music, Gaming, Podcasts), channel pages, and Up Next with a placeholder overlay showing descriptive match tags and hover tooltips for every triggered rule (click "Reveal anyway" anytime; reveals reset when you switch pages or Home filter chips), pre-masks preloaded Shorts before you scroll to them, and can pause & blur Watch playback.',
+            text: 'Masks matching cards on Home, Subscriptions, Search, Explore hubs (e.g. Music, Gaming, Podcasts), channel pages, and Up Next with a placeholder overlay showing descriptive match tags and hover tooltips for every triggered rule (click "Reveal anyway" anytime to inspect the video with a rose filter highlight and a top-right "Hide" chip button to re-hide it back; reveals reset when you switch pages or Home filter chips), masks active and preloaded Shorts with audio pause/mute (plus a top-right "Hide" chip after revealing), and can pause & blur Watch playback.',
           },
           {
             label: 'Highlight & Pin',
-            text: 'Collects matching videos into a scrollable "Highlighted for you" grid at the top of Home, Subscriptions, Search, Explore hubs, and channel pages (plus "Highlighted Up Next" in the sidebar).',
+            text: 'Collects matching videos into a scrollable "Highlighted for you" grid at the top of Home, Subscriptions, Search, Explore hubs, and channel pages (plus "Highlighted Up Next" in the Watch sidebar). Highlighted cards keep native YouTube interactivity: hover a title for its full tooltip, click the channel name to visit the channel, click the three-dot (⋮) button for YouTube\'s native options menu (Watch Later, Queue, Playlists, Not interested, Don\'t recommend channel — dismissing a video or channel automatically removes it from the highlight panel), and hover thumbnails for video previews (with Volume & Captions controls on feed/search and lightweight animated previews in the Watch sidebar). Whenever new highlighted results arrive while the highlight panel is scrolled out of view on either feed/search or Watch Up Next, a dismissable bottom-right notification pill appears with a live count and a one-click "View" jump button. On YouTube Shorts (/shorts), matching active and preloaded Shorts get a color-coded glow outline and rule tags on the 9:16 frame, and matches appear in a floating "Highlighted Shorts" bar at the bottom-right in their original Shorts feed order with directional Prev/Next jump buttons (navigating inside YouTube\'s live Shorts feed while keeping earlier queue items intact, and automatically opening the direct /shorts/ link if YouTube has already evicted an older Short from the scrollable feed) and Passed / Playing / Up next badges.',
           },
           {
             label: 'Multiple highlight rules',
-            text: 'Videos matching the most highlight rules rank first and display a color-coded tag for every matched rule. Next come matches of your rarest rules, then progressively more common ones, so a single match of a specific rule is never buried below many matches of a frequent rule. Hover a tag in the highlight panel to see why it matched.',
+            text: 'Videos matching the most highlight rules rank first and display a color-coded tag for every matched rule. Next come matches of your rarest rules, then progressively more common ones, so a single match of a specific rule is never buried below many matches of a frequent rule. Hover a tag in the highlight panel or on a highlighted Short to see why it matched.',
           },
           {
             label: 'Hide + Highlight conflicts',
-            text: 'Safety wins: a video matching both stays masked without glow until you choose "Reveal anyway".',
+            text: 'Safety wins: a video or Short matching both stays masked without highlight glow (and stays out of the Highlighted Shorts queue) until you choose "Reveal anyway".',
           },
         ],
       },
@@ -95,30 +95,30 @@ export const DASHBOARD_TAB_GUIDES: Record<DashboardTabKey, TabGuideSpec> = {
       },
       {
         id: 'what-gets-scanned',
-        title: 'What YoutubeOne Scans',
+        title: 'What OneTube Scans',
         badge: 'Sources',
         badgeTone: 'neutral',
         defaultOpen: true,
         items: [
           {
             label: 'Title & Channel',
-            text: 'Primary signal across regular videos, Mix playlists, music videos, live streams, and Shorts. Channel AI matching requires strong topical identity so creator handles (like "*Tube" nicknames) do not misfire.',
+            text: 'Primary signal across regular videos, Mix playlists, music videos, live streams, and Shorts. Shorts title matching binds to each video ID\'s authoritative metadata (preventing recycled reel titles from leaking across Shorts), while Title & Channel AI guards short acronyms and creator handles (like "*Tube" nicknames or slang tags) so unrelated titles do not misfire.',
           },
           {
             label: 'YouTube Category',
-            text: 'Matches authoritative YouTube categories (e.g. Music, Gaming, Sports) plus Live and Mix playlist status independently of uploader descriptions and tags. When Thumbnails are off, Category + Descriptions & Tags still corroborate genuine music videos while ignoring incidental background-music flags.',
+            text: 'Matches authoritative YouTube categories (e.g. Music, Gaming, Sports), structured video info attached in YouTube metadata (such as Game titles like "Grand Theft Auto V", Movies/Shows, Podcasts, Courses, Sports, and creator-tagged Video Locations—including safe acronyms like "GTA", "gta 5", "rdr2", or "cs2"), plus Live and Mix playlist status independently of uploader descriptions and tags. When Thumbnails are off, Category + Descriptions & Tags still corroborate genuine music videos while ignoring incidental background-music flags.',
           },
           {
             label: 'Descriptions & Tags',
-            text: 'Scans cleaned description lines (ignoring BGM/outro/auto-generated release boilerplate) and uploader hashtags/tags separately from YouTube categories. Isolated mentions and sparse hits buried inside crowded SEO tag lists are weighted lower when Title, Channel, Description prose, and Thumbnail do not corroborate the topic.',
+            text: 'Scans cleaned description lines (ignoring BGM/outro/auto-generated release boilerplate), non-generic YouTube chapters / auto-chapters, and uploader hashtags/tags (preserving hashtags from full long descriptions and superTitle links) separately from YouTube categories. Isolated mentions and sparse hits buried inside crowded SEO tag lists are weighted lower when Title, Channel, Description prose, and Thumbnail do not corroborate the topic.',
           },
           {
             label: 'Thumbnails & Video Frames',
-            text: 'Requires a Visual Smart AI pack. Scans the cover thumbnail and mid-video keyframes on cards (plus live sampled frames on /watch). When adding a new topic, the AI checks whether any keyword is visual and auto-toggles Thumbnails accordingly; during scoring, non-visual keywords (e.g. "music" inside "music, anime") are skipped visually while visual keywords ("anime") still match.',
+            text: 'Requires a Visual Smart AI pack (Recommended or High Precision). When Smart AI is off, set to Text Only, or a visual model pack is not enabled yet, the Thumbnails source button and checkbox are disabled with a hover tooltip reminding you to enable a visual Smart AI model (while preserving your saved rule setting if you enable vision later). When active, scans the cover thumbnail and mid-video keyframes on cards (plus live sampled frames on /watch); when adding a new topic, the AI checks whether any keyword is visual and auto-toggles Thumbnails accordingly.',
           },
           {
-            label: 'Watch Captions',
-            text: 'For Hide rules on /watch, scans spoken subtitles and live captions (ignoring non-speech cues like [Music] or [Applause]) to pause & blur before unwanted segments play.',
+            label: 'Captions & Transcript',
+            text: 'Scores spoken subtitles and transcripts (ignoring non-speech cues like [Music] or [Applause]) for both Hide and Highlight rules across cards in a fast background pass, plus live /watch playback pauses for Hide rules. On cards, repeated or corroborated transcript mentions score full strength while isolated single passing mentions in long videos are scaled down so sponsor reads and side remarks do not misfire Balanced/Strict; on /watch, Hide rules still pause & blur immediately on any single spoken cue.',
           },
         ],
       },
@@ -149,11 +149,11 @@ export const DASHBOARD_TAB_GUIDES: Record<DashboardTabKey, TabGuideSpec> = {
         items: [
           {
             label: 'Live Rule Sandbox',
-            text: 'Paste any YouTube /watch or /shorts URL to inspect exact per-source scores (Title, Channel Name, YouTube Category, Description & Tags, Thumbnail, Captions) before saving. Toggling Match Modalities checkboxes or Active Sandbox Sources re-evaluates live immediately. Captions run on "Hide videos about this" rules with Watch Playback enabled.',
+            text: 'Paste any YouTube /watch or /shorts URL to inspect exact per-source scores (Title, Channel Name, YouTube Category, Description & Tags, Thumbnail, Captions) before saving. Toggling Match Modalities checkboxes or Active Sandbox Sources re-evaluates live immediately. Captions evaluate for both Hide and Highlight rules using the same sustained-topic card scoring (plus /watch single-cue pause checks for Hide rules with Watch Playback enabled).',
           },
           {
             label: 'Per-rule modalities & surfaces',
-            text: 'Toggle individual sources (Title, Category, Desc/Tags, Thumbnails, Captions) directly in the Popup or Dashboard before or after creating any rule, or restrict target YouTube surfaces here.',
+            text: 'Toggle individual sources (Title, Category, Desc/Tags, Thumbnails, Captions) directly in the Popup or Dashboard before or after creating any rule, or edit any saved rule in place in the Popup (or in the Dashboard) to restrict target YouTube surfaces.',
           },
           {
             label: 'Exact threshold & backups',
@@ -168,7 +168,7 @@ export const DASHBOARD_TAB_GUIDES: Record<DashboardTabKey, TabGuideSpec> = {
     shortLabel: 'Built-in',
     heading: 'Using Built-in Rules',
     intro:
-      'Built-in Rules are ready-to-use filters maintained by YoutubeOne. Toggle them here or from the collapsible Built-in Rules selector in the toolbar popup—updates apply live to open YouTube tabs.',
+      'Built-in Rules are ready-to-use filters maintained by OneTube. Toggle them here or from the collapsible Built-in Rules selector in the toolbar popup—updates apply live to open YouTube tabs.',
     sections: [
       {
         id: 'builtin-overview',
@@ -199,12 +199,12 @@ export const DASHBOARD_TAB_GUIDES: Record<DashboardTabKey, TabGuideSpec> = {
         defaultOpen: true,
         items: [
           {
-            label: 'Structural blocking',
-            text: 'Detects Sponsored / Ad reels on /shorts directly from YouTube page structure with zero AI overhead.',
+            label: 'Overlay & pause only',
+            text: 'Does not block ad network requests or bypass YouTube ad delivery. Detects Sponsored / Ad reels on /shorts directly from page structure with zero AI overhead.',
           },
           {
-            label: 'Mute & pause',
-            text: 'Automatically hides, mutes, and pauses sponsored Shorts as you scroll, and cleans up immediately if YouTube recycles the DOM slot into an organic Short.',
+            label: 'Mute, pause & dismissible mask',
+            text: 'Locally pauses, mutes, and covers sponsored Shorts with a dismissible mask overlay (with Reveal anyway) as you scroll, and cleans up immediately if YouTube recycles the DOM slot into an organic Short.',
           },
         ],
       },
@@ -225,7 +225,7 @@ export const DASHBOARD_TAB_GUIDES: Record<DashboardTabKey, TabGuideSpec> = {
           },
           {
             label: 'Visual thumbnail & Watch frame screening',
-            text: 'When Smart AI is active with a Visual pack (Recommended or High Visual Precision), also scans thumbnails, mid-video keyframes, and live /watch frames for explicit or suggestive imagery.',
+            text: 'When Smart AI is active with a Visual pack (Recommended or High Precision), also scans thumbnails, mid-video keyframes, and live /watch frames for explicit or suggestive imagery.',
           },
         ],
       },
@@ -236,7 +236,7 @@ export const DASHBOARD_TAB_GUIDES: Record<DashboardTabKey, TabGuideSpec> = {
     shortLabel: 'Smart AI',
     heading: 'Choosing & Tuning Smart AI',
     intro:
-      'All AI models download once into local browser storage and run 100% on your computer—never in the cloud.',
+      'All AI models download once from Hugging Face Hub into local browser storage (with zero user data sent) and run 100% on your computer—never in the cloud. EmbeddingGemma-300M is subject to the Gemma Terms of Use & Prohibited Use Policy; SigLIP 2 Base is licensed under Apache 2.0.',
     sections: [
       {
         id: 'when-you-need-ai',
@@ -251,7 +251,7 @@ export const DASHBOARD_TAB_GUIDES: Record<DashboardTabKey, TabGuideSpec> = {
           },
           {
             label: 'Smart AI (On)',
-            text: 'Adds multilingual semantic understanding (100+ languages) so topics match related concepts and synonyms, plus CLIP visual scanning for thumbnails and video frames.',
+            text: 'Adds EmbeddingGemma-300M multilingual semantic understanding (100+ languages) so topics match related concepts and synonyms, plus multilingual SigLIP 2 visual scanning for thumbnails and video frames.',
           },
         ],
       },
@@ -264,15 +264,15 @@ export const DASHBOARD_TAB_GUIDES: Record<DashboardTabKey, TabGuideSpec> = {
         items: [
           {
             label: 'Recommended (Smart & Visual)',
-            text: 'Best balance of speed, memory, multilingual text accuracy, and thumbnail/frame vision for most desktops and laptops.',
+            text: 'Best balance of speed and memory. Runs both EmbeddingGemma multilingual text AI and SigLIP 2 thumbnail/frame vision on WebGPU (when available) for the lowest scrolling latency across 100+ languages.',
           },
           {
             label: 'Fast & Lightweight (Text Only)',
-            text: 'Smallest download and lowest RAM usage for older laptops or when you only want text/caption matching.',
+            text: 'Smallest download (~209 MB) and lowest RAM usage for older laptops or when you only want text, channel, description, and caption matching.',
           },
           {
-            label: 'High Visual Precision (WebGPU)',
-            text: 'Uses the same multilingual text encoder as Recommended while upgrading the CLIP visual encoder to FP16 on WebGPU GPUs for sharper thumbnail and video-frame precision (falls back to quantized vision on CPU/WASM).',
+            label: 'High Precision (q8 Text + WebGPU Visual)',
+            text: 'Upgrades to 8-bit EmbeddingGemma text AI (runs on CPU WASM because 8-bit dynamic quantization is CPU-only) paired with FP16 WebGPU SigLIP 2 visual scanning (falling back to q4 vision on CPU/WASM) for maximum precision.',
           },
         ],
       },
@@ -284,12 +284,16 @@ export const DASHBOARD_TAB_GUIDES: Record<DashboardTabKey, TabGuideSpec> = {
         defaultOpen: true,
         items: [
           {
+            label: 'Resumable parallel downloader',
+            text: 'Model files download up to 3 streams in parallel with live MB/s throughput, ETA, setup stage stepper, and per-file progress. You can Pause anytime (even close Chrome and pick up later via HTTP Range resume), Resume where you left off, or Cancel cleanly from either Smart AI or the toolbar popup.',
+          },
+          {
             label: 'Works offline after download',
             text: 'Weights stay cached locally in browser Cache Storage. You can switch packs or delete cached models here at any time.',
           },
           {
             label: 'Embedding cache',
-            text: 'Scored video and topic vectors are cached in IndexedDB so repeat visits resolve in milliseconds. Clear cached embeddings if you want to force fresh scoring.',
+            text: 'Scored video, channel, and topic vectors are cached in IndexedDB so repeat visits resolve in milliseconds. Clear cached embeddings if you want to force fresh scoring.',
           },
           {
             label: 'Hardware & FPS (Advanced)',
@@ -314,16 +318,20 @@ export const DASHBOARD_TAB_GUIDES: Record<DashboardTabKey, TabGuideSpec> = {
         defaultOpen: true,
         items: [
           {
+            label: 'All-Time Stats vs. Popup',
+            text: 'This page tracks cumulative All-Time Stats across all YouTube pages until you click Clear History, whereas the toolbar popup displays live "This page" rule-matched counts strictly for the active YouTube tab.',
+          },
+          {
             label: 'Filter & search',
             text: 'Filter by Hidden, Highlighted, or Paused, or search by video title, channel name, video ID, topic name, surface, or match source.',
           },
           {
             label: 'Detailed match reasons',
-            text: 'Each row explains the exact trigger—Title, Channel name, YouTube Category / Live / Mix, Video Tags (with matched tag count), Description, Thumbnail / Text + Thumbnail AI, Captions, Video Frame, Shorts Ad, or Age-Restricted (18+) flag—plus multi-topic match badges.',
+            text: 'Each row explains the exact trigger—Title, Channel name, YouTube Category / Game / Video Info / Location / Live / Mix, Video Tags (with matched tag count), Description, Thumbnail / Text + Thumbnail AI, Captions, Video Frame, Shorts Ad, or Age-Restricted (18+) flag—plus multi-topic match badges.',
           },
           {
             label: 'Automated checks',
-            text: 'YoutubeOne highlights actionable setup or runtime notices automatically (such as un-downloaded Smart AI packs, Text-Only mode with Thumbnail rules, worker memory resets, or DRM-protected Watch frames).',
+            text: 'OneTube highlights actionable setup or runtime notices automatically (such as un-downloaded Smart AI packs, Text-Only mode with Thumbnail rules, worker memory resets, or DRM-protected Watch frames).',
           },
         ],
       },
@@ -373,7 +381,7 @@ export const DASHBOARD_TAB_GUIDES: Record<DashboardTabKey, TabGuideSpec> = {
 export const GLOBAL_QUICK_TIPS: GuideItem[] = [
   {
     label: 'Popup quick controls',
-    text: 'Click the YoutubeOne toolbar icon while on YouTube to pause filtering, expand the Built-in Rules selector (Hide Ads in Shorts, Hide NSFW Content), add a topic, pick per-rule sources (Title, Category, Desc/Tags, Thumbnails, Captions) before or after creation (with automatic visual detection for Thumbnails), or adjust sensitivity on the fly.',
+    text: 'Click the OneTube toolbar icon while on YouTube to see live "This page" rule-matched stats (or click "Open YouTube" from other tabs), pause filtering, expand the Built-in Rules selector (Hide Ads in Shorts, Hide NSFW Content), add a topic, click the pencil icon on any saved topic to edit it in place (label, keywords, Hide/Highlight mode, sensitivity, sources, glow color, and Advanced surfaces), or adjust sensitivity and sources on the fly.',
   },
   {
     label: 'Advanced mode',
@@ -382,5 +390,9 @@ export const GLOBAL_QUICK_TIPS: GuideItem[] = [
   {
     label: '100% private & local',
     text: 'Your rules, watch history, embeddings, and AI inference stay strictly on this device.',
+  },
+  {
+    label: 'Privacy & Legal',
+    text: 'Click "Privacy & Legal" at the bottom of the left sidebar anytime to review OneTube\'s non-affiliation disclaimer, local-only privacy summary, Gemma & SigLIP 2 model terms, and open-source licenses.',
   },
 ];

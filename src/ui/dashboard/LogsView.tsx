@@ -29,6 +29,7 @@ import {
   requestClearLogs,
   requestExportDiagnostics,
 } from '../shared/api';
+import { UiIcon } from '../shared/Icons';
 
 interface LogsViewProps {
   stats: SessionStats;
@@ -158,6 +159,7 @@ export function LogsView({
     let workerCrashes = 0;
     const networkHealth: DiagnosticExportSummary['networkHealth'] = {
       timedtextBlocks: 0,
+      cardCaptionCooldowns: 0,
       playerHttpErrors: 0,
       playerBotCooldowns: 0,
       emptyCardMetaLookups: 0,
@@ -169,6 +171,8 @@ export function LogsView({
         workerCrashes++;
       } else if (ev.event === 'caption_timedtext_http_blocked') {
         networkHealth.timedtextBlocks++;
+      } else if (ev.event === 'card_caption_timedtext_cooldown') {
+        networkHealth.cardCaptionCooldowns = (networkHealth.cardCaptionCooldowns ?? 0) + 1;
       } else if (ev.event === 'caption_android_player_http_error') {
         networkHealth.playerHttpErrors++;
       } else if (ev.event === 'innertube_player_bot_cooldown') {
@@ -226,7 +230,7 @@ export function LogsView({
       const exported = await requestExportDiagnostics(redactionMode);
       if (!exported?.bundle?.summary) {
         throw new Error(
-          'Diagnostic bundle was empty — try reloading YoutubeOne in chrome://extensions.'
+          'Diagnostic bundle was empty — try reloading OneTube in chrome://extensions.'
         );
       }
       const { filename, bundle } = exported;
@@ -307,10 +311,12 @@ export function LogsView({
                 if (advancedMode) void loadDiagLogs();
               }}
             >
-              Refresh
+              <UiIcon name="refresh-cw" size={13} />
+              <span>Refresh</span>
             </button>
             <button type="button" className="btn btn-sm btn-hide" onClick={() => void handleClear()}>
-              Clear History
+              <UiIcon name="trash" size={13} />
+              <span>Clear History</span>
             </button>
           </div>
         </div>
@@ -336,44 +342,52 @@ export function LogsView({
         </div>
       )}
 
-      <div
-        className="stats-grid"
-        style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))' }}
-      >
-        <div className="stat-tile">
-          <div className="stat-value" style={{ color: 'var(--hide)' }}>
-            {stats.videosBlocked}
-          </div>
-          <div className="stat-label">Videos Hidden</div>
+      <div className="dash-stats-section">
+        <div className="dash-stats-header">
+          <span className="field-label">All-Time Stats</span>
+          <span className="muted" style={{ fontSize: 11 }}>
+            Cumulative totals across all YouTube pages (separate from current-page Popup counts)
+          </span>
         </div>
-        <div className="stat-tile">
-          <div className="stat-value" style={{ color: 'var(--accent)' }}>
-            {stats.videosHighlighted}
+        <div
+          className="stats-grid"
+          style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))' }}
+        >
+          <div className="stat-tile">
+            <div className="stat-value" style={{ color: 'var(--hide)' }}>
+              {stats.videosBlocked}
+            </div>
+            <div className="stat-label">Total Hidden</div>
           </div>
-          <div className="stat-label">Videos Highlighted</div>
-        </div>
-        <div className="stat-tile">
-          <div className="stat-value" style={{ color: 'var(--warn)' }}>
-            {stats.watchPauses}
+          <div className="stat-tile">
+            <div className="stat-value" style={{ color: 'var(--accent)' }}>
+              {stats.videosHighlighted}
+            </div>
+            <div className="stat-label">Total Highlighted</div>
           </div>
-          <div className="stat-label">Paused on Watch</div>
+          <div className="stat-tile">
+            <div className="stat-value" style={{ color: 'var(--warn)' }}>
+              {stats.watchPauses}
+            </div>
+            <div className="stat-label">Paused on Watch</div>
+          </div>
+          {advancedMode && (
+            <>
+              <div className="stat-tile">
+                <div className="stat-value">{stats.videosScanned}</div>
+                <div className="stat-label">Total Scanned</div>
+              </div>
+              <div className="stat-tile">
+                <div className="stat-value">{stats.cacheHitRate}%</div>
+                <div className="stat-label">Cache Hit Rate</div>
+              </div>
+              <div className="stat-tile">
+                <div className="stat-value">{stats.avgInferenceMs}ms</div>
+                <div className="stat-label">Avg Latency</div>
+              </div>
+            </>
+          )}
         </div>
-        {advancedMode && (
-          <>
-            <div className="stat-tile">
-              <div className="stat-value">{stats.videosScanned}</div>
-              <div className="stat-label">Total Scanned</div>
-            </div>
-            <div className="stat-tile">
-              <div className="stat-value">{stats.cacheHitRate}%</div>
-              <div className="stat-label">Cache Hit Rate</div>
-            </div>
-            <div className="stat-tile">
-              <div className="stat-value">{stats.avgInferenceMs}ms</div>
-              <div className="stat-label">Avg Latency</div>
-            </div>
-          </>
-        )}
       </div>
 
       {advancedMode && (
@@ -463,11 +477,14 @@ export function LogsView({
               disabled={exportBusy}
               onClick={() => void handleExportDiagnostics('download')}
             >
-              {exportBusy
-                ? 'Preparing export...'
-                : includeUnredacted
-                  ? 'Export Unredacted Log (.json)'
-                  : 'Export Diagnostic Log (.json)'}
+              <UiIcon name={exportBusy ? 'loader' : 'download'} size={13} spin={exportBusy} />
+              <span>
+                {exportBusy
+                  ? 'Preparing export...'
+                  : includeUnredacted
+                    ? 'Export Unredacted Log (.json)'
+                    : 'Export Diagnostic Log (.json)'}
+              </span>
             </button>
             <button
               type="button"
@@ -475,17 +492,20 @@ export function LogsView({
               disabled={exportBusy}
               onClick={() => void handleExportDiagnostics('copy')}
             >
-              {includeUnredacted ? 'Copy Unredacted JSON' : 'Copy JSON'}
+              <UiIcon name="copy" size={13} />
+              <span>{includeUnredacted ? 'Copy Unredacted JSON' : 'Copy JSON'}</span>
             </button>
             <button type="button" className="btn btn-sm" onClick={() => void loadDiagLogs()}>
-              Refresh Events
+              <UiIcon name="refresh-cw" size={13} />
+              <span>Refresh Events</span>
             </button>
             <button
               type="button"
               className="btn btn-sm btn-hide"
               onClick={() => void handleClearDiagLogs()}
             >
-              Clear Diagnostic Logs
+              <UiIcon name="trash" size={13} />
+              <span>Clear Diagnostic Logs</span>
             </button>
             {exportFeedback && (
               <span className="muted" style={{ fontSize: 12 }}>

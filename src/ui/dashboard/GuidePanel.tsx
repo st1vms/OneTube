@@ -1,10 +1,18 @@
 import React, { useEffect, useState } from 'react';
+import { UiIcon, type UiIconName } from '../shared/Icons';
 import {
   DASHBOARD_TAB_GUIDES,
   GLOBAL_QUICK_TIPS,
   type DashboardTabKey,
   type GuideSection,
 } from './guide-content';
+
+const GUIDE_TAB_ICONS: Record<DashboardTabKey, UiIconName> = {
+  rules: 'list-filter',
+  builtin: 'shield-check',
+  models: 'sparkles',
+  logs: 'activity',
+};
 
 interface GuidePanelProps {
   activeTab: DashboardTabKey;
@@ -56,7 +64,8 @@ export function GuidePanel({
           aria-expanded="false"
           aria-controls="dash-guide-panel"
         >
-          Show Guide &amp; Tips
+          <UiIcon name="book-open" size={13} />
+          <span>Show Guide &amp; Tips</span>
         </button>
       </div>
     );
@@ -85,13 +94,14 @@ export function GuidePanel({
           aria-controls="dash-guide-panel"
           title="Collapse instructions panel"
         >
-          Hide
+          <UiIcon name="panel-right-close" size={13} />
+          <span>Hide</span>
         </button>
       </div>
 
       <p className="dash-guide-intro">{guide.intro}</p>
 
-      <div className="segmented segmented--sm" role="tablist" aria-label="Guide topics">
+      <div className="segmented segmented--sm dash-guide-tabs" role="tablist" aria-label="Guide topics">
         {GUIDE_TAB_ORDER.map((tabKey) => {
           const spec = DASHBOARD_TAB_GUIDES[tabKey];
           const isSelected = viewedTab === tabKey;
@@ -104,7 +114,8 @@ export function GuidePanel({
               className={`segmented-btn ${isSelected ? 'segmented-btn--active' : ''}`}
               onClick={() => setViewedTab(tabKey)}
             >
-              {spec.shortLabel}
+              <UiIcon name={GUIDE_TAB_ICONS[tabKey]} size={11} />
+              <span>{spec.shortLabel}</span>
             </button>
           );
         })}
@@ -156,7 +167,8 @@ export function GuidePanel({
                 style={{ alignSelf: 'flex-start' }}
                 onClick={() => void onEnableAdvancedMode()}
               >
-                Enable Advanced mode
+                <UiIcon name="sliders" size={13} />
+                <span>Enable Advanced mode</span>
               </button>
             )}
           </div>

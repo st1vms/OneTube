@@ -1,5 +1,11 @@
-import { extractHashtagsFromText, sanitizeVideoTags } from '../shared/description-utils';
+import {
+  extractHashtagsFromText,
+  normalizeYouTubeAnimatedPreviewUrl,
+  normalizeYouTubeChannelUrl,
+  sanitizeVideoTags,
+} from '../shared/description-utils';
 import type { SurfaceType, VideoCardInput } from '../shared/types';
+import { findNativeMenuButtonInCard } from './native-menu-anchor';
 
 export type PageRoute = 'feed' | 'watch' | 'shorts' | 'other';
 
@@ -271,6 +277,54 @@ function extractCardChannelName(cardEl: HTMLElement): string {
   return '';
 }
 
+const CHANNEL_URL_TIER_SELECTORS = [
+  'ytd-channel-name a[href]',
+  '#byline-container a[href]',
+  'yt-content-metadata-view-model a[href^="/@"]',
+  'yt-content-metadata-view-model a[href^="/channel/"]',
+  'yt-content-metadata-view-model a[href^="/c/"]',
+  'yt-content-metadata-view-model a[href^="/user/"]',
+  'yt-lockup-metadata-view-model a[href^="/@"]',
+  'yt-lockup-metadata-view-model a[href^="/channel/"]',
+  'yt-lockup-metadata-view-model a[href^="/c/"]',
+  'yt-lockup-metadata-view-model a[href^="/user/"]',
+  'a#avatar-link[href]',
+  'yt-decorated-avatar-view-model a[href]',
+  'yt-avatar-shape a[href]',
+  '#channel-thumbnail[href]',
+  '#channel-thumbnail a[href]',
+  CHANNEL_FALLBACK_LINK_SELECTOR,
+] as const;
+
+export function extractCardChannelUrl(cardEl: HTMLElement): string | undefined {
+  for (const selector of CHANNEL_URL_TIER_SELECTORS) {
+    for (const el of cardEl.querySelectorAll<HTMLAnchorElement>(selector)) {
+      if (el.closest(DESCRIPTION_SNIPPET_ANCESTOR_SELECTOR)) continue;
+      if (el.closest('.ytai-shelf')) continue;
+      const normalized = normalizeYouTubeChannelUrl(el.getAttribute('href'));
+      if (normalized) return normalized;
+    }
+  }
+  return undefined;
+}
+
+export function extractCardAnimatedPreviewUrl(cardEl: HTMLElement): string | undefined {
+  for (const img of cardEl.querySelectorAll<HTMLImageElement>('img')) {
+    if (img.closest('.ytai-shelf')) continue;
+    const candidate =
+      normalizeYouTubeAnimatedPreviewUrl(img.currentSrc) ??
+      normalizeYouTubeAnimatedPreviewUrl(img.getAttribute('src'));
+    if (candidate) return candidate;
+  }
+  return undefined;
+}
+
+export function findNativeCardMenuButton(
+  cardEl: HTMLElement | null | undefined
+): HTMLElement | null {
+  return findNativeMenuButtonInCard(cardEl);
+}
+
 export function extractCardInput(
   cardEl: HTMLElement,
   surface: SurfaceType,
@@ -400,6 +454,9 @@ export function extractCardInput(
   const title = rawTitle;
 
   const channelName = extractCardChannelName(cardEl);
+  const channelUrl = isCollectionCard ? undefined : extractCardChannelUrl(cardEl);
+  const animatedPreviewUrl =
+    normalizeYouTubeAnimatedPreviewUrl(rawImgSrc) ?? extractCardAnimatedPreviewUrl(cardEl);
 
   // Wait until YouTube hydrates at least the title or channel text before evaluating skeleton cards
   if (!title && !channelName) return null;
@@ -442,7 +499,11 @@ export function extractCardInput(
       '.yt-content-metadata-view-model-wiz__metadata-row:nth-of-type(2)',
     ].join(', ')
   );
-  const metaText = getCleanText(metaEl) || undefined;
+  const rawMetaText = getCleanText(metaEl);
+  const metaText =
+    rawMetaText && !/^[·•|,:\-\s]+$/.test(rawMetaText)
+      ? rawMetaText.replace(/^[·•\s]+|[·•\s]+$/g, '').trim() || undefined
+      : undefined;
 
   const isShort = href.includes('/shorts/');
   const isLiveUrl = href.includes('/live/');
@@ -511,8 +572,10 @@ export function extractCardInput(
     videoId,
     seedVideoId,
     surface,
-    title: title || videoId,
+    title,
     channelName,
+    channelUrl,
+    animatedPreviewUrl,
     snippet,
     description: snippet,
     tags: cardTags.length > 0 ? cardTags : undefined,
@@ -591,10 +654,16 @@ export function isShortsAdElement(reelEl: HTMLElement): boolean {
   ) {
     return true;
   }
-  // Ignore our own mask overlay and the shared #shorts-player so we never self-match or cross-match reels
+  // Ignore our own mask/revealed/highlight overlays and the shared #shorts-player so we never self-match or cross-match reels
   const adNodes = reelEl.querySelectorAll(SHORTS_AD_ELEMENT_SELECTOR);
   for (const adNode of adNodes) {
-    if (adNode.closest('[data-ytai-role="mask-overlay"], #shorts-player')) continue;
+    if (
+      adNode.closest(
+        '[data-ytai-role="mask-overlay"], [data-ytai-role="revealed-shorts-frame"], [data-ytai-role="rehide-chip"], [data-ytai-role="revealed-filter-pills"], [data-ytai-role="highlighted-shorts-frame"], [data-ytai-role="highlighted-shorts-pills"], [data-ytai-role="shorts-highlight-queue"], #shorts-player'
+      )
+    ) {
+      continue;
+    }
     return true;
   }
   // Check lightweight badge/subtitle/metapanel nodes inside the reel overlay for localized "Sponsored"/"Sponsorizzato"
@@ -622,7 +691,7 @@ export function isShortsAdElement(reelEl: HTMLElement): boolean {
   for (const node of badgeNodes) {
     if (
       node.closest(
-        '[data-ytai-role="mask-overlay"], #shorts-player, yt-shorts-video-title-view-model, h2'
+        '[data-ytai-role="mask-overlay"], [data-ytai-role="revealed-shorts-frame"], [data-ytai-role="rehide-chip"], [data-ytai-role="revealed-filter-pills"], [data-ytai-role="highlighted-shorts-frame"], [data-ytai-role="highlighted-shorts-pills"], [data-ytai-role="shorts-highlight-queue"], #shorts-player, yt-shorts-video-title-view-model, h2'
       )
     ) {
       continue;
@@ -647,7 +716,13 @@ export function extractShortsAdMeta(
   const findOwnText = (selector: string): string => {
     const nodes = reelEl.querySelectorAll(selector);
     for (const node of nodes) {
-      if (node.closest('[data-ytai-role="mask-overlay"], #shorts-player')) continue;
+      if (
+        node.closest(
+          '[data-ytai-role="mask-overlay"], [data-ytai-role="revealed-shorts-frame"], [data-ytai-role="rehide-chip"], [data-ytai-role="revealed-filter-pills"], [data-ytai-role="highlighted-shorts-frame"], [data-ytai-role="highlighted-shorts-pills"], [data-ytai-role="shorts-highlight-queue"], #shorts-player'
+        )
+      ) {
+        continue;
+      }
       const txt = getCleanText(node);
       if (txt && !SPONSORED_BADGE_TEXT_REGEX.test(txt)) {
         return txt;
@@ -693,6 +768,7 @@ export interface ShortMetaFallback {
   description?: string;
   tags?: string[];
   category?: string;
+  structuredInfo?: import('../shared/types').StructuredVideoInfoItem[];
   isLive?: boolean;
   isAd?: boolean;
   isAgeRestricted?: boolean;
@@ -814,6 +890,35 @@ export function extractReelOwnVideoId(reelEl: HTMLElement): string | null {
   return null;
 }
 
+/**
+ * Returns true when a mounted `<ytd-reel-video-renderer>` has an authoritative preloaded media
+ * or MAIN-world Polymer identity for `videoId` (own poster thumbnail outside `#shorts-player`/
+ * `#overlay` or Polymer-verified non-ad `data-ytai-reel-vid`). Lets upcoming or freshly recycled
+ * reels dispatch for Pass 2A metadata hydration before YouTube renders/updates their `<h2>` title.
+ */
+export function hasOwnReelPreloadSignal(reelEl: HTMLElement, videoId: string): boolean {
+  if (!videoId || !/^[a-zA-Z0-9_-]{11}$/.test(videoId)) return false;
+  if (reelEl.getAttribute('data-ytai-reel-vid') === videoId) {
+    return true;
+  }
+  const posterImg = findOwnReelThumbnailImg(reelEl);
+  if (posterImg && extractYouTubeThumbVideoId(posterImg.currentSrc || posterImg.src) === videoId) {
+    return true;
+  }
+  return findOwnReelThumbBgId(reelEl) === videoId;
+}
+
+export function extractOwnReelThumbnailUrl(reelEl: HTMLElement, videoId: string): string {
+  const imgEl = findOwnReelThumbnailImg(reelEl);
+  const rawImgSrc = imgEl?.currentSrc || imgEl?.src || '';
+  const isUnpaddedThumb =
+    rawImgSrc.startsWith('http') &&
+    !rawImgSrc.includes('pixel') &&
+    !rawImgSrc.includes('/an_webp/') &&
+    !/\/hqdefault\.jpg$/i.test(rawImgSrc);
+  return isUnpaddedThumb ? rawImgSrc : buildFallbackThumbnailUrl(videoId);
+}
+
 export function extractPreloadedShortVideoId(reelEl: HTMLElement): string | null {
   // 1. Authoritative live signals owned by this reel (immune to #shorts-player & lagging URL)
   const ownId = extractReelOwnVideoId(reelEl);
@@ -834,10 +939,60 @@ export function extractPreloadedShortVideoId(reelEl: HTMLElement): string | null
   return null;
 }
 
+const SHORTS_OWN_TEXT_EXCLUDED_ANCESTORS =
+  '[data-ytai-role="mask-overlay"], [data-ytai-role="revealed-shorts-frame"], [data-ytai-role="rehide-chip"], [data-ytai-role="revealed-filter-pills"], [data-ytai-role="highlighted-shorts-frame"], [data-ytai-role="highlighted-shorts-pills"], [data-ytai-role="shorts-highlight-queue"], #shorts-player';
+
+const SHORTS_TITLE_SELECTORS = [
+  'yt-shorts-video-title-view-model h2',
+  'yt-shorts-video-title-view-model span.yt-core-attributed-string',
+  '.ytShortsVideoTitleViewModelShortsVideoTitle',
+  '.yt-shorts-video-title-view-model__shorts-video-title',
+  'h2.title',
+  'ytd-reel-player-header-renderer h2',
+  'reel-player-header-renderer h2',
+  'ytd-reel-player-overlay-renderer h2',
+  '#overlay h2',
+] as const;
+
+const SHORTS_CHANNEL_SELECTORS = [
+  'yt-reel-channel-bar-view-model a',
+  '.ytReelChannelBarViewModelChannelName a',
+  '.ytReelChannelBarViewModelChannelName span',
+  '.yt-reel-channel-bar-view-model__channel-name a',
+  'ytd-channel-name a',
+  'ytd-channel-name #text',
+  '#channel-name a',
+] as const;
+
+export function extractShortDomText(reelEl: HTMLElement): { title: string; channelName: string } {
+  const findFirstOwn = (selectors: readonly string[]): string => {
+    for (const sel of selectors) {
+      for (const node of reelEl.querySelectorAll(sel)) {
+        if (node.closest(SHORTS_OWN_TEXT_EXCLUDED_ANCESTORS)) continue;
+        if (isHiddenWithinCard(node, reelEl)) continue;
+        const txt = getCleanText(node);
+        if (txt) return txt;
+      }
+    }
+    return '';
+  };
+
+  return {
+    title: findFirstOwn(SHORTS_TITLE_SELECTORS),
+    channelName: findFirstOwn(SHORTS_CHANNEL_SELECTORS),
+  };
+}
+
+export interface ShortDomStaleGuard {
+  ignoreTitles?: ReadonlySet<string>;
+  ignoreChannels?: ReadonlySet<string>;
+}
+
 export function extractPreloadedShortInput(
   reelEl: HTMLElement,
   metaFallback?: ShortMetaFallback,
-  resolvedVideoId?: string
+  resolvedVideoId?: string,
+  staleGuard?: ShortDomStaleGuard
 ): VideoCardInput | null {
   // Never scan or block YouTube Shorts ads ("Sponsorizzato" / "Sponsored")
   if (metaFallback?.isAd || isShortsAdElement(reelEl)) {
@@ -846,55 +1001,46 @@ export function extractPreloadedShortInput(
 
   const videoId = resolvedVideoId || extractPreloadedShortVideoId(reelEl);
   if (!videoId) return null;
-  const imgEl = findOwnReelThumbnailImg(reelEl);
 
-  const titleEl = reelEl.querySelector(
-    [
-      'yt-shorts-video-title-view-model h2',
-      'yt-shorts-video-title-view-model span.yt-core-attributed-string',
-      '.ytShortsVideoTitleViewModelShortsVideoTitle',
-      '.yt-shorts-video-title-view-model__shorts-video-title',
-      'h2.title',
-      'ytd-reel-player-header-renderer h2',
-      'reel-player-header-renderer h2',
-      'ytd-reel-player-overlay-renderer h2',
-      '#overlay h2',
-    ].join(', ')
-  );
-  const channelEl = reelEl.querySelector(
-    [
-      'yt-reel-channel-bar-view-model a',
-      '.ytReelChannelBarViewModelChannelName a',
-      '.ytReelChannelBarViewModelChannelName span',
-      '.yt-reel-channel-bar-view-model__channel-name a',
-      'ytd-channel-name a',
-      'ytd-channel-name #text',
-      '#channel-name a',
-    ].join(', ')
-  );
-
-  const domTitle = getCleanText(titleEl);
-  const domChannel = getCleanText(channelEl);
-  const title = domTitle || metaFallback?.title?.trim() || '';
-  const channelName = domChannel || metaFallback?.channelName?.trim() || '';
+  const { title: rawDomTitle, channelName: rawDomChannel } = extractShortDomText(reelEl);
+  const domTitle =
+    rawDomTitle && staleGuard?.ignoreTitles?.has(rawDomTitle.toLocaleLowerCase())
+      ? ''
+      : rawDomTitle;
+  const domChannel =
+    rawDomChannel && staleGuard?.ignoreChannels?.has(rawDomChannel.toLocaleLowerCase())
+      ? ''
+      : rawDomChannel;
+  // Prefer authoritative exact-videoId metadata from MAIN-world player/reel_item_watch/SW FIRST
+  // because recycled <ytd-reel-video-renderer> overlay <h2> nodes often lag a frame behind poster/ID swaps!
+  const authTitle =
+    metaFallback?.title?.trim() && metaFallback.title.trim() !== videoId
+      ? metaFallback.title.trim()
+      : '';
+  const authChannel = metaFallback?.channelName?.trim() || '';
+  const title = authTitle || domTitle;
+  const channelName = authChannel || domChannel;
   const description = metaFallback?.description?.trim() || undefined;
   const combinedTags = sanitizeVideoTags(
     metaFallback?.tags,
     [title, description ?? ''].filter(Boolean).join('\n')
   );
 
-  // Wait until real title, channel, description, or tags hydrate (DOM or MAIN-world videoDetails) —
+  // Wait until real title, channel, description, tags, category, or structured info hydrate —
   // NEVER fabricate synthetic "Short <videoId>" strings, which collide with alphanumeric rules like "gta 6"!
-  if (!title && !channelName && !description && combinedTags.length === 0) return null;
+  if (
+    !title &&
+    !channelName &&
+    !description &&
+    combinedTags.length === 0 &&
+    !metaFallback?.category &&
+    !(metaFallback?.structuredInfo && metaFallback.structuredInfo.length > 0)
+  ) {
+    return null;
+  }
   if (title && GENERIC_AD_CTA_TITLE_REGEX.test(title)) return null;
 
-  const rawImgSrc = imgEl?.currentSrc || imgEl?.src || '';
-  const isUnpaddedThumb =
-    rawImgSrc.startsWith('http') &&
-    !rawImgSrc.includes('pixel') &&
-    !rawImgSrc.includes('/an_webp/') &&
-    !/\/hqdefault\.jpg$/i.test(rawImgSrc);
-  const thumbnailUrl = isUnpaddedThumb ? rawImgSrc : buildFallbackThumbnailUrl(videoId);
+  const thumbnailUrl = extractOwnReelThumbnailUrl(reelEl, videoId);
 
   return {
     videoId,
@@ -904,6 +1050,10 @@ export function extractPreloadedShortInput(
     description,
     tags: combinedTags.length > 0 ? combinedTags : undefined,
     category: metaFallback?.category,
+    structuredInfo:
+      metaFallback?.structuredInfo && metaFallback.structuredInfo.length > 0
+        ? metaFallback.structuredInfo
+        : undefined,
     isLive: metaFallback?.isLive,
     isAgeRestricted: metaFallback?.isAgeRestricted,
     thumbnailUrl,
@@ -932,6 +1082,14 @@ export function isSearchResultsPage(): boolean {
 export interface ShelfMountPoint {
   parent: HTMLElement;
   insertBefore: Element | null;
+}
+
+export function isInsideSearchSecondaryPanel(el: Element): boolean {
+  return Boolean(
+    el.closest(
+      'ytd-secondary-search-container-renderer, ytd-universal-watch-card-renderer, ytd-search #secondary'
+    )
+  );
 }
 
 export function findFeedScanRoot(): ParentNode | null {
@@ -1023,8 +1181,19 @@ export function findFeedShelfMountPoint(): ShelfMountPoint | null {
 }
 
 export function findSidebarShelfMountTarget(): HTMLElement | null {
-  const el = document.querySelector<HTMLElement>(YT_SELECTORS.sidebarItemsRoot);
-  if (el && !isInsideHiddenYouTubePage(el)) return el;
-  const fallback = document.querySelector<HTMLElement>(YT_SELECTORS.sidebarContainer);
-  return fallback && !isInsideHiddenYouTubePage(fallback) ? fallback : null;
+  for (const sel of [
+    'ytd-watch-flexy:not([hidden]) #related #items',
+    '#related #items',
+    'ytd-watch-next-secondary-results-renderer #items',
+    'ytd-watch-flexy:not([hidden]) #related ytd-watch-next-secondary-results-renderer',
+    '#related ytd-watch-next-secondary-results-renderer',
+    'ytd-watch-flexy:not([hidden]) #related',
+    '#related',
+  ]) {
+    const candidates = document.querySelectorAll<HTMLElement>(sel);
+    for (const el of candidates) {
+      if (!isInsideHiddenYouTubePage(el)) return el;
+    }
+  }
+  return null;
 }

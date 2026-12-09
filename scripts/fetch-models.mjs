@@ -15,32 +15,37 @@ import path from 'node:path';
 const PACKS = {
   lite: [
     {
-      repoId: 'Xenova/paraphrase-multilingual-MiniLM-L12-v2',
-      exactOnnxFiles: ['onnx/model_quantized.onnx'],
+      repoId: 'onnx-community/embeddinggemma-300m-ONNX',
+      exactOnnxFiles: ['onnx/model_q4.onnx', 'onnx/model_q4.onnx_data'],
     },
     {
-      repoId: 'Xenova/clip-vit-base-patch16',
-      exactOnnxFiles: ['onnx/text_model_quantized.onnx', 'onnx/vision_model_quantized.onnx'],
+      repoId: 'onnx-community/siglip2-base-patch16-224-ONNX',
+      exactOnnxFiles: ['onnx/text_model_quantized.onnx', 'onnx/vision_model_q4.onnx'],
     },
   ],
   full: [
     {
-      repoId: 'Xenova/paraphrase-multilingual-MiniLM-L12-v2',
-      exactOnnxFiles: ['onnx/model_quantized.onnx'],
+      repoId: 'onnx-community/embeddinggemma-300m-ONNX',
+      exactOnnxFiles: [
+        'onnx/model_q4.onnx',
+        'onnx/model_q4.onnx_data',
+        'onnx/model_quantized.onnx',
+        'onnx/model_quantized.onnx_data',
+      ],
     },
     {
-      repoId: 'Xenova/clip-vit-base-patch16',
+      repoId: 'onnx-community/siglip2-base-patch16-224-ONNX',
       exactOnnxFiles: [
         'onnx/text_model_quantized.onnx',
         'onnx/vision_model_fp16.onnx',
-        'onnx/vision_model_quantized.onnx',
+        'onnx/vision_model_q4.onnx',
       ],
     },
   ],
   text: [
     {
-      repoId: 'Xenova/paraphrase-multilingual-MiniLM-L12-v2',
-      exactOnnxFiles: ['onnx/model_quantized.onnx'],
+      repoId: 'onnx-community/embeddinggemma-300m-ONNX',
+      exactOnnxFiles: ['onnx/model_q4.onnx', 'onnx/model_q4.onnx_data'],
     },
   ],
 };

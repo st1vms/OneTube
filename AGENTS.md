@@ -1,4 +1,4 @@
-# YoutubeOne Workspace Rules
+# OneTube Workspace Rules
 
 ## Keep the Dashboard "Instructions & Tips" Side Panel Synchronized
 
@@ -38,6 +38,46 @@ Activity history (`ActivityLogEntry`) and diagnostic logs/exports (`src/shared/d
      - `ActivityLogEntry`, `formatMatchReason` (`src/shared/match-reason.ts`), and `src/ui/dashboard/LogsView.tsx` so users see accurate match reasons and actionable troubleshooting feedback.
    - Add or update unit tests in `tests/unit/diagnostics.test.ts` for any logging, redaction, or disclaimer changes.
 
-## Include a Short Commit Message on Completion
+## Keep Legal, Licensing & Chrome Web Store Compliance Documents Synchronized
 
-Whenever you finish making code or workspace changes, include a short, ready-to-use commit message (concise single-line summary) at the end of your final response.
+OneTube's legal, licensing, privacy, and Chrome Web Store compliance documents live in:
+- `LICENSE.md` (PolyForm Noncommercial License 1.0.0 + copyright/commercial-rights notice)
+- `CONTRIBUTING.md` (contribution workflow & Contributor License Agreement)
+- `NOTICE` (mandatory Gemma Terms of Use §3.1 notice, SigLIP 2 notice, and YouTube non-affiliation disclaimer — packaged into `dist-cws/` and `dist-bundled/`)
+- `THIRD_PARTY_LICENSES.txt` (full license texts & attributions for bundled npm packages and AI models — packaged into `dist-cws/` and `dist-bundled/`)
+- `PRIVACY_POLICY.md` (Chrome Web Store Limited Use privacy policy)
+- `TERMS_OF_USE.md` (commercial end-user terms & Gemma Terms of Use §3.2 / Prohibited Use Policy flow-down)
+- `docs/CWS_SUBMISSION.md` (Chrome Web Store listing copy, permission justifications, and Remotely Hosted Code declaration)
+- In-app disclosures in `src/ui/dashboard/App.tsx` (**Privacy & Legal** modal + sidebar disclaimer) and `src/ui/dashboard/ModelsView.tsx` (Smart AI pre-download notice)
+
+**Required whenever any of the following changes:**
+Review and update the affected legal, licensing, and CWS submission files (plus `src/ui/dashboard/guide-content.ts` if UI notices change) in the same task before finishing:
+
+1. **Manifest permissions, host permissions, content scripts, or minimum Chrome version** (`scripts/build.mjs`): keep `PRIVACY_POLICY.md`, `docs/CWS_SUBMISSION.md`, and the in-app **Privacy & Legal** modal aligned with the exact permissions and hosts in `dist-cws/manifest.json`.
+2. **AI models, download URLs/CDNs, or model licenses** (`src/shared/model-catalog.ts`, `scripts/fetch-models.mjs`): update `NOTICE`, `THIRD_PARTY_LICENSES.txt`, `PRIVACY_POLICY.md`, `TERMS_OF_USE.md`, `docs/CWS_SUBMISSION.md`, `src/ui/dashboard/ModelsView.tsx`, and `src/ui/dashboard/App.tsx`.
+3. **Bundled runtime dependencies or their licenses** (`package.json`): audit runtime dependency licenses and update `THIRD_PARTY_LICENSES.txt`, `NOTICE`, and the in-app **Privacy & Legal** modal.
+4. **Data handling, storage keys/stores, diagnostic export fields, or external requests** (`src/background/fetcher.ts`, `src/shared/diagnostics.ts`, `src/shared/storage.ts`, `src/shared/idb.ts`): update `PRIVACY_POLICY.md`, `docs/CWS_SUBMISSION.md`, and the in-app **Privacy & Legal** modal.
+5. **Built-in rules, YouTube DOM overlays, or user-facing feature disclosures** (`src/shared/builtin-rules.ts`, `src/content/*`): keep `TERMS_OF_USE.md`, `docs/CWS_SUBMISSION.md`, `README.md`, and `src/ui/dashboard/App.tsx` accurate (including preserving the explicit disclosure that `Hide Ads in Shorts` does not block ad network requests).
+6. **Branding, copyright ownership, monetization, or distribution terms**: update `LICENSE.md`, `CONTRIBUTING.md`, `NOTICE`, `PRIVACY_POLICY.md`, `TERMS_OF_USE.md`, and `docs/CWS_SUBMISSION.md`.
+
+### Maintenance Checklist
+- Ensure `scripts/build.mjs` copies `NOTICE` and `THIRD_PARTY_LICENSES.txt` into both `dist-cws/` and `dist-bundled/`.
+- Keep `manifest.description` in `scripts/build.mjs` at 132 characters or fewer and avoid YouTube/Google trademarks in the extension title or icon.
+- Preserve the mandatory verbatim Gemma §3.1 notice (`Gemma is provided under and subject to the Gemma Terms of Use found at ai.google.dev/gemma/terms`) and §3.2 Prohibited Use Policy flow-down in `NOTICE`, `THIRD_PARTY_LICENSES.txt`, `TERMS_OF_USE.md`, and the in-app **Privacy & Legal** modal.
+- Keep `tests/unit/dashboard-guide.test.ts` verifying the in-app **Privacy & Legal** modal and model attribution notices.
+
+## Include a Short Commit Message and Update `CHANGELOG.md` on Completion
+
+Whenever you finish making code or workspace changes:
+
+1. **Provide a short commit message:** Include a ready-to-use, concise single-line commit message at the end of your final response.
+2. **Maintain `CHANGELOG.md` (git-ignored):**
+   - Read the current package version from `package.json`.
+   - `CHANGELOG.md` at the repository root is git-ignored and persists task history locally across agent sessions. If `CHANGELOG.md` does not exist yet, create it before writing your entry.
+   - Ensure a version heading exists for the current version (e.g., `## v0.2.0`), keeping newer versions at the top.
+   - Categorize each commit message and place it under the matching category subheading (`###`) inside the current version section (creating the subheading if it does not exist yet and keeping categories in this order):
+     - `### New Features` — new user-facing features, capabilities, or UI controls
+     - `### Bug Fixes` — defect fixes, regressions, and edge-case corrections
+     - `### Optimizations` — performance, memory, responsiveness, or UI/UX layout improvements
+     - `### Maintenance` — refactors, docs, workspace rules, version bumps, tests, or build/tooling updates
+   - Add the entry under its category using the **exact same single-line commit message** provided in your final response so each changelog item matches its commit.

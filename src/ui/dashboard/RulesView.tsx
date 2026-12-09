@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { formatMatchReason } from '../../shared/match-reason';
 import type { TestRuleResultPayload } from '../../shared/messages';
+import { getVisionAvailability } from '../../shared/model-catalog';
 import {
   addRuleAtomic,
   appendRulesAtomic,
@@ -15,14 +16,36 @@ import {
   DEFAULT_RULE_THRESHOLD,
   getSensitivityPresetKey,
   SENSITIVITY_PRESETS,
+  type ExtensionSettings,
+  type ModelStatus,
   type Rule,
   type RuleType,
   type SurfaceType,
 } from '../../shared/types';
 import { requestClassifyKeywordsVisual, requestTestRule } from '../shared/api';
+import { UiIcon, type UiIconName } from '../shared/Icons';
+
+const SENSITIVITY_ICONS: Record<(typeof SENSITIVITY_PRESETS)[number]['key'], UiIconName> = {
+  strict: 'target',
+  balanced: 'sliders',
+  broad: 'radio',
+};
+
+const SANDBOX_SOURCE_ICONS: Record<
+  'text' | 'category' | 'description' | 'visual' | 'captions',
+  UiIconName
+> = {
+  text: 'type',
+  category: 'tag',
+  description: 'file-text',
+  visual: 'image',
+  captions: 'captions',
+};
 
 interface RulesViewProps {
   rules: Rule[];
+  settings: ExtensionSettings;
+  modelStatus: ModelStatus;
   advancedMode: boolean;
   onRefresh: () => Promise<void>;
 }
@@ -83,9 +106,13 @@ function formatTimestamp(sec: number | null | undefined): string {
 
 export function RulesView({
   rules,
+  settings,
+  modelStatus,
   advancedMode,
   onRefresh,
 }: RulesViewProps): React.JSX.Element {
+  const { available: visionAvailable, disabledReason: visionDisabledReason } =
+    getVisionAvailability(settings, modelStatus);
   const [draft, setDraft] = useState<DraftState>(() => createEmptyDraft('filter'));
   const [visualAutoHint, setVisualAutoHint] = useState<string | null>(null);
   const visualManualOverrideRef = useRef(false);
@@ -182,6 +209,8 @@ export function RulesView({
 
     const autoName = keywords[0].charAt(0).toUpperCase() + keywords[0].slice(1);
     const resolvedName = draft.name.trim() || autoName;
+    const resolvedSurfaces =
+      draft.type === 'highlighter' ? { ...draft.surfaces, watch: false } : draft.surfaces;
 
     if (draft.id) {
       const existing = rules.find((r) => r.id === draft.id);
@@ -193,7 +222,7 @@ export function RulesView({
         keywords,
         threshold: draft.threshold,
         glowColor: draft.glowColor,
-        surfaces: draft.surfaces,
+        surfaces: resolvedSurfaces,
         modalities: draft.modalities,
         createdAt: existing?.createdAt ?? Date.now(),
         updatedAt: Date.now(),
@@ -211,7 +240,7 @@ export function RulesView({
         keywords,
         threshold: draft.threshold,
         glowColor: draft.glowColor,
-        surfaces: draft.surfaces,
+        surfaces: resolvedSurfaces,
         modalities: resolvedModalities,
       });
       await addRuleAtomic(created);
@@ -242,7 +271,7 @@ export function RulesView({
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = 'youtubeone-rules.json';
+    a.download = 'onetube-rules.json';
     a.click();
     URL.revokeObjectURL(url);
   };
@@ -394,22 +423,26 @@ export function RulesView({
               className="btn btn-sm"
               onClick={() => void addStarterRule('spoilers')}
             >
-              + Example: Hide Spoilers
+              <UiIcon name="eye-off" size={13} />
+              <span>+ Example: Hide Spoilers</span>
             </button>
             <button
               type="button"
               className="btn btn-sm"
               onClick={() => void addStarterRule('music')}
             >
-              + Example: Highlight Music
+              <UiIcon name="sparkles" size={13} />
+              <span>+ Example: Highlight Music</span>
             </button>
             {advancedMode && (
               <>
                 <button type="button" className="btn btn-sm" onClick={handleExport}>
-                  Export JSON
+                  <UiIcon name="download" size={13} />
+                  <span>Export JSON</span>
                 </button>
                 <label className="btn btn-sm" style={{ margin: 0 }}>
-                  Import JSON
+                  <UiIcon name="upload" size={13} />
+                  <span>Import JSON</span>
                   <input
                     type="file"
                     accept="application/json"
@@ -449,7 +482,8 @@ export function RulesView({
                   setDraft(createEmptyDraft());
                 }}
               >
-                Cancel
+                <UiIcon name="x" size={13} />
+                <span>Cancel</span>
               </button>
             )}
           </div>
@@ -466,7 +500,8 @@ export function RulesView({
                 })
               }
             >
-              Hide videos about this
+              <UiIcon name="eye-off" size={14} />
+              <span>Hide videos about this</span>
             </button>
             <button
               type="button"
@@ -481,7 +516,8 @@ export function RulesView({
                 })
               }
             >
-              Highlight &amp; pin to top
+              <UiIcon name="sparkles" size={14} />
+              <span>Highlight &amp; pin to top</span>
             </button>
           </div>
 
@@ -527,7 +563,9 @@ export function RulesView({
                     style={{ background: hex }}
                     onClick={() => setDraft({ ...draft, glowColor: hex })}
                     aria-label={`Glow color ${hex}`}
-                  />
+                  >
+                    <UiIcon name="check" size={12} className="swatch-check" />
+                  </button>
                 ))}
                 {(() => {
                   const isCustom = !DEFAULT_GLOW_PRESETS.some(
@@ -542,6 +580,11 @@ export function RulesView({
                         style={isCustom ? { background: draft.glowColor } : undefined}
                         title="Pick any custom color"
                       >
+                        <UiIcon
+                          name={isCustom ? 'check' : 'plus'}
+                          size={12}
+                          className="swatch-picker-icon"
+                        />
                         <input
                           type="color"
                           value={draft.glowColor}
@@ -571,7 +614,8 @@ export function RulesView({
                       }`}
                       onClick={() => setDraft({ ...draft, threshold: preset.value })}
                     >
-                      {preset.label}
+                      <UiIcon name={SENSITIVITY_ICONS[preset.key]} size={13} />
+                      <span>{preset.label}</span>
                     </button>
                   ))}
                 </div>
@@ -636,7 +680,9 @@ export function RulesView({
                       ['feed', 'Home / Subs / Search'],
                       ['sidebar', 'Up Next Sidebar'],
                       ['shorts', 'Preloaded Shorts'],
-                      ['watch', 'Watch Playback (/watch)'],
+                      ...(draft.type === 'filter'
+                        ? ([['watch', 'Watch Playback (/watch)']] as const)
+                        : []),
                     ] as const
                   ).map(([key, label]) => (
                     <label key={key} className="checkbox-item">
@@ -672,7 +718,10 @@ export function RulesView({
                     />
                     Title &amp; Channel
                   </label>
-                  <label className="checkbox-item">
+                  <label
+                    className="checkbox-item"
+                    title="Matches YouTube Category, attached Game / Show / Podcast / Course / Location video info, Live, and Mix status"
+                  >
                     <input
                       type="checkbox"
                       checked={draft.modalities.category}
@@ -698,11 +747,18 @@ export function RulesView({
                     />
                     Descriptions &amp; Tags
                   </label>
-                  <label className="checkbox-item">
+                  <label
+                    className={`checkbox-item${!visionAvailable ? ' checkbox-item--disabled' : ''}`}
+                    data-tooltip={!visionAvailable ? (visionDisabledReason ?? undefined) : undefined}
+                  >
                     <input
                       type="checkbox"
-                      checked={draft.modalities.visual}
+                      checked={visionAvailable && draft.modalities.visual}
+                      disabled={!visionAvailable}
+                      aria-disabled={!visionAvailable || undefined}
+                      title={!visionAvailable ? (visionDisabledReason ?? undefined) : undefined}
                       onChange={(e) => {
+                        if (!visionAvailable) return;
                         visualManualOverrideRef.current = true;
                         setVisualAutoHint(null);
                         const checked = e.target.checked;
@@ -714,19 +770,10 @@ export function RulesView({
                     />
                     Thumbnails &amp; Video Frames
                   </label>
-                  <label
-                    className="checkbox-item"
-                    style={draft.type === 'highlighter' ? { opacity: 0.55 } : undefined}
-                    title={
-                      draft.type === 'highlighter'
-                        ? 'Watch Captions only apply to Hide rules on /watch'
-                        : undefined
-                    }
-                  >
+                  <label className="checkbox-item">
                     <input
                       type="checkbox"
                       checked={draft.modalities.captions}
-                      disabled={draft.type === 'highlighter'}
                       onChange={(e) =>
                         setDraft((prev) => ({
                           ...prev,
@@ -734,10 +781,10 @@ export function RulesView({
                         }))
                       }
                     />
-                    Watch Captions{draft.type === 'highlighter' ? ' (Hide only)' : ''}
+                    Captions &amp; Transcript
                   </label>
                 </div>
-                {visualAutoHint && (
+                {visionAvailable && visualAutoHint && (
                   <span className="field-hint" style={{ color: 'var(--accent)' }}>
                     {visualAutoHint}
                   </span>
@@ -750,11 +797,17 @@ export function RulesView({
             type="submit"
             className={`btn ${draft.type === 'filter' ? 'btn-hide' : 'btn-primary'}`}
           >
-            {draft.id
-              ? 'Save Changes'
-              : draft.type === 'filter'
-                ? 'Save Hidden Topic'
-                : 'Save Highlighted Topic'}
+            <UiIcon
+              name={draft.id ? 'check' : draft.type === 'filter' ? 'eye-off' : 'sparkles'}
+              size={14}
+            />
+            <span>
+              {draft.id
+                ? 'Save Changes'
+                : draft.type === 'filter'
+                  ? 'Save Hidden Topic'
+                  : 'Save Highlighted Topic'}
+            </span>
           </button>
         </form>
 
@@ -809,7 +862,7 @@ export function RulesView({
               />
             </div>
 
-            <div className="field">
+            <div className="field source-chips-host">
               <label className="field-label">Active Sandbox Sources (synced with Match Modalities)</label>
               <div className="source-chips" role="group" aria-label="Sandbox active sources">
                 {(
@@ -818,29 +871,46 @@ export function RulesView({
                     ['category', 'Category'],
                     ['description', 'Desc/Tags'],
                     ['visual', 'Thumbnails'],
-                    ...(draft.type === 'filter' ? ([['captions', 'Captions']] as const) : []),
+                    ['captions', 'Captions'],
                   ] as const
                 ).map(([key, label]) => {
-                  const active = draft.modalities[key];
+                  const isDisabled = key === 'visual' && !visionAvailable;
+                  const active = !isDisabled && draft.modalities[key];
+                  const tooltipText = isDisabled
+                    ? (visionDisabledReason ??
+                      'Enable a visual Smart AI model (Recommended or High Precision) in Dashboard → Smart AI for vision recognition.')
+                    : undefined;
                   return (
-                    <button
+                    <span
                       key={key}
-                      type="button"
-                      className={`source-chip source-chip--sm ${active ? 'source-chip--active' : ''}`}
-                      aria-pressed={active}
-                      onClick={() => {
-                        if (key === 'visual') {
-                          visualManualOverrideRef.current = true;
-                          setVisualAutoHint(null);
-                        }
-                        setDraft((prev) => ({
-                          ...prev,
-                          modalities: { ...prev.modalities, [key]: !prev.modalities[key] },
-                        }));
-                      }}
+                      className={`source-chip-slot${isDisabled ? ' source-chip-slot--disabled' : ''}`}
+                      data-tooltip={tooltipText}
                     >
-                      {label}
-                    </button>
+                      <button
+                        type="button"
+                        disabled={isDisabled}
+                        aria-disabled={isDisabled || undefined}
+                        className={`source-chip ${active ? 'source-chip--active' : ''} ${
+                          isDisabled ? 'source-chip--disabled' : ''
+                        }`}
+                        aria-pressed={active}
+                        title={tooltipText}
+                        onClick={() => {
+                          if (isDisabled) return;
+                          if (key === 'visual') {
+                            visualManualOverrideRef.current = true;
+                            setVisualAutoHint(null);
+                          }
+                          setDraft((prev) => ({
+                            ...prev,
+                            modalities: { ...prev.modalities, [key]: !prev.modalities[key] },
+                          }));
+                        }}
+                      >
+                        <UiIcon name={SANDBOX_SOURCE_ICONS[key]} size={11} />
+                        <span>{label}</span>
+                      </button>
+                    </span>
                   );
                 })}
               </div>
@@ -856,13 +926,16 @@ export function RulesView({
               }
               onClick={() => void handleRunTest()}
             >
-              {testing
-                ? testUrl.trim()
-                  ? 'Fetching video & evaluating locally...'
-                  : 'Evaluating locally...'
-                : testUrl.trim()
-                  ? 'Test YouTube Video URL'
-                  : 'Test Draft Rule'}
+              <UiIcon name={testing ? 'loader' : 'play'} size={14} spin={testing} />
+              <span>
+                {testing
+                  ? testUrl.trim()
+                    ? 'Fetching video & evaluating locally...'
+                    : 'Evaluating locally...'
+                  : testUrl.trim()
+                    ? 'Test YouTube Video URL'
+                    : 'Test Draft Rule'}
+              </span>
             </button>
 
             {testResult && (
@@ -912,6 +985,21 @@ export function RulesView({
                         {testResult.videoMeta.channelName || 'Unknown channel'}
                         {testResult.videoMeta.category
                           ? ` · Category: ${testResult.videoMeta.category}`
+                          : ''}
+                        {testResult.videoMeta.structuredInfo &&
+                        testResult.videoMeta.structuredInfo.length > 0
+                          ? testResult.videoMeta.structuredInfo
+                              .slice(0, 2)
+                              .map((info) => {
+                                const prefix =
+                                  info.kind === 'game'
+                                    ? 'Game'
+                                    : info.kind === 'location'
+                                      ? 'Location'
+                                      : 'Info';
+                                return ` · ${prefix}: ${info.label}`;
+                              })
+                              .join('')
                           : ''}
                         {testResult.videoMeta.hasDescription ? ' · Description' : ''}
                         {testResult.videoMeta.tagsCount
@@ -995,7 +1083,7 @@ export function RulesView({
                             detail:
                               testResult.visionDetail ??
                               (testResult.imageScore !== null
-                                ? 'CLIP ViT-B/16 visual'
+                                ? 'SigLIP 2 visual'
                                 : 'Vision AI inactive'),
                             emptyLabel:
                               testResult.visionDetail === 'Thumbnails & Video Frames unchecked'
@@ -1119,7 +1207,7 @@ export function RulesView({
                     <div className="muted" style={{ fontSize: 11, marginTop: 3 }}>
                       Surfaces:{' '}
                       {Object.entries(rule.surfaces)
-                        .filter(([, v]) => v)
+                        .filter(([k, v]) => v && (rule.type === 'filter' || k !== 'watch'))
                         .map(([k]) => k)
                         .join(', ') || 'none'}{' '}
                       · Modalities:{' '}
@@ -1135,14 +1223,14 @@ export function RulesView({
                         rule.modalities.category === false ||
                         rule.modalities.description === false ||
                         !rule.modalities.visual ||
-                        (rule.type === 'filter' && !rule.modalities.captions);
+                        !rule.modalities.captions;
                       if (!hasCustomSources) return null;
                       const activeLabels = [
                         rule.modalities.text && 'Title',
                         rule.modalities.category !== false && 'Category',
                         rule.modalities.description !== false && 'Desc/Tags',
                         rule.modalities.visual && 'Thumbnails',
-                        rule.type === 'filter' && rule.modalities.captions && 'Captions',
+                        rule.modalities.captions && 'Captions',
                       ].filter(Boolean);
                       return (
                         <div className="muted" style={{ fontSize: 11, marginTop: 3 }}>
@@ -1153,24 +1241,28 @@ export function RulesView({
                   )}
                 </div>
 
-                <label className="switch">
-                  <input
-                    type="checkbox"
-                    checked={rule.enabled}
-                    onChange={(e) => void handleToggle(rule.id, e.target.checked)}
-                  />
-                  <span className="switch-track" />
-                </label>
-                <button type="button" className="btn btn-sm" onClick={() => loadIntoDraft(rule)}>
-                  Edit
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-sm btn-ghost"
-                  onClick={() => void handleDelete(rule.id)}
-                >
-                  Remove
-                </button>
+                <div className="rule-row-actions">
+                  <label className="switch">
+                    <input
+                      type="checkbox"
+                      checked={rule.enabled}
+                      onChange={(e) => void handleToggle(rule.id, e.target.checked)}
+                    />
+                    <span className="switch-track" />
+                  </label>
+                  <button type="button" className="btn btn-sm" onClick={() => loadIntoDraft(rule)}>
+                    <UiIcon name="pencil" size={12} />
+                    <span>Edit</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-ghost"
+                    onClick={() => void handleDelete(rule.id)}
+                  >
+                    <UiIcon name="trash" size={12} />
+                    <span>Remove</span>
+                  </button>
+                </div>
               </div>
             ))}
           </div>

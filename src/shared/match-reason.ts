@@ -36,7 +36,7 @@ function inferMatchSource(match: RuleMatch): MatchSource {
 export function formatMatchReason(match: RuleMatch): FormattedMatchReason {
   const source = inferMatchSource(match);
   const excerpt = match.matchedExcerpt?.trim();
-  const extra = match.matchDetail?.trim();
+  let extra = match.matchDetail?.trim();
 
   let heading: string;
   let detail: string | undefined;
@@ -61,6 +61,23 @@ export function formatMatchReason(match: RuleMatch): FormattedMatchReason {
       } else {
         heading = 'Matched YouTube Category';
         if (excerpt) detail = `Category: ${excerpt}`;
+      }
+      break;
+    }
+    case 'video_info': {
+      const kindLower = extra?.toLowerCase();
+      if (kindLower === 'game') {
+        heading = 'Matched YouTube Game';
+        if (excerpt) detail = `Game: ${excerpt}`;
+        extra = undefined;
+      } else if (kindLower === 'location') {
+        heading = 'Matched Video Location';
+        if (excerpt) detail = `Location: ${excerpt}`;
+        extra = undefined;
+      } else {
+        heading = 'Matched YouTube Video Info';
+        if (excerpt) detail = `Info: ${excerpt}`;
+        if (kindLower === 'video info') extra = undefined;
       }
       break;
     }
@@ -99,6 +116,10 @@ export function formatMatchReason(match: RuleMatch): FormattedMatchReason {
     case 'caption':
       heading = 'Matched in Captions';
       if (excerpt) detail = `"${excerpt}"`;
+      break;
+    case 'caption_semantic':
+      heading = 'Matched in Captions (AI)';
+      if (excerpt) detail = `Related to "${excerpt}"`;
       break;
     case 'video_frame':
       heading = 'Matched in Video Frame (Visual AI)';

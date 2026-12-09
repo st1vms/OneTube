@@ -2,7 +2,7 @@ import { normalizeMultilingualText } from './text-matcher';
 
 /**
  * Concise, non-overlapping visual/concrete concept clusters encoded once at engine startup
- * in both MiniLM (multilingual) and CLIP (vision-language) spaces to determine whether
+ * in both EmbeddingGemma (multilingual text) and SigLIP 2 (multilingual vision-language) spaces to determine whether
  * a rule keyword represents something visually observable in a thumbnail or video frame.
  */
 export const VISUALIZABILITY_VISUAL_PROMPTS: readonly string[] = [
@@ -155,12 +155,10 @@ function scoreCenteredBank(
 
 /**
  * Classifies whether a single rule keyword represents something visually observable in a
- * thumbnail or video frame using confidence-weighted mean-centered MiniLM + CLIP prototypes.
+ * thumbnail or video frame using confidence-weighted mean-centered EmbeddingGemma + SigLIP 2 prototypes.
  *
- * - CLIP excels on English & pop-culture concrete entities (e.g. "naruto", "ramen", "fortnite")
- *   and non-visual audio/abstract genres (e.g. "music", "lofi", "ost", "symphony", "astrology").
- * - MiniLM excels on 50+ non-English languages (e.g. "ragni", "gatti", "musica", "politica", "音楽").
- * - Works cleanly with MiniLM alone (Text-Only pack) when CLIP vectors are omitted.
+ * - Both EmbeddingGemma-300M and SigLIP 2 use Gemma's multilingual 100+ language vocabulary.
+ * - Works cleanly with EmbeddingGemma alone (Text-Only pack) when SigLIP 2 vectors are omitted.
  */
 export function classifyKeywordVisualFromEmbeddings(
   keyword: string,
@@ -190,10 +188,8 @@ export function classifyKeywordVisualFromEmbeddings(
   const mMargin = mv.blend - mnv.blend;
   const mConf = Math.max(0, Math.max(mv.max, mnv.max));
 
-  const isLatin = /[A-Za-z0-9]/.test(trimmed);
   const hasClip = Boolean(
-    isLatin &&
-      clipVec &&
+    clipVec &&
       clipVec.length > 0 &&
       anchors.clipVisual &&
       anchors.clipNonVisual &&

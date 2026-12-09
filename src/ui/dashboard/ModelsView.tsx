@@ -3,16 +3,22 @@ import { MODEL_CATALOG } from '../../shared/model-catalog';
 import { saveSettings } from '../../shared/storage';
 import type {
   CacheStats,
+  DownloadFileProgress,
   ExtensionSettings,
   HardwareBackend,
+  ModelDownloadPhase,
   ModelPackId,
   ModelStatus,
 } from '../../shared/types';
 import {
+  requestCancelModelDownload,
   requestClearEmbeddings,
   requestClearModelCache,
   requestDownloadModelPack,
+  requestPauseModelDownload,
+  requestResumeModelDownload,
 } from '../shared/api';
+import { UiIcon, type UiIconName } from '../shared/Icons';
 
 interface ModelsViewProps {
   settings: ExtensionSettings;
@@ -29,29 +35,93 @@ const FRIENDLY_PACK_COPY: Record<
   'multilingual-lite': {
     title: 'Recommended (Smart & Visual)',
     summary:
-      'Understands titles, captions, thumbnails, and video scenes across 100+ languages.',
+      'Understands titles, captions, thumbnails, and video scenes across 100+ languages (EmbeddingGemma + multilingual SigLIP 2).',
     tag: 'Best for most computers',
   },
   'text-only-lite': {
     title: 'Fast & Lightweight (Text Only)',
     summary:
-      'Smallest download for older laptops. Understands titles, channels, and captions.',
+      'Smallest download (~209 MB) for older laptops. Smart EmbeddingGemma matching on titles, channels, descriptions, and captions across 100+ languages.',
     tag: 'Lowest memory',
   },
   'multilingual-balanced': {
-    title: 'High Visual Precision (WebGPU)',
+    title: 'High Precision (q8 Text + WebGPU Visual)',
     summary:
-      'Uses the same multilingual text AI as Recommended, with higher-precision FP16 thumbnail and video-frame scanning on WebGPU GPUs.',
-    tag: 'Best visual precision',
+      'Higher-precision 8-bit EmbeddingGemma text AI + FP16 WebGPU (or q4 CPU fallback) SigLIP 2 visual scanning for maximum accuracy.',
+    tag: 'Highest precision',
   },
 };
 
 function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return '0 MB';
   if (bytes < 1024 * 1024) {
-    return `${(bytes / 1024).toFixed(0)} KB`;
+    return `${Math.max(1, Math.round(bytes / 1024))} KB`;
   }
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function formatSpeed(bytesPerSec: number): string {
+  if (!Number.isFinite(bytesPerSec) || bytesPerSec <= 0) return '—';
+  if (bytesPerSec < 1024 * 1024) {
+    return `${Math.max(1, Math.round(bytesPerSec / 1024))} KB/s`;
+  }
+  return `${(bytesPerSec / (1024 * 1024)).toFixed(1)} MB/s`;
+}
+
+function formatEta(etaSeconds: number | null | undefined, state: ModelStatus['state']): string {
+  if (state === 'paused') return 'Paused';
+  if (state === 'loading') return 'Initializing';
+  if (etaSeconds === null || etaSeconds === undefined || !Number.isFinite(etaSeconds)) {
+    return 'Calculating...';
+  }
+  if (etaSeconds <= 1) return 'Almost done';
+  if (etaSeconds < 60) return `~${Math.round(etaSeconds)}s`;
+  const mins = Math.floor(etaSeconds / 60);
+  const secs = Math.round(etaSeconds % 60);
+  return secs > 0 ? `~${mins}m ${secs}s` : `~${mins}m`;
+}
+
+function formatDownloadPhaseLabel(
+  phase: ModelDownloadPhase | undefined,
+  state: ModelStatus['state']
+): string {
+  if (state === 'paused') return 'Download paused — progress saved locally';
+  if (state === 'deleting') return 'Removing cached model files';
+  switch (phase) {
+    case 'preparing':
+      return 'Preparing Smart AI download...';
+    case 'paused':
+      return 'Download paused — progress saved locally';
+    case 'verifying':
+      return 'Verifying cached files...';
+    case 'initializing_text':
+      return 'Initializing EmbeddingGemma text engine...';
+    case 'initializing_vision':
+      return 'Initializing SigLIP 2 vision engine...';
+    case 'warming_up':
+      return 'Finalizing Smart AI runtime & rules...';
+    default:
+      return state === 'loading' ? 'Loading local AI runtime...' : 'Downloading model weights in parallel...';
+  }
+}
+
+function fileStatusLabel(f: DownloadFileProgress): string {
+  switch (f.status) {
+    case 'cached':
+      return 'Cached';
+    case 'done':
+      return 'Done';
+    case 'downloading':
+      return f.speedBytesPerSec && f.speedBytesPerSec > 0
+        ? formatSpeed(f.speedBytesPerSec)
+        : `${f.progress}%`;
+    case 'paused':
+      return `Paused (${f.progress}%)`;
+    case 'error':
+      return 'Error';
+    default:
+      return 'Queued';
+  }
 }
 
 function friendlyStatusCopy(status: ModelStatus, aiEnabled: boolean): {
@@ -68,7 +138,7 @@ function friendlyStatusCopy(status: ModelStatus, aiEnabled: boolean): {
       badgeClass: 'badge-hide',
     };
   }
-  if (!aiEnabled) {
+  if (!aiEnabled && status.state !== 'paused' && status.state !== 'downloading') {
     return {
       title: 'Word matching only',
       detail: 'Smart AI is turned off. Exact and similar keywords still work instantaneously.',
@@ -91,9 +161,16 @@ function friendlyStatusCopy(status: ModelStatus, aiEnabled: boolean): {
     case 'downloading':
       return {
         title: 'Downloading Smart AI...',
-        detail: 'This happens once and stays saved on your computer for offline use.',
+        detail: 'Parallel resumable download — pause, resume, or cancel anytime without losing progress.',
         badgeText: `${status.downloadProgress}%`,
         badgeClass: 'badge-highlight',
+      };
+    case 'paused':
+      return {
+        title: 'Smart AI download paused',
+        detail: 'Progress is saved locally on your computer. Resume anytime or cancel to clear partial files.',
+        badgeText: `Paused · ${status.downloadProgress}%`,
+        badgeClass: 'badge-warn',
       };
     case 'loading':
       return {
@@ -135,6 +212,7 @@ export function ModelsView({
   onRefresh,
 }: ModelsViewProps): React.JSX.Element {
   const [busyAction, setBusyAction] = useState<string | null>(null);
+  const [filesExpanded, setFilesExpanded] = useState<boolean>(true);
   const [cacheFeedback, setCacheFeedback] = useState<{
     kind: 'info' | 'warn';
     text: string;
@@ -144,14 +222,20 @@ export function ModelsView({
   const isModelBusy =
     isDeleting || modelStatus.state === 'downloading' || modelStatus.state === 'loading';
 
-  // Poll faster right inside ModelsView while a delete action is in flight so progress updates live
+  // Poll faster right inside ModelsView while downloading, loading, or deleting so telemetry updates live
   useEffect(() => {
-    if (busyAction !== 'models') return;
+    if (
+      busyAction !== 'models' &&
+      modelStatus.state !== 'downloading' &&
+      modelStatus.state !== 'loading'
+    ) {
+      return;
+    }
     const id = window.setInterval(() => {
       void onRefresh();
     }, 250);
     return () => window.clearInterval(id);
-  }, [busyAction, onRefresh]);
+  }, [busyAction, modelStatus.state, onRefresh]);
 
   const updateSetting = async (patch: Partial<ExtensionSettings>) => {
     await saveSettings(patch);
@@ -163,6 +247,37 @@ export function ModelsView({
     setBusyAction(`download:${packId}`);
     try {
       await requestDownloadModelPack(packId);
+      await onRefresh();
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handlePauseDownload = async () => {
+    setBusyAction('pause');
+    try {
+      await requestPauseModelDownload();
+      await onRefresh();
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleResumeDownload = async (packId?: ModelPackId) => {
+    setCacheFeedback(null);
+    setBusyAction('resume');
+    try {
+      await requestResumeModelDownload(packId);
+      await onRefresh();
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleCancelDownload = async () => {
+    setBusyAction('cancel');
+    try {
+      await requestCancelModelDownload();
       await onRefresh();
     } finally {
       setBusyAction(null);
@@ -243,8 +358,45 @@ export function ModelsView({
       cachedPacks.length > 0 ||
       modelStatus.state === 'ready' ||
       modelStatus.state === 'downloading' ||
+      modelStatus.state === 'paused' ||
       modelStatus.state === 'loading' ||
       modelStatus.state === 'error');
+
+  const downloadDetails = modelStatus.downloadDetails;
+  const activePack = MODEL_CATALOG[downloadDetails?.packId ?? modelStatus.modelPack];
+  const activePackCopy = FRIENDLY_PACK_COPY[activePack?.id ?? modelStatus.modelPack];
+  const showRichTransferPanel =
+    modelStatus.state === 'downloading' ||
+    modelStatus.state === 'paused' ||
+    modelStatus.state === 'loading';
+  const effectivePhase = downloadDetails?.phase ?? modelStatus.loadPhase;
+  const hasVisionStage = Boolean(activePack?.supportsVision);
+  const isLoadingState = modelStatus.state === 'loading';
+  const stageDownloadDone =
+    isLoadingState ||
+    effectivePhase === 'verifying' ||
+    effectivePhase === 'initializing_text' ||
+    effectivePhase === 'initializing_vision' ||
+    effectivePhase === 'warming_up' ||
+    (downloadDetails !== undefined &&
+      downloadDetails.totalFiles > 0 &&
+      downloadDetails.completedFiles === downloadDetails.totalFiles);
+  const stageTextDone =
+    stageDownloadDone &&
+    hasVisionStage &&
+    (effectivePhase === 'initializing_vision' || effectivePhase === 'warming_up');
+  const stageTextActive = stageDownloadDone && !stageTextDone;
+  const stageVisionDone = false;
+  const stageVisionActive = hasVisionStage && stageTextDone;
+  const allBytesDownloaded = Boolean(
+    downloadDetails &&
+      downloadDetails.totalBytes > 0 &&
+      downloadDetails.loadedBytes >= downloadDetails.totalBytes
+  );
+  const downloadedBytesPct =
+    downloadDetails && downloadDetails.totalBytes > 0
+      ? Math.min(100, Math.round((downloadDetails.loadedBytes / downloadDetails.totalBytes) * 100))
+      : modelStatus.downloadProgress;
 
   return (
     <>
@@ -284,7 +436,25 @@ export function ModelsView({
               <div className="muted" style={{ fontSize: 11, marginTop: 4 }}>
                 Model: <code>{modelStatus.modelId}</code> · WebGPU:{' '}
                 {modelStatus.webgpuAvailable ? 'Supported' : 'Unavailable (WASM SIMD)'} · Active:{' '}
-                <strong>{modelStatus.activeBackend}</strong> · Vision:{' '}
+                <strong>
+                  {modelStatus.activeBackend === 'wasm' &&
+                  modelStatus.wasmThreads &&
+                  modelStatus.wasmThreads > 1
+                    ? `wasm (${modelStatus.wasmThreads}T)`
+                    : modelStatus.activeBackend}
+                  {modelStatus.textBackend &&
+                  modelStatus.visionReady &&
+                  modelStatus.textBackend !== modelStatus.activeBackend
+                    ? ` (Text: ${
+                        modelStatus.textBackend === 'wasm' &&
+                        modelStatus.wasmThreads &&
+                        modelStatus.wasmThreads > 1
+                          ? `wasm (${modelStatus.wasmThreads}T)`
+                          : modelStatus.textBackend
+                      } · Vision: ${modelStatus.activeBackend})`
+                    : ''}
+                </strong>{' '}
+                · Vision:{' '}
                 <strong>{modelStatus.visionReady ? 'Active' : 'Inactive'}</strong>
               </div>
             )}
@@ -292,9 +462,295 @@ export function ModelsView({
           <span className={`badge ${statusCopy.badgeClass}`}>{statusCopy.badgeText}</span>
         </div>
 
-        {(modelStatus.state === 'downloading' ||
-          modelStatus.state === 'loading' ||
-          modelStatus.state === 'deleting') && (
+        {showRichTransferPanel && (
+          <div className="download-panel" aria-live="polite">
+            <div className="download-header">
+              <div className="download-title-group">
+                <strong style={{ fontSize: 13 }}>
+                  {activePackCopy?.title ?? 'Smart AI Pack'} · {modelStatus.downloadProgress}%
+                </strong>
+                <span className="muted" style={{ fontSize: 12 }}>
+                  {formatDownloadPhaseLabel(effectivePhase, modelStatus.state)}
+                  {modelStatus.downloadFile ? ` — ${modelStatus.downloadFile}` : ''}
+                </span>
+              </div>
+
+              <div className="download-controls">
+                {modelStatus.state === 'downloading' && downloadDetails?.canPause !== false && (
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    disabled={busyAction !== null}
+                    onClick={() => void handlePauseDownload()}
+                  >
+                    <UiIcon name="pause" size={12} />
+                    <span>Pause</span>
+                  </button>
+                )}
+                {modelStatus.state === 'paused' && (
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-primary"
+                    disabled={busyAction !== null}
+                    onClick={() => void handleResumeDownload(downloadDetails?.packId ?? modelStatus.modelPack)}
+                  >
+                    <UiIcon name="play" size={12} />
+                    <span>Resume</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="btn btn-sm btn-hide"
+                  disabled={busyAction !== null}
+                  onClick={() => void handleCancelDownload()}
+                >
+                  <UiIcon name="x" size={12} />
+                  <span>Cancel</span>
+                </button>
+              </div>
+            </div>
+
+            <div className="download-stepper" role="list" aria-label="Setup stages">
+              <span
+                role="listitem"
+                className={`download-step ${
+                  stageDownloadDone
+                    ? 'download-step--done'
+                    : modelStatus.state === 'paused'
+                      ? 'download-step--paused'
+                      : 'download-step--active'
+                }`}
+              >
+                <UiIcon
+                  name={stageDownloadDone ? 'check' : modelStatus.state === 'paused' ? 'pause' : 'download'}
+                  size={11}
+                />
+                <span>1. Download Weights</span>
+              </span>
+              <span
+                role="listitem"
+                className={`download-step ${
+                  stageTextDone
+                    ? 'download-step--done'
+                    : stageTextActive
+                      ? 'download-step--active'
+                      : ''
+                }`}
+              >
+                <UiIcon
+                  name={stageTextDone ? 'check' : stageTextActive ? 'loader' : 'type'}
+                  size={11}
+                  spin={stageTextActive}
+                />
+                <span>2. Load Text AI</span>
+              </span>
+              {hasVisionStage && (
+                <span
+                  role="listitem"
+                  className={`download-step ${
+                    stageVisionDone
+                      ? 'download-step--done'
+                      : stageVisionActive
+                        ? 'download-step--active'
+                        : ''
+                  }`}
+                >
+                  <UiIcon
+                    name={stageVisionDone ? 'check' : stageVisionActive ? 'loader' : 'image'}
+                    size={11}
+                    spin={stageVisionActive}
+                  />
+                  <span>3. Load Vision AI</span>
+                </span>
+              )}
+            </div>
+
+            <div className="progress-bar progress-bar--lg">
+              <div
+                className={`progress-bar-fill ${
+                  modelStatus.state === 'paused'
+                    ? 'progress-bar-fill--paused'
+                    : modelStatus.state === 'loading'
+                      ? 'progress-bar-fill--loading'
+                      : 'progress-bar-fill--shimmer'
+                }`}
+                style={{
+                  width: `${Math.max(4, modelStatus.downloadProgress)}%`,
+                }}
+              />
+            </div>
+
+            {downloadDetails && (
+              <>
+                <div className="download-metrics-grid">
+                  <div className="download-metric-tile">
+                    <span className="download-metric-label">
+                      <UiIcon name="download" size={11} />
+                      <span>Downloaded</span>
+                    </span>
+                    <span className="download-metric-value">
+                      {isLoadingState && allBytesDownloaded
+                        ? `${formatBytes(downloadDetails.totalBytes)} cached`
+                        : `${formatBytes(downloadDetails.loadedBytes)} / ${formatBytes(downloadDetails.totalBytes)}`}
+                    </span>
+                    <span className="download-metric-sub">
+                      {isLoadingState && allBytesDownloaded
+                        ? '100% downloaded'
+                        : `${downloadedBytesPct}% complete`}
+                    </span>
+                  </div>
+
+                  <div className="download-metric-tile">
+                    <span className="download-metric-label">
+                      <UiIcon name="zap" size={11} />
+                      <span>Speed</span>
+                    </span>
+                    <span className="download-metric-value">
+                      {modelStatus.state === 'paused'
+                        ? 'Paused'
+                        : isLoadingState
+                          ? 'Local cache'
+                          : formatSpeed(downloadDetails.speedBytesPerSec)}
+                    </span>
+                    <span className="download-metric-sub">
+                      {modelStatus.state === 'downloading'
+                        ? `${Math.max(1, downloadDetails.activeConnections)} parallel stream${downloadDetails.activeConnections === 1 ? '' : 's'}`
+                        : modelStatus.state === 'paused'
+                          ? 'Saved on disk'
+                          : effectivePhase === 'initializing_vision'
+                            ? 'Loading Vision AI'
+                            : effectivePhase === 'warming_up'
+                              ? 'Finalizing rules'
+                              : 'Loading Text AI'}
+                    </span>
+                  </div>
+
+                  <div className="download-metric-tile">
+                    <span className="download-metric-label">
+                      <UiIcon name="clock" size={11} />
+                      <span>Time Left</span>
+                    </span>
+                    <span className="download-metric-value">
+                      {formatEta(downloadDetails.etaSeconds, modelStatus.state)}
+                    </span>
+                    <span className="download-metric-sub">
+                      {modelStatus.state === 'paused'
+                        ? 'Resume anytime'
+                        : isLoadingState
+                          ? 'Preparing runtime'
+                          : 'Estimated'}
+                    </span>
+                  </div>
+
+                  <div className="download-metric-tile">
+                    <span className="download-metric-label">
+                      <UiIcon name="file-text" size={11} />
+                      <span>Files</span>
+                    </span>
+                    <span className="download-metric-value">
+                      {downloadDetails.completedFiles} / {downloadDetails.totalFiles}
+                    </span>
+                    <span className="download-metric-sub">
+                      {downloadDetails.cachedFiles > 0
+                        ? `${downloadDetails.cachedFiles} from cache`
+                        : isLoadingState
+                          ? 'All files ready'
+                          : 'Hugging Face Hub'}
+                    </span>
+                  </div>
+                </div>
+
+                {downloadDetails.files.length > 0 && (
+                  <div className="download-files-section">
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-ghost download-files-toggle"
+                      aria-expanded={filesExpanded}
+                      onClick={() => setFilesExpanded((prev) => !prev)}
+                    >
+                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                        <UiIcon
+                          name="chevron-right"
+                          size={12}
+                          className={`download-chevron ${filesExpanded ? 'download-chevron--open' : ''}`}
+                        />
+                        <span>
+                          File Breakdown ({downloadDetails.completedFiles}/{downloadDetails.totalFiles} ready)
+                        </span>
+                      </span>
+                      <span className="muted" style={{ fontSize: 11 }}>
+                        {filesExpanded ? 'Hide' : 'Show'}
+                      </span>
+                    </button>
+
+                    {filesExpanded && (
+                      <div className="download-file-list">
+                        {downloadDetails.files.map((file) => {
+                          const isDone = file.status === 'cached' || file.status === 'done';
+                          const isPausedFile = file.status === 'paused';
+                          const fileIcon: UiIconName = isDone
+                            ? 'check'
+                            : file.status === 'downloading'
+                              ? 'loader'
+                              : isPausedFile
+                                ? 'pause'
+                                : 'clock';
+                          return (
+                            <div key={file.id} className="download-file-row">
+                              <div className="download-file-row-top">
+                                <span className="download-file-label" title={file.file}>
+                                  <UiIcon
+                                    name={fileIcon}
+                                    size={11}
+                                    spin={file.status === 'downloading'}
+                                  />
+                                  <span>{file.label}</span>
+                                </span>
+                                <span className="download-file-stats">
+                                  <span>
+                                    {formatBytes(file.loadedBytes)} / {formatBytes(file.totalBytes)}
+                                  </span>
+                                  <span
+                                    className={`badge ${
+                                      isDone
+                                        ? 'badge-success'
+                                        : file.status === 'downloading'
+                                          ? 'badge-highlight'
+                                          : isPausedFile
+                                            ? 'badge-warn'
+                                            : 'badge-neutral'
+                                    }`}
+                                    style={{ padding: '1px 6px', fontSize: 10 }}
+                                  >
+                                    {fileStatusLabel(file)}
+                                  </span>
+                                </span>
+                              </div>
+                              <div className="download-file-bar">
+                                <div
+                                  className={`download-file-bar-fill ${
+                                    isDone
+                                      ? 'download-file-bar-fill--done'
+                                      : isPausedFile
+                                        ? 'download-file-bar-fill--paused'
+                                        : ''
+                                  }`}
+                                  style={{ width: `${Math.max(isDone ? 100 : 2, file.progress)}%` }}
+                                />
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </>
+            )}
+          </div>
+        )}
+
+        {modelStatus.state === 'deleting' && (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
             {modelStatus.downloadFile && (
               <div className="muted" style={{ fontSize: 12 }}>
@@ -306,7 +762,7 @@ export function ModelsView({
                 className="progress-bar-fill"
                 style={{
                   width: `${Math.max(6, modelStatus.downloadProgress)}%`,
-                  background: modelStatus.state === 'deleting' ? 'var(--hide)' : undefined,
+                  background: 'var(--hide)',
                 }}
               />
             </div>
@@ -429,26 +885,47 @@ export function ModelsView({
             const isLoadingThis =
               isSelected &&
               (modelStatus.state === 'downloading' || modelStatus.state === 'loading');
+            const isPausedThis = isSelected && modelStatus.state === 'paused';
 
             const buttonLabel = isDeleting
               ? 'Deleting models...'
               : isReadyActive
                 ? 'Active'
-                : needsVisionRetry
-                  ? 'Retry Vision Setup'
-                  : isLoadingThis
-                    ? modelStatus.state === 'loading'
-                      ? `Switching (${modelStatus.downloadProgress}%)...`
-                      : `Downloading (${modelStatus.downloadProgress}%)...`
-                    : isBundled
-                      ? hasAnyInstalledPack
-                        ? 'Switch to Built-in Mode'
-                        : 'Use Built-in Mode'
-                      : isInstalled
-                        ? 'Switch to this Model'
-                        : hasAnyInstalledPack
-                          ? 'Download & Switch'
-                          : 'Download & Use';
+                : isPausedThis
+                  ? `Resume Download (${modelStatus.downloadProgress}%)`
+                  : needsVisionRetry
+                    ? 'Retry Vision Setup'
+                    : isLoadingThis
+                      ? modelStatus.state === 'loading'
+                        ? `Switching (${modelStatus.downloadProgress}%)...`
+                        : `Downloading (${modelStatus.downloadProgress}%)...`
+                      : isBundled
+                        ? hasAnyInstalledPack
+                          ? 'Switch to Built-in Mode'
+                          : 'Use Built-in Mode'
+                        : isInstalled
+                          ? 'Switch to this Model'
+                          : hasAnyInstalledPack
+                            ? 'Download & Switch'
+                            : 'Download & Use';
+
+            const buttonIcon: UiIconName =
+              isDeleting || isLoadingThis
+                ? 'loader'
+                : isReadyActive
+                  ? 'check'
+                  : isPausedThis
+                    ? 'play'
+                    : needsVisionRetry
+                      ? 'refresh-cw'
+                      : isBundled
+                        ? hasAnyInstalledPack
+                          ? 'arrow-left-right'
+                          : 'zap'
+                        : isInstalled
+                          ? 'arrow-left-right'
+                          : 'download';
+            const buttonSpin = isDeleting || isLoadingThis;
 
             const buttonDisabled = isReadyActive || isModelBusy || busyAction !== null;
 
@@ -482,6 +959,11 @@ export function ModelsView({
                   <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
                     <span className="badge badge-highlight">{copy.tag}</span>
                     {isReadyActive && <span className="badge badge-success">Active</span>}
+                    {isPausedThis && (
+                      <span className="badge badge-warn">
+                        Paused ({modelStatus.downloadProgress}%)
+                      </span>
+                    )}
                     {isBundled ? (
                       <span className="badge badge-success">Built-in Offline</span>
                     ) : (
@@ -494,13 +976,35 @@ export function ModelsView({
                   type="button"
                   className={`btn btn-sm ${isReadyActive || isLoadingThis || isDeleting ? '' : 'btn-primary'}`}
                   disabled={buttonDisabled}
-                  onClick={() => void handleSelectAndDownload(pack.id)}
+                  onClick={() =>
+                    void (isPausedThis
+                      ? handleResumeDownload(pack.id)
+                      : handleSelectAndDownload(pack.id))
+                  }
                 >
-                  {buttonLabel}
+                  <UiIcon name={buttonIcon} size={13} spin={buttonSpin} />
+                  <span>{buttonLabel}</span>
                 </button>
               </div>
             );
           })}
+        </div>
+
+        <div
+          className="muted"
+          style={{
+            fontSize: 11.5,
+            lineHeight: 1.45,
+            paddingTop: 10,
+            borderTop: '1px solid var(--border)',
+          }}
+        >
+          Downloading a Smart AI pack connects directly to Hugging Face Hub (
+          <code>huggingface.co</code>) solely to fetch public ONNX weights into local browser
+          storage—no watch history or rules are transmitted. EmbeddingGemma-300M is provided under
+          Google&apos;s Gemma Terms of Use (<code>ai.google.dev/gemma/terms</code>) and Prohibited
+          Use Policy (<code>ai.google.dev/gemma/prohibited_use_policy</code>); SigLIP 2 Base is
+          licensed under Apache License 2.0.
         </div>
       </div>
 
@@ -614,7 +1118,14 @@ export function ModelsView({
                 disabled={busyAction !== null || isDeleting}
                 onClick={() => void handleClearEmbeddings()}
               >
-                {busyAction === 'embeddings' ? 'Clearing...' : 'Clear Embedding Cache'}
+                <UiIcon
+                  name={busyAction === 'embeddings' ? 'loader' : 'eraser'}
+                  size={13}
+                  spin={busyAction === 'embeddings'}
+                />
+                <span>
+                  {busyAction === 'embeddings' ? 'Clearing...' : 'Clear Embedding Cache'}
+                </span>
               </button>
               <button
                 type="button"
@@ -622,9 +1133,16 @@ export function ModelsView({
                 disabled={!canDeleteModels}
                 onClick={() => void handleClearModels()}
               >
-                {isDeleting
-                  ? `Deleting (${modelStatus.downloadProgress}%)...`
-                  : 'Delete Downloaded Models'}
+                <UiIcon
+                  name={isDeleting ? 'loader' : 'trash'}
+                  size={13}
+                  spin={isDeleting}
+                />
+                <span>
+                  {isDeleting
+                    ? `Deleting (${modelStatus.downloadProgress}%)...`
+                    : 'Delete Downloaded Models'}
+                </span>
               </button>
             </div>
           </div>

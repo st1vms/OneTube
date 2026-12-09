@@ -1,10 +1,12 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { execFileSync } from 'node:child_process';
 import { build } from 'vite';
 import react from '@vitejs/plugin-react';
 
 const args = process.argv.slice(2);
 const modeArg = args.find((a) => a.startsWith('--mode='))?.split('=')[1] ?? 'cws';
+const shouldZip = args.includes('--zip');
 if (modeArg !== 'cws' && modeArg !== 'bundled') {
   console.error(`Invalid --mode=${modeArg}. Expected "cws" or "bundled".`);
   process.exit(1);
@@ -79,7 +81,6 @@ function writeManifest(outDir, mode) {
   const hostPermissions = [
     'https://www.youtube.com/*',
     'https://i.ytimg.com/*',
-    'https://yt3.ggpht.com/*',
   ];
   if (mode === 'cws') {
     hostPermissions.push(
@@ -89,14 +90,20 @@ function writeManifest(outDir, mode) {
     );
   }
 
+  const description =
+    'OneTube — Privacy-first on-device AI filter and highlighter for YouTube feeds, Shorts, and playback. Runs 100% locally.';
+  if (description.length > 132) {
+    throw new Error(`Manifest description exceeds 132 characters (${description.length})`);
+  }
+
   const manifest = {
     manifest_version: 3,
-    name: 'YoutubeOne',
-    short_name: 'YoutubeOne',
+    name: 'OneTube',
+    short_name: 'OneTube',
     version: MANIFEST_VERSION,
     ...(MANIFEST_VERSION !== APP_VERSION ? { version_name: APP_VERSION } : {}),
-    description:
-      'YoutubeOne — Privacy-first on-device AI that filters, highlights, and monitors YouTube feeds, Shorts, and playback 100% locally.',
+    minimum_chrome_version: '116',
+    description,
     icons: {
       16: 'icons/icon16.png',
       32: 'icons/icon32.png',
@@ -104,7 +111,7 @@ function writeManifest(outDir, mode) {
       128: 'icons/icon128.png',
     },
     action: {
-      default_title: 'YoutubeOne',
+      default_title: 'OneTube',
       default_popup: 'ui/popup/index.html',
       default_icon: {
         16: 'icons/icon16.png',
@@ -124,6 +131,12 @@ function writeManifest(outDir, mode) {
     host_permissions: hostPermissions,
     content_security_policy: {
       extension_pages: "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'",
+    },
+    cross_origin_embedder_policy: {
+      value: 'credentialless',
+    },
+    cross_origin_opener_policy: {
+      value: 'same-origin',
     },
     content_scripts: [
       {
@@ -237,7 +250,7 @@ async function runBuild() {
       target: 'es2022',
       lib: {
         entry: path.join(SRC, 'content/isolated.ts'),
-        name: 'YtLocalAiIsolated',
+        name: 'OneTubeIsolated',
         formats: ['iife'],
         fileName: () => 'content/isolated.js',
       },
@@ -261,7 +274,7 @@ async function runBuild() {
       target: 'es2022',
       lib: {
         entry: path.join(SRC, 'content/main-world.ts'),
-        name: 'YtLocalAiMainWorld',
+        name: 'OneTubeMainWorld',
         formats: ['iife'],
         fileName: () => 'content/main-world.js',
       },
@@ -299,6 +312,15 @@ async function runBuild() {
     }
   }
 
+  // Copy mandatory legal notices & third-party license attributions into every distribution
+  for (const legalFile of ['NOTICE', 'THIRD_PARTY_LICENSES.txt']) {
+    const srcPath = path.join(ROOT, legalFile);
+    if (!fs.existsSync(srcPath)) {
+      throw new Error(`[build] Missing required legal file at ${srcPath}`);
+    }
+    fs.copyFileSync(srcPath, path.join(OUT_DIR, legalFile));
+  }
+
   writeManifest(OUT_DIR, modeArg);
   fs.writeFileSync(
     path.join(OUT_DIR, 'build-meta.json'),
@@ -315,6 +337,16 @@ async function runBuild() {
   );
 
   console.log(`[build] Completed ${modeArg.toUpperCase()} extension in ${path.relative(ROOT, OUT_DIR)}`);
+
+  if (shouldZip && modeArg === 'cws') {
+    const zipName = `onetube-cws-v${APP_VERSION}.zip`;
+    const zipPath = path.join(ROOT, zipName);
+    if (fs.existsSync(zipPath)) {
+      fs.rmSync(zipPath);
+    }
+    execFileSync('zip', ['-rq', zipPath, '.'], { cwd: OUT_DIR });
+    console.log(`[build] Packaged CWS archive -> ${zipName}`);
+  }
 }
 
 runBuild().catch((err) => {

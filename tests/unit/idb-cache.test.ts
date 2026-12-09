@@ -9,9 +9,11 @@ import {
   clearEmbeddingCache,
   getActivityLogs,
   getCacheStats,
+  getChannelEmbeddingsBatch,
   getDiagnosticLogs,
   getRuleEmbedding,
   getVideoEmbedding,
+  putChannelEmbedding,
   putRuleEmbedding,
   putVideoEmbedding,
   resetDbConnectionForTests,
@@ -163,5 +165,35 @@ describe('IndexedDB Embedding Cache & Activity Log', () => {
     expect(logs).toHaveLength(5);
     expect(logs[0].videoId).toBe('bulkVid00011');
     expect(logs[4].videoId).toBe('bulkVid0007');
+  });
+
+  it('stores, batch-reads, LRU-prunes, and clears persistent channel embeddings', async () => {
+    for (let i = 1; i <= 5; i++) {
+      await putChannelEmbedding(
+        {
+          cacheKey: `channel${i}:m1`,
+          modelId: 'm1',
+          vector: new Float32Array([i, i * 0.5]),
+          updatedAt: i * 100,
+        },
+        3
+      );
+    }
+
+    const batch = await getChannelEmbeddingsBatch([
+      'channel1:m1',
+      'channel3:m1',
+      'channel5:m1',
+      'channel5:m1',
+      'missing:m1',
+    ]);
+    expect(batch.has('channel1:m1')).toBe(false); // pruned by LRU limit 3
+    expect(Array.from(batch.get('channel3:m1')!)).toEqual([3, 1.5]);
+    expect(Array.from(batch.get('channel5:m1')!)).toEqual([5, 2.5]);
+    expect(batch.has('missing:m1')).toBe(false);
+
+    await clearEmbeddingCache();
+    const afterClear = await getChannelEmbeddingsBatch(['channel3:m1', 'channel5:m1']);
+    expect(afterClear.size).toBe(0);
   });
 });

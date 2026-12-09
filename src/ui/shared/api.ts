@@ -214,7 +214,7 @@ export async function requestExportDiagnostics(
     recentActivity,
     eventsNewestFirst: fallbackEvents,
     environment: {
-      extensionName: manifest?.name ?? 'YoutubeOne',
+      extensionName: manifest?.name ?? 'OneTube',
       extensionVersion: APP_VERSION,
       buildMode: snap?.modelStatus.buildMode ?? __BUILD_MODE__,
       userAgent: clientEnvironment?.userAgent ?? navigator.userAgent ?? 'unknown',
@@ -259,6 +259,18 @@ export function requestClearEmbeddings(): Promise<{ ok: boolean }> {
 
 export function requestDownloadModelPack(modelPack: ModelPackId): Promise<{ ok: boolean }> {
   return sendUiMessage<{ ok: boolean }>({ type: 'UI_DOWNLOAD_MODELS', modelPack });
+}
+
+export function requestPauseModelDownload(): Promise<{ ok: boolean }> {
+  return sendUiMessage<{ ok: boolean }>({ type: 'UI_PAUSE_MODEL_DOWNLOAD' });
+}
+
+export function requestResumeModelDownload(modelPack?: ModelPackId): Promise<{ ok: boolean }> {
+  return sendUiMessage<{ ok: boolean }>({ type: 'UI_RESUME_MODEL_DOWNLOAD', modelPack });
+}
+
+export function requestCancelModelDownload(): Promise<{ ok: boolean }> {
+  return sendUiMessage<{ ok: boolean }>({ type: 'UI_CANCEL_MODEL_DOWNLOAD' });
 }
 
 export function requestClearModelCache(): Promise<UiClearModelCacheResponse> {
@@ -306,5 +318,13 @@ export function openDashboardTab(): void {
     void chrome.runtime.openOptionsPage();
   } else {
     window.open(chrome.runtime.getURL('ui/dashboard/index.html'), '_blank');
+  }
+}
+
+export function openYouTubeTab(): void {
+  if (typeof chrome !== 'undefined' && chrome.tabs?.create) {
+    void chrome.tabs.create({ url: 'https://www.youtube.com/' });
+  } else {
+    window.open('https://www.youtube.com/', '_blank', 'noopener,noreferrer');
   }
 }

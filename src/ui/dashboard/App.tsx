@@ -8,6 +8,7 @@ import type { UiSnapshotResponse } from '../../shared/messages';
 import { saveSettings } from '../../shared/storage';
 import { APP_VERSION } from '../../shared/version';
 import { fetchUiSnapshot } from '../shared/api';
+import { UiIcon } from '../shared/Icons';
 import { BuiltInRulesView } from './BuiltInRulesView';
 import { GuidePanel } from './GuidePanel';
 import type { DashboardTabKey } from './guide-content';
@@ -29,6 +30,7 @@ export function DashboardApp(): React.JSX.Element {
   const [tab, setTab] = useState<DashboardTabKey>('rules');
   const [snapshot, setSnapshot] = useState<UiSnapshotResponse | null>(null);
   const [guideCollapsed, setGuideCollapsed] = useState<boolean>(readInitialGuideCollapsed);
+  const [legalModalOpen, setLegalModalOpen] = useState<boolean>(false);
 
   const handleToggleGuideCollapsed = useCallback((collapsed: boolean) => {
     setGuideCollapsed(collapsed);
@@ -64,6 +66,17 @@ export function DashboardApp(): React.JSX.Element {
     return () => window.clearInterval(timer);
   }, [refresh, isModelTransitioning]);
 
+  useEffect(() => {
+    if (!legalModalOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setLegalModalOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [legalModalOpen]);
+
   const toggleMaster = async (enabled: boolean) => {
     await saveSettings({ masterEnabled: enabled });
     await refresh();
@@ -92,12 +105,12 @@ export function DashboardApp(): React.JSX.Element {
               className={`status-dot ${masterEnabled ? 'status-dot--on' : 'status-dot--off'}`}
             />
             <span style={{ fontSize: 17, fontWeight: 800, letterSpacing: '-0.02em' }}>
-              YoutubeOne
+              OneTube
             </span>
             <span
               className="badge badge-neutral"
               style={{ marginLeft: 'auto', fontSize: 11 }}
-              title={`YoutubeOne v${APP_VERSION}`}
+              title={`OneTube v${APP_VERSION}`}
             >
               v{APP_VERSION}
             </span>
@@ -117,7 +130,7 @@ export function DashboardApp(): React.JSX.Element {
           }}
         >
           <span style={{ fontWeight: 600, fontSize: 13 }}>
-            {masterEnabled ? 'YoutubeOne is On' : 'Paused'}
+            {masterEnabled ? 'OneTube is On' : 'Paused'}
           </span>
           <label className="switch">
             <input
@@ -135,29 +148,39 @@ export function DashboardApp(): React.JSX.Element {
             className={`dash-nav-btn ${tab === 'rules' ? 'dash-nav-btn--active' : ''}`}
             onClick={() => setTab('rules')}
           >
-            My Topics {snapshot && snapshot.rules.length > 0 ? `(${snapshot.rules.length})` : ''}
+            <UiIcon name="list-filter" size={16} />
+            <span className="dash-nav-label">
+              My Topics {snapshot && snapshot.rules.length > 0 ? `(${snapshot.rules.length})` : ''}
+            </span>
           </button>
           <button
             type="button"
             className={`dash-nav-btn ${tab === 'builtin' ? 'dash-nav-btn--active' : ''}`}
             onClick={() => setTab('builtin')}
           >
-            Built-in Rules
-            {enabledBuiltInCount > 0 ? ` (${enabledBuiltInCount}/${BUILT_IN_RULES.length})` : ''}
+            <UiIcon name="shield-check" size={16} />
+            <span className="dash-nav-label">
+              Built-in Rules
+              {enabledBuiltInCount > 0 ? ` (${enabledBuiltInCount}/${BUILT_IN_RULES.length})` : ''}
+            </span>
           </button>
           <button
             type="button"
             className={`dash-nav-btn ${tab === 'models' ? 'dash-nav-btn--active' : ''}`}
             onClick={() => setTab('models')}
           >
-            Smart AI
+            <UiIcon name="sparkles" size={16} />
+            <span className="dash-nav-label">Smart AI</span>
           </button>
           <button
             type="button"
             className={`dash-nav-btn ${tab === 'logs' ? 'dash-nav-btn--active' : ''}`}
             onClick={() => setTab('logs')}
           >
-            {advancedMode ? 'Activity & Diagnostics' : 'Recent Activity'}
+            <UiIcon name="activity" size={16} />
+            <span className="dash-nav-label">
+              {advancedMode ? 'Activity & Diagnostics' : 'Recent Activity'}
+            </span>
           </button>
         </nav>
 
@@ -170,7 +193,8 @@ export function DashboardApp(): React.JSX.Element {
                 className="btn btn-sm btn-primary"
                 onClick={() => setTab('models')}
               >
-                Set up Smart AI
+                <UiIcon name="sparkles" size={13} />
+                <span>Set up Smart AI</span>
               </button>
             </div>
           )}
@@ -226,6 +250,20 @@ export function DashboardApp(): React.JSX.Element {
               <span className="switch-track" />
             </label>
           </div>
+
+          <div className="dash-legal-footer">
+            <button
+              type="button"
+              className="btn btn-sm btn-ghost dash-legal-btn"
+              onClick={() => setLegalModalOpen(true)}
+            >
+              <UiIcon name="file-text" size={13} />
+              <span>Privacy &amp; Legal</span>
+            </button>
+            <div className="dash-legal-disclaimer">
+              Not affiliated with Google LLC or YouTube.
+            </div>
+          </div>
         </div>
       </aside>
 
@@ -239,7 +277,8 @@ export function DashboardApp(): React.JSX.Element {
               aria-expanded="false"
               aria-controls="dash-guide-panel"
             >
-              Show Guide &amp; Tips
+              <UiIcon name="book-open" size={13} />
+              <span>Show Guide &amp; Tips</span>
             </button>
           </div>
         )}
@@ -248,6 +287,8 @@ export function DashboardApp(): React.JSX.Element {
         ) : tab === 'rules' ? (
           <RulesView
             rules={snapshot.rules}
+            settings={snapshot.settings}
+            modelStatus={snapshot.modelStatus}
             advancedMode={advancedMode}
             onRefresh={refresh}
           />
@@ -287,6 +328,102 @@ export function DashboardApp(): React.JSX.Element {
           onToggleCollapsed={handleToggleGuideCollapsed}
           onEnableAdvancedMode={() => toggleAdvancedMode(true)}
         />
+      )}
+
+      {legalModalOpen && (
+        <div
+          className="legal-modal-backdrop"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) {
+              setLegalModalOpen(false);
+            }
+          }}
+        >
+          <div
+            className="legal-modal"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="legal-modal-title"
+          >
+            <div className="legal-modal-header">
+              <h2 id="legal-modal-title" className="legal-modal-title">
+                <UiIcon name="file-text" size={16} />
+                <span>Privacy, Terms &amp; Licenses</span>
+              </h2>
+              <button
+                type="button"
+                className="btn btn-sm btn-ghost"
+                aria-label="Close Privacy and Legal dialog"
+                onClick={() => setLegalModalOpen(false)}
+              >
+                <UiIcon name="x" size={14} />
+                <span>Close</span>
+              </button>
+            </div>
+
+            <div className="legal-modal-body">
+              <section className="legal-modal-section">
+                <h3>Independent Extension Disclaimer</h3>
+                <p>
+                  OneTube is an independent third-party browser extension and is not affiliated
+                  with, endorsed by, or sponsored by Google LLC or YouTube. YouTube™ is a
+                  registered trademark of Google LLC.
+                </p>
+              </section>
+
+              <section className="legal-modal-section">
+                <h3>Privacy &amp; Local Processing</h3>
+                <ul>
+                  <li>
+                    All rules, activity logs, embeddings, and AI inference run 100% locally on your
+                    device in browser storage (<code>chrome.storage.local</code>, IndexedDB, and
+                    Cache Storage). OneTube has zero developer telemetry or remote analytics.
+                  </li>
+                  <li>
+                    Network requests are limited strictly to YouTube metadata/thumbnails (
+                    <code>youtube.com</code>, <code>i.ytimg.com</code>) and opt-in public AI model
+                    weight downloads from Hugging Face Hub (<code>huggingface.co</code>) with no
+                    user data sent.
+                  </li>
+                  <li>
+                    Diagnostic exports replace video IDs, titles, channels, and rule keywords with
+                    pseudonyms by default. Optional <strong>Hide Ads in Shorts</strong> does not
+                    block ad network requests; it only pauses, mutes, and masks Sponsored Shorts in
+                    the page.
+                  </li>
+                </ul>
+              </section>
+
+              <section className="legal-modal-section">
+                <h3>AI Model Licenses &amp; Use Terms</h3>
+                <ul>
+                  <li>
+                    <strong>EmbeddingGemma-300M:</strong> Gemma is provided under and subject to
+                    the Gemma Terms of Use found at <code>ai.google.dev/gemma/terms</code>. Use is
+                    also subject to Section 3.2 and the Gemma Prohibited Use Policy (
+                    <code>ai.google.dev/gemma/prohibited_use_policy</code>).
+                  </li>
+                  <li>
+                    <strong>SigLIP 2 Base:</strong> Licensed under the Apache License, Version 2.0.
+                  </li>
+                </ul>
+              </section>
+
+              <section className="legal-modal-section">
+                <h3>Open-Source Libraries &amp; Software License</h3>
+                <p>
+                  OneTube bundles <code>@huggingface/transformers</code> (Apache-2.0),{' '}
+                  <code>onnxruntime-web</code> &amp; <code>onnxruntime-common</code> (MIT),{' '}
+                  <code>React</code> &amp; <code>ReactDOM</code> (MIT), and{' '}
+                  <code>@huggingface/jinja</code> (MIT). The source repository is licensed under
+                  PolyForm Noncommercial 1.0.0; Chrome Web Store distributions are governed by the
+                  OneTube Terms of Use. Complete notices are included in <code>NOTICE</code> and{' '}
+                  <code>THIRD_PARTY_LICENSES.txt</code>.
+                </p>
+              </section>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

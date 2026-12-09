@@ -9,15 +9,34 @@ import {
   updateRuleModalitiesAtomic,
   updateRuleThresholdAtomic,
 } from '../../src/shared/storage';
-import { DEFAULT_SETTINGS, type Rule } from '../../src/shared/types';
+import {
+  DEFAULT_SETTINGS,
+  type ExtensionSettings,
+  type ModelStatus,
+  type PageStats,
+  type Rule,
+} from '../../src/shared/types';
 import { PopupApp } from '../../src/ui/popup/App';
 
 (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-function createMockChrome(initialRules: Rule[], advancedMode: boolean) {
+function createMockChrome(
+  initialRules: Rule[],
+  advancedMode: boolean,
+  options: {
+    pageStats?: PageStats | null;
+    allTimeStats?: Partial<UiSnapshotResponse['stats']>;
+    settings?: Partial<ExtensionSettings>;
+    modelStatus?: Partial<ModelStatus>;
+  } = {}
+) {
   const store: Record<string, unknown> = {
     [STORAGE_KEYS.RULES]: initialRules,
-    [STORAGE_KEYS.SETTINGS]: { ...DEFAULT_SETTINGS, advancedMode },
+    [STORAGE_KEYS.SETTINGS]: {
+      ...DEFAULT_SETTINGS,
+      advancedMode,
+      ...(options.settings ?? {}),
+    },
   };
 
   const buildSnapshot = (): UiSnapshotResponse => ({
@@ -32,8 +51,9 @@ function createMockChrome(initialRules: Rule[], advancedMode: boolean) {
       cacheHitRate: 0,
       activeBackend: 'keyword-only',
       modelState: 'ready',
+      ...(options.allTimeStats ?? {}),
     },
-    pageStats: null,
+    pageStats: options.pageStats ?? null,
     modelStatus: {
       state: 'ready',
       buildMode: 'cws',
@@ -41,8 +61,10 @@ function createMockChrome(initialRules: Rule[], advancedMode: boolean) {
       modelId: 'test',
       activeBackend: 'wasm',
       webgpuAvailable: false,
+      visionReady: true,
       downloadProgress: 100,
       bundledModels: [],
+      ...(options.modelStatus ?? {}),
     },
     cacheStats: { cachedVideos: 0, cachedRules: 0, logEntries: 0 },
     activeWatchContext: null,
@@ -56,6 +78,9 @@ function createMockChrome(initialRules: Rule[], advancedMode: boolean) {
           Object.assign(store, patch);
         }),
       },
+    },
+    tabs: {
+      create: vi.fn(async () => ({})),
     },
     runtime: {
       sendMessage: vi.fn(async (msg: { type: string }) => {
@@ -275,7 +300,7 @@ describe('Popup Rule Threshold Picker', () => {
     const musicSourcesGroup = container.querySelector('[aria-label="Music sources"]')!;
     const animeSourcesGroup = container.querySelector('[aria-label="Anime sources"]')!;
 
-    // Filter rules show 5 sources (Title, Category, Desc/Tags, Thumbnails, Captions); highlighters show 4 (no Captions)
+    // Both Hide and Highlight rules show all 5 sources (Title, Category, Desc/Tags, Thumbnails, Captions)
     expect([...newSourcesGroup.querySelectorAll('button')].map((b) => b.textContent)).toEqual([
       'Title',
       'Category',
@@ -295,7 +320,15 @@ describe('Popup Rule Threshold Picker', () => {
       'Category',
       'Desc/Tags',
       'Thumbnails',
+      'Captions',
     ]);
+    // Creator and saved rule source buttons must use identical chip classes so their 3+2 layout stays identical
+    expect(
+      [...newSourcesGroup.querySelectorAll('button')].map((b) => b.classList.contains('source-chip--sm'))
+    ).toEqual([false, false, false, false, false]);
+    expect(
+      [...animeSourcesGroup.querySelectorAll('button')].map((b) => b.classList.contains('source-chip--sm'))
+    ).toEqual([false, false, false, false, false]);
 
     // Saved Music rule reflects visual=false initially
     const musicThumbBtn = [...musicSourcesGroup.querySelectorAll('button')].find(
@@ -335,6 +368,7 @@ describe('Popup Rule Threshold Picker', () => {
       'Category',
       'Desc/Tags',
       'Thumbnails',
+      'Captions',
     ]);
 
     const newThumbBtn = [...newHighlightSources.querySelectorAll('button')].find(
@@ -431,5 +465,462 @@ describe('Popup Rule Threshold Picker', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('strictly separates Popup current-page stats from Dashboard all-time totals and shows Open YouTube on non-YouTube tabs', async () => {
+    // 1. On a non-YouTube tab (pageStats: null), Popup must NEVER fall back to Dashboard all-time totals
+    const { chromeMock } = createMockChrome([], false, {
+      pageStats: null,
+      allTimeStats: {
+        videosBlocked: 42,
+        videosHighlighted: 18,
+        videosScanned: 210,
+      },
+    });
+
+    root = createRoot(container);
+    await act(async () => {
+      root!.render(React.createElement(PopupApp));
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(container.querySelector('.stats-grid')).toBeNull();
+    expect(container.textContent).not.toContain('42');
+    expect(container.textContent).not.toContain('210');
+    const openYtBtn = [...container.querySelectorAll<HTMLButtonElement>('button')].find(
+      (b) => b.textContent === 'Open YouTube'
+    )!;
+    expect(openYtBtn).toBeDefined();
+
+    await act(async () => {
+      openYtBtn.click();
+    });
+    expect(chromeMock.tabs.create).toHaveBeenCalledWith({ url: 'https://www.youtube.com/' });
+
+    await act(async () => {
+      root!.unmount();
+    });
+
+    // 2. On an active YouTube tab, Popup shows strictly current-page counts, never Dashboard totals
+    createMockChrome([], true, {
+      pageStats: {
+        route: 'feed',
+        pageType: 'search',
+        videosBlocked: 2,
+        videosHighlighted: 1,
+        videosScanned: 9,
+        avgInferenceMs: 11,
+        ruleSetHash: 'h-search',
+      },
+      allTimeStats: {
+        videosBlocked: 99,
+        videosHighlighted: 50,
+        videosScanned: 400,
+        avgInferenceMs: 35,
+      },
+    });
+
+    root = createRoot(container);
+    await act(async () => {
+      root!.render(React.createElement(PopupApp));
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(container.querySelector('.popup-open-yt')).toBeNull();
+    const header = container.querySelector('.popup-stats-header')!;
+    expect(header.textContent).toContain('This page');
+    expect(header.textContent).toContain('Search');
+
+    const values = [...container.querySelectorAll('.stats-grid .stat-value')].map(
+      (el) => el.textContent
+    );
+    expect(values).toEqual(['2', '1', '9', '11ms']);
+    expect(container.textContent).not.toContain('99');
+    expect(container.textContent).not.toContain('400');
+  });
+
+  it('renders a decorative inline SVG icon inside every Popup button', async () => {
+    const r1 = createNewRule({ name: 'Spoilers', type: 'filter', keywords: ['spoiler'] });
+    const r2 = createNewRule({ name: 'Jazz', type: 'highlighter', keywords: ['jazz'] });
+    createMockChrome([r1, r2], false, { pageStats: null });
+
+    root = createRoot(container);
+    await act(async () => {
+      root!.render(React.createElement(PopupApp));
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    // Switch quick-add to Highlight topic to also reveal glow color swatch buttons
+    const highlightBtn = [...container.querySelectorAll<HTMLButtonElement>('button')].find(
+      (b) => b.textContent === 'Highlight topic'
+    )!;
+    await act(async () => {
+      highlightBtn.click();
+    });
+
+    const buttons = [...container.querySelectorAll<HTMLButtonElement>('button')];
+    expect(buttons.length).toBeGreaterThan(10);
+    for (const btn of buttons) {
+      const icon = btn.querySelector('svg[data-ui-icon]');
+      expect(icon, `Missing icon in popup button "${btn.textContent || btn.getAttribute('aria-label')}"`).not.toBeNull();
+      expect(icon?.getAttribute('aria-hidden')).toBe('true');
+    }
+  });
+
+  it('supports editing saved rules in place in the Popup (label, keywords, type, threshold, sources, glow, surfaces, cancel/escape)', async () => {
+    const r1 = createNewRule({
+      name: 'Spoilers',
+      type: 'filter',
+      keywords: ['spoiler', 'ending'],
+      threshold: 0.7,
+    });
+    const r2 = createNewRule({
+      name: 'Cooking',
+      type: 'highlighter',
+      keywords: ['cooking'],
+      threshold: 0.85,
+    });
+    const { store } = createMockChrome([r1, r2], true);
+
+    root = createRoot(container);
+    await act(async () => {
+      root!.render(React.createElement(PopupApp));
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    // 1. Open inline editor on "Spoilers"
+    const editBtn = container.querySelector<HTMLButtonElement>('button[aria-label="Edit Spoilers"]')!;
+    expect(editBtn).not.toBeNull();
+    expect(editBtn.querySelector('svg[data-ui-icon="pencil"]')).not.toBeNull();
+
+    await act(async () => {
+      editBtn.click();
+    });
+
+    const editForm = container.querySelector<HTMLFormElement>('form[aria-label="Edit Spoilers"]')!;
+    expect(editForm).not.toBeNull();
+
+    // Every button inside the inline edit form has an inline SVG icon
+    for (const btn of editForm.querySelectorAll<HTMLButtonElement>('button')) {
+      expect(btn.querySelector('svg[data-ui-icon]')).not.toBeNull();
+    }
+
+    const labelInput = editForm.querySelector<HTMLInputElement>('input[aria-label="Edit Spoilers label"]')!;
+    const keywordsInput = editForm.querySelector<HTMLInputElement>('input[aria-label="Edit Spoilers keywords"]')!;
+    const slider = editForm.querySelector<HTMLInputElement>('input[aria-label="Edit Spoilers threshold"]')!;
+    expect(labelInput.value).toBe('Spoilers');
+    expect(keywordsInput.value).toBe('spoiler, ending');
+    expect(slider.value).toBe('0.7');
+
+    // In Advanced mode, Filter rule shows Watch Playback surface toggle
+    const surfacesGroup = editForm.querySelector('[aria-label="Edit Spoilers surfaces"]')!;
+    expect([...surfacesGroup.querySelectorAll('button')].map((b) => b.textContent)).toEqual([
+      'Feed & Search',
+      'Up Next',
+      'Shorts',
+      'Watch Playback',
+    ]);
+
+    // 2. Edit label, keywords, switch to Highlight (hides Watch Playback & reveals Glow swatches),
+    //    update threshold, toggle Thumbnails OFF, pick emerald glow, and turn off Shorts surface
+    const highlightSwitchBtn = [...editForm.querySelectorAll<HTMLButtonElement>('.segmented-btn')].find(
+      (b) => b.textContent === 'Highlight'
+    )!;
+    await act(async () => {
+      highlightSwitchBtn.click();
+    });
+
+    // Switching to Highlight hides Watch Playback surface
+    expect(
+      [...editForm.querySelectorAll('[aria-label="Edit Spoilers surfaces"] button')].map(
+        (b) => b.textContent
+      )
+    ).toEqual(['Feed & Search', 'Up Next', 'Shorts']);
+
+    const thumbChip = [...editForm.querySelectorAll<HTMLButtonElement>('[aria-label="Edit Spoilers sources"] button')].find(
+      (b) => b.textContent === 'Thumbnails'
+    )!;
+    const shortsSurfaceBtn = [
+      ...editForm.querySelectorAll<HTMLButtonElement>('[aria-label="Edit Spoilers surfaces"] button'),
+    ].find((b) => b.textContent === 'Shorts')!;
+    const greenSwatch = editForm.querySelector<HTMLButtonElement>(
+      'button[aria-label="Edit Spoilers glow color #22c55e"]'
+    )!;
+
+    await act(async () => {
+      setInputValue(labelInput, 'Anime Lore');
+      setInputValue(keywordsInput, 'anime, manga, ost');
+      setInputValue(slider, '0.82');
+      thumbChip.click();
+      shortsSurfaceBtn.click();
+      greenSwatch.click();
+    });
+
+    // Blank keywords disables Save button cleanly
+    const saveBtn = editForm.querySelector<HTMLButtonElement>('button[type="submit"]')!;
+    expect(saveBtn.disabled).toBe(false);
+    await act(async () => {
+      setInputValue(keywordsInput, '   ');
+    });
+    expect(saveBtn.disabled).toBe(true);
+
+    await act(async () => {
+      setInputValue(keywordsInput, 'anime, manga, ost');
+    });
+    expect(saveBtn.disabled).toBe(false);
+
+    // 3. Submit inline edit -> persists updated rule atomically & exits edit mode without touching Cooking
+    await act(async () => {
+      editForm.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+      await Promise.resolve();
+    });
+
+    expect(container.querySelector('form[aria-label="Edit Spoilers"]')).toBeNull();
+    const rulesAfterSave = store[STORAGE_KEYS.RULES] as Rule[];
+    const updatedR1 = rulesAfterSave.find((r) => r.id === r1.id)!;
+    expect(updatedR1.name).toBe('Anime Lore');
+    expect(updatedR1.type).toBe('highlighter');
+    expect(updatedR1.keywords).toEqual(['anime', 'manga', 'ost']);
+    expect(updatedR1.threshold).toBe(0.82);
+    expect(updatedR1.glowColor).toBe('#22c55e');
+    expect(updatedR1.modalities.visual).toBe(false);
+    expect(updatedR1.surfaces).toEqual({
+      feed: true,
+      sidebar: true,
+      shorts: false,
+      watch: false,
+    });
+    // Sibling rule remains untouched
+    expect(rulesAfterSave.find((r) => r.id === r2.id)?.name).toBe('Cooking');
+
+    // 4. Pressing Escape cancels editing without persisting changes
+    const editCookingBtn = container.querySelector<HTMLButtonElement>('button[aria-label="Edit Cooking"]')!;
+    await act(async () => {
+      editCookingBtn.click();
+    });
+    const cookingForm = container.querySelector<HTMLFormElement>('form[aria-label="Edit Cooking"]')!;
+    const cookingLabel = cookingForm.querySelector<HTMLInputElement>('input[aria-label="Edit Cooking label"]')!;
+    await act(async () => {
+      setInputValue(cookingLabel, 'Should Not Save');
+      cookingForm.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    });
+    expect(container.querySelector('form[aria-label="Edit Cooking"]')).toBeNull();
+    expect((store[STORAGE_KEYS.RULES] as Rule[]).find((r) => r.id === r2.id)?.name).toBe('Cooking');
+  });
+
+  it('disables Thumbnail source buttons with a Smart AI vision tooltip whenever vision detection is disabled', async () => {
+    const r1 = createNewRule({ name: 'Spiders', type: 'filter', keywords: ['spider'] });
+    expect(r1.modalities.visual).toBe(true);
+
+    // Case 1: Text-Only pack selected (vision unsupported even though AI is on)
+    const { store } = createMockChrome([r1], false, {
+      settings: { aiEnabled: true, modelPack: 'text-only-lite' },
+      modelStatus: { state: 'ready', modelPack: 'text-only-lite', visionReady: false },
+    });
+
+    root = createRoot(container);
+    await act(async () => {
+      root!.render(React.createElement(PopupApp));
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    const checkDisabledThumbButton = (groupSelector: string) => {
+      const group = container.querySelector(groupSelector)!;
+      const thumbBtn = [...group.querySelectorAll('button')].find(
+        (b) => b.textContent === 'Thumbnails'
+      )!;
+      expect(thumbBtn.disabled).toBe(true);
+      expect(thumbBtn.getAttribute('aria-pressed')).toBe('false');
+      expect(thumbBtn.title.toLowerCase()).toContain('smart ai');
+      expect(thumbBtn.title.toLowerCase()).toContain('vision');
+      const slot = thumbBtn.closest('.source-chip-slot')!;
+      expect(slot.classList.contains('source-chip-slot--disabled')).toBe(true);
+      expect(slot.getAttribute('data-tooltip')).toBe(thumbBtn.title);
+      return thumbBtn;
+    };
+
+    const newThumbBtn = checkDisabledThumbButton('[aria-label="New topic sources"]');
+    const savedThumbBtn = checkDisabledThumbButton('[aria-label="Spiders sources"]');
+
+    // Clicking disabled Thumbnail button does not alter saved rule.modalities.visual
+    await act(async () => {
+      newThumbBtn.click();
+      savedThumbBtn.click();
+      await Promise.resolve();
+    });
+    expect((store[STORAGE_KEYS.RULES] as Rule[])[0].modalities.visual).toBe(true);
+
+    // Inline Edit also shows Thumbnails disabled with tooltip
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('button[aria-label="Edit Spiders"]')!.click();
+    });
+    checkDisabledThumbButton('[aria-label="Edit Spiders sources"]');
+
+    // Case 2: Smart AI disabled (aiEnabled: false) also disables Thumbnails
+    store[STORAGE_KEYS.SETTINGS] = {
+      ...DEFAULT_SETTINGS,
+      aiEnabled: false,
+      modelPack: 'multilingual-lite',
+    };
+    await act(async () => {
+      root!.unmount();
+    });
+    root = createRoot(container);
+    await act(async () => {
+      root!.render(React.createElement(PopupApp));
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    checkDisabledThumbButton('[aria-label="Spiders sources"]');
+  });
+
+  it('displays download progress telemetry and Pause/Resume/Cancel buttons inside the Popup', async () => {
+    const dlDetails = {
+      packId: 'text-only-lite' as const,
+      phase: 'downloading' as const,
+      loadedBytes: 100 * 1024 * 1024,
+      totalBytes: 209 * 1024 * 1024,
+      networkLoadedBytes: 100 * 1024 * 1024,
+      networkTotalBytes: 209 * 1024 * 1024,
+      speedBytesPerSec: 10 * 1024 * 1024,
+      etaSeconds: 11,
+      completedFiles: 2,
+      totalFiles: 5,
+      cachedFiles: 1,
+      activeConnections: 2,
+      startedAt: Date.now() - 5000,
+      files: [],
+      canPause: true,
+      canResume: false,
+      canCancel: true,
+    };
+
+    const { chromeMock } = createMockChrome([], false, {
+      settings: { aiEnabled: true, modelPack: 'text-only-lite' },
+      modelStatus: {
+        state: 'downloading',
+        modelPack: 'text-only-lite',
+        downloadProgress: 48,
+        downloadDetails: dlDetails,
+      },
+    });
+
+    root = createRoot(container);
+    await act(async () => {
+      root!.render(React.createElement(PopupApp));
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    const banner = container.querySelector('.popup-download-banner')!;
+    expect(banner.textContent).toContain('Downloading Smart AI · 48%');
+    expect(banner.textContent).toContain('100.0 MB / 209.0 MB');
+    expect(banner.textContent).toContain('10.0 MB/s');
+    expect(banner.textContent).toContain('~11s left');
+
+    const pauseBtn = [...banner.querySelectorAll('button')].find((b) => b.textContent === 'Pause')!;
+    const cancelBtn = [...banner.querySelectorAll('button')].find(
+      (b) => b.textContent === 'Cancel'
+    )!;
+    await act(async () => {
+      pauseBtn.click();
+      cancelBtn.click();
+      await Promise.resolve();
+    });
+    expect(chromeMock.runtime.sendMessage).toHaveBeenCalledWith({
+      type: 'UI_PAUSE_MODEL_DOWNLOAD',
+    });
+    expect(chromeMock.runtime.sendMessage).toHaveBeenCalledWith({
+      type: 'UI_CANCEL_MODEL_DOWNLOAD',
+    });
+
+    await act(async () => {
+      root!.unmount();
+    });
+    const { chromeMock: pausedMock } = createMockChrome([], false, {
+      settings: { aiEnabled: true, modelPack: 'text-only-lite' },
+      modelStatus: {
+        state: 'paused',
+        modelPack: 'text-only-lite',
+        downloadProgress: 48,
+        downloadDetails: {
+          ...dlDetails,
+          phase: 'paused',
+          speedBytesPerSec: 0,
+          etaSeconds: null,
+          activeConnections: 0,
+          canPause: false,
+          canResume: true,
+          canCancel: true,
+        },
+      },
+    });
+    root = createRoot(container);
+    await act(async () => {
+      root!.render(React.createElement(PopupApp));
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    const pausedBanner = container.querySelector('.popup-download-banner')!;
+    expect(pausedBanner.textContent).toContain('Smart AI download paused · 48%');
+    const resumeBtn = [...pausedBanner.querySelectorAll('button')].find(
+      (b) => b.textContent === 'Resume'
+    )!;
+    await act(async () => {
+      resumeBtn.click();
+      await Promise.resolve();
+    });
+    expect(pausedMock.runtime.sendMessage).toHaveBeenCalledWith({
+      type: 'UI_RESUME_MODEL_DOWNLOAD',
+      modelPack: 'text-only-lite',
+    });
+
+    await act(async () => {
+      root!.unmount();
+    });
+    createMockChrome([], false, {
+      settings: { aiEnabled: true, modelPack: 'multilingual-balanced' },
+      modelStatus: {
+        state: 'loading',
+        modelPack: 'multilingual-balanced',
+        downloadProgress: 74,
+        downloadFile: 'Step 3/3: Vision AI (WEBGPU)',
+        loadPhase: 'initializing_vision',
+        downloadDetails: {
+          ...dlDetails,
+          packId: 'multilingual-balanced',
+          phase: 'initializing_vision',
+          loadedBytes: 679.1 * 1024 * 1024,
+          totalBytes: 679.1 * 1024 * 1024,
+          speedBytesPerSec: 0,
+          etaSeconds: null,
+          canPause: false,
+        },
+      },
+    });
+    root = createRoot(container);
+    await act(async () => {
+      root!.render(React.createElement(PopupApp));
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    const loadingBanner = container.querySelector('.popup-download-banner')!;
+    expect(loadingBanner.textContent).toContain('Getting Smart AI ready · 74%');
+    expect(loadingBanner.textContent).toContain('Loading Vision AI');
   });
 });

@@ -6,7 +6,7 @@ import {
   type BuiltInRuleSettingKey,
 } from '../../shared/builtin-rules';
 import type { UiSnapshotResponse } from '../../shared/messages';
-import { getModelPack } from '../../shared/model-catalog';
+import { getVisionAvailability } from '../../shared/model-catalog';
 import { APP_VERSION } from '../../shared/version';
 import {
   addRuleAtomic,
@@ -14,6 +14,7 @@ import {
   deleteRuleAtomic,
   saveSettings,
   toggleRuleAtomic,
+  updateRuleAtomic,
   updateRuleModalitiesAtomic,
   updateRuleThresholdAtomic,
 } from '../../shared/storage';
@@ -26,7 +27,62 @@ import {
   type Rule,
   type RuleType,
 } from '../../shared/types';
-import { fetchUiSnapshot, openDashboardTab, requestClassifyKeywordsVisual } from '../shared/api';
+import {
+  fetchUiSnapshot,
+  openDashboardTab,
+  openYouTubeTab,
+  requestCancelModelDownload,
+  requestClassifyKeywordsVisual,
+  requestPauseModelDownload,
+  requestResumeModelDownload,
+} from '../shared/api';
+import { UiIcon, type UiIconName } from '../shared/Icons';
+
+function formatCompactBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 MB';
+  if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function formatCompactSpeed(bytesPerSec: number): string {
+  if (!Number.isFinite(bytesPerSec) || bytesPerSec <= 0) return '—';
+  if (bytesPerSec < 1024 * 1024) return `${Math.max(1, Math.round(bytesPerSec / 1024))} KB/s`;
+  return `${(bytesPerSec / (1024 * 1024)).toFixed(1)} MB/s`;
+}
+
+function formatCompactEta(sec: number | null | undefined): string {
+  if (sec === null || sec === undefined || !Number.isFinite(sec)) return 'Calculating...';
+  if (sec <= 1) return 'Almost done';
+  if (sec < 60) return `~${Math.round(sec)}s left`;
+  const mins = Math.floor(sec / 60);
+  const rem = Math.round(sec % 60);
+  return rem > 0 ? `~${mins}m ${rem}s left` : `~${mins}m left`;
+}
+
+function formatPageTypeLabel(pageType: string): string {
+  switch (pageType) {
+    case 'home':
+      return 'Home';
+    case 'search':
+      return 'Search';
+    case 'subscriptions':
+      return 'Subscriptions';
+    case 'watch':
+      return 'Watch';
+    case 'shorts':
+      return 'Shorts';
+    case 'channel':
+      return 'Channel';
+    case 'explore':
+      return 'Explore';
+    case 'live':
+      return 'Live';
+    case 'playlist':
+      return 'Playlist';
+    default:
+      return 'YouTube';
+  }
+}
 
 type ModalityKey = keyof Rule['modalities'];
 
@@ -42,43 +98,138 @@ const SOURCE_OPTIONS: ReadonlyArray<{
   key: ModalityKey;
   label: string;
   title: string;
-  filterOnly?: boolean;
+  icon: UiIconName;
 }> = [
-  { key: 'text', label: 'Title', title: 'Title & Channel name' },
-  { key: 'category', label: 'Category', title: 'YouTube Category, Live & Mix status' },
-  { key: 'description', label: 'Desc/Tags', title: 'Video Descriptions & Uploader Tags' },
-  { key: 'visual', label: 'Thumbnails', title: 'Thumbnails & Video Frames (Visual Smart AI)' },
+  { key: 'text', label: 'Title', title: 'Title & Channel name', icon: 'type' },
+  {
+    key: 'category',
+    label: 'Category',
+    title: 'YouTube Category, Game / Video Info, Live & Mix status',
+    icon: 'tag',
+  },
+  {
+    key: 'description',
+    label: 'Desc/Tags',
+    title: 'Video Descriptions, Chapters & Uploader Tags',
+    icon: 'file-text',
+  },
+  {
+    key: 'visual',
+    label: 'Thumbnails',
+    title: 'Thumbnails & Video Frames (Visual Smart AI)',
+    icon: 'image',
+  },
   {
     key: 'captions',
     label: 'Captions',
-    title: 'Watch Captions (/watch playback)',
-    filterOnly: true,
+    title: 'Video Captions & Spoken Transcript (cards + /watch)',
+    icon: 'captions',
   },
 ];
 
+const SENSITIVITY_ICONS: Record<(typeof SENSITIVITY_PRESETS)[number]['key'], UiIconName> = {
+  strict: 'target',
+  balanced: 'sliders',
+  broad: 'radio',
+};
+
+const SURFACE_OPTIONS: ReadonlyArray<{
+  key: keyof Rule['surfaces'];
+  label: string;
+  filterOnly?: boolean;
+}> = [
+  { key: 'feed', label: 'Feed & Search' },
+  { key: 'sidebar', label: 'Up Next' },
+  { key: 'shorts', label: 'Shorts' },
+  { key: 'watch', label: 'Watch Playback', filterOnly: true },
+];
+
+interface InlineEditDraft {
+  id: string;
+  type: RuleType;
+  name: string;
+  keywordsText: string;
+  threshold: number;
+  modalities: Required<Rule['modalities']>;
+  glowColor: string;
+  surfaces: Rule['surfaces'];
+}
+
+interface GlowColorPickerProps {
+  color: string;
+  ariaLabelPrefix: string;
+  onChange: (hex: string) => void;
+}
+
+function GlowColorPicker({
+  color,
+  ariaLabelPrefix,
+  onChange,
+}: GlowColorPickerProps): React.JSX.Element {
+  const isCustom = !DEFAULT_GLOW_PRESETS.some((p) => p.toLowerCase() === color.toLowerCase());
+  return (
+    <div className="swatch-row">
+      <span className="muted" style={{ fontSize: 11 }}>
+        Glow:
+      </span>
+      {DEFAULT_GLOW_PRESETS.map((hex) => (
+        <button
+          key={hex}
+          type="button"
+          className={`swatch-btn ${color.toLowerCase() === hex.toLowerCase() ? 'swatch-btn--active' : ''}`}
+          style={{ background: hex, width: 20, height: 20 }}
+          onClick={() => onChange(hex)}
+          aria-label={`${ariaLabelPrefix} glow color ${hex}`}
+        >
+          <UiIcon name="check" size={11} className="swatch-check" />
+        </button>
+      ))}
+      <label
+        className={`color-picker-swatch color-picker-swatch--sm ${
+          isCustom ? 'color-picker-swatch--active' : ''
+        }`}
+        style={isCustom ? { background: color } : undefined}
+        title="Pick any custom color"
+      >
+        <UiIcon name={isCustom ? 'check' : 'plus'} size={11} className="swatch-picker-icon" />
+        <input
+          type="color"
+          value={color}
+          onChange={(e) => onChange(e.target.value)}
+          aria-label={`${ariaLabelPrefix} custom highlight color`}
+        />
+      </label>
+    </div>
+  );
+}
+
 interface SourcePickerProps {
   modalities: Rule['modalities'];
-  ruleType: RuleType;
   compact?: boolean;
   ariaLabelPrefix: string;
   hint?: string | null;
+  visionAvailable?: boolean;
+  visionDisabledReason?: string | null;
   onToggle: (key: ModalityKey, nextValue: boolean) => void;
 }
 
 function SourcePicker({
   modalities,
-  ruleType,
   compact = false,
   ariaLabelPrefix,
   hint,
+  visionAvailable = true,
+  visionDisabledReason = null,
   onToggle,
 }: SourcePickerProps): React.JSX.Element {
-  const visibleSources = SOURCE_OPTIONS.filter((s) => !s.filterOnly || ruleType === 'filter');
+  const visibleSources = SOURCE_OPTIONS;
   const isEnabled = (key: ModalityKey): boolean =>
     key === 'description' || key === 'category'
       ? modalities[key] !== false
       : Boolean(modalities[key]);
-  const activeCount = visibleSources.filter((s) => isEnabled(s.key)).length;
+  const isEffectiveActive = (key: ModalityKey): boolean =>
+    isEnabled(key) && (key !== 'visual' || visionAvailable);
+  const activeCount = visibleSources.filter((s) => isEffectiveActive(s.key)).length;
 
   return (
     <div className="source-picker">
@@ -99,19 +250,35 @@ function SourcePicker({
       >
         {visibleSources.map((src) => {
           const active = isEnabled(src.key);
+          const isDisabled = src.key === 'visual' && !visionAvailable;
+          const effectiveActive = !isDisabled && active;
+          const tooltipText = isDisabled
+            ? (visionDisabledReason ??
+              'Enable a visual Smart AI model (Recommended or High Precision) in Dashboard → Smart AI for vision recognition.')
+            : `${src.title} (${active ? 'on' : 'off'})`;
           return (
-            <button
+            <span
               key={src.key}
-              type="button"
-              className={`source-chip ${compact ? 'source-chip--sm' : ''} ${
-                active ? 'source-chip--active' : ''
-              }`}
-              aria-pressed={active}
-              title={`${src.title} (${active ? 'on' : 'off'})`}
-              onClick={() => onToggle(src.key, !active)}
+              className={`source-chip-slot${isDisabled ? ' source-chip-slot--disabled' : ''}`}
+              data-tooltip={isDisabled ? tooltipText : undefined}
             >
-              {src.label}
-            </button>
+              <button
+                type="button"
+                disabled={isDisabled}
+                aria-disabled={isDisabled || undefined}
+                className={`source-chip ${effectiveActive ? 'source-chip--active' : ''} ${
+                  isDisabled ? 'source-chip--disabled' : ''
+                }`}
+                aria-pressed={effectiveActive}
+                title={tooltipText}
+                onClick={() => {
+                  if (!isDisabled) onToggle(src.key, !active);
+                }}
+              >
+                <UiIcon name={src.icon} size={11} />
+                <span>{src.label}</span>
+              </button>
+            </span>
           );
         })}
       </div>
@@ -173,7 +340,8 @@ function ThresholdPicker({
                   onCommit?.(preset.value);
                 }}
               >
-                {preset.label}
+                <UiIcon name={SENSITIVITY_ICONS[preset.key]} size={compact ? 11 : 12} />
+                <span>{preset.label}</span>
               </button>
             );
           })}
@@ -253,6 +421,7 @@ export function PopupApp(): React.JSX.Element {
   const quickVisualManualRef = useRef(false);
   const quickClassifySeqRef = useRef(0);
   const [quickColor, setQuickColor] = useState(DEFAULT_GLOW_PRESETS[0]);
+  const [editDraft, setEditDraft] = useState<InlineEditDraft | null>(null);
   const [draftThresholds, setDraftThresholds] = useState<Record<string, number>>({});
   const draftThresholdsRef = useRef<Record<string, number>>({});
   const commitTimersRef = useRef<Map<string, number>>(new Map());
@@ -345,6 +514,7 @@ export function PopupApp(): React.JSX.Element {
     key: ModalityKey,
     nextValue: boolean
   ) => {
+    if (key === 'visual' && !visionAvailable) return;
     setSnapshot((prev) => {
       if (!prev) return prev;
       return {
@@ -431,7 +601,103 @@ export function PopupApp(): React.JSX.Element {
       commitTimersRef.current.delete(ruleId);
     }
     lastCommittedRef.current.delete(ruleId);
+    setEditDraft((prev) => (prev?.id === ruleId ? null : prev));
     await deleteRuleAtomic(ruleId);
+    await refresh();
+  };
+
+  const startEditingRule = (rule: Rule) => {
+    const pending = commitTimersRef.current.get(rule.id);
+    if (pending !== undefined) {
+      window.clearTimeout(pending);
+      commitTimersRef.current.delete(rule.id);
+    }
+    const effectiveThreshold = draftThresholdsRef.current[rule.id] ?? rule.threshold;
+    setEditDraft({
+      id: rule.id,
+      type: rule.type,
+      name: rule.name,
+      keywordsText: rule.keywords.join(', '),
+      threshold: effectiveThreshold,
+      modalities: {
+        text: rule.modalities.text,
+        category: rule.modalities.category ?? true,
+        description: rule.modalities.description ?? true,
+        visual: rule.modalities.visual,
+        captions: rule.modalities.captions,
+      },
+      glowColor: rule.glowColor || DEFAULT_GLOW_PRESETS[0],
+      surfaces: {
+        feed: rule.surfaces.feed,
+        sidebar: rule.surfaces.sidebar,
+        shorts: rule.surfaces.shorts,
+        watch: rule.type === 'highlighter' ? false : rule.surfaces.watch,
+      },
+    });
+  };
+
+  const cancelEditingRule = () => {
+    setEditDraft(null);
+  };
+
+  const handleInlineEditSave = async (e: React.FormEvent, originalRule: Rule) => {
+    e.preventDefault();
+    if (!editDraft || editDraft.id !== originalRule.id) return;
+
+    const keywords = editDraft.keywordsText
+      .split(/[,\n;]+/)
+      .map((k) => k.trim())
+      .filter(Boolean);
+    if (keywords.length === 0) return;
+
+    const hasAnySource = SOURCE_OPTIONS.some(
+      (s) => editDraft.modalities[s.key] && (s.key !== 'visual' || visionAvailable)
+    );
+    if (!hasAnySource) return;
+
+    const autoName = keywords[0].charAt(0).toUpperCase() + keywords[0].slice(1);
+    const resolvedName = editDraft.name.trim() || autoName;
+    const roundedThreshold = Math.round(editDraft.threshold * 100) / 100;
+    const resolvedSurfaces: Rule['surfaces'] =
+      editDraft.type === 'highlighter'
+        ? { ...editDraft.surfaces, watch: false }
+        : { ...editDraft.surfaces };
+
+    const pending = commitTimersRef.current.get(originalRule.id);
+    if (pending !== undefined) {
+      window.clearTimeout(pending);
+      commitTimersRef.current.delete(originalRule.id);
+    }
+    if (originalRule.id in draftThresholdsRef.current) {
+      const nextDrafts = { ...draftThresholdsRef.current };
+      delete nextDrafts[originalRule.id];
+      draftThresholdsRef.current = nextDrafts;
+      setDraftThresholds(nextDrafts);
+    }
+    lastCommittedRef.current.set(originalRule.id, roundedThreshold);
+
+    const updatedRule: Rule = {
+      ...originalRule,
+      name: resolvedName,
+      type: editDraft.type,
+      keywords,
+      threshold: roundedThreshold,
+      modalities: { ...editDraft.modalities },
+      glowColor: editDraft.glowColor,
+      surfaces: resolvedSurfaces,
+      updatedAt: Date.now(),
+    };
+
+    setSnapshot((prev) =>
+      prev
+        ? {
+            ...prev,
+            rules: prev.rules.map((r) => (r.id === updatedRule.id ? updatedRule : r)),
+          }
+        : prev
+    );
+    setEditDraft(null);
+    await updateRuleAtomic(updatedRule);
     await refresh();
   };
 
@@ -467,9 +733,7 @@ export function PopupApp(): React.JSX.Element {
       resolvedModalities.visual = classified.anyVisual;
     }
 
-    const hasAnyVisibleQuickSource = SOURCE_OPTIONS.some(
-      (s) => (!s.filterOnly || quickType === 'filter') && resolvedModalities[s.key]
-    );
+    const hasAnyVisibleQuickSource = SOURCE_OPTIONS.some((s) => resolvedModalities[s.key]);
     if (!hasAnyVisibleQuickSource) return;
 
     const rule: Rule = createNewRule({
@@ -491,26 +755,25 @@ export function PopupApp(): React.JSX.Element {
     await refresh();
   };
 
-  const stats = snapshot?.pageStats ?? snapshot?.stats;
+  const pageStats = snapshot?.pageStats ?? null;
   const modelStatus = snapshot?.modelStatus;
   const settings = snapshot?.settings ?? DEFAULT_SETTINGS;
   const masterEnabled = settings.masterEnabled;
   const advancedMode = settings.advancedMode;
   const enabledBuiltInCount = countEnabledBuiltInRules(settings);
-  const selectedPack = getModelPack(settings.modelPack);
-  const visionActive =
-    settings.aiEnabled &&
-    selectedPack.supportsVision &&
-    (modelStatus?.state === 'ready'
-      ? Boolean(modelStatus.visionReady)
-      : modelStatus?.state === 'downloading' || modelStatus?.state === 'loading');
+  const visionState = snapshot
+    ? getVisionAvailability(settings, modelStatus)
+    : { available: true, disabledReason: null };
+  const visionAvailable = visionState.available;
+  const visionDisabledReason = visionState.disabledReason;
+  const visionActive = visionAvailable;
 
   return (
     <div className="popup-root">
       <div className="popup-header">
         <div className="popup-brand">
           <span className={`status-dot ${masterEnabled ? 'status-dot--on' : 'status-dot--off'}`} />
-          <span>YoutubeOne</span>
+          <span>OneTube</span>
           {advancedMode && modelStatus && (
             <span
               className={`badge ${
@@ -530,8 +793,8 @@ export function PopupApp(): React.JSX.Element {
           )}
         </div>
 
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-          <label className="switch" title={masterEnabled ? 'Pause YoutubeOne' : 'Turn YoutubeOne on'}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
+          <label className="switch" title={masterEnabled ? 'Pause OneTube' : 'Turn OneTube on'}>
             <input
               type="checkbox"
               checked={masterEnabled}
@@ -540,7 +803,8 @@ export function PopupApp(): React.JSX.Element {
             <span className="switch-track" />
           </label>
           <button type="button" className="btn btn-sm" onClick={openDashboardTab}>
-            Dashboard
+            <UiIcon name="layout-dashboard" size={13} />
+            <span>Dashboard</span>
           </button>
         </div>
       </div>
@@ -563,58 +827,160 @@ export function PopupApp(): React.JSX.Element {
             style={{ alignSelf: 'flex-start' }}
             onClick={openDashboardTab}
           >
-            Set up Smart AI
+            <UiIcon name="sparkles" size={13} />
+            <span>Set up Smart AI</span>
           </button>
         </div>
       )}
 
       {(modelStatus?.state === 'downloading' ||
+        modelStatus?.state === 'paused' ||
         modelStatus?.state === 'loading' ||
         modelStatus?.state === 'deleting') && (
-        <div className="banner banner-soft">
-          <span>
-            {modelStatus.state === 'deleting'
-              ? `Deleting downloaded models (${modelStatus.downloadProgress}%)...`
-              : modelStatus.state === 'downloading'
-                ? `Setting up Smart AI (${modelStatus.downloadProgress}%)...`
-                : 'Getting Smart AI ready...'}
-          </span>
+        <div
+          className={`banner ${
+            modelStatus.state === 'paused' ? 'banner-warn' : 'banner-soft'
+          } popup-download-banner`}
+        >
+          <div className="popup-download-header">
+            <span>
+              {modelStatus.state === 'deleting'
+                ? `Deleting downloaded models (${modelStatus.downloadProgress}%)...`
+                : modelStatus.state === 'paused'
+                  ? `Smart AI download paused · ${modelStatus.downloadProgress}%`
+                  : modelStatus.state === 'downloading'
+                    ? `Downloading Smart AI · ${modelStatus.downloadProgress}%`
+                    : `Getting Smart AI ready · ${modelStatus.downloadProgress}%`}
+            </span>
+          </div>
+          {modelStatus.downloadDetails && modelStatus.state !== 'deleting' && (() => {
+            const loadingPhase = modelStatus.downloadDetails.phase ?? modelStatus.loadPhase;
+            const loadingLabel =
+              loadingPhase === 'initializing_vision'
+                ? 'Loading Vision AI'
+                : loadingPhase === 'warming_up'
+                  ? 'Finalizing Smart AI'
+                  : 'Loading Text AI';
+            return (
+              <div className="popup-download-meta">
+                {formatCompactBytes(modelStatus.downloadDetails.loadedBytes)} /{' '}
+                {formatCompactBytes(modelStatus.downloadDetails.totalBytes)}
+                {modelStatus.state === 'downloading'
+                  ? ` · ${formatCompactSpeed(modelStatus.downloadDetails.speedBytesPerSec)} · ${formatCompactEta(modelStatus.downloadDetails.etaSeconds)}`
+                  : modelStatus.state === 'paused'
+                    ? ` · ${modelStatus.downloadDetails.completedFiles}/${modelStatus.downloadDetails.totalFiles} files`
+                    : ` · ${loadingLabel}`}
+              </div>
+            );
+          })()}
+          {!modelStatus.downloadDetails && modelStatus.state === 'loading' && (
+            <div className="popup-download-meta">
+              {modelStatus.downloadFile || 'Loading local cache...'}
+            </div>
+          )}
           <div className="progress-bar">
             <div
-              className="progress-bar-fill"
+              className={`progress-bar-fill ${
+                modelStatus.state === 'paused'
+                  ? 'progress-bar-fill--paused'
+                  : modelStatus.state === 'loading'
+                    ? 'progress-bar-fill--loading'
+                    : ''
+              }`}
               style={{
-                width: `${Math.max(8, modelStatus.downloadProgress)}%`,
+                width: `${Math.max(4, modelStatus.downloadProgress)}%`,
                 background: modelStatus.state === 'deleting' ? 'var(--hide)' : undefined,
               }}
             />
           </div>
+          {modelStatus.state !== 'deleting' && (
+            <div className="popup-download-actions">
+              {modelStatus.state === 'downloading' &&
+                modelStatus.downloadDetails?.canPause !== false && (
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={() =>
+                      void requestPauseModelDownload().then(() => refresh())
+                    }
+                  >
+                    <UiIcon name="pause" size={12} />
+                    <span>Pause</span>
+                  </button>
+                )}
+              {modelStatus.state === 'paused' && (
+                <button
+                  type="button"
+                  className="btn btn-sm btn-primary"
+                  onClick={() =>
+                    void requestResumeModelDownload(
+                      modelStatus.downloadDetails?.packId ?? modelStatus.modelPack
+                    ).then(() => refresh())
+                  }
+                >
+                  <UiIcon name="play" size={12} />
+                  <span>Resume</span>
+                </button>
+              )}
+              <button
+                type="button"
+                className="btn btn-sm btn-hide"
+                onClick={() =>
+                  void requestCancelModelDownload().then(() => refresh())
+                }
+              >
+                <UiIcon name="x" size={12} />
+                <span>Cancel</span>
+              </button>
+            </div>
+          )}
         </div>
       )}
 
-      <div className={`stats-grid ${advancedMode ? 'stats-grid--4' : ''}`}>
-        <div className="stat-tile">
-          <div className="stat-value" style={{ color: 'var(--hide)' }}>
-            {stats?.videosBlocked ?? 0}
+      {pageStats ? (
+        <div className="popup-stats-section">
+          <div className="popup-stats-header">
+            <span className="field-label">This page</span>
+            <span className="badge badge-neutral" style={{ fontSize: 10, padding: '1px 7px' }}>
+              {formatPageTypeLabel(pageStats.pageType)}
+            </span>
           </div>
-          <div className="stat-label">Hidden</div>
-        </div>
-        <div className="stat-tile">
-          <div className="stat-value" style={{ color: 'var(--accent)' }}>
-            {stats?.videosHighlighted ?? 0}
+          <div className={`stats-grid ${advancedMode ? 'stats-grid--4' : ''}`}>
+            <div className="stat-tile">
+              <div className="stat-value" style={{ color: 'var(--hide)' }}>
+                {pageStats.videosBlocked}
+              </div>
+              <div className="stat-label">Hidden</div>
+            </div>
+            <div className="stat-tile">
+              <div className="stat-value" style={{ color: 'var(--accent)' }}>
+                {pageStats.videosHighlighted}
+              </div>
+              <div className="stat-label">Highlighted</div>
+            </div>
+            <div className="stat-tile">
+              <div className="stat-value">{pageStats.videosScanned}</div>
+              <div className="stat-label">Checked</div>
+            </div>
+            {advancedMode && (
+              <div className="stat-tile">
+                <div className="stat-value">{pageStats.avgInferenceMs}ms</div>
+                <div className="stat-label">Latency</div>
+              </div>
+            )}
           </div>
-          <div className="stat-label">Highlighted</div>
         </div>
-        <div className="stat-tile">
-          <div className="stat-value">{stats?.videosScanned ?? 0}</div>
-          <div className="stat-label">Checked</div>
+      ) : (
+        <div className="card-soft popup-open-yt">
+          <span className="muted" style={{ fontSize: 12 }}>
+            Live page stats appear on YouTube
+          </span>
+          <button type="button" className="btn btn-sm btn-primary" onClick={openYouTubeTab}>
+            <UiIcon name="youtube" size={14} />
+            <span>Open YouTube</span>
+          </button>
         </div>
-        {advancedMode && (
-          <div className="stat-tile">
-            <div className="stat-value">{stats?.avgInferenceMs ?? 0}ms</div>
-            <div className="stat-label">Latency</div>
-          </div>
-        )}
-      </div>
+      )}
 
       <div className="builtin-panel">
         <button
@@ -625,12 +991,12 @@ export function PopupApp(): React.JSX.Element {
           onClick={() => setBuiltInOpen((prev) => !prev)}
         >
           <span className="builtin-panel-title">
-            <span
+            <UiIcon
+              name="chevron-right"
+              size={13}
               className={`builtin-panel-chevron ${builtInOpen ? 'builtin-panel-chevron--open' : ''}`}
-              aria-hidden="true"
-            >
-              ▸
-            </span>
+            />
+            <UiIcon name="shield-check" size={14} className="builtin-panel-icon" />
             <span>Built-in Rules</span>
           </span>
           <span
@@ -705,7 +1071,8 @@ export function PopupApp(): React.JSX.Element {
               onClick={prefillFromCurrentVideo}
               title={snapshot.activeWatchContext.title}
             >
-              + From this video
+              <UiIcon name="video" size={12} />
+              <span>+ From this video</span>
             </button>
           )}
         </div>
@@ -716,7 +1083,8 @@ export function PopupApp(): React.JSX.Element {
             className={`segmented-btn ${quickType === 'filter' ? 'segmented-btn--hide' : ''}`}
             onClick={() => setQuickType('filter')}
           >
-            Hide topic
+            <UiIcon name="eye-off" size={13} />
+            <span>Hide topic</span>
           </button>
           <button
             type="button"
@@ -725,7 +1093,8 @@ export function PopupApp(): React.JSX.Element {
             }`}
             onClick={() => setQuickType('highlighter')}
           >
-            Highlight topic
+            <UiIcon name="sparkles" size={13} />
+            <span>Highlight topic</span>
           </button>
         </div>
 
@@ -759,9 +1128,10 @@ export function PopupApp(): React.JSX.Element {
 
         <SourcePicker
           modalities={quickModalities}
-          ruleType={quickType}
           ariaLabelPrefix="New topic"
-          hint={quickVisualHint}
+          hint={visionAvailable ? quickVisualHint : null}
+          visionAvailable={visionAvailable}
+          visionDisabledReason={visionDisabledReason}
           onToggle={(key, nextVal) => {
             if (key === 'visual') {
               quickVisualManualRef.current = true;
@@ -772,54 +1142,22 @@ export function PopupApp(): React.JSX.Element {
         />
 
         {quickType === 'highlighter' && (
-          <div className="swatch-row">
-            <span className="muted" style={{ fontSize: 11 }}>
-              Glow:
-            </span>
-            {DEFAULT_GLOW_PRESETS.map((hex) => (
-              <button
-                key={hex}
-                type="button"
-                className={`swatch-btn ${quickColor.toLowerCase() === hex.toLowerCase() ? 'swatch-btn--active' : ''}`}
-                style={{ background: hex, width: 20, height: 20 }}
-                onClick={() => setQuickColor(hex)}
-                aria-label={`Glow color ${hex}`}
-              />
-            ))}
-            {(() => {
-              const isCustom = !DEFAULT_GLOW_PRESETS.some(
-                (p) => p.toLowerCase() === quickColor.toLowerCase()
-              );
-              return (
-                <label
-                  className={`color-picker-swatch color-picker-swatch--sm ${
-                    isCustom ? 'color-picker-swatch--active' : ''
-                  }`}
-                  style={isCustom ? { background: quickColor } : undefined}
-                  title="Pick any custom color"
-                >
-                  <input
-                    type="color"
-                    value={quickColor}
-                    onChange={(e) => setQuickColor(e.target.value)}
-                    aria-label="Custom highlight color"
-                  />
-                </label>
-              );
-            })()}
-          </div>
+          <GlowColorPicker
+            color={quickColor}
+            ariaLabelPrefix="New topic"
+            onChange={setQuickColor}
+          />
         )}
 
         <button
           type="submit"
           className={`btn btn-sm ${quickType === 'filter' ? 'btn-hide' : 'btn-primary'}`}
           disabled={
-            !SOURCE_OPTIONS.some(
-              (s) => (!s.filterOnly || quickType === 'filter') && quickModalities[s.key]
-            )
+            !SOURCE_OPTIONS.some((s) => quickModalities[s.key] && (s.key !== 'visual' || visionAvailable))
           }
         >
-          {quickType === 'filter' ? 'Hide this topic' : 'Highlight this topic'}
+          <UiIcon name={quickType === 'filter' ? 'eye-off' : 'sparkles'} size={13} />
+          <span>{quickType === 'filter' ? 'Hide this topic' : 'Highlight this topic'}</span>
         </button>
       </form>
 
@@ -835,7 +1173,8 @@ export function PopupApp(): React.JSX.Element {
               style={{ padding: '2px 6px', fontSize: 11 }}
               onClick={openDashboardTab}
             >
-              Edit all
+              <UiIcon name="pencil" size={11} />
+              <span>Edit all</span>
             </button>
           )}
         </div>
@@ -845,8 +1184,220 @@ export function PopupApp(): React.JSX.Element {
             No topics added yet. Type anything you want to hide or highlight above.
           </div>
         ) : (
-          <div className="rule-list">
+          <div className={`rule-list ${editDraft ? 'rule-list--editing' : ''}`}>
             {snapshot.rules.map((rule) => {
+              const isEditing = editDraft?.id === rule.id;
+              if (isEditing && editDraft) {
+                const parsedEditKeywords = editDraft.keywordsText
+                  .split(/[,\n;]+/)
+                  .map((k) => k.trim())
+                  .filter(Boolean);
+                const canSaveEdit =
+                  parsedEditKeywords.length > 0 &&
+                  SOURCE_OPTIONS.some(
+                    (s) => editDraft.modalities[s.key] && (s.key !== 'visual' || visionAvailable)
+                  );
+                const visibleSurfaces = SURFACE_OPTIONS.filter(
+                  (s) => !s.filterOnly || editDraft.type === 'filter'
+                );
+
+                return (
+                  <form
+                    key={rule.id}
+                    className="rule-row rule-row--stack rule-row--editing"
+                    aria-label={`Edit ${rule.name}`}
+                    onSubmit={(e) => void handleInlineEditSave(e, rule)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Escape') {
+                        e.preventDefault();
+                        cancelEditingRule();
+                      }
+                    }}
+                  >
+                    <div className="rule-edit-header">
+                      <span className="rule-edit-heading">
+                        <UiIcon name="pencil" size={12} />
+                        <span>Edit topic</span>
+                      </span>
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-icon"
+                        onClick={cancelEditingRule}
+                        title="Cancel editing"
+                        aria-label={`Cancel editing ${rule.name}`}
+                      >
+                        <UiIcon name="x" size={13} />
+                      </button>
+                    </div>
+
+                    <div className="segmented segmented--sm">
+                      <button
+                        type="button"
+                        className={`segmented-btn ${editDraft.type === 'filter' ? 'segmented-btn--hide' : ''}`}
+                        aria-pressed={editDraft.type === 'filter'}
+                        onClick={() =>
+                          setEditDraft((prev) =>
+                            prev
+                              ? {
+                                  ...prev,
+                                  type: 'filter',
+                                  surfaces: {
+                                    ...prev.surfaces,
+                                    watch:
+                                      prev.type === 'highlighter' ? true : prev.surfaces.watch,
+                                  },
+                                }
+                              : prev
+                          )
+                        }
+                      >
+                        <UiIcon name="eye-off" size={12} />
+                        <span>Hide</span>
+                      </button>
+                      <button
+                        type="button"
+                        className={`segmented-btn ${
+                          editDraft.type === 'highlighter' ? 'segmented-btn--highlight' : ''
+                        }`}
+                        aria-pressed={editDraft.type === 'highlighter'}
+                        onClick={() =>
+                          setEditDraft((prev) =>
+                            prev
+                              ? {
+                                  ...prev,
+                                  type: 'highlighter',
+                                  surfaces: { ...prev.surfaces, watch: false },
+                                }
+                              : prev
+                          )
+                        }
+                      >
+                        <UiIcon name="sparkles" size={12} />
+                        <span>Highlight</span>
+                      </button>
+                    </div>
+
+                    <input
+                      className="input input--sm"
+                      placeholder="Rule label (optional)"
+                      aria-label={`Edit ${rule.name} label`}
+                      value={editDraft.name}
+                      onChange={(e) =>
+                        setEditDraft((prev) => (prev ? { ...prev, name: e.target.value } : prev))
+                      }
+                    />
+
+                    <input
+                      className="input input--sm"
+                      placeholder="Keywords, phrases, or channels (comma-separated)"
+                      aria-label={`Edit ${rule.name} keywords`}
+                      value={editDraft.keywordsText}
+                      onChange={(e) =>
+                        setEditDraft((prev) =>
+                          prev ? { ...prev, keywordsText: e.target.value } : prev
+                        )
+                      }
+                      required
+                    />
+
+                    <ThresholdPicker
+                      compact
+                      threshold={editDraft.threshold}
+                      advancedMode={advancedMode}
+                      ariaLabelPrefix={`Edit ${rule.name}`}
+                      onChange={(val) =>
+                        setEditDraft((prev) => (prev ? { ...prev, threshold: val } : prev))
+                      }
+                    />
+
+                    <SourcePicker
+                      compact
+                      modalities={editDraft.modalities}
+                      ariaLabelPrefix={`Edit ${rule.name}`}
+                      visionAvailable={visionAvailable}
+                      visionDisabledReason={visionDisabledReason}
+                      onToggle={(key, nextVal) =>
+                        setEditDraft((prev) =>
+                          prev
+                            ? {
+                                ...prev,
+                                modalities: { ...prev.modalities, [key]: nextVal },
+                              }
+                            : prev
+                        )
+                      }
+                    />
+
+                    {editDraft.type === 'highlighter' && (
+                      <GlowColorPicker
+                        color={editDraft.glowColor}
+                        ariaLabelPrefix={`Edit ${rule.name}`}
+                        onChange={(hex) =>
+                          setEditDraft((prev) => (prev ? { ...prev, glowColor: hex } : prev))
+                        }
+                      />
+                    )}
+
+                    {advancedMode && (
+                      <div className="rule-edit-surfaces">
+                        <span className="muted" style={{ fontSize: 11 }}>
+                          Surfaces
+                        </span>
+                        <div
+                          className="rule-edit-surface-grid"
+                          role="group"
+                          aria-label={`Edit ${rule.name} surfaces`}
+                        >
+                          {visibleSurfaces.map((surf) => {
+                            const active = Boolean(editDraft.surfaces[surf.key]);
+                            return (
+                              <button
+                                key={surf.key}
+                                type="button"
+                                className={`source-chip ${active ? 'source-chip--active' : ''}`}
+                                aria-pressed={active}
+                                onClick={() =>
+                                  setEditDraft((prev) =>
+                                    prev
+                                      ? {
+                                          ...prev,
+                                          surfaces: { ...prev.surfaces, [surf.key]: !active },
+                                        }
+                                      : prev
+                                  )
+                                }
+                              >
+                                <UiIcon name={active ? 'check' : 'plus'} size={10} />
+                                <span>{surf.label}</span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+
+                    <div className="rule-edit-actions">
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-ghost"
+                        onClick={cancelEditingRule}
+                      >
+                        <UiIcon name="x" size={12} />
+                        <span>Cancel</span>
+                      </button>
+                      <button
+                        type="submit"
+                        className={`btn btn-sm ${editDraft.type === 'filter' ? 'btn-hide' : 'btn-primary'}`}
+                        disabled={!canSaveEdit}
+                      >
+                        <UiIcon name="check" size={12} />
+                        <span>Save changes</span>
+                      </button>
+                    </div>
+                  </form>
+                );
+              }
+
               const effectiveThreshold = draftThresholds[rule.id] ?? rule.threshold;
               return (
                 <div key={rule.id} className="rule-row rule-row--stack">
@@ -876,23 +1427,34 @@ export function PopupApp(): React.JSX.Element {
                       <div className="rule-row-keywords">{rule.keywords.join(', ')}</div>
                     </div>
 
-                    <label className="switch">
-                      <input
-                        type="checkbox"
-                        checked={rule.enabled}
-                        onChange={(e) => void toggleRule(rule.id, e.target.checked)}
-                      />
-                      <span className="switch-track" />
-                    </label>
-                    <button
-                      type="button"
-                      className="btn btn-ghost btn-icon"
-                      onClick={() => void deleteRule(rule.id)}
-                      title="Remove"
-                      aria-label={`Remove ${rule.name}`}
-                    >
-                      ×
-                    </button>
+                    <div className="rule-row-inline-controls">
+                      <label className="switch">
+                        <input
+                          type="checkbox"
+                          checked={rule.enabled}
+                          onChange={(e) => void toggleRule(rule.id, e.target.checked)}
+                        />
+                        <span className="switch-track" />
+                      </label>
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-icon"
+                        onClick={() => startEditingRule(rule)}
+                        title="Edit rule"
+                        aria-label={`Edit ${rule.name}`}
+                      >
+                        <UiIcon name="pencil" size={13} />
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-icon"
+                        onClick={() => void deleteRule(rule.id)}
+                        title="Remove"
+                        aria-label={`Remove ${rule.name}`}
+                      >
+                        <UiIcon name="trash" size={13} />
+                      </button>
+                    </div>
                   </div>
 
                   <div className="rule-row-threshold">
@@ -907,8 +1469,9 @@ export function PopupApp(): React.JSX.Element {
                     <SourcePicker
                       compact
                       modalities={rule.modalities}
-                      ruleType={rule.type}
                       ariaLabelPrefix={rule.name}
+                      visionAvailable={visionAvailable}
+                      visionDisabledReason={visionDisabledReason}
                       onToggle={(key, nextVal) =>
                         void handleRuleModalityToggle(rule.id, key, nextVal)
                       }

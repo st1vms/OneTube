@@ -1,21 +1,37 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  notifyYouTubeFeedbackRequest,
+  openNativeCardMenuForElements,
+} from '../../src/content/native-menu-anchor';
 import { HighlightShelfController } from '../../src/content/renderers/highlight-shelf';
+import {
+  applyRevealedBlockedState,
+  createMaskOverlayElement,
+} from '../../src/content/renderers/mask-overlay';
+import { WatchOverlayController } from '../../src/content/renderers/watch-overlay';
 import { CardSurfaceScanner } from '../../src/content/scanners/feed-scanner';
 import { PreloadedShortsScanner } from '../../src/content/scanners/shorts-scanner';
+import {
+  advanceOneShortInFeed,
+  ShortsFeedNavigator,
+} from '../../src/content/shorts-navigator';
 import { WatchPageMonitor } from '../../src/content/scanners/watch-monitor';
 import {
   classifyYouTubeRoute,
   extractCardInput,
+  extractPreloadedShortInput,
   extractPreloadedShortVideoId,
   extractReelOwnVideoId,
   extractVideoIdFromUrl,
   findFeedScanRoot,
   findFeedShelfMountPoint,
+  findNativeCardMenuButton,
   findSidebarScanRoot,
   isSearchResultsPage,
   isShortsAdElement,
   YT_SELECTORS,
 } from '../../src/content/selectors';
+import { extractCardInteractionMetaFromYouTubeData } from '../../src/shared/description-utils';
 import {
   DEFAULT_SETTINGS,
   type VideoCardInput,
@@ -639,12 +655,14 @@ describe('Preloaded Shorts Scanner', () => {
     `;
   });
 
-  it('only evaluates preloaded non-active Shorts and masks them before scroll-in', () => {
+  it('evaluates active (priority 0) and preloaded Shorts immediately and masks matching Shorts', () => {
     const requested: VideoCardInput[] = [];
     const scanner = new PreloadedShortsScanner((batch) => requested.push(...batch));
     scanner.start('hash1', true);
 
-    expect(requested.map((v) => v.videoId)).toEqual(['preld222222']);
+    expect(requested.map((v) => v.videoId)).toEqual(['active11111', 'preld222222']);
+    expect(requested[0].priority).toBe(0);
+    expect(requested[1].priority).toBe(1);
 
     scanner.applyEvaluationResult({
       videoId: 'preld222222',
@@ -804,8 +822,10 @@ describe('Preloaded Shorts Scanner', () => {
     const scanner = new PreloadedShortsScanner((batch) => requested.push(...batch));
     scanner.start('hash1', true);
 
-    // Neither the Sponsorizzato ad nor the unhydrated reel (which previously fabricated "Short 204gQB5A1OI") is evaluated
-    expect(requested).toHaveLength(0);
+    // Neither the Sponsorizzato ad nor the unhydrated reel (which previously fabricated "Short 204gQB5A1OI") is evaluated;
+    // only the hydrated organic active Short is queued.
+    expect(requested.map((v) => v.videoId)).toEqual(['actv0000001']);
+    requested.length = 0;
 
     // Once MAIN-world videoDetails hydrates real title/channel/description/tags, the organic Short evaluates with all metadata
     scanner.ingestVideoMeta('204gQB5A1OI', {
@@ -960,7 +980,7 @@ describe('Preloaded Shorts Scanner', () => {
     const requested: VideoCardInput[] = [];
     const scanner = new PreloadedShortsScanner((batch) => requested.push(...batch));
     scanner.start('hash-rev', true);
-    expect(requested.map((v) => v.videoId)).toEqual(['shortB00002', 'shortC00003']);
+    expect(requested.map((v) => v.videoId)).toEqual(['shortA00001', 'shortB00002', 'shortC00003']);
 
     const makeBlocked = (videoId: string): VideoEvaluationResult => ({
       videoId,
@@ -1035,7 +1055,7 @@ describe('Preloaded Shorts Scanner', () => {
     scanner.stop();
     requested.length = 0;
     scanner.start('hash-rev', true);
-    expect(requested.map((v) => v.videoId)).toEqual(['shortC00003']);
+    expect(requested.map((v) => v.videoId)).toEqual(['shortA00001', 'shortC00003']);
     expect(reel1.querySelector('.ytai-mask-overlay')).toBeNull();
     scanner.applyEvaluationResult(makeBlocked('shortC00003'));
 
@@ -1256,7 +1276,7 @@ describe('Preloaded Shorts Scanner', () => {
     const requested: VideoCardInput[] = [];
     const scanner = new PreloadedShortsScanner((batch) => requested.push(...batch));
     scanner.start('hash-pivot', true);
-    expect(requested.map((v) => v.videoId)).toEqual(['revShort002', 'nextShrt003']);
+    expect(requested.map((v) => v.videoId)).toEqual(['initShrt001', 'revShort002', 'nextShrt003']);
 
     // Block Short B, leave Short C clean
     scanner.applyEvaluationResult({
@@ -1733,7 +1753,7 @@ describe('Preloaded Shorts Scanner', () => {
     // 1. Toggle OFF by default: ad is NOT masked and NEVER sent to AI evaluator
     scanner.start('hash-ads', true, false);
     expect(reel1.getAttribute('data-ytai-masked')).toBeNull();
-    expect(requested.map((v) => v.videoId)).toEqual(['orgNext0002']);
+    expect(requested.map((v) => v.videoId)).toEqual(['orgInit0001', 'orgNext0002']);
     expect(reportedAds).toHaveLength(0);
 
     // 2. Toggle ON live: preloaded Shorts Ad (with NO 11-char ID!) is masked immediately & reported once
@@ -1821,7 +1841,8 @@ describe('Preloaded Shorts Scanner', () => {
     const scanner = new PreloadedShortsScanner((batch) => requested.push(...batch));
     scanner.start('hash-rec-ad', true, true);
     expect(reel1.getAttribute('data-ytai-masked')).toBe('true');
-    expect(requested).toHaveLength(0);
+    expect(requested.map((v) => v.videoId)).toEqual(['recInit0001']);
+    requested.length = 0;
 
     // YouTube recycles reel1 from an Ad into an organic Short
     reel1.removeAttribute('is-ad');
@@ -2836,6 +2857,126 @@ describe('Feed Card Masking, Multi-Filter Support & Hover Isolation', () => {
       expect(document.getElementById('ytai-highlight-toast')).not.toBeNull();
       shelfRect = new DOMRect(0, 90, 1000, 260);
       window.dispatchEvent(new Event('scroll'));
+      expect(document.getElementById('ytai-highlight-toast')).toBeNull();
+
+      shelf.clear();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('shows the same off-screen highlight toast on Watch sidebar ("Highlighted Up Next") when scrolled away or below viewport', () => {
+    vi.useFakeTimers();
+    try {
+      Object.defineProperty(window, 'innerHeight', { value: 900, configurable: true });
+      Object.defineProperty(window, 'innerWidth', { value: 1280, configurable: true });
+      document.body.innerHTML = `
+        <ytd-watch-flexy>
+          <div id="secondary">
+            <div id="related">
+              <ytd-watch-next-secondary-results-renderer>
+                <div id="items">
+                  <div id="side-a"></div>
+                  <div id="side-b"></div>
+                  <div id="side-c"></div>
+                  <div id="side-d"></div>
+                </div>
+              </ytd-watch-next-secondary-results-renderer>
+            </div>
+          </div>
+        </ytd-watch-flexy>
+      `;
+
+      const itemsHost = document.querySelector<HTMLElement>('#related #items')!;
+      let shelfRect = new DOMRect(860, 80, 400, 260); // visible beside the player initially
+
+      const shelf = new HighlightShelfController({
+        orientation: 'vertical',
+        mountResolver: () => itemsHost,
+        deduplicateOriginal: () => true,
+      });
+
+      const makeSidebarResult = (videoId: string, score = 0.91): VideoEvaluationResult => ({
+        videoId,
+        surface: 'sidebar',
+        ruleSetHash: 'hash-watch-toast',
+        topFilter: null,
+        topHighlighter: {
+          ruleId: 'hl-side',
+          ruleName: 'GTA',
+          ruleType: 'highlighter',
+          score,
+          modality: 'exact_text',
+          glowColor: '#38bdf8',
+        },
+        allMatches: [],
+        inferenceMs: 1,
+        fromCache: false,
+      });
+
+      // 1. First highlight while sidebar shelf is visible beside player -> NO toast
+      shelf.upsertHighlighted(
+        makeCard('watchSide01', 'Visible Sidebar Highlight'),
+        makeSidebarResult('watchSide01'),
+        document.getElementById('side-a')!
+      );
+      const shelfEl = document.getElementById('ytai-sidebar-highlight-shelf')!;
+      expect(shelfEl).not.toBeNull();
+      vi.spyOn(shelfEl, 'getBoundingClientRect').mockImplementation(() => shelfRect);
+      expect(document.getElementById('ytai-highlight-toast')).toBeNull();
+
+      // 2. Theater mode / narrow Watch layout places the sidebar shelf below the viewport ->
+      //    new result shows the toast with arrow-down and "Jump to Highlighted Up Next"!
+      shelfRect = new DOMRect(860, 1080, 400, 260);
+      shelf.upsertHighlighted(
+        makeCard('watchSide02', 'Below-Fold Sidebar Highlight'),
+        makeSidebarResult('watchSide02'),
+        document.getElementById('side-b')!
+      );
+      const toastEl = document.getElementById('ytai-highlight-toast')!;
+      expect(toastEl).not.toBeNull();
+      expect(toastEl.textContent).toContain('1 new highlighted result');
+      expect(toastEl.querySelector<HTMLButtonElement>('.ytai-highlight-toast-main')?.title).toBe(
+        'Jump to Highlighted Up Next'
+      );
+      expect(
+        toastEl.querySelector('.ytai-highlight-toast-main svg[data-ytai-icon="arrow-down"]')
+      ).not.toBeNull();
+
+      // 3. Scrolling down past the shelf (e.g. reading Watch comments, shelf now above viewport) ->
+      //    flips arrow to arrow-up and live-updates count when another side highlight arrives!
+      shelfRect = new DOMRect(860, -640, 400, 260);
+      window.dispatchEvent(new Event('scroll'));
+      expect(
+        toastEl.querySelector('.ytai-highlight-toast-main svg[data-ytai-icon="arrow-up"]')
+      ).not.toBeNull();
+      shelf.upsertHighlighted(
+        makeCard('watchSide03', 'Second Offscreen Sidebar Highlight'),
+        makeSidebarResult('watchSide03'),
+        document.getElementById('side-c')!
+      );
+      expect(document.getElementById('ytai-highlight-toast')).toBe(toastEl);
+      expect(toastEl.textContent).toContain('2 new highlighted results');
+
+      // 4. Clicking View expands a collapsed sidebar shelf, scrolls it into view, and hides toast
+      shelfEl.querySelector<HTMLButtonElement>('.ytai-shelf-header .ytai-btn')!.click();
+      expect(shelfEl.querySelector<HTMLElement>('.ytai-shelf-list')?.style.display).toBe('none');
+      const scrollIntoViewSpy = vi.fn();
+      shelfEl.scrollIntoView = scrollIntoViewSpy;
+      toastEl.querySelector<HTMLButtonElement>('.ytai-highlight-toast-main')!.click();
+      expect(scrollIntoViewSpy).toHaveBeenCalledWith({ behavior: 'smooth', block: 'start' });
+      expect(shelfEl.querySelector<HTMLElement>('.ytai-shelf-list')?.style.display).toBe('');
+      expect(document.getElementById('ytai-highlight-toast')).toBeNull();
+
+      // 5. Resizing back into view (e.g. exiting Theater mode) hides an open toast automatically
+      shelf.upsertHighlighted(
+        makeCard('watchSide04', 'Third Offscreen Sidebar Highlight'),
+        makeSidebarResult('watchSide04'),
+        document.getElementById('side-d')!
+      );
+      expect(document.getElementById('ytai-highlight-toast')).not.toBeNull();
+      shelfRect = new DOMRect(860, 80, 400, 260);
+      window.dispatchEvent(new Event('resize'));
       expect(document.getElementById('ytai-highlight-toast')).toBeNull();
 
       shelf.clear();
@@ -4036,5 +4177,2718 @@ describe('Feed Card Masking, Multi-Filter Support & Hover Isolation', () => {
       2
     );
     expect(twoRowSpanCard?.channelName).toBe('Shinobi Clips');
+  });
+
+  it('applies a rose revealed-blocked highlight with top-right Hide re-hide chip on Feed cards and keeps live page stats aligned with rules', () => {
+    document.body.innerHTML = `
+      <ytd-browse role="main">
+        <div id="mount"></div>
+        <div id="grid">
+          <ytd-rich-item-renderer id="card-block">
+            <a id="video-title-link" href="/watch?v=blkCard0001">Spoiler Finale Leaked</a>
+            <ytd-channel-name><a href="/@leaks">Leaks</a></ytd-channel-name>
+          </ytd-rich-item-renderer>
+          <ytd-rich-item-renderer id="card-hl">
+            <a id="video-title-link" href="/watch?v=hlCard00002">Woodworking Desk Build</a>
+            <ytd-channel-name><a href="/@craft">Craft</a></ytd-channel-name>
+          </ytd-rich-item-renderer>
+          <ytd-rich-item-renderer id="card-conflict">
+            <a id="video-title-link" href="/watch?v=cnfCard0003">Woodworking Spoiler Finale</a>
+            <ytd-channel-name><a href="/@craft">Craft</a></ytd-channel-name>
+          </ytd-rich-item-renderer>
+        </div>
+      </ytd-browse>
+    `;
+
+    let statsNotifications = 0;
+    const scanner = new CardSurfaceScanner({
+      surface: 'feed',
+      cardSelector: 'ytd-rich-item-renderer',
+      mountResolver: () => document.getElementById('mount'),
+      onRequestEvaluate: () => {},
+      onPageStatsChanged: () => {
+        statsNotifications++;
+      },
+    });
+
+    try {
+      scanner.start('hash-reveal-rehide', true);
+
+      const filterMatch = {
+        ruleId: 'r-spoilers',
+        ruleName: 'Spoilers',
+        ruleType: 'filter' as const,
+        score: 0.96,
+        modality: 'exact_text' as const,
+        matchSource: 'title' as const,
+        matchedExcerpt: 'spoiler',
+      };
+      const hlMatch = {
+        ruleId: 'r-wood',
+        ruleName: 'Woodworking',
+        ruleType: 'highlighter' as const,
+        score: 0.95,
+        modality: 'exact_text' as const,
+        matchSource: 'title' as const,
+        matchedExcerpt: 'woodworking',
+        glowColor: '#38bdf8',
+      };
+
+      scanner.applyEvaluationResult({
+        videoId: 'blkCard0001',
+        surface: 'feed',
+        ruleSetHash: 'hash-reveal-rehide',
+        topFilter: filterMatch,
+        topHighlighter: null,
+        allMatches: [filterMatch],
+        inferenceMs: 3,
+        fromCache: false,
+      });
+      scanner.applyEvaluationResult({
+        videoId: 'hlCard00002',
+        surface: 'feed',
+        ruleSetHash: 'hash-reveal-rehide',
+        topFilter: null,
+        topHighlighter: hlMatch,
+        allMatches: [hlMatch],
+        inferenceMs: 2,
+        fromCache: false,
+      });
+      scanner.applyEvaluationResult({
+        videoId: 'cnfCard0003',
+        surface: 'feed',
+        ruleSetHash: 'hash-reveal-rehide',
+        topFilter: filterMatch,
+        topHighlighter: hlMatch,
+        allMatches: [filterMatch, hlMatch],
+        inferenceMs: 4,
+        fromCache: false,
+      });
+
+      expect(statsNotifications).toBeGreaterThan(0);
+
+      // Hide + Highlight conflict counts under blockedIds ONLY (not double-counted in highlightedIds)
+      const initialCounts = scanner.getLivePageCounts();
+      expect(initialCounts.scannedIds.size).toBe(3);
+      expect(initialCounts.blockedIds.size).toBe(2);
+      expect(initialCounts.highlightedIds.size).toBe(1);
+      expect(initialCounts.highlightedIds.has('hlCard00002')).toBe(true);
+      expect(initialCounts.highlightedIds.has('cnfCard0003')).toBe(false);
+
+      // 1. Reveal filter-only card -> mask disappears, rose revealed highlight + top-right Hide chip appear
+      const blockCard = document.getElementById('card-block')!;
+      const revealBtn = blockCard.querySelector<HTMLButtonElement>(
+        '[data-ytai-role="mask-overlay"] button'
+      )!;
+      revealBtn.click();
+
+      expect(blockCard.querySelector('[data-ytai-role="mask-overlay"]')).toBeNull();
+      expect(blockCard.getAttribute('data-ytai-revealed-blocked')).toBe('true');
+      expect(
+        blockCard.querySelector('[data-ytai-role="revealed-filter-pills"]')?.textContent
+      ).toContain('Spoilers');
+      const rehideChip = blockCard.querySelector<HTMLButtonElement>('[data-ytai-role="rehide-chip"]')!;
+      expect(rehideChip).not.toBeNull();
+      expect(rehideChip.textContent).toContain('Hide');
+
+      // Live page counts STILL reflect the Hide rule after revealing!
+      const afterRevealCounts = scanner.getLivePageCounts();
+      expect(afterRevealCounts.blockedIds.size).toBe(2);
+
+      // Click top-right Hide chip -> immediately re-masks the video & removes revealed highlight
+      rehideChip.click();
+      expect(blockCard.getAttribute('data-ytai-revealed-blocked')).toBeNull();
+      expect(blockCard.querySelector('[data-ytai-role="rehide-chip"]')).toBeNull();
+      expect(blockCard.querySelector('[data-ytai-role="mask-overlay"]')).not.toBeNull();
+
+      // 2. Conflict card inside Highlighted Shelf: Reveal shows glow + top-right Hide chip -> Hide re-masks it!
+      const shelfConflictCard = document.querySelector<HTMLElement>(
+        '.ytai-shelf-card[data-ytai-video-id="cnfCard0003"]'
+      )!;
+      expect(shelfConflictCard.classList.contains('ytai-shelf-card--masked')).toBe(true);
+      shelfConflictCard
+        .querySelector<HTMLButtonElement>('[data-ytai-role="mask-overlay"] button')!
+        .click();
+
+      const revealedShelfCard = document.querySelector<HTMLElement>(
+        '.ytai-shelf-card[data-ytai-video-id="cnfCard0003"]'
+      )!;
+      expect(revealedShelfCard.classList.contains('ytai-shelf-card--glow')).toBe(true);
+      const shelfRehideChip = revealedShelfCard.querySelector<HTMLButtonElement>(
+        '[data-ytai-role="rehide-chip"]'
+      )!;
+      expect(shelfRehideChip).not.toBeNull();
+      expect(revealedShelfCard.textContent).toContain('Spoilers');
+
+      shelfRehideChip.click();
+      const reMaskedShelfCard = document.querySelector<HTMLElement>(
+        '.ytai-shelf-card[data-ytai-video-id="cnfCard0003"]'
+      )!;
+      expect(reMaskedShelfCard.classList.contains('ytai-shelf-card--masked')).toBe(true);
+      expect(reMaskedShelfCard.querySelector('[data-ytai-role="mask-overlay"]')).not.toBeNull();
+
+      // 3. Removing a card from the DOM (e.g. Home filter chip swap) immediately updates live page counts
+      document.getElementById('card-hl')!.remove();
+      scanner.scanNow();
+      const afterPrune = scanner.getLivePageCounts();
+      expect(afterPrune.scannedIds.size).toBe(2);
+      expect(afterPrune.blockedIds.size).toBe(2);
+      expect(afterPrune.highlightedIds.size).toBe(0);
+    } finally {
+      scanner.stop();
+    }
+  });
+
+  it('shows revealed-blocked highlight and top-right Hide re-hide chip on Shorts (rule-blocked and Shorts Ads) while preserving live page counts', () => {
+    window.history.pushState({}, '', '/shorts/shtActv0000');
+    document.body.innerHTML = `
+      <ytd-shorts id="shorts-container">
+        <ytd-reel-video-renderer id="short-active" is-active data-ytai-reel-vid="shtActv0000">
+          <h2 class="title">Welcome Short</h2>
+          <video></video>
+        </ytd-reel-video-renderer>
+        <ytd-reel-video-renderer id="short-rule" data-ytai-reel-vid="shtRule0001">
+          <h2 class="title">Spoiler Short</h2>
+          <video></video>
+        </ytd-reel-video-renderer>
+        <ytd-reel-video-renderer id="short-ad">
+          <ytd-ad-slot-renderer><span>Sponsored</span></ytd-ad-slot-renderer>
+          <video></video>
+        </ytd-reel-video-renderer>
+      </ytd-shorts>
+    `;
+
+    const activeReel = document.getElementById('short-active')!;
+    const ruleReel = document.getElementById('short-rule')!;
+    const adReel = document.getElementById('short-ad')!;
+    const activeVid = activeReel.querySelector('video')!;
+    const ruleVid = ruleReel.querySelector('video')!;
+    const adVid = adReel.querySelector('video')!;
+    vi.spyOn(activeVid, 'pause').mockImplementation(() => {});
+    vi.spyOn(activeVid, 'play').mockImplementation(() => Promise.resolve());
+    vi.spyOn(ruleVid, 'pause').mockImplementation(() => {});
+    vi.spyOn(ruleVid, 'play').mockImplementation(() => Promise.resolve());
+    vi.spyOn(adVid, 'pause').mockImplementation(() => {});
+    vi.spyOn(adVid, 'play').mockImplementation(() => Promise.resolve());
+
+    const scanner = new PreloadedShortsScanner(() => {});
+    try {
+      scanner.start('hash-shorts-rehide', true, true);
+
+      // Apply rule block on preloaded organic Short
+      const filterMatch = {
+        ruleId: 'r-spoilers',
+        ruleName: 'Spoilers',
+        ruleType: 'filter' as const,
+        score: 0.95,
+        modality: 'exact_text' as const,
+        matchSource: 'title' as const,
+        matchedExcerpt: 'spoiler',
+      };
+      scanner.applyEvaluationResult({
+        videoId: 'shtRule0001',
+        surface: 'shorts',
+        ruleSetHash: 'hash-shorts-rehide',
+        topFilter: filterMatch,
+        topHighlighter: null,
+        allMatches: [filterMatch],
+        inferenceMs: 2,
+        fromCache: false,
+      });
+
+      // Both the rule-blocked Short AND the Sponsored Short Ad are counted in live page stats
+      expect(scanner.getLivePageCounts().blockedIds.size).toBe(2);
+
+      // 1. Reveal rule-blocked Short -> shows revealed frame + top-right Hide chip, keeps count = 2
+      ruleReel
+        .querySelector<HTMLButtonElement>('[data-ytai-role="mask-overlay"] button')!
+        .click();
+      expect(ruleReel.querySelector('[data-ytai-role="mask-overlay"]')).toBeNull();
+      expect(ruleReel.getAttribute('data-ytai-revealed-blocked')).toBe('true');
+      const ruleRehide = ruleReel.querySelector<HTMLButtonElement>('[data-ytai-role="rehide-chip"]')!;
+      expect(ruleRehide).not.toBeNull();
+      expect(scanner.getLivePageCounts().blockedIds.size).toBe(2);
+
+      // Clicking Hide chip re-masks the rule-blocked Short immediately!
+      ruleRehide.click();
+      expect(ruleReel.getAttribute('data-ytai-revealed-blocked')).toBeNull();
+      expect(ruleReel.querySelector('[data-ytai-role="mask-overlay"]')).not.toBeNull();
+
+      // 2. Reveal Shorts Ad -> shows revealed frame + top-right Hide chip, clicking Hide re-masks it!
+      adReel.querySelector<HTMLButtonElement>('[data-ytai-role="mask-overlay"] button')!.click();
+      expect(adReel.querySelector('[data-ytai-role="mask-overlay"]')).toBeNull();
+      expect(adReel.getAttribute('data-ytai-revealed-blocked')).toBe('true');
+      const adRehide = adReel.querySelector<HTMLButtonElement>('[data-ytai-role="rehide-chip"]')!;
+      expect(adRehide).not.toBeNull();
+      expect(scanner.getLivePageCounts().blockedIds.size).toBe(2);
+
+      adRehide.click();
+      expect(adReel.getAttribute('data-ytai-revealed-blocked')).toBeNull();
+      expect(adReel.querySelector('[data-ytai-role="mask-overlay"]')).not.toBeNull();
+    } finally {
+      scanner.stop();
+      window.history.replaceState({}, '', '/');
+    }
+  });
+
+  it('renders Trusted-Types-safe inline SVG icons in all on-page YouTube buttons', () => {
+    // 1. Mask overlay Reveal button (eye) & Revealed-blocked Re-Hide chip (eye-off)
+    const cardHost = document.createElement('div');
+    document.body.appendChild(cardHost);
+    const sampleFilter = {
+      ruleId: 'r-icon',
+      ruleName: 'Spoilers',
+      ruleType: 'filter' as const,
+      score: 0.9,
+      modality: 'exact_text' as const,
+      matchSource: 'title' as const,
+      matchedExcerpt: 'spoiler',
+    };
+    const mask = createMaskOverlayElement({
+      match: sampleFilter,
+      variant: 'feed',
+      onReveal: () => {},
+    });
+    const revealBtn = mask.querySelector<HTMLButtonElement>('button')!;
+    expect(revealBtn.querySelector('svg[data-ytai-icon="eye"]')).not.toBeNull();
+    expect(revealBtn.textContent).toBe('Reveal anyway');
+
+    applyRevealedBlockedState(cardHost, {
+      match: sampleFilter,
+      onRehide: () => {},
+    });
+    const rehideBtn = cardHost.querySelector<HTMLButtonElement>('[data-ytai-role="rehide-chip"]')!;
+    expect(rehideBtn.querySelector('svg[data-ytai-icon="eye-off"]')).not.toBeNull();
+    expect(rehideBtn.textContent).toBe('Hide');
+
+    // 2. Highlighted Shelf Collapse/Expand button swaps chevron-up <-> chevron-down cleanly
+    const mount = document.createElement('div');
+    const origCard = document.createElement('div');
+    mount.appendChild(origCard);
+    document.body.appendChild(mount);
+    const shelf = new HighlightShelfController({
+      orientation: 'horizontal',
+      mountResolver: () => mount,
+    });
+    const hlMatch = {
+      ruleId: 'r-hl',
+      ruleName: 'Jazz',
+      ruleType: 'highlighter' as const,
+      score: 0.9,
+      modality: 'exact_text' as const,
+      glowColor: '#38bdf8',
+    };
+    shelf.upsertHighlighted(
+      makeCard('iconShelf01', 'Live Jazz Session'),
+      {
+        videoId: 'iconShelf01',
+        surface: 'feed',
+        ruleSetHash: 'h-icon',
+        topFilter: null,
+        topHighlighter: hlMatch,
+        allMatches: [hlMatch],
+        inferenceMs: 1,
+        fromCache: false,
+      },
+      origCard
+    );
+    const shelfToggle = mount.querySelector<HTMLButtonElement>('#ytai-feed-highlight-shelf .ytai-shelf-header button')!;
+    expect(shelfToggle.querySelector('svg[data-ytai-icon="chevron-up"]')).not.toBeNull();
+    expect(shelfToggle.textContent).toBe('Collapse');
+    shelfToggle.click();
+    expect(shelfToggle.querySelector('svg[data-ytai-icon="chevron-down"]')).not.toBeNull();
+    expect(shelfToggle.textContent).toBe('Expand');
+
+    // Also verify off-screen highlight toast buttons (View arrow-up & Dismiss x)
+    const shelfNode = mount.querySelector<HTMLElement>('#ytai-feed-highlight-shelf')!;
+    shelfNode.getBoundingClientRect = () =>
+      ({ top: -400, bottom: -100, left: 0, right: 800, width: 800, height: 300 } as DOMRect);
+    const secondCard = document.createElement('div');
+    mount.appendChild(secondCard);
+    shelf.upsertHighlighted(
+      makeCard('iconShelf02', 'Acoustic Jazz Duo'),
+      {
+        videoId: 'iconShelf02',
+        surface: 'feed',
+        ruleSetHash: 'h-icon',
+        topFilter: null,
+        topHighlighter: hlMatch,
+        allMatches: [hlMatch],
+        inferenceMs: 1,
+        fromCache: false,
+      },
+      secondCard
+    );
+    const toast = document.getElementById('ytai-highlight-toast')!;
+    expect(toast).not.toBeNull();
+    expect(toast.querySelector('.ytai-highlight-toast-main svg[data-ytai-icon="arrow-up"]')).not.toBeNull();
+    expect(toast.querySelector('.ytai-highlight-toast-close svg[data-ytai-icon="x"]')).not.toBeNull();
+    shelf.clear();
+
+    // 3. Watch Overlay Continue button renders play icon
+    const player = document.createElement('div');
+    player.id = 'movie_player';
+    document.body.appendChild(player);
+    const watchOverlay = new WatchOverlayController();
+    watchOverlay.show(sampleFilter, () => {});
+    const continueBtn = player.querySelector<HTMLButtonElement>('.ytai-watch-overlay button')!;
+    expect(continueBtn.querySelector('svg[data-ytai-icon="play"]')).not.toBeNull();
+    expect(continueBtn.textContent).toContain('Continue watching');
+    watchOverlay.hide();
+  });
+
+  it('evaluates the first active Short on entry, renders 9:16 highlight frames, and enforces directional Prev/Next timeline navigation without jumping backward on Next', () => {
+    window.history.pushState({}, '', '/shorts/actvShort00');
+    document.body.innerHTML = `
+      <ytd-shorts id="shorts-container">
+        <ytd-reel-video-renderer id="reel-0" is-active data-video-id="actvShort00">
+          <div id="player-container">
+            <img src="https://i.ytimg.com/vi/actvShort00/oar2.jpg" />
+          </div>
+          <h2 class="title">Initial Synthwave Active Short</h2>
+        </ytd-reel-video-renderer>
+        <ytd-reel-video-renderer id="reel-1" data-video-id="hlShort0001">
+          <div id="player-container">
+            <img src="https://i.ytimg.com/vi/hlShort0001/oar2.jpg" />
+          </div>
+          <h2 class="title">Synthwave Modular Jam</h2>
+        </ytd-reel-video-renderer>
+        <ytd-reel-video-renderer id="reel-2" data-video-id="cnfShort002">
+          <div id="player-container">
+            <img src="https://i.ytimg.com/vi/cnfShort002/oar2.jpg" />
+          </div>
+          <h2 class="title">Synthwave Spoilers Conflict</h2>
+        </ytd-reel-video-renderer>
+      </ytd-shorts>
+    `;
+
+    const reel0 = document.getElementById('reel-0')!;
+    const reel1 = document.getElementById('reel-1')!;
+    const reel1Player = reel1.querySelector<HTMLElement>('#player-container')!;
+    const reel2 = document.getElementById('reel-2')!;
+
+    vi.spyOn(reel1, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 1200, 800));
+    vi.spyOn(reel1Player, 'getBoundingClientRect').mockReturnValue(new DOMRect(375, 0, 450, 800));
+
+    const requested: VideoCardInput[] = [];
+    const navigatedCalls: Array<{ videoId: string; direction: 'prev' | 'next' }> = [];
+    const scanner = new PreloadedShortsScanner(
+      (batch) => requested.push(...batch),
+      undefined,
+      undefined,
+      undefined,
+      (videoId, direction) => navigatedCalls.push({ videoId, direction })
+    );
+
+    try {
+      scanner.start('hash-shorts-hl', true, true);
+      // The very first active Short IS evaluated immediately on entering /shorts (at priority 0)!
+      expect(requested.map((v) => v.videoId)).toEqual(['actvShort00', 'hlShort0001', 'cnfShort002']);
+      expect(requested[0].priority).toBe(0);
+
+      const synthMatch = {
+        ruleId: 'r-synth',
+        ruleName: 'Synthwave',
+        ruleType: 'highlighter' as const,
+        score: 0.91,
+        modality: 'exact_text' as const,
+        matchSource: 'title' as const,
+        matchedExcerpt: 'synthwave',
+        glowColor: '#38bdf8',
+      };
+      const liveMatch = {
+        ruleId: 'r-live',
+        ruleName: 'Modular',
+        ruleType: 'highlighter' as const,
+        score: 0.87,
+        modality: 'caption' as const,
+        matchSource: 'caption' as const,
+        matchedExcerpt: 'modular synthesizer',
+        glowColor: '#a855f7',
+      };
+      const spoilerMatch = {
+        ruleId: 'r-spoiler',
+        ruleName: 'Spoilers',
+        ruleType: 'filter' as const,
+        score: 0.96,
+        modality: 'exact_text' as const,
+        matchSource: 'title' as const,
+        matchedExcerpt: 'spoilers',
+      };
+
+      // 0. First active Short matches immediately on entering /shorts without needing a page refresh!
+      scanner.applyEvaluationResult({
+        videoId: 'actvShort00',
+        surface: 'shorts',
+        ruleSetHash: 'hash-shorts-hl',
+        topFilter: null,
+        topHighlighter: synthMatch,
+        allMatches: [synthMatch],
+        inferenceMs: 2,
+        fromCache: false,
+      });
+      expect(reel0.getAttribute('data-ytai-highlighted-short')).toBe('true');
+      expect(reel0.querySelector('[data-ytai-role="highlighted-shorts-frame"]')).not.toBeNull();
+
+      // 1. Preloaded Short #1 matches Highlight rule -> 9:16 highlight frame, pixel alignment, hover tooltip
+      scanner.applyEvaluationResult({
+        videoId: 'hlShort0001',
+        surface: 'shorts',
+        ruleSetHash: 'hash-shorts-hl',
+        topFilter: null,
+        topHighlighter: synthMatch,
+        allMatches: [synthMatch],
+        inferenceMs: 2,
+        fromCache: false,
+      });
+
+      expect(reel1.getAttribute('data-ytai-highlighted-short')).toBe('true');
+      const hlOverlay = reel1.querySelector<HTMLElement>('[data-ytai-role="highlighted-shorts-frame"]')!;
+      expect(hlOverlay).not.toBeNull();
+      expect(hlOverlay.getAttribute('data-ytai-positioned')).toBe('true');
+      expect(hlOverlay.style.getPropertyValue('--ytai-shorts-left')).toBe('375px');
+      expect(hlOverlay.style.getPropertyValue('--ytai-shorts-w')).toBe('450px');
+      expect(hlOverlay.style.getPropertyValue('--ytai-shorts-h')).toBe('800px');
+
+      // Highlight frame must never trigger Shorts ad false positives
+      expect(isShortsAdElement(reel1)).toBe(false);
+
+      const framePill = reel1.querySelector<HTMLElement>('[data-ytai-role="highlighted-shorts-pills"] .ytai-inline-pill')!;
+      expect(framePill).not.toBeNull();
+      expect(framePill.textContent).toBe('91% · Synthwave');
+      framePill.dispatchEvent(new MouseEvent('mouseenter'));
+      expect(document.getElementById('ytai-tag-tooltip')?.textContent).toContain('Matched in Title');
+      framePill.dispatchEvent(new MouseEvent('mouseleave'));
+
+      // 2. Hide + Highlight conflict on Shorts -> Hide wins (no highlight frame, excluded from queue)
+      scanner.applyEvaluationResult({
+        videoId: 'cnfShort002',
+        surface: 'shorts',
+        ruleSetHash: 'hash-shorts-hl',
+        topFilter: spoilerMatch,
+        topHighlighter: synthMatch,
+        allMatches: [spoilerMatch, synthMatch],
+        inferenceMs: 2,
+        fromCache: false,
+      });
+      expect(reel2.querySelector('[data-ytai-role="mask-overlay"]')).not.toBeNull();
+      expect(reel2.querySelector('[data-ytai-role="highlighted-shorts-frame"]')).toBeNull();
+
+      const queueRoot = document.getElementById('ytai-shorts-highlight-queue')!;
+      expect(queueRoot).not.toBeNull();
+      const prevBtn = queueRoot.querySelector<HTMLButtonElement>('[data-ytai-role="shorts-queue-prev"]')!;
+      const nextBtn = queueRoot.querySelector<HTMLButtonElement>('[data-ytai-role="shorts-queue-next"]')!;
+      expect(
+        queueRoot.querySelector('[data-ytai-role="shorts-queue-toggle"] svg[data-ytai-icon="sparkles"]')
+      ).not.toBeNull();
+      expect(prevBtn.querySelector('svg[data-ytai-icon="skip-back"]')).not.toBeNull();
+      expect(nextBtn.querySelector('svg[data-ytai-icon="skip-forward"]')).not.toBeNull();
+
+      // While watching actvShort00 (pos 0): Prev is disabled (none before), Next targets hlShort0001 (pos 1)
+      expect(prevBtn.disabled).toBe(true);
+      expect(nextBtn.disabled).toBe(false);
+      expect(queueRoot.querySelector('[data-ytai-role="shorts-queue-toggle"]')?.textContent).toContain(
+        '2 Highlighted · 1 ahead'
+      );
+
+      // 3. Ingest upcoming off-DOM Shorts from YouTube's reel_watch_sequence
+      requested.length = 0;
+      scanner.ingestSequenceShorts([
+        { videoId: 'actvShort00', title: 'Initial Synthwave Active Short' },
+        { videoId: 'hlShort0001', title: 'Synthwave Modular Jam' },
+        { videoId: 'cnfShort002', title: 'Synthwave Spoilers Conflict' },
+        { videoId: 'seqShort003' },
+        { videoId: 'seqShort004' },
+      ]);
+      // Only off-DOM upcoming Shorts are dispatched
+      expect(requested.map((v) => v.videoId)).toEqual(['seqShort003', 'seqShort004']);
+
+      // Off-DOM seqShort003 matches TWO highlight rules (with SW-resolved metadata) at pos 3
+      scanner.applyEvaluationResult(
+        {
+          videoId: 'seqShort003',
+          surface: 'shorts',
+          ruleSetHash: 'hash-shorts-hl',
+          topFilter: null,
+          topHighlighter: synthMatch,
+          allMatches: [synthMatch, liveMatch],
+          inferenceMs: 4,
+          fromCache: false,
+        },
+        { title: 'Analog Modular Synth Live', channelName: 'PatchLab' }
+      );
+
+      // Off-DOM seqShort004 matches Hide + Highlight -> excluded from queue
+      scanner.applyEvaluationResult(
+        {
+          videoId: 'seqShort004',
+          surface: 'shorts',
+          ruleSetHash: 'hash-shorts-hl',
+          topFilter: spoilerMatch,
+          topHighlighter: synthMatch,
+          allMatches: [spoilerMatch, synthMatch],
+          inferenceMs: 3,
+          fromCache: false,
+        },
+        { title: 'Spoiler Leak Short', channelName: 'Leaks' }
+      );
+
+      expect(queueRoot.querySelector('[data-ytai-role="shorts-queue-toggle"]')?.textContent).toContain(
+        '3 Highlighted · 2 ahead'
+      );
+      expect(scanner.getLivePageCounts().highlightedIds.size).toBe(3);
+      expect(scanner.getLivePageCounts().blockedIds.size).toBe(2);
+
+      // 4. User scrolls manually past hlShort0001 onto cnfShort002 (pos 2):
+      //    actvShort00 (pos 0) and hlShort0001 (pos 1) are now PASSED; only seqShort003 (pos 3) is UP NEXT!
+      reel0.removeAttribute('is-active');
+      reel2.setAttribute('is-active', '');
+      window.history.pushState({}, '', '/shorts/cnfShort002');
+      scanner.onShortsUrlChanged();
+
+      expect(prevBtn.disabled).toBe(false);
+      expect(nextBtn.disabled).toBe(false);
+      expect(queueRoot.querySelector('[data-ytai-role="shorts-queue-toggle"]')?.textContent).toContain(
+        '3 Highlighted · 1 ahead'
+      );
+
+      // Open drawer -> verify chronological Up next vs Passed classification and SVG icons
+      const toggleBtn = queueRoot.querySelector<HTMLButtonElement>('[data-ytai-role="shorts-queue-toggle"]')!;
+      toggleBtn.click();
+      const drawer = queueRoot.querySelector<HTMLElement>('[data-ytai-role="shorts-queue-drawer"]')!;
+      expect(drawer.hidden).toBe(false);
+      expect(
+        drawer.querySelector('[data-ytai-role="shorts-queue-close"] svg[data-ytai-icon="x"]')
+      ).not.toBeNull();
+
+      const items = [...drawer.querySelectorAll<HTMLButtonElement>('[data-ytai-role="shorts-queue-item"]')];
+      // Drawer strictly preserves original YouTube Shorts feed order (top-to-bottom) with a clear
+      // "You are here" divider between Passed (#1, #2) and Up next (#3) + position subtitle!
+      expect(drawer.querySelector('[data-ytai-role="shorts-queue-position"]')?.textContent).toBe(
+        'Between #2 & #3 · 1 ahead'
+      );
+      const listChildren = [...drawer.querySelector('[data-ytai-role="shorts-queue-list"]')!.children];
+      expect(listChildren.map((el) => el.getAttribute('data-ytai-role'))).toEqual([
+        'shorts-queue-item',
+        'shorts-queue-item',
+        'shorts-queue-marker',
+        'shorts-queue-item',
+      ]);
+      expect(listChildren[2].textContent).toContain('You are here');
+      expect(items.map((el) => el.getAttribute('data-ytai-video-id'))).toEqual([
+        'actvShort00',
+        'hlShort0001',
+        'seqShort003',
+      ]);
+      expect(items.map((el) => el.getAttribute('data-ytai-queue-index'))).toEqual(['1', '2', '3']);
+      expect(items.map((el) => el.getAttribute('data-ytai-relation'))).toEqual([
+        'passed',
+        'passed',
+        'upcoming',
+      ]);
+      expect(items[0].textContent).toContain('Passed');
+      expect(items[0].querySelector('svg[data-ytai-icon="skip-back"]')).not.toBeNull();
+      expect(items[2].textContent).toContain('Analog Modular Synth Live');
+      expect(items[2].textContent).toContain('PatchLab');
+      expect(items[2].textContent).toContain('Up next');
+      expect(items[2].querySelector('svg[data-ytai-icon="play"]')).not.toBeNull();
+
+      // 5. Click Next from pos 2 -> jumps strictly forward to seqShort003 (pos 3), NEVER backward!
+      nextBtn.click();
+      expect(navigatedCalls).toEqual([{ videoId: 'seqShort003', direction: 'next' }]);
+
+      // Simulate YouTube mounting seqShort003 as the active reel -> immediately gets its 9:16 highlight frame!
+      reel2.removeAttribute('is-active');
+      const reel3 = document.createElement('ytd-reel-video-renderer');
+      reel3.id = 'reel-3';
+      reel3.setAttribute('is-active', '');
+      reel3.setAttribute('data-video-id', 'seqShort003');
+      document.getElementById('shorts-container')!.appendChild(reel3);
+      window.history.pushState({}, '', '/shorts/seqShort003');
+      scanner.onShortsUrlChanged();
+      scanner.scanNow();
+
+      expect(reel3.getAttribute('data-ytai-highlighted-short')).toBe('true');
+      expect(reel3.querySelectorAll('[data-ytai-role="highlighted-shorts-pills"] .ytai-inline-pill')).toHaveLength(2);
+
+      // Now at the last highlighted Short (pos 3): Next MUST be disabled (never jumps backward to an older Short!),
+      // while Prev steps backward strictly in reverse original order (hlShort0001 -> actvShort00)!
+      expect(nextBtn.disabled).toBe(true);
+      expect(prevBtn.disabled).toBe(false);
+      nextBtn.click();
+      expect(navigatedCalls).toEqual([{ videoId: 'seqShort003', direction: 'next' }]); // unchanged!
+
+      prevBtn.click();
+      expect(navigatedCalls).toEqual([
+        { videoId: 'seqShort003', direction: 'next' },
+        { videoId: 'hlShort0001', direction: 'prev' },
+      ]);
+      expect(prevBtn.disabled).toBe(false);
+      expect(nextBtn.disabled).toBe(false);
+
+      prevBtn.click();
+      expect(navigatedCalls).toEqual([
+        { videoId: 'seqShort003', direction: 'next' },
+        { videoId: 'hlShort0001', direction: 'prev' },
+        { videoId: 'actvShort00', direction: 'prev' },
+      ]);
+      expect(prevBtn.disabled).toBe(true);
+      expect(nextBtn.disabled).toBe(false);
+
+      // Recycling a highlighted reel to a new Short immediately strips its stale highlight frame
+      reel1.setAttribute('data-video-id', 'newShort005');
+      reel1.querySelector<HTMLImageElement>('img')!.src = 'https://i.ytimg.com/vi/newShort005/oar2.jpg';
+      reel1.querySelector('h2')!.textContent = 'Unrelated Cooking Tip';
+      scanner.scanNow();
+      expect(reel1.getAttribute('data-ytai-highlighted-short')).toBeNull();
+      expect(reel1.querySelector('[data-ytai-role="highlighted-shorts-frame"]')).toBeNull();
+
+      // Rule-set hash change clears stale highlight frames and queue, then re-evaluates upcoming Shorts
+      requested.length = 0;
+      scanner.onRulesOrSettingsUpdated('hash-shorts-hl-v2', true, true);
+      expect(reel3.querySelector('[data-ytai-role="highlighted-shorts-frame"]')).toBeNull();
+      expect(document.getElementById('ytai-shorts-highlight-queue')).toBeNull();
+      expect(requested.some((v) => v.videoId === 'seqShort003')).toBe(true);
+      expect(requested.some((v) => v.videoId === 'seqShort004')).toBe(true);
+
+      // Re-apply a highlight under v2, then pausing masterEnabled removes highlight frames and hides the floating queue
+      scanner.applyEvaluationResult({
+        videoId: 'newShort005',
+        surface: 'shorts',
+        ruleSetHash: 'hash-shorts-hl-v2',
+        topFilter: null,
+        topHighlighter: synthMatch,
+        allMatches: [synthMatch],
+        inferenceMs: 2,
+        fromCache: false,
+      });
+      expect(reel1.querySelector('[data-ytai-role="highlighted-shorts-frame"]')).not.toBeNull();
+      expect(document.getElementById('ytai-shorts-highlight-queue')).not.toBeNull();
+
+      scanner.onRulesOrSettingsUpdated('hash-shorts-hl-v2', false, true);
+      expect(reel1.querySelector('[data-ytai-role="highlighted-shorts-frame"]')).toBeNull();
+      expect(reel3.querySelector('[data-ytai-role="highlighted-shorts-frame"]')).toBeNull();
+      expect(document.getElementById('ytai-shorts-highlight-queue')).toBeNull();
+    } finally {
+      scanner.stop();
+      window.history.replaceState({}, '', '/');
+    }
+  });
+
+  it('heals out-of-order async highlight results and preserves queue position when viewing a Shorts Ad between highlights', () => {
+    window.history.pushState({}, '', '/shorts/ordShrt0000');
+    document.body.innerHTML = `
+      <ytd-shorts id="shorts-container">
+        <ytd-reel-video-renderer id="0" is-active data-video-id="ordShrt0000">
+          <h2 class="title">Opening Short</h2>
+        </ytd-reel-video-renderer>
+        <ytd-reel-video-renderer id="1" data-video-id="ordHl000001">
+          <h2 class="title">First Highlight Short</h2>
+        </ytd-reel-video-renderer>
+        <ytd-reel-video-renderer id="2" is-ad>
+          <yt-ad-badge-view-model>Sponsored</yt-ad-badge-view-model>
+          <h2 class="title">Mid-feed Sponsored Ad</h2>
+        </ytd-reel-video-renderer>
+        <ytd-reel-video-renderer id="3" data-video-id="ordHl000002">
+          <h2 class="title">Second Highlight Short</h2>
+        </ytd-reel-video-renderer>
+      </ytd-shorts>
+    `;
+
+    const reel0 = document.getElementById('0')!;
+    const reel2Ad = document.getElementById('2')!;
+    const navigated: Array<{ videoId: string; direction: 'prev' | 'next' }> = [];
+    const scanner = new PreloadedShortsScanner(
+      () => {},
+      undefined,
+      undefined,
+      undefined,
+      (videoId, direction) => navigated.push({ videoId, direction })
+    );
+
+    const hlMatch = {
+      ruleId: 'r-synth',
+      ruleName: 'Synthwave',
+      ruleType: 'highlighter' as const,
+      score: 0.9,
+      modality: 'exact_text' as const,
+      glowColor: '#38bdf8',
+    };
+
+    try {
+      scanner.start('hash-order-heal', true, true);
+
+      // Apply results OUT OF CHRONOLOGICAL ORDER: #2 finishes (Pass 1) BEFORE #1 finishes (Pass 2C)!
+      scanner.applyEvaluationResult({
+        videoId: 'ordHl000002',
+        surface: 'shorts',
+        ruleSetHash: 'hash-order-heal',
+        topFilter: null,
+        topHighlighter: hlMatch,
+        allMatches: [hlMatch],
+        inferenceMs: 2,
+        fromCache: false,
+      });
+      scanner.applyEvaluationResult({
+        videoId: 'ordHl000001',
+        surface: 'shorts',
+        ruleSetHash: 'hash-order-heal',
+        topFilter: null,
+        topHighlighter: hlMatch,
+        allMatches: [hlMatch],
+        inferenceMs: 12,
+        fromCache: false,
+      });
+
+      const queueRoot = document.getElementById('ytai-shorts-highlight-queue')!;
+      const toggleBtn = queueRoot.querySelector<HTMLButtonElement>('[data-ytai-role="shorts-queue-toggle"]')!;
+      const prevBtn = queueRoot.querySelector<HTMLButtonElement>('[data-ytai-role="shorts-queue-prev"]')!;
+      const nextBtn = queueRoot.querySelector<HTMLButtonElement>('[data-ytai-role="shorts-queue-next"]')!;
+      toggleBtn.click();
+
+      // Queue MUST remain in true original Shorts order [#1, #2], never [#2, #1]!
+      let items = [...queueRoot.querySelectorAll<HTMLButtonElement>('[data-ytai-role="shorts-queue-item"]')];
+      expect(items.map((el) => el.getAttribute('data-ytai-video-id'))).toEqual([
+        'ordHl000001',
+        'ordHl000002',
+      ]);
+
+      // Scroll onto the Shorts Ad between Highlight #1 and Highlight #2:
+      // Queue position MUST stay cleanly "Between #1 & #2 · 1 ahead" (NOT jump back to top!)
+      reel0.removeAttribute('is-active');
+      reel2Ad.setAttribute('is-active', '');
+      scanner.onShortsUrlChanged();
+
+      expect(queueRoot.querySelector('[data-ytai-role="shorts-queue-position"]')?.textContent).toBe(
+        'Between #1 & #2 · 1 ahead'
+      );
+      items = [...queueRoot.querySelectorAll<HTMLButtonElement>('[data-ytai-role="shorts-queue-item"]')];
+      expect(items.map((el) => el.getAttribute('data-ytai-relation'))).toEqual([
+        'passed',
+        'upcoming',
+      ]);
+      expect(prevBtn.disabled).toBe(false);
+      expect(nextBtn.disabled).toBe(false);
+
+      // Prev jumps back to #1; Next jumps forward to #2 (never skipping either!)
+      prevBtn.click();
+      expect(navigated.at(-1)).toEqual({ videoId: 'ordHl000001', direction: 'prev' });
+      scanner.onShortsNavigateDone('ordHl000001', true);
+      // Restore active on ad and verify Next goes straight to #2
+      scanner.onShortsUrlChanged();
+      nextBtn.click();
+      expect(navigated.at(-1)).toEqual({ videoId: 'ordHl000002', direction: 'next' });
+    } finally {
+      scanner.stop();
+      window.history.replaceState({}, '', '/');
+    }
+  });
+
+  it('re-evaluates a sequence-preloaded Short when structured Game info arrives via ingestVideoMeta before or after DOM mount', () => {
+    window.history.pushState({}, '', '/shorts/seqOpener01');
+    document.body.innerHTML = `
+      <ytd-shorts id="shorts-container">
+        <ytd-reel-video-renderer id="0" is-active data-video-id="seqOpener01">
+          <h2 class="title">Opening Short</h2>
+        </ytd-reel-video-renderer>
+      </ytd-shorts>
+    `;
+
+    const requested: VideoCardInput[] = [];
+    const scanner = new PreloadedShortsScanner((videos) => {
+      requested.push(...videos);
+    });
+
+    try {
+      scanner.start('hash-gta-seq', true, false);
+      scanner.ingestSequenceShorts([
+        { videoId: 'seqOpener01', title: 'Opening Short' },
+        { videoId: 'hOamRsMd91k', title: "Get Skyrim'd boi!!!" },
+      ]);
+
+      // Initial Pass 1 evaluation has no structuredInfo yet and returns no matches
+      expect(requested.some((v) => v.videoId === 'hOamRsMd91k')).toBe(true);
+      scanner.applyEvaluationResult({
+        videoId: 'hOamRsMd91k',
+        surface: 'shorts',
+        ruleSetHash: 'hash-gta-seq',
+        topFilter: null,
+        topHighlighter: null,
+        allMatches: [],
+        inferenceMs: 2,
+        fromCache: false,
+      });
+
+      requested.length = 0;
+
+      // Later, MAIN world intercepts reel_item_watch with Gaming + Grand Theft Auto V
+      scanner.ingestVideoMeta('hOamRsMd91k', {
+        title: "Get Skyrim'd boi!!!",
+        channelName: 'OneOfManyIdiots',
+        category: 'Gaming',
+        structuredInfo: [{ kind: 'game', label: 'Grand Theft Auto V' }],
+      });
+
+      const reeval = requested.find((v) => v.videoId === 'hOamRsMd91k');
+      expect(reeval).toBeDefined();
+      expect(reeval?.category).toBe('Gaming');
+      expect(reeval?.structuredInfo).toEqual([{ kind: 'game', label: 'Grand Theft Auto V' }]);
+    } finally {
+      scanner.stop();
+      window.history.replaceState({}, '', '/');
+    }
+  });
+
+  it('never double-scrolls past a mounted highlighted Short (adjacent 1-reel native click or centered multi-reel jump)', () => {
+    vi.useFakeTimers();
+    window.history.pushState({}, '', '/shorts/navStart000');
+    document.body.innerHTML = `
+      <ytd-shorts id="shorts-container" style="overflow-y: scroll;">
+        <div id="navigation-button-down"><button type="button">Down</button></div>
+        <ytd-reel-video-renderer id="0" is-active data-video-id="navStart000"></ytd-reel-video-renderer>
+        <ytd-reel-video-renderer id="1" data-video-id="navTarget01"></ytd-reel-video-renderer>
+        <ytd-reel-video-renderer id="2" data-video-id="navTarget02"></ytd-reel-video-renderer>
+      </ytd-shorts>
+    `;
+
+    const container = document.getElementById('shorts-container')!;
+    const downBtn = document.querySelector<HTMLButtonElement>('#navigation-button-down button')!;
+    const reels = [
+      document.getElementById('0')!,
+      document.getElementById('1')!,
+      document.getElementById('2')!,
+    ];
+
+    // Simulate a tall viewport (1000px) with 600px reels so centered offset = 200px (> 15% of 1000px!),
+    // which previously caused `isReelActiveOrSnapped` to fail and fire a second `#navigation-button-down` click!
+    const containerHeight = 1000;
+    const reelHeight = 600;
+    const slotStride = 900;
+    let simulatedScrollTop = 0;
+    Object.defineProperty(container, 'clientHeight', { configurable: true, value: containerHeight });
+    Object.defineProperty(container, 'scrollHeight', { configurable: true, value: 3200 });
+    Object.defineProperty(container, 'scrollTop', {
+      configurable: true,
+      get: () => simulatedScrollTop,
+      set: (val: number) => {
+        simulatedScrollTop = val;
+      },
+    });
+    container.getBoundingClientRect = () =>
+      ({ top: 0, bottom: containerHeight, height: containerHeight, left: 0, right: 600, width: 600 }) as DOMRect;
+    downBtn.getBoundingClientRect = () =>
+      ({ top: 450, bottom: 500, height: 50, left: 520, right: 570, width: 50 }) as DOMRect;
+
+    const bindReelRects = () => {
+      reels.forEach((r, idx) => {
+        r.getBoundingClientRect = () => {
+          const top = idx * slotStride + 200 - simulatedScrollTop;
+          return {
+            top,
+            bottom: top + reelHeight,
+            height: reelHeight,
+            left: 100,
+            right: 450,
+            width: 350,
+          } as DOMRect;
+        };
+      });
+    };
+    bindReelRects();
+
+    let downClicks = 0;
+    let scrollToCalls = 0;
+    container.scrollTo = ((arg: ScrollToOptions | number) => {
+      scrollToCalls++;
+      const top = typeof arg === 'number' ? arg : (arg?.top ?? 0);
+      simulatedScrollTop = top;
+      container.dispatchEvent(new Event('scroll'));
+    }) as typeof container.scrollTo;
+
+    downBtn.addEventListener('click', () => {
+      downClicks++;
+      // Simulate YouTube smooth scroll taking 360ms (slow ease-in + ease-out) before settling on next reel
+      const startTop = simulatedScrollTop;
+      const targetTop = startTop + slotStride;
+      setTimeout(() => {
+        simulatedScrollTop = startTop + 300;
+        container.dispatchEvent(new Event('scroll'));
+      }, 100);
+      setTimeout(() => {
+        simulatedScrollTop = startTop + 700;
+        container.dispatchEvent(new Event('scroll'));
+      }, 220);
+      setTimeout(() => {
+        simulatedScrollTop = targetTop;
+        container.dispatchEvent(new Event('scroll'));
+        container.dispatchEvent(new Event('scrollend'));
+      }, 360);
+    });
+
+    const doneEvents: Array<{ videoId: string; found: boolean }> = [];
+    const nav = new ShortsFeedNavigator({
+      syncReelAttributes: () => {},
+      readPolymerVideoId: () => undefined,
+      onDone: (videoId, found) => doneEvents.push({ videoId, found }),
+    });
+
+    try {
+      // 1. Adjacent 1-reel target: clicks native Down ONCE, waits for smooth scroll, stops cleanly without double-clicking!
+      nav.navigateTo('navTarget01', 'next');
+      vi.advanceTimersByTime(800);
+      expect(downClicks).toBe(1);
+      expect(scrollToCalls).toBe(0);
+      expect(simulatedScrollTop).toBe(slotStride);
+      expect(doneEvents.at(-1)).toEqual({ videoId: 'navTarget01', found: true });
+
+      // 2. Multi-reel jump (back to reel 0, then jump 2 reels straight to reel 2):
+      //    uses scrollTo ONCE and recognizes centered alignment even with 200px centerOffset — ZERO fallback Down clicks!
+      simulatedScrollTop = 0;
+      downClicks = 0;
+      scrollToCalls = 0;
+      nav.navigateTo('navTarget02', 'next');
+      vi.advanceTimersByTime(800);
+      expect(scrollToCalls).toBe(1);
+      expect(downClicks).toBe(0);
+      expect(simulatedScrollTop).toBe(2 * slotStride);
+      expect(doneEvents.at(-1)).toEqual({ videoId: 'navTarget02', found: true });
+    } finally {
+      nav.stop();
+      vi.useRealTimers();
+      window.history.replaceState({}, '', '/');
+    }
+  });
+
+  it('waits for unhydrated Shorts reel to hydrate after scroll settle instead of double-scrolling past it, and never combines scrollBy + ArrowDown', () => {
+    vi.useFakeTimers();
+    window.history.pushState({}, '', '/shorts/unhydStart0');
+    document.body.innerHTML = `
+      <ytd-shorts id="shorts-container" style="overflow-y: scroll;">
+        <div id="navigation-button-down"><button type="button">Down</button></div>
+        <ytd-reel-video-renderer id="0" is-active data-video-id="unhydStart0"></ytd-reel-video-renderer>
+        <ytd-reel-video-renderer id="1"></ytd-reel-video-renderer>
+        <ytd-reel-video-renderer id="2"></ytd-reel-video-renderer>
+      </ytd-shorts>
+    `;
+
+    const container = document.getElementById('shorts-container')!;
+    const downBtn = document.querySelector<HTMLButtonElement>('#navigation-button-down button')!;
+    const reel0 = document.getElementById('0')!;
+    const reel1 = document.getElementById('1')!;
+    const reel2 = document.getElementById('2')!;
+    const reels = [reel0, reel1, reel2];
+
+    const slotStride = 900;
+    let simulatedScrollTop = 0;
+    Object.defineProperty(container, 'clientHeight', { configurable: true, value: 900 });
+    Object.defineProperty(container, 'scrollHeight', { configurable: true, value: 2700 });
+    Object.defineProperty(container, 'scrollTop', {
+      configurable: true,
+      get: () => simulatedScrollTop,
+      set: (val: number) => {
+        simulatedScrollTop = val;
+      },
+    });
+    container.getBoundingClientRect = () =>
+      ({ top: 0, bottom: 900, height: 900, left: 0, right: 600, width: 600 }) as DOMRect;
+    downBtn.getBoundingClientRect = () =>
+      ({ top: 450, bottom: 500, height: 50, left: 520, right: 570, width: 50 }) as DOMRect;
+    reels.forEach((r, idx) => {
+      r.getBoundingClientRect = () => {
+        const top = idx * slotStride - simulatedScrollTop;
+        return { top, bottom: top + 900, height: 900, left: 100, right: 450, width: 350 } as DOMRect;
+      };
+    });
+
+    let downClicks = 0;
+    downBtn.addEventListener('click', () => {
+      downClicks++;
+      const nextTop = simulatedScrollTop + slotStride;
+      setTimeout(() => {
+        simulatedScrollTop = nextTop;
+        container.dispatchEvent(new Event('scroll'));
+        container.dispatchEvent(new Event('scrollend'));
+      }, 200);
+      // Simulate YouTube hydrating reel1's videoId 260ms AFTER scrollend!
+      if (downClicks === 1) {
+        setTimeout(() => {
+          reel1.setAttribute('data-video-id', 'unhydTarget');
+        }, 460);
+      }
+    });
+
+    const doneEvents: Array<{ videoId: string; found: boolean }> = [];
+    const nav = new ShortsFeedNavigator({
+      syncReelAttributes: () => {},
+      readPolymerVideoId: () => undefined,
+      onDone: (videoId, found) => doneEvents.push({ videoId, found }),
+    });
+
+    try {
+      // Target 'unhydTarget' is on reel1 (currently unhydrated): navigator must click Down ONCE,
+      // wait for scroll settle + hydration, detect 'unhydTarget', and NEVER click a 2nd time!
+      nav.navigateTo('unhydTarget', 'next');
+      vi.advanceTimersByTime(1000);
+      expect(downClicks).toBe(1);
+      expect(simulatedScrollTop).toBe(slotStride);
+      expect(doneEvents.at(-1)).toEqual({ videoId: 'unhydTarget', found: true });
+
+      // Fallback test: when native button is absent and at end of reels, advanceOneShortInFeed
+      // uses container.scrollBy ONLY (never also dispatching ArrowDown in the same step!).
+      downBtn.remove();
+      simulatedScrollTop = 2 * slotStride;
+      let scrollByCalls = 0;
+      let arrowDownEvents = 0;
+      container.scrollBy = (() => {
+        scrollByCalls++;
+      }) as typeof container.scrollBy;
+      container.addEventListener('keydown', (e) => {
+        if ((e as KeyboardEvent).key === 'ArrowDown') arrowDownEvents++;
+      });
+      advanceOneShortInFeed('next');
+      expect(scrollByCalls).toBe(1);
+      expect(arrowDownEvents).toBe(0);
+    } finally {
+      nav.stop();
+      vi.useRealTimers();
+      window.history.replaceState({}, '', '/');
+    }
+  });
+
+  it('keeps upcoming reel_watch_sequence Shorts ahead of S0 on bare /shorts entry even before ruleSetHash loads', () => {
+    window.history.pushState({}, '', '/shorts');
+    document.body.innerHTML = `<ytd-shorts id="shorts-container"></ytd-shorts>`;
+
+    const requested: VideoCardInput[] = [];
+    const navigated: Array<{ videoId: string; direction: 'prev' | 'next' }> = [];
+    const scanner = new PreloadedShortsScanner(
+      (batch) => requested.push(...batch),
+      undefined,
+      undefined,
+      undefined,
+      (videoId, direction) => navigated.push({ videoId, direction })
+    );
+
+    const gtaMatch = {
+      ruleId: 'r-gta',
+      ruleName: 'GTA',
+      ruleType: 'highlighter' as const,
+      score: 0.92,
+      modality: 'description_tags' as const,
+      matchSource: 'video_info' as const,
+      matchedExcerpt: 'Grand Theft Auto VI',
+      matchDetail: 'Game',
+      glowColor: '#38bdf8',
+    };
+
+    try {
+      // Boot before RULES_OR_SETTINGS_UPDATED arrives (`ruleSetHash === ''`) and before S0 mounts
+      scanner.start('', true, false);
+
+      // Real YouTube `reel_watch_sequence` returns `[S1, S2, S3]` WITHOUT `S0`!
+      scanner.ingestSequenceShorts([
+        { videoId: 'seqAhead001', thumbnailUrl: 'https://i.ytimg.com/vi/seqAhead001/frame0.jpg' },
+        { videoId: 'seqAhead002', thumbnailUrl: 'https://i.ytimg.com/vi/seqAhead002/frame0.jpg' },
+        { videoId: 'seqAhead003', thumbnailUrl: 'https://i.ytimg.com/vi/seqAhead003/frame0.jpg' },
+      ]);
+
+      // Must dispatch immediately even while ruleSetHash is '' (never skipped by '' === '')
+      expect(requested.map((v) => v.videoId)).toEqual([
+        'seqAhead001',
+        'seqAhead002',
+        'seqAhead003',
+      ]);
+      requested.length = 0;
+
+      // Now S0 mounts alone (before S1 mounts in DOM) and URL updates to `/shorts/seqFirst000`
+      window.history.replaceState({}, '', '/shorts/seqFirst000');
+      document.getElementById('shorts-container')!.innerHTML = `
+        <ytd-reel-video-renderer id="0" is-active data-video-id="seqFirst000">
+          <h2 class="title">Opening Unmatched Short</h2>
+        </ytd-reel-video-renderer>
+      `;
+      scanner.onShortsUrlChanged();
+      scanner.scanNow();
+
+      // When real ruleSetHash arrives, S0 MUST sit at index 0 BEFORE [S1, S2, S3] so all
+      // upcoming Shorts are re-dispatched as ahead (NOT skipped as isBeforeActive!)
+      requested.length = 0;
+      scanner.onRulesOrSettingsUpdated('hash-bare-shorts', true, false);
+      expect(requested.map((v) => v.videoId)).toEqual([
+        'seqFirst000',
+        'seqAhead001',
+        'seqAhead002',
+        'seqAhead003',
+      ]);
+
+      // Apply highlight on S2 -> MUST appear in floating queue as `upcoming` ("Up next"), NOT `passed`!
+      scanner.applyEvaluationResult(
+        {
+          videoId: 'seqAhead002',
+          surface: 'shorts',
+          ruleSetHash: 'hash-bare-shorts',
+          topFilter: null,
+          topHighlighter: gtaMatch,
+          allMatches: [gtaMatch],
+          inferenceMs: 4,
+          fromCache: false,
+        },
+        { title: 'All that SWAT backup', channelName: 'GamingClips' }
+      );
+
+      const queueRoot = document.getElementById('ytai-shorts-highlight-queue')!;
+      expect(queueRoot).not.toBeNull();
+      const toggleBtn = queueRoot.querySelector<HTMLButtonElement>('[data-ytai-role="shorts-queue-toggle"]')!;
+      const nextBtn = queueRoot.querySelector<HTMLButtonElement>('[data-ytai-role="shorts-queue-next"]')!;
+      const prevBtn = queueRoot.querySelector<HTMLButtonElement>('[data-ytai-role="shorts-queue-prev"]')!;
+      toggleBtn.click();
+
+      const item = queueRoot.querySelector<HTMLButtonElement>('[data-ytai-video-id="seqAhead002"]')!;
+      expect(item.getAttribute('data-ytai-relation')).toBe('upcoming');
+      expect(nextBtn.disabled).toBe(false);
+      expect(prevBtn.disabled).toBe(true);
+      nextBtn.click();
+      expect(navigated.at(-1)).toEqual({ videoId: 'seqAhead002', direction: 'next' });
+    } finally {
+      scanner.stop();
+      window.history.replaceState({}, '', '/');
+    }
+  });
+
+  it('evaluates and highlights mounted next Shorts with poster/Polymer IDs before DOM titles hydrate and preserves Pass 2 highlights', () => {
+    window.history.pushState({}, '', '/shorts/curActive00');
+    document.body.innerHTML = `
+      <ytd-shorts id="shorts-container">
+        <ytd-reel-video-renderer id="0" is-active data-video-id="curActive00">
+          <h2 class="title">Current Unmatched Short</h2>
+        </ytd-reel-video-renderer>
+        <ytd-reel-video-renderer id="1">
+          <div class="reel-video-in-sequence-thumbnail">
+            <img src="https://i.ytimg.com/vi/nextPoster1/oar2.jpg" />
+          </div>
+        </ytd-reel-video-renderer>
+        <ytd-reel-video-renderer id="2" data-ytai-reel-vid="nextPolym02">
+        </ytd-reel-video-renderer>
+      </ytd-shorts>
+    `;
+
+    const reel1 = document.getElementById('1')!;
+    const requested: VideoCardInput[] = [];
+    const scanner = new PreloadedShortsScanner((batch) => requested.push(...batch));
+
+    const gameMatch = {
+      ruleId: 'r-gta',
+      ruleName: 'GTA',
+      ruleType: 'highlighter' as const,
+      score: 0.92,
+      modality: 'description_tags' as const,
+      matchSource: 'video_info' as const,
+      matchedExcerpt: 'Grand Theft Auto V',
+      matchDetail: 'Game',
+      glowColor: '#38bdf8',
+    };
+
+    try {
+      // Even WITHOUT any `reel_watch_sequence` message, mounted upcoming reels with a poster
+      // thumbnail or Polymer-verified `data-ytai-reel-vid` must dispatch immediately with empty title
+      // (never synthetic "Short <id>") so SW Pass 2A hydrates and evaluates them ahead of scrolling!
+      scanner.start('hash-next-poster', true, false);
+
+      expect(requested.map((v) => v.videoId)).toEqual(['curActive00', 'nextPoster1', 'nextPolym02']);
+      const nextPosterReq = requested.find((v) => v.videoId === 'nextPoster1')!;
+      const nextPolymReq = requested.find((v) => v.videoId === 'nextPolym02')!;
+      expect(nextPosterReq.title).toBe('');
+      expect(nextPosterReq.priority).toBe(1);
+      expect(nextPosterReq.thumbnailUrl).toBe('https://i.ytimg.com/vi/nextPoster1/oar2.jpg');
+      expect(nextPolymReq.title).toBe('');
+      expect(nextPolymReq.priority).toBe(1);
+
+      // SW Pass 2A/2Attr resolves real title + Game match -> DOM highlight frame + queue entry appear immediately!
+      scanner.applyEvaluationResult(
+        {
+          videoId: 'nextPoster1',
+          surface: 'shorts',
+          ruleSetHash: 'hash-next-poster',
+          topFilter: null,
+          topHighlighter: gameMatch,
+          allMatches: [gameMatch],
+          inferenceMs: 6,
+          fromCache: false,
+        },
+        { title: "Get Skyrim'd boi!!!", channelName: 'OneOfManyIdiots' }
+      );
+
+      expect(reel1.getAttribute('data-ytai-highlighted-short')).toBe('true');
+      expect(reel1.querySelector('[data-ytai-role="highlighted-shorts-frame"]')).not.toBeNull();
+      const queueRoot = document.getElementById('ytai-shorts-highlight-queue')!;
+      expect(queueRoot).not.toBeNull();
+      queueRoot.querySelector<HTMLButtonElement>('[data-ytai-role="shorts-queue-toggle"]')!.click();
+      const queuedItem = queueRoot.querySelector<HTMLButtonElement>('[data-ytai-video-id="nextPoster1"]')!;
+      expect(queuedItem.getAttribute('data-ytai-relation')).toBe('upcoming');
+      expect(queuedItem.textContent).toContain("Get Skyrim'd boi!!!");
+
+      // When YouTube later hydrates `<h2>` in DOM and an empty Pass 1 rescan arrives under the SAME
+      // ruleSetHash, the Pass 2 Game highlight frame and queue item MUST stay intact!
+      const h2 = document.createElement('h2');
+      h2.className = 'title';
+      h2.textContent = "Get Skyrim'd boi!!!";
+      reel1.appendChild(h2);
+      scanner.scanNow();
+      scanner.applyEvaluationResult({
+        videoId: 'nextPoster1',
+        surface: 'shorts',
+        ruleSetHash: 'hash-next-poster',
+        topFilter: null,
+        topHighlighter: null,
+        allMatches: [],
+        inferenceMs: 1,
+        fromCache: false,
+      });
+
+      expect(reel1.getAttribute('data-ytai-highlighted-short')).toBe('true');
+      expect(reel1.querySelector('[data-ytai-role="highlighted-shorts-frame"]')).not.toBeNull();
+      expect(
+        document.querySelector('#ytai-shorts-highlight-queue [data-ytai-video-id="nextPoster1"]')
+      ).not.toBeNull();
+    } finally {
+      scanner.stop();
+      window.history.replaceState({}, '', '/');
+    }
+  });
+
+  it('binds a mounted DOM reel immediately when an off-DOM sequence evaluation result returns before scanNow tracks it', () => {
+    window.history.pushState({}, '', '/shorts/lateActv000');
+    document.body.innerHTML = `
+      <ytd-shorts id="shorts-container">
+        <ytd-reel-video-renderer id="0" is-active data-video-id="lateActv000">
+          <h2 class="title">Active Short</h2>
+        </ytd-reel-video-renderer>
+      </ytd-shorts>
+    `;
+
+    const scanner = new PreloadedShortsScanner(() => {});
+    const hlMatch = {
+      ruleId: 'r-synth',
+      ruleName: 'Synthwave',
+      ruleType: 'highlighter' as const,
+      score: 0.91,
+      modality: 'exact_text' as const,
+      glowColor: '#38bdf8',
+    };
+
+    try {
+      scanner.start('hash-late-bind', true, false);
+      scanner.ingestSequenceShorts([{ videoId: 'lateNext001' }]);
+
+      // YouTube mounts the next reel in DOM right before VIDEO_EVALUATED returns (before debounced scanNow fires)
+      const reel1 = document.createElement('ytd-reel-video-renderer');
+      reel1.setAttribute('data-video-id', 'lateNext001');
+      document.getElementById('shorts-container')!.appendChild(reel1);
+
+      scanner.applyEvaluationResult(
+        {
+          videoId: 'lateNext001',
+          surface: 'shorts',
+          ruleSetHash: 'hash-late-bind',
+          topFilter: null,
+          topHighlighter: hlMatch,
+          allMatches: [hlMatch],
+          inferenceMs: 3,
+          fromCache: false,
+        },
+        { title: 'Retro Synthwave Mix', channelName: 'NeonFM' }
+      );
+
+      // Must bind the connected DOM reel at 0ms AND paint its glow frame + populate the floating queue!
+      expect(reel1.getAttribute('data-ytai-highlighted-short')).toBe('true');
+      expect(reel1.querySelector('[data-ytai-role="highlighted-shorts-frame"]')).not.toBeNull();
+      expect(document.getElementById('ytai-shorts-highlight-queue')).not.toBeNull();
+    } finally {
+      scanner.stop();
+      window.history.replaceState({}, '', '/');
+    }
+  });
+
+  it('never deletes earlier highlighted Shorts from the queue when YouTube recycles their DOM reels into ads or unrelated Shorts while navigating via the menu', () => {
+    window.history.pushState({}, '', '/shorts/keepHl00001');
+    document.body.innerHTML = `
+      <ytd-shorts id="shorts-container">
+        <ytd-reel-video-renderer id="0" is-active data-video-id="keepHl00001">
+          <h2 class="title">GTA 6 Trailer Breakdown</h2>
+        </ytd-reel-video-renderer>
+        <ytd-reel-video-renderer id="1" data-video-id="keepHl00002">
+          <h2 class="title">GTA 6 Map Leak</h2>
+        </ytd-reel-video-renderer>
+        <ytd-reel-video-renderer id="2" data-video-id="keepHl00003">
+          <h2 class="title">GTA 6 Release Date</h2>
+        </ytd-reel-video-renderer>
+      </ytd-shorts>
+    `;
+
+    const reel0 = document.getElementById('0')!;
+    const reel1 = document.getElementById('1')!;
+    const reel2 = document.getElementById('2')!;
+    const navigated: Array<{ videoId: string; direction: 'prev' | 'next' }> = [];
+    const scanner = new PreloadedShortsScanner(
+      () => {},
+      undefined,
+      undefined,
+      undefined,
+      (videoId, direction) => navigated.push({ videoId, direction })
+    );
+    const gtaMatch = {
+      ruleId: 'r-gta',
+      ruleName: 'GTA',
+      ruleType: 'highlighter' as const,
+      score: 0.96,
+      modality: 'exact_text' as const,
+      matchSource: 'title' as const,
+      glowColor: '#38bdf8',
+    };
+
+    try {
+      scanner.start('hash-keep-queue', true, true);
+      for (const vid of ['keepHl00001', 'keepHl00002', 'keepHl00003']) {
+        scanner.applyEvaluationResult({
+          videoId: vid,
+          surface: 'shorts',
+          ruleSetHash: 'hash-keep-queue',
+          topFilter: null,
+          topHighlighter: gtaMatch,
+          allMatches: [gtaMatch],
+          inferenceMs: 2,
+          fromCache: false,
+        });
+      }
+
+      const queueRoot = document.getElementById('ytai-shorts-highlight-queue')!;
+      queueRoot.querySelector<HTMLButtonElement>('[data-ytai-role="shorts-queue-toggle"]')!.click();
+      // Click #3 in the menu to jump down
+      queueRoot.querySelector<HTMLButtonElement>('[data-ytai-video-id="keepHl00003"]')!.click();
+      expect(navigated).toEqual([{ videoId: 'keepHl00003', direction: 'next' }]);
+
+      // Simulate YouTube moving active to #3 and recycling:
+      // 1) reel0 (previously keepHl00001) into a Sponsored Ad with no 11-char ID
+      reel0.removeAttribute('is-active');
+      reel0.removeAttribute('data-video-id');
+      reel0.setAttribute('is-ad', '');
+      reel0.innerHTML = `<yt-ad-badge-view-model>Sponsored</yt-ad-badge-view-model><h2 class="title">Sponsored Ad</h2>`;
+
+      // 2) reel1 (previously keepHl00002) mid-recycle: YouTube swaps <h2> to an unrelated Short
+      //    BEFORE updating data-video-id, and an empty evaluation result returns for keepHl00002
+      reel1.querySelector('h2')!.textContent = 'Unrelated Cooking Short';
+      reel2.setAttribute('is-active', '');
+      window.history.replaceState({}, '', '/shorts/keepHl00003');
+
+      scanner.onShortsNavigateDone('keepHl00003', true);
+      scanner.scanNow();
+      scanner.applyEvaluationResult({
+        videoId: 'keepHl00002',
+        surface: 'shorts',
+        ruleSetHash: 'hash-keep-queue',
+        topFilter: null,
+        topHighlighter: null,
+        allMatches: [],
+        inferenceMs: 2,
+        fromCache: false,
+      });
+
+      // Re-open drawer and verify ALL 3 highlighted Shorts remain in the queue with intact titles!
+      queueRoot.querySelector<HTMLButtonElement>('[data-ytai-role="shorts-queue-toggle"]')!.click();
+      const items = [...queueRoot.querySelectorAll<HTMLButtonElement>('[data-ytai-role="shorts-queue-item"]')];
+      expect(items.map((el) => el.getAttribute('data-ytai-video-id'))).toEqual([
+        'keepHl00001',
+        'keepHl00002',
+        'keepHl00003',
+      ]);
+      expect(items.map((el) => el.getAttribute('data-ytai-relation'))).toEqual([
+        'passed',
+        'passed',
+        'playing',
+      ]);
+      expect(items[0].textContent).toContain('GTA 6 Trailer Breakdown');
+      expect(items[1].textContent).toContain('GTA 6 Map Leak');
+      // And reel0 (now an ad) still has its DOM highlight stripped
+      expect(reel0.querySelector('[data-ytai-role="highlighted-shorts-frame"]')).toBeNull();
+    } finally {
+      scanner.stop();
+      window.history.replaceState({}, '', '/');
+    }
+  });
+
+  it('falls back to opening the direct /shorts/<id> link when an evicted Short is no longer reachable by scrolling, but never on user interruption', () => {
+    vi.useFakeTimers();
+    window.history.pushState({}, '', '/shorts/curFeed0005');
+    document.body.innerHTML = `
+      <ytd-shorts id="shorts-container" style="overflow-y: scroll;">
+        <ytd-reel-video-renderer id="0" is-active data-video-id="curFeed0005"></ytd-reel-video-renderer>
+        <ytd-reel-video-renderer id="1" data-video-id="curFeed0006"></ytd-reel-video-renderer>
+      </ytd-shorts>
+    `;
+
+    const container = document.getElementById('shorts-container')!;
+    const reel0 = document.getElementById('0')!;
+    const reel1 = document.getElementById('1')!;
+    let simulatedScrollTop = 0;
+    Object.defineProperty(container, 'clientHeight', { configurable: true, value: 900 });
+    Object.defineProperty(container, 'scrollHeight', { configurable: true, value: 1800 });
+    Object.defineProperty(container, 'scrollTop', {
+      configurable: true,
+      get: () => simulatedScrollTop,
+      set: (val: number) => {
+        simulatedScrollTop = Math.max(0, Math.min(900, val));
+      },
+    });
+    container.getBoundingClientRect = () =>
+      ({ top: 0, bottom: 900, height: 900, left: 0, right: 600, width: 600 }) as DOMRect;
+    reel0.getBoundingClientRect = () =>
+      ({ top: -simulatedScrollTop, bottom: 900 - simulatedScrollTop, height: 900, left: 100, right: 450, width: 350 }) as DOMRect;
+    reel1.getBoundingClientRect = () =>
+      ({ top: 900 - simulatedScrollTop, bottom: 1800 - simulatedScrollTop, height: 900, left: 100, right: 450, width: 350 }) as DOMRect;
+
+    const doneEvents: Array<{ videoId: string; found: boolean }> = [];
+    const openedLinks: string[] = [];
+    const nav = new ShortsFeedNavigator({
+      syncReelAttributes: () => {},
+      readPolymerVideoId: () => undefined,
+      onDone: (videoId, found) => doneEvents.push({ videoId, found }),
+      openShortLink: (videoId) => openedLinks.push(videoId),
+    });
+
+    try {
+      // 1. Target `evictedPrev` was evicted above top of feed (already at scrollTop = 0, no Up button):
+      //    after trying once and confirming scroll cannot move up, falls back to direct /shorts link!
+      nav.navigateTo('evictedPrev', 'prev');
+      vi.advanceTimersByTime(800);
+      expect(doneEvents.at(-1)).toEqual({ videoId: 'evictedPrev', found: false });
+      expect(openedLinks).toEqual(['evictedPrev']);
+
+      // 2. If user cancels stepping with stop(false) / interruption before fallback triggers,
+      //    direct /shorts link MUST NOT be opened!
+      openedLinks.length = 0;
+      nav.navigateTo('cancelledId', 'prev');
+      vi.advanceTimersByTime(100);
+      nav.stop(false);
+      vi.advanceTimersByTime(1000);
+      expect(openedLinks).toEqual([]);
+
+      // 3. Target `missingNext` is unreachable scrolling down (hits bottom boundary and stagnates):
+      //    falls back to direct /shorts link cleanly!
+      nav.navigateTo('missingNext', 'next');
+      vi.advanceTimersByTime(5000);
+      expect(doneEvents.at(-1)).toEqual({ videoId: 'missingNext', found: false });
+      expect(openedLinks).toEqual(['missingNext']);
+    } finally {
+      nav.stop();
+      vi.useRealTimers();
+      window.history.replaceState({}, '', '/');
+    }
+  });
+
+  it('prevents infinite scrolling loops via beyondTargetIds overshoot detection, tight expectedHops cap, and live menu click direction', () => {
+    vi.useFakeTimers();
+    window.history.pushState({}, '', '/shorts/loopStart00');
+    document.body.innerHTML = `
+      <ytd-shorts id="shorts-container" style="overflow-y: scroll;">
+        <div id="navigation-button-down"><button type="button">Down</button></div>
+        <ytd-reel-video-renderer id="hidden-dup" hidden data-video-id="droppedS001"></ytd-reel-video-renderer>
+        <ytd-reel-video-renderer id="0" is-active data-video-id="loopStart00"></ytd-reel-video-renderer>
+        <ytd-reel-video-renderer id="1" data-video-id="afterDrop02"></ytd-reel-video-renderer>
+      </ytd-shorts>
+    `;
+
+    const container = document.getElementById('shorts-container')!;
+    const downBtn = document.querySelector<HTMLButtonElement>('#navigation-button-down button')!;
+    const hiddenDup = document.getElementById('hidden-dup')!;
+    const reel0 = document.getElementById('0')!;
+    const reel1 = document.getElementById('1')!;
+    const slotStride = 900;
+    let simulatedScrollTop = 0;
+
+    Object.defineProperty(container, 'clientHeight', { configurable: true, value: 900 });
+    Object.defineProperty(container, 'scrollHeight', { configurable: true, value: 18000 });
+    Object.defineProperty(container, 'scrollTop', {
+      configurable: true,
+      get: () => simulatedScrollTop,
+      set: (val: number) => {
+        simulatedScrollTop = val;
+      },
+    });
+    container.getBoundingClientRect = () =>
+      ({ top: 0, bottom: 900, height: 900, left: 0, right: 600, width: 600 }) as DOMRect;
+    downBtn.getBoundingClientRect = () =>
+      ({ top: 450, bottom: 500, height: 50, left: 520, right: 570, width: 50 }) as DOMRect;
+    hiddenDup.getBoundingClientRect = () =>
+      ({ top: 0, bottom: 0, height: 0, left: 0, right: 0, width: 0 }) as DOMRect;
+
+    const visibleReels: HTMLElement[] = [reel0, reel1];
+    const bindVisibleRects = () => {
+      visibleReels.forEach((r, idx) => {
+        r.getBoundingClientRect = () => {
+          const top = idx * slotStride - simulatedScrollTop;
+          return { top, bottom: top + 900, height: 900, left: 100, right: 450, width: 350 } as DOMRect;
+        };
+      });
+    };
+    bindVisibleRects();
+
+    let downClicks = 0;
+    downBtn.addEventListener('click', () => {
+      downClicks++;
+      const nextIdx = Math.round(simulatedScrollTop / slotStride) + 1;
+      // Simulate YouTube's infinite Shorts feed appending a brand-new reel on every Down click!
+      while (visibleReels.length <= nextIdx) {
+        const extra = document.createElement('ytd-reel-video-renderer');
+        extra.setAttribute('data-video-id', `infFeed00${String(visibleReels.length).padStart(2, '0')}`);
+        container.appendChild(extra);
+        visibleReels.push(extra);
+      }
+      bindVisibleRects();
+      simulatedScrollTop = nextIdx * slotStride;
+      container.dispatchEvent(new Event('scroll'));
+      container.dispatchEvent(new Event('scrollend'));
+    });
+
+    const openedLinks: string[] = [];
+    const nav = new ShortsFeedNavigator({
+      syncReelAttributes: () => {},
+      readPolymerVideoId: () => undefined,
+      onDone: () => {},
+      openShortLink: (vid) => openedLinks.push(vid),
+    });
+
+    try {
+      // 1. Target `droppedS001` was dropped from YouTube's live sequence (only a hidden 0px dup exists),
+      //    and Hop 1 lands on `afterDrop02` (which is in `beyondTargetIds`): MUST stop after 1 hop
+      //    instead of scrolling infinitely down the feed, and open `/shorts/droppedS001`!
+      nav.navigateTo('droppedS001', 'next', {
+        expectedHops: 1,
+        beyondTargetIds: ['afterDrop02'],
+      });
+      vi.advanceTimersByTime(1500);
+      expect(downClicks).toBe(1);
+      expect(openedLinks).toEqual(['droppedS001']);
+
+      // 2. Even with an infinite stream of unknown Shorts (not in `beyondTargetIds`), a 1-hop target
+      //    is tightly bounded to `expectedHops + 4` = 5 hops max (never 30+ hops!) before link fallback!
+      downClicks = 0;
+      openedLinks.length = 0;
+      nav.navigateTo('neverFound9', 'next', { expectedHops: 1 });
+      vi.advanceTimersByTime(10000);
+      expect(downClicks).toBe(5);
+      expect(openedLinks).toEqual(['neverFound9']);
+
+      // 3. Clicking a menu item after scrolling past it while the drawer stayed open recomputes
+      //    live direction ('prev' instead of stale 'next') and passes expectedHops + beyondTargetIds!
+      vi.useRealTimers();
+      window.history.replaceState({}, '', '/shorts/menuDir0000');
+      document.body.innerHTML = `
+        <ytd-shorts id="shorts-container">
+          <ytd-reel-video-renderer id="m0" is-active data-video-id="menuDir0000"><h2 class="title">S0</h2></ytd-reel-video-renderer>
+          <ytd-reel-video-renderer id="m1" data-video-id="menuDir0001"><h2 class="title">S1</h2></ytd-reel-video-renderer>
+          <ytd-reel-video-renderer id="m2" data-video-id="menuDir0002"><h2 class="title">S2</h2></ytd-reel-video-renderer>
+        </ytd-shorts>
+      `;
+      const navCalls: Array<{
+        videoId: string;
+        direction: 'prev' | 'next';
+        expectedHops?: number;
+        beyondTargetIds?: string[];
+      }> = [];
+      const scanner = new PreloadedShortsScanner(
+        () => {},
+        undefined,
+        undefined,
+        undefined,
+        (videoId, direction, hint) =>
+          navCalls.push({
+            videoId,
+            direction,
+            expectedHops: hint?.expectedHops,
+            beyondTargetIds: hint?.beyondTargetIds,
+          })
+      );
+      const hlMatch = {
+        ruleId: 'r-menu',
+        ruleName: 'MenuRule',
+        ruleType: 'highlighter' as const,
+        score: 0.95,
+        modality: 'exact_text' as const,
+        glowColor: '#38bdf8',
+      };
+      try {
+        scanner.start('hash-menu-dir', true, false);
+        scanner.applyEvaluationResult({
+          videoId: 'menuDir0001',
+          surface: 'shorts',
+          ruleSetHash: 'hash-menu-dir',
+          topFilter: null,
+          topHighlighter: hlMatch,
+          allMatches: [hlMatch],
+          inferenceMs: 1,
+          fromCache: false,
+        });
+        const queueRoot = document.getElementById('ytai-shorts-highlight-queue')!;
+        queueRoot.querySelector<HTMLButtonElement>('[data-ytai-role="shorts-queue-toggle"]')!.click();
+        const row1 = queueRoot.querySelector<HTMLButtonElement>('[data-ytai-video-id="menuDir0001"]')!;
+        expect(row1.getAttribute('data-ytai-relation')).toBe('upcoming');
+
+        // User scrolls past menuDir0001 onto menuDir0002 BEFORE clicking row1 in the open drawer!
+        document.getElementById('m0')!.removeAttribute('is-active');
+        document.getElementById('m2')!.setAttribute('is-active', '');
+        window.history.replaceState({}, '', '/shorts/menuDir0002');
+
+        row1.click();
+        expect(navCalls).toEqual([
+          {
+            videoId: 'menuDir0001',
+            direction: 'prev',
+            expectedHops: 1,
+            beyondTargetIds: ['menuDir0000'],
+          },
+        ]);
+      } finally {
+        scanner.stop();
+      }
+    } finally {
+      nav.stop();
+      vi.useRealTimers();
+      window.history.replaceState({}, '', '/');
+    }
+  });
+
+  it('prevents recycled Shorts overlay titles from leaking across videoIds and clears stale title highlights when authoritative metadata arrives', () => {
+    window.history.pushState({}, '', '/shorts/hOamRsMd91k');
+    document.body.innerHTML = `
+      <ytd-shorts id="shorts-container">
+        <ytd-reel-video-renderer id="reel-recycled" is-active>
+          <div class="reel-video-in-sequence-thumbnail">
+            <img src="https://i.ytimg.com/vi/hOamRsMd91k/oar2.jpg" />
+          </div>
+          <div id="overlay">
+            <yt-shorts-video-title-view-model>
+              <h2>GTA 6 Insane Stunt Compilation</h2>
+            </yt-shorts-video-title-view-model>
+            <yt-reel-channel-bar-view-model>
+              <a href="/@gtaclips">GTAClips</a>
+            </yt-reel-channel-bar-view-model>
+          </div>
+        </ytd-reel-video-renderer>
+      </ytd-shorts>
+    `;
+
+    const reel = document.getElementById('reel-recycled')!;
+    const posterImg = reel.querySelector<HTMLImageElement>('img')!;
+    const h2 = reel.querySelector('h2')!;
+    const chanLink = reel.querySelector('a')!;
+
+    // 1. Authoritative exact-videoId metadata ALWAYS beats a lagging recycled DOM <h2>
+    const metaPreferred = extractPreloadedShortInput(
+      reel,
+      {
+        title: 'iShowSpeed Finally Fought Back in 2026 💪🔥',
+        channelName: 'deagzzzshorts',
+      },
+      '5Vh5SU2XL8c'
+    );
+    expect(metaPreferred).not.toBeNull();
+    expect(metaPreferred!.videoId).toBe('5Vh5SU2XL8c');
+    expect(metaPreferred!.title).toBe('iShowSpeed Finally Fought Back in 2026 💪🔥');
+    expect(metaPreferred!.channelName).toBe('deagzzzshorts');
+
+    // 2. When a reel recycles from GTA Short -> 5Vh5SU2XL8c BEFORE YouTube updates <h2> (and before
+    //    metaByVideoId hydrates), PreloadedShortsScanner MUST suppress the outgoing GTA <h2> and
+    //    dispatch empty title for Pass 2A hydration instead of poisoning 5Vh5SU2XL8c with "GTA"!
+    const requested: VideoCardInput[] = [];
+    const scanner = new PreloadedShortsScanner((batch) => requested.push(...batch));
+    const gtaTitleMatch = {
+      ruleId: 'r-gta',
+      ruleName: 'GTA',
+      ruleType: 'highlighter' as const,
+      score: 0.98,
+      modality: 'exact_text' as const,
+      matchSource: 'title' as const,
+      matchedExcerpt: 'gta',
+      glowColor: '#38bdf8',
+    };
+
+    try {
+      scanner.start('hash-5vh5', true, false);
+      expect(requested).toHaveLength(1);
+      expect(requested[0].videoId).toBe('hOamRsMd91k');
+      expect(requested[0].title).toBe('GTA 6 Insane Stunt Compilation');
+
+      // Recycle reel poster to 5Vh5SU2XL8c while <h2> STILL shows outgoing GTA title!
+      requested.length = 0;
+      posterImg.src = 'https://i.ytimg.com/vi/5Vh5SU2XL8c/oar2.jpg';
+      window.history.replaceState({}, '', '/shorts/5Vh5SU2XL8c');
+      scanner.onShortsUrlChanged();
+      scanner.scanNow();
+
+      expect(requested).toHaveLength(1);
+      expect(requested[0].videoId).toBe('5Vh5SU2XL8c');
+      expect(requested[0].title).toBe('');
+      expect(requested[0].channelName).toBe('');
+
+      // Once YouTube finishes updating <h2> & channel to 5Vh5SU2XL8c's real text, scanner dispatches the real title!
+      requested.length = 0;
+      h2.textContent = 'iShowSpeed Finally Fought Back in 2026 💪🔥';
+      chanLink.textContent = 'deagzzzshorts';
+      scanner.scanNow();
+
+      expect(requested).toHaveLength(1);
+      expect(requested[0].videoId).toBe('5Vh5SU2XL8c');
+      expect(requested[0].title).toBe('iShowSpeed Finally Fought Back in 2026 💪🔥');
+      expect(requested[0].channelName).toBe('deagzzzshorts');
+
+      // 3. Even if a Short had been falsely highlighted with a stale DOM title first, authoritative
+      //    resolvedMeta from SW /player returning a non-match MUST clear the stale highlight & queue entry!
+      const staleReel = document.createElement('ytd-reel-video-renderer');
+      staleReel.setAttribute('data-video-id', 'staleFix001');
+      staleReel.innerHTML = `<h2 class="title">GTA 6 Stale Recycled Title</h2>`;
+      document.getElementById('shorts-container')!.appendChild(staleReel);
+      scanner.scanNow();
+      scanner.applyEvaluationResult({
+        videoId: 'staleFix001',
+        surface: 'shorts',
+        ruleSetHash: 'hash-5vh5',
+        topFilter: null,
+        topHighlighter: gtaTitleMatch,
+        allMatches: [gtaTitleMatch],
+        inferenceMs: 1,
+        fromCache: false,
+      });
+      expect(staleReel.getAttribute('data-ytai-highlighted-short')).toBe('true');
+
+      // SW Pass 2A corrects the title via authoritative /player metadata -> non-match clears highlight!
+      scanner.applyEvaluationResult(
+        {
+          videoId: 'staleFix001',
+          surface: 'shorts',
+          ruleSetHash: 'hash-5vh5',
+          topFilter: null,
+          topHighlighter: null,
+          allMatches: [],
+          inferenceMs: 2,
+          fromCache: false,
+        },
+        { title: 'iShowSpeed Finally Fought Back in 2026 💪🔥', channelName: 'deagzzzshorts' }
+      );
+      expect(staleReel.hasAttribute('data-ytai-highlighted-short')).toBe(false);
+      expect(
+        document.querySelector('#ytai-shorts-highlight-queue [data-ytai-video-id="staleFix001"]')
+      ).toBeNull();
+
+      // 4. Feed/Search extractCardInput never fabricates videoId as a synthetic title when only channel hydrated
+      const cardNoTitle = document.createElement('ytd-rich-item-renderer');
+      cardNoTitle.innerHTML = `
+        <a id="thumbnail" href="/shorts/5Vh5SU2XL8c"></a>
+        <ytd-channel-name><a href="/@deagzzzshorts">deagzzzshorts</a></ytd-channel-name>
+      `;
+      const extracted = extractCardInput(cardNoTitle, 'feed', 2);
+      expect(extracted).not.toBeNull();
+      expect(extracted!.videoId).toBe('5Vh5SU2XL8c');
+      expect(extracted!.title).toBe('');
+
+      // 5. Authoritative MAIN-world channel correction clears a stale recycled channel highlight
+      //    (even when the Short's title already matched), while benign @handle -> DisplayName keeps valid state!
+      const staleChanReel = document.createElement('ytd-reel-video-renderer');
+      staleChanReel.setAttribute('data-video-id', '8wt-n6W0aA4');
+      staleChanReel.innerHTML = `
+        <h2 class="title">Can Games Beat the REAL Nissan 350Z Sound? 🔊</h2>
+        <yt-reel-channel-bar-view-model><a href="/@GTAClips">@GTAClips</a></yt-reel-channel-bar-view-model>
+      `;
+      document.getElementById('shorts-container')!.appendChild(staleChanReel);
+      scanner.scanNow();
+      const gtaChanMatch = {
+        ruleId: 'rule-gta',
+        ruleName: 'GTA',
+        ruleType: 'highlighter' as const,
+        score: 0.98,
+        modality: 'exact_text' as const,
+        matchSource: 'channel' as const,
+        matchedExcerpt: 'gta',
+        glowColor: '#38bdf8',
+      };
+      scanner.applyEvaluationResult({
+        videoId: '8wt-n6W0aA4',
+        surface: 'shorts',
+        ruleSetHash: 'hash-5vh5',
+        topFilter: null,
+        topHighlighter: gtaChanMatch,
+        allMatches: [gtaChanMatch],
+        inferenceMs: 1,
+        fromCache: false,
+      });
+      expect(staleChanReel.getAttribute('data-ytai-highlighted-short')).toBe('true');
+
+      requested.length = 0;
+      scanner.ingestVideoMeta('8wt-n6W0aA4', {
+        title: 'Can Games Beat the REAL Nissan 350Z Sound? 🔊',
+        channelName: 'NPCAPIENS',
+        category: 'Gaming',
+      });
+      expect(staleChanReel.hasAttribute('data-ytai-highlighted-short')).toBe(false);
+      expect(
+        document.querySelector('#ytai-shorts-highlight-queue [data-ytai-video-id="8wt-n6W0aA4"]')
+      ).toBeNull();
+      scanner.scanNow();
+      const reevalChan = requested.find((v) => v.videoId === '8wt-n6W0aA4');
+      expect(reevalChan?.channelName).toBe('NPCAPIENS');
+
+      // Benign @NPCAPIENS -> NPCAPIENS handle normalization must NOT wipe an existing valid highlight
+      const validChanMatch = {
+        ruleId: 'rule-forza',
+        ruleName: 'Forza',
+        ruleType: 'highlighter' as const,
+        score: 0.92,
+        modality: 'description_tags' as const,
+        matchSource: 'video_info' as const,
+        matchedExcerpt: 'Forza Horizon 6',
+        matchDetail: 'Game',
+        glowColor: '#22c55e',
+      };
+      scanner.applyEvaluationResult({
+        videoId: '8wt-n6W0aA4',
+        surface: 'shorts',
+        ruleSetHash: 'hash-5vh5',
+        topFilter: null,
+        topHighlighter: validChanMatch,
+        allMatches: [validChanMatch],
+        inferenceMs: 1,
+        fromCache: false,
+      });
+      expect(staleChanReel.getAttribute('data-ytai-highlighted-short')).toBe('true');
+      scanner.ingestVideoMeta('8wt-n6W0aA4', {
+        title: 'Can Games Beat the REAL Nissan 350Z Sound? 🔊',
+        channelName: '@NPCAPIENS',
+        category: 'Gaming',
+      });
+      expect(staleChanReel.getAttribute('data-ytai-highlighted-short')).toBe('true');
+    } finally {
+      scanner.stop();
+      window.history.replaceState({}, '', '/');
+    }
+  });
+
+  it('supports interactive Highlighted Shelf cards: full title tooltips, clickable channel links, native three-dot menus, and tiered hover previews with Volume/CC on Feed/Search and lightweight previews on Watch Sidebar', () => {
+    vi.useFakeTimers();
+    try {
+      // 1. Extract channelUrl, animatedPreviewUrl, and native menu button from modern lockup & classic cards
+      const modernLockup = document.createElement('yt-lockup-view-model');
+      modernLockup.innerHTML = `
+        <a href="/watch?v=interVid001">
+          <img src="https://i.ytimg.com/vi/interVid001/mqdefault.jpg" />
+        </a>
+        <yt-lockup-metadata-view-model>
+          <h3><a href="/watch?v=interVid001">A Very Long Highlighted Video Title That Truncates Visually At Two Lines</a></h3>
+          <yt-decorated-avatar-view-model><a href="/@kreation_tv"></a></yt-decorated-avatar-view-model>
+          <yt-content-metadata-view-model>
+            <div class="ytContentMetadataViewModelMetadataRow"><span class="ytAttributedStringHost">Kreation</span></div>
+            <div class="ytContentMetadataViewModelMetadataRow ytContentMetadataViewModelMetadataRowWrap"><span>169K views · 1mo ago</span></div>
+          </yt-content-metadata-view-model>
+          <div class="ytLockupMetadataViewModelMenuButton"><button type="button" aria-label="Action menu">⋮</button></div>
+        </yt-lockup-metadata-view-model>
+      `;
+      document.body.appendChild(modernLockup);
+      const extractedModern = extractCardInput(modernLockup, 'feed', 2);
+      expect(extractedModern).not.toBeNull();
+      expect(extractedModern!.channelUrl).toBe('https://www.youtube.com/@kreation_tv');
+      expect(findNativeCardMenuButton(modernLockup)).not.toBeNull();
+
+      // Mix collection cards must NOT attach a bogus single-channel URL
+      const mixCard = document.createElement('ytd-radio-renderer');
+      mixCard.innerHTML = `
+        <a id="video-title" href="/watch?v=mixSeed0001&list=RDmixSeed0001&start_radio=1">Mix - Best Tracks</a>
+        <ytd-channel-name><a href="/@SomeArtist">SomeArtist</a></ytd-channel-name>
+      `;
+      const extractedMix = extractCardInput(mixCard, 'feed', 2);
+      expect(extractedMix?.isMix).toBe(true);
+      expect(extractedMix?.channelUrl).toBeUndefined();
+
+      // 2. extractCardInteractionMetaFromYouTubeData handles both modern lockupViewModel and classic videoRenderer
+      const metaMap = extractCardInteractionMetaFromYouTubeData({
+        contents: [
+          {
+            lockupViewModel: {
+              contentId: 'interVid001',
+              contentImage: {
+                thumbnailViewModel: {
+                  overlays: [
+                    {
+                      animatedThumbnailOverlayViewModel: {
+                        thumbnail: {
+                          sources: [
+                            {
+                              url: 'https://i.ytimg.com/an_webp/interVid001/mqdefault_6s.webp?du=3000&sqp=abc&rs=xyz',
+                            },
+                          ],
+                        },
+                      },
+                    },
+                  ],
+                },
+              },
+              metadata: {
+                lockupMetadataViewModel: {
+                  image: {
+                    decoratedAvatarViewModel: {
+                      rendererContext: {
+                        commandContext: {
+                          onTap: {
+                            innertubeCommand: {
+                              browseEndpoint: {
+                                browseId: 'UC1yxYiAT99KI4cAhYosLflw',
+                                canonicalBaseUrl: '/@kreation_tv',
+                              },
+                            },
+                          },
+                        },
+                      },
+                    },
+                  },
+                },
+              },
+            },
+          },
+          {
+            videoRenderer: {
+              videoId: 'classicVid2',
+              richThumbnail: {
+                movingThumbnailRenderer: {
+                  movingThumbnailDetails: {
+                    thumbnails: [
+                      { url: 'https://i.ytimg.com/an_webp/classicVid2/mqdefault_6s.webp?du=3000' },
+                    ],
+                  },
+                },
+              },
+              ownerText: {
+                runs: [
+                  {
+                    text: 'ClassicCreator',
+                    navigationEndpoint: {
+                      browseEndpoint: {
+                        browseId: 'UC9999999999999999999999',
+                        canonicalBaseUrl: '/@ClassicCreator',
+                      },
+                    },
+                  },
+                ],
+              },
+            },
+          },
+        ],
+      });
+      expect(metaMap.get('interVid001')).toEqual({
+        channelUrl: 'https://www.youtube.com/@kreation_tv',
+        animatedPreviewUrl:
+          'https://i.ytimg.com/an_webp/interVid001/mqdefault_6s.webp?du=3000&sqp=abc&rs=xyz',
+      });
+      expect(metaMap.get('classicVid2')).toEqual({
+        channelUrl: 'https://www.youtube.com/@ClassicCreator',
+        animatedPreviewUrl: 'https://i.ytimg.com/an_webp/classicVid2/mqdefault_6s.webp?du=3000',
+      });
+
+      // 3. Feed Highlighted Shelf: full title tooltip, clickable channel link, in-place upgrade, ⋮ menu proxy,
+      //    and hybrid an_webp + live embed preview with Volume & CC toggles + onError fallback!
+      document.body.innerHTML = `<div id="feed-host"></div><div id="watch-host"></div>`;
+      document.body.appendChild(modernLockup);
+      const feedHost = document.getElementById('feed-host')!;
+      const watchHost = document.getElementById('watch-host')!;
+
+      const openedMenus: Array<{ source: HTMLElement; anchor: HTMLElement }> = [];
+      const feedShelf = new HighlightShelfController({
+        orientation: 'horizontal',
+        mountResolver: () => feedHost,
+        deduplicateOriginal: () => false,
+        onOpenNativeMenu: (source, anchor) => openedMenus.push({ source, anchor }),
+      });
+
+      const hlResult = (videoId: string): VideoEvaluationResult => ({
+        videoId,
+        surface: 'feed',
+        ruleSetHash: 'h-inter',
+        topFilter: null,
+        topHighlighter: {
+          ruleId: 'r-cars',
+          ruleName: 'Cars',
+          ruleType: 'highlighter',
+          score: 0.92,
+          modality: 'exact_text',
+          matchSource: 'title',
+          matchedExcerpt: 'car',
+          glowColor: '#38bdf8',
+        },
+        allMatches: [],
+        inferenceMs: 1,
+        fromCache: false,
+      });
+
+      feedShelf.upsertHighlighted(
+        {
+          ...extractedModern!,
+          channelUrl: undefined,
+          animatedPreviewUrl:
+            'https://i.ytimg.com/an_webp/interVid001/mqdefault_6s.webp?du=3000',
+        },
+        hlResult('interVid001'),
+        modernLockup
+      );
+
+      const feedCard = feedHost.querySelector<HTMLElement>('.ytai-shelf-card[data-ytai-video-id="interVid001"]')!;
+      const titleLink = feedCard.querySelector<HTMLAnchorElement>('.ytai-shelf-video-title')!;
+      expect(titleLink.tagName).toBe('A');
+      expect(titleLink.title).toBe(extractedModern!.title);
+      expect(titleLink.href).toContain('/watch?v=interVid001');
+
+      // Initially plain <div> channel upgrades in place to clickable <a> without replacing static <img>
+      const staticImgBefore = feedCard.querySelector('.ytai-shelf-thumb');
+      expect(feedCard.querySelector('.ytai-shelf-channel')?.tagName).toBe('DIV');
+      feedShelf.updateCardInteractionMeta('interVid001', {
+        channelUrl: 'https://www.youtube.com/@kreation_tv',
+      });
+      const chanLink = feedCard.querySelector<HTMLAnchorElement>('.ytai-shelf-channel--link')!;
+      expect(chanLink.tagName).toBe('A');
+      expect(chanLink.href).toBe('https://www.youtube.com/@kreation_tv');
+      expect(chanLink.title).toBe('Kreation');
+      expect(feedCard.querySelector('.ytai-shelf-thumb')).toBe(staticImgBefore);
+
+      // Clicking ⋮ button proxies to onOpenNativeMenu with the original card & anchor button
+      const menuBtn = feedCard.querySelector<HTMLButtonElement>('.ytai-shelf-menu-btn')!;
+      expect(menuBtn).not.toBeNull();
+      menuBtn.click();
+      expect(openedMenus).toHaveLength(1);
+      expect(openedMenus[0].source).toBe(modernLockup);
+      expect(openedMenus[0].anchor).toBe(menuBtn);
+
+      // Hover thumbnail: at 180ms loads an_webp; at 450ms mounts live YouTube embed iframe
+      const thumbWrap = feedCard.querySelector<HTMLElement>('.ytai-shelf-thumb-wrap')!;
+      const thumbLink = feedCard.querySelector<HTMLAnchorElement>('.ytai-shelf-thumb-link')!;
+      thumbWrap.dispatchEvent(new MouseEvent('mouseenter'));
+      vi.advanceTimersByTime(190);
+      const previewImg = thumbWrap.querySelector<HTMLImageElement>('.ytai-shelf-preview-img');
+      expect(previewImg).not.toBeNull();
+      expect(previewImg!.src).toContain('/an_webp/interVid001/');
+
+      vi.advanceTimersByTime(300);
+      const iframe = thumbWrap.querySelector<HTMLIFrameElement>('.ytai-shelf-preview-iframe')!;
+      expect(iframe).not.toBeNull();
+      expect(iframe.src).toContain('https://www.youtube.com/embed/interVid001');
+      expect(iframe.src).toContain('mute=1');
+
+      const sentCommands: Array<{ func?: string; args?: unknown[] }> = [];
+      const mockContentWindow = {
+        postMessage: vi.fn((raw: string) => {
+          try {
+            sentCommands.push(JSON.parse(raw));
+          } catch {
+            // ignore
+          }
+        }),
+      };
+      Object.defineProperty(iframe, 'contentWindow', {
+        configurable: true,
+        value: mockContentWindow,
+      });
+
+      const widgetId = new URL(iframe.src).searchParams.get('widgetid')!;
+      // Simulate YouTube embed entering PLAYING state with progress info
+      window.dispatchEvent(
+        new MessageEvent('message', {
+          origin: 'https://www.youtube.com',
+          source: mockContentWindow as unknown as MessageEventSource,
+          data: JSON.stringify({
+            event: 'infoDelivery',
+            id: widgetId,
+            info: { playerState: 1, muted: true, currentTime: 12, duration: 60 },
+          }),
+        })
+      );
+
+      expect(thumbWrap.classList.contains('ytai-shelf-thumb-wrap--live-preview')).toBe(true);
+      expect(thumbLink.href).toContain('t=12s');
+      const volBtn = thumbWrap.querySelector<HTMLButtonElement>('[data-ytai-preview-control="volume"]')!;
+      const ccBtn = thumbWrap.querySelector<HTMLButtonElement>('[data-ytai-preview-control="captions"]')!;
+      expect(volBtn).not.toBeNull();
+      expect(ccBtn).not.toBeNull();
+
+      // Toggle Volume -> sends unMute + setVolume, then mute
+      volBtn.click();
+      expect(sentCommands.some((c) => c.func === 'unMute')).toBe(true);
+      expect(volBtn.getAttribute('aria-pressed')).toBe('true');
+      volBtn.click();
+      expect(sentCommands.some((c) => c.func === 'mute')).toBe(true);
+      expect(volBtn.getAttribute('aria-pressed')).toBe('false');
+
+      // Toggle Captions -> sends loadModule('captions'), then unloadModule('captions')
+      ccBtn.click();
+      expect(sentCommands.some((c) => c.func === 'loadModule' && c.args?.[0] === 'captions')).toBe(
+        true
+      );
+      expect(ccBtn.classList.contains('ytai-shelf-preview-btn--active')).toBe(true);
+      ccBtn.click();
+      expect(
+        sentCommands.some((c) => c.func === 'unloadModule' && c.args?.[0] === 'captions')
+      ).toBe(true);
+
+      // Simulate onError (e.g. embedding disabled 150) -> silently tears down iframe + controls while keeping an_webp
+      window.dispatchEvent(
+        new MessageEvent('message', {
+          origin: 'https://www.youtube.com',
+          source: mockContentWindow as unknown as MessageEventSource,
+          data: JSON.stringify({ event: 'onError', id: widgetId, info: 150 }),
+        })
+      );
+      expect(thumbWrap.querySelector('.ytai-shelf-preview-iframe')).toBeNull();
+      expect(thumbWrap.querySelector('.ytai-shelf-preview-controls')).toBeNull();
+      expect(thumbWrap.querySelector('.ytai-shelf-preview-img')).not.toBeNull();
+
+      // Leaving cleans up everything and restores clean base videoUrl
+      thumbWrap.dispatchEvent(new MouseEvent('mouseleave'));
+      expect(thumbWrap.querySelector('.ytai-shelf-preview-img')).toBeNull();
+      expect(thumbLink.href).not.toContain('t=12s');
+
+      // 4. Watch Sidebar (orientation: 'vertical'): renders ⋮ menu button & lightweight an_webp preview,
+      //    NEVER mounts embed iframe or Volume/CC controls!
+      const sidebarShelf = new HighlightShelfController({
+        orientation: 'vertical',
+        mountResolver: () => watchHost,
+        deduplicateOriginal: () => false,
+        onOpenNativeMenu: (source, anchor) => openedMenus.push({ source, anchor }),
+      });
+      sidebarShelf.upsertHighlighted(
+        {
+          ...extractedModern!,
+          surface: 'sidebar',
+          animatedPreviewUrl:
+            'https://i.ytimg.com/an_webp/interVid001/mqdefault_6s.webp?du=3000',
+        },
+        { ...hlResult('interVid001'), surface: 'sidebar' },
+        modernLockup
+      );
+      const sideCard = watchHost.querySelector<HTMLElement>('.ytai-shelf-card')!;
+      expect(sideCard.querySelector('.ytai-shelf-menu-btn')).not.toBeNull();
+      const sideThumbWrap = sideCard.querySelector<HTMLElement>('.ytai-shelf-thumb-wrap')!;
+      sideThumbWrap.dispatchEvent(new MouseEvent('mouseenter'));
+      vi.advanceTimersByTime(600);
+      expect(sideThumbWrap.querySelector('.ytai-shelf-preview-img')).not.toBeNull();
+      expect(sideThumbWrap.querySelector('.ytai-shelf-preview-iframe')).toBeNull();
+      expect(sideThumbWrap.querySelector('.ytai-shelf-preview-controls')).toBeNull();
+      sideThumbWrap.dispatchEvent(new MouseEvent('mouseleave'));
+
+      feedShelf.clear();
+      sidebarShelf.clear();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('anchors YouTube native options menus to the shelf button on first paint without jumping', async () => {
+    vi.useFakeTimers();
+    const origInnerWidth = window.innerWidth;
+    const origInnerHeight = window.innerHeight;
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1440 });
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: 900 });
+
+    try {
+      document.body.innerHTML = `
+        <ytd-rich-item-renderer id="hidden-source" data-ytai-deduped="true" style="display: none;">
+          <yt-lockup-view-model>
+            <yt-lockup-metadata-view-model>
+              <div class="ytLockupMetadataViewModelMenuButton">
+                <button-view-model>
+                  <button id="native-menu-btn" type="button" aria-label="More actions">⋮</button>
+                </button-view-model>
+              </div>
+            </yt-lockup-metadata-view-model>
+          </yt-lockup-view-model>
+        </ytd-rich-item-renderer>
+        <div class="ytai-shelf">
+          <button id="shelf-menu-anchor" type="button" aria-label="Action menu">⋮</button>
+        </div>
+        <ytd-popup-container>
+          <tp-yt-iron-dropdown id="yt-menu-dd" style="display: none; position: fixed; left: 0px; top: 0px;">
+            <yt-sheet-view-model></yt-sheet-view-model>
+          </tp-yt-iron-dropdown>
+        </ytd-popup-container>
+      `;
+
+      const sourceCard = document.getElementById('hidden-source')!;
+      const nativeBtn = document.getElementById('native-menu-btn') as HTMLButtonElement;
+      const anchorBtn = document.getElementById('shelf-menu-anchor') as HTMLButtonElement;
+      const dropdown = document.getElementById('yt-menu-dd') as HTMLElement & {
+        positionTarget?: Element | null;
+        refit?: () => void;
+      };
+
+      const anchorRect = new DOMRect(600, 260, 28, 28);
+      anchorBtn.getBoundingClientRect = () => anchorRect;
+      Object.defineProperty(anchorBtn, 'offsetWidth', { configurable: true, get: () => 28 });
+      Object.defineProperty(anchorBtn, 'offsetHeight', { configurable: true, get: () => 28 });
+
+      // Simulate YouTube's Polymer IronFitBehavior: aligns left=target.left, top=target.bottom
+      let ddWidth = 250;
+      let ddHeight = 280;
+      let ddLeft = 0;
+      let ddTop = 0;
+      const observedFirstTargetRects: DOMRect[] = [];
+      let receivedClickCoords: { x: number; y: number } | null = null;
+
+      dropdown.getBoundingClientRect = () => new DOMRect(ddLeft, ddTop, ddWidth, ddHeight);
+      dropdown.refit = vi.fn(() => {
+        const target = dropdown.positionTarget as HTMLElement | null;
+        const r = target ? target.getBoundingClientRect() : new DOMRect(0, 0, 0, 0);
+        observedFirstTargetRects.push(r);
+        ddLeft = r.left;
+        ddTop = r.bottom;
+        dropdown.style.left = `${ddLeft}px`;
+        dropdown.style.top = `${ddTop}px`;
+      });
+
+      // Case 1: Classic synchronous IronFitBehavior open (must open directly at anchorBtn,
+      // and helper must NOT overwrite left/top to anchorRect.right - ddWidth and fight refit!)
+      nativeBtn.addEventListener('click', (ev: MouseEvent) => {
+        receivedClickCoords = { x: ev.clientX, y: ev.clientY };
+        dropdown.positionTarget = nativeBtn;
+        dropdown.style.display = '';
+        dropdown.refit?.();
+      });
+
+      const cleanup1 = openNativeCardMenuForElements(sourceCard, anchorBtn, { immediate: true });
+      // Very first refit() inside click ALREADY saw anchorBtn's live rect (never 0,0!)
+      expect(observedFirstTargetRects[0].left).toBe(600);
+      expect(observedFirstTargetRects[0].top).toBe(260);
+      expect(receivedClickCoords).toEqual({ x: 614, y: 274 });
+      // positionTarget handed off permanently to visible anchorBtn
+      expect(dropdown.positionTarget).toBe(anchorBtn);
+      // Native refit position (600, 288) preserved without conflicting manual overwrite!
+      expect(dropdown.style.left).toBe('600px');
+      expect(dropdown.style.top).toBe('288px');
+      expect(dropdown.style.visibility).toBe('');
+
+      // Advance past cleanup window -> temporary geometry overrides removed cleanly
+      vi.advanceTimersByTime(500);
+      expect(Object.prototype.hasOwnProperty.call(nativeBtn, 'getBoundingClientRect')).toBe(false);
+      expect(Object.prototype.hasOwnProperty.call(sourceCard, 'getBoundingClientRect')).toBe(false);
+      cleanup1();
+
+      // Case 2: Async showSheetCommand where dropdown opens unmeasured (0x0 at stale 0,0)
+      // and populates items on next mutation -> held visibility:hidden until measured, then refit & shown once
+      dropdown.style.display = 'none';
+      dropdown.style.left = '0px';
+      dropdown.style.top = '0px';
+      dropdown.positionTarget = null;
+      ddLeft = 0;
+      ddTop = 0;
+      ddWidth = 0;
+      ddHeight = 0;
+
+      const freshNativeBtn = nativeBtn.cloneNode(true) as HTMLButtonElement;
+      nativeBtn.replaceWith(freshNativeBtn);
+      freshNativeBtn.addEventListener('click', () => {
+        dropdown.positionTarget = freshNativeBtn;
+        dropdown.style.display = '';
+      });
+
+      const cleanup2 = openNativeCardMenuForElements(sourceCard, anchorBtn, { immediate: true });
+      expect(dropdown.style.visibility).toBe('hidden');
+      expect(dropdown.positionTarget).toBe(anchorBtn);
+
+      // Now simulate YouTube rendering sheet items on the next tick -> real dimensions appear
+      ddWidth = 260;
+      ddHeight = 300;
+      const item = document.createElement('yt-list-item-view-model');
+      item.textContent = 'Save to Watch later';
+      dropdown.querySelector('yt-sheet-view-model')!.appendChild(item);
+      await Promise.resolve();
+
+      expect(dropdown.style.visibility).toBe('');
+      expect(dropdown.style.left).toBe('600px');
+      expect(dropdown.style.top).toBe('288px');
+      cleanup2();
+
+      // Case 3: Fallback dropdown without refit() stuck at (0,0) -> manually aligned near anchorBtn
+      const fallbackNativeBtn = freshNativeBtn.cloneNode(true) as HTMLButtonElement;
+      freshNativeBtn.replaceWith(fallbackNativeBtn);
+      dropdown.style.display = 'none';
+      dropdown.style.left = '0px';
+      dropdown.style.top = '0px';
+      delete dropdown.refit;
+      ddLeft = 0;
+      ddTop = 0;
+      ddWidth = 240;
+      ddHeight = 260;
+
+      fallbackNativeBtn.addEventListener('click', () => {
+        dropdown.style.display = '';
+      });
+
+      const cleanup3 = openNativeCardMenuForElements(sourceCard, anchorBtn, { immediate: true });
+      expect(dropdown.style.visibility).toBe('');
+      expect(dropdown.style.left).toBe('388px'); // anchorRect.right (628) - 240
+      expect(dropdown.style.top).toBe('292px'); // anchorRect.bottom (288) + 4
+      cleanup3();
+    } finally {
+      Object.defineProperty(window, 'innerWidth', { configurable: true, value: origInnerWidth });
+      Object.defineProperty(window, 'innerHeight', { configurable: true, value: origInnerHeight });
+      vi.useRealTimers();
+    }
+  });
+
+  it('disposes videos and channels from the Highlighted Shelf when clicking Not interested or Don\'t recommend channel', async () => {
+    vi.useFakeTimers();
+    try {
+      document.body.innerHTML = `
+        <div id="feed-root">
+          <div id="shelf-mount"></div>
+          <ytd-rich-item-renderer id="card-v1">
+            <a id="video-title-link" href="/watch?v=dismVid0001" title="Alpha Video">Alpha Video</a>
+            <ytd-channel-name><a href="/@chanA">Channel A</a></ytd-channel-name>
+            <ytd-menu-renderer><button id="button" type="button" aria-label="Action menu">⋮</button></ytd-menu-renderer>
+          </ytd-rich-item-renderer>
+          <ytd-rich-item-renderer id="card-v2">
+            <a id="video-title-link" href="/watch?v=dismVid0002" title="Beta Video 1">Beta Video 1</a>
+            <ytd-channel-name><a href="/@chanB">Channel B</a></ytd-channel-name>
+            <ytd-menu-renderer><button id="button" type="button" aria-label="Action menu">⋮</button></ytd-menu-renderer>
+          </ytd-rich-item-renderer>
+          <ytd-rich-item-renderer id="card-v3">
+            <a id="video-title-link" href="/watch?v=dismVid0003" title="Beta Video 2">Beta Video 2</a>
+            <ytd-channel-name><a href="/@chanB">Channel B</a></ytd-channel-name>
+            <ytd-menu-renderer><button id="button" type="button" aria-label="Action menu">⋮</button></ytd-menu-renderer>
+          </ytd-rich-item-renderer>
+          <ytd-rich-item-renderer id="card-v4">
+            <a id="video-title-link" href="/watch?v=dismVid0004" title="Gamma Video">Gamma Video</a>
+            <ytd-channel-name><a href="/@chanC">Channel C</a></ytd-channel-name>
+            <ytd-menu-renderer><button id="button" type="button" aria-label="Action menu">⋮</button></ytd-menu-renderer>
+          </ytd-rich-item-renderer>
+          <ytd-rich-item-renderer id="card-v5">
+            <a id="video-title-link" href="/watch?v=dismVid0005" title="Delta Video">Delta Video</a>
+            <ytd-channel-name><a href="/@chanD">Channel D</a></ytd-channel-name>
+            <ytd-menu-renderer><button id="button" type="button" aria-label="Action menu">⋮</button></ytd-menu-renderer>
+          </ytd-rich-item-renderer>
+        </div>
+        <ytd-popup-container>
+          <tp-yt-iron-dropdown id="dismiss-dd" style="display: none; position: fixed; left: 0px; top: 0px;">
+            <yt-sheet-view-model id="dismiss-sheet"></yt-sheet-view-model>
+          </tp-yt-iron-dropdown>
+        </ytd-popup-container>
+      `;
+
+      const dropdown = document.getElementById('dismiss-dd') as HTMLElement & {
+        positionTarget?: Element | null;
+        refit?: () => void;
+      };
+      const sheet = document.getElementById('dismiss-sheet')!;
+      dropdown.getBoundingClientRect = () => new DOMRect(400, 200, 240, 220);
+      dropdown.refit = () => {};
+
+      const menuCleanups: Array<() => void> = [];
+      const scanner = new CardSurfaceScanner({
+        surface: 'feed',
+        cardSelector: YT_SELECTORS.feedCards,
+        scanRootResolver: () => document.getElementById('feed-root'),
+        mountResolver: () => document.getElementById('shelf-mount'),
+        onRequestEvaluate: () => {},
+        onOpenNativeMenu: (source, anchor, card) => {
+          menuCleanups.push(
+            openNativeCardMenuForElements(source, anchor, {
+              immediate: true,
+              cardMeta: card,
+              onDismissed: (ev) => scanner.dismissVideoOrChannel(ev),
+            })
+          );
+        },
+      });
+
+      const hl = (videoId: string): VideoEvaluationResult => ({
+        videoId,
+        surface: 'feed',
+        ruleSetHash: 'hash-dismiss',
+        topFilter: null,
+        topHighlighter: {
+          ruleId: 'h-all',
+          ruleName: 'Favorites',
+          ruleType: 'highlighter',
+          score: 0.94,
+          modality: 'exact_text',
+          matchSource: 'title',
+          matchedExcerpt: 'video',
+          glowColor: '#38bdf8',
+        },
+        allMatches: [],
+        inferenceMs: 1,
+        fromCache: false,
+      });
+
+      // Wire every original native menu button to open the shared dropdown with real menu items
+      for (const id of ['card-v1', 'card-v2', 'card-v3', 'card-v4', 'card-v5']) {
+        const cardEl = document.getElementById(id)!;
+        cardEl.querySelector<HTMLButtonElement>('ytd-menu-renderer button')!.addEventListener('click', () => {
+          sheet.innerHTML = `
+            <yt-list-item-view-model id="item-watch-later" role="menuitem">Save to Watch later</yt-list-item-view-model>
+            <yt-list-item-view-model id="item-not-interested" role="menuitem">Not interested</yt-list-item-view-model>
+            <yt-list-item-view-model id="item-dont-rec" role="menuitem">Don't recommend channel</yt-list-item-view-model>
+            <yt-list-item-view-model id="item-opaque-lang" role="menuitem">Custom localized dismiss</yt-list-item-view-model>
+          `;
+          const watchLaterEl = sheet.querySelector('#item-watch-later') as HTMLElement & {
+            data?: unknown;
+          };
+          watchLaterEl.data = {
+            leadingImage: { sources: [{ clientResource: { imageName: 'WATCH_LATER' } }] },
+            rendererContext: {
+              commandContext: { onTap: { innertubeCommand: { playlistEditEndpoint: {} } } },
+            },
+          };
+          dropdown.style.display = '';
+        });
+      }
+
+      try {
+        scanner.start('hash-dismiss', true);
+        for (const vid of ['dismVid0001', 'dismVid0002', 'dismVid0003', 'dismVid0004', 'dismVid0005']) {
+          scanner.applyEvaluationResult(hl(vid));
+        }
+
+        const shelfCardIds = () =>
+          [...document.querySelectorAll<HTMLElement>('#ytai-feed-highlight-shelf .ytai-shelf-card')].map(
+            (c) => c.getAttribute('data-ytai-video-id')
+          );
+        expect(shelfCardIds()).toEqual([
+          'dismVid0001',
+          'dismVid0002',
+          'dismVid0003',
+          'dismVid0004',
+          'dismVid0005',
+        ]);
+
+        // 1. Clicking non-dismissal "Save to Watch later" must NOT remove dismVid0001
+        document
+          .querySelector<HTMLButtonElement>(
+            '.ytai-shelf-card[data-ytai-video-id="dismVid0001"] .ytai-shelf-menu-btn'
+          )!
+          .click();
+        // Wait past the 450ms geometry proxy window to verify menu watcher stays active!
+        vi.advanceTimersByTime(1000);
+        document.getElementById('item-watch-later')!.click();
+        expect(shelfCardIds()).toContain('dismVid0001');
+        dropdown.style.display = 'none';
+        dropdown.dispatchEvent(new CustomEvent('iron-overlay-closed'));
+
+        // 2. Clicking "Not interested" on dismVid0001 disposes it immediately and keeps it out on rescan
+        document
+          .querySelector<HTMLButtonElement>(
+            '.ytai-shelf-card[data-ytai-video-id="dismVid0001"] .ytai-shelf-menu-btn'
+          )!
+          .click();
+        vi.advanceTimersByTime(1200);
+        document.getElementById('item-not-interested')!.click();
+        expect(shelfCardIds()).not.toContain('dismVid0001');
+        expect(document.getElementById('card-v1')?.getAttribute('data-ytai-deduped')).toBe('true');
+        scanner.scanNow();
+        expect(shelfCardIds()).not.toContain('dismVid0001');
+        dropdown.style.display = 'none';
+        dropdown.dispatchEvent(new CustomEvent('iron-overlay-closed'));
+
+        // 3. Clicking "Don't recommend channel" on dismVid0002 disposes BOTH dismVid0002 & dismVid0003 (@chanB)
+        document
+          .querySelector<HTMLButtonElement>(
+            '.ytai-shelf-card[data-ytai-video-id="dismVid0002"] .ytai-shelf-menu-btn'
+          )!
+          .click();
+        document.getElementById('item-dont-rec')!.click();
+        expect(shelfCardIds()).not.toContain('dismVid0002');
+        expect(shelfCardIds()).not.toContain('dismVid0003');
+        expect(shelfCardIds()).toEqual(['dismVid0004', 'dismVid0005']);
+        scanner.scanNow();
+        expect(shelfCardIds()).toEqual(['dismVid0004', 'dismVid0005']);
+        dropdown.style.display = 'none';
+        dropdown.dispatchEvent(new CustomEvent('iron-overlay-closed'));
+
+        // 4. Opaque / unknown-language menu item triggering /youtubei/v1/feedback disposes dismVid0004
+        document
+          .querySelector<HTMLButtonElement>(
+            '.ytai-shelf-card[data-ytai-video-id="dismVid0004"] .ytai-shelf-menu-btn'
+          )!
+          .click();
+        document.getElementById('item-opaque-lang')!.click();
+        expect(shelfCardIds()).toContain('dismVid0004');
+        notifyYouTubeFeedbackRequest({ feedbackResponses: [{ isProcessed: true }] });
+        expect(shelfCardIds()).not.toContain('dismVid0004');
+        expect(shelfCardIds()).toEqual(['dismVid0005']);
+        dropdown.style.display = 'none';
+        dropdown.dispatchEvent(new CustomEvent('iron-overlay-closed'));
+
+        // 5. Direct DOM dismissal (`is-dismissed` attribute mutation) on card-v5 prunes dismVid0005 via MutationObserver
+        document.getElementById('card-v5')!.setAttribute('is-dismissed', '');
+        await Promise.resolve();
+        vi.advanceTimersByTime(250);
+        expect(shelfCardIds()).toEqual([]);
+      } finally {
+        for (const fn of menuCleanups) fn();
+        scanner.stop();
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('excludes /results #secondary Knowledge/Watch Card side panel from highlights and enables /results video & Shorts options even after late Polymer hydration', () => {
+    window.history.pushState({}, '', '/results?search_query=gta+6');
+    document.body.innerHTML = `
+      <ytd-search role="main">
+        <ytd-two-column-search-results-renderer>
+          <div id="primary">
+            <ytd-section-list-renderer>
+              <div id="header">Filter Chips</div>
+              <div id="contents">
+                <ytd-video-renderer id="sr-late-video">
+                  <a id="video-title" href="/watch?v=resVid00001" title="GTA 6 New Patch Breakdown">GTA 6 New Patch Breakdown</a>
+                  <ytd-channel-name><a href="/@tgg">TGG</a></ytd-channel-name>
+                  <div id="metadata-line"><span></span>·<span></span></div>
+                  <div id="menu"><ytd-menu-renderer></ytd-menu-renderer></div>
+                </ytd-video-renderer>
+                <grid-shelf-view-model>
+                  <ytm-shorts-lockup-view-model id="sr-short-card">
+                    <a href="/shorts/resShrt0001"><h3>GTA 6 DLSS Comparison #shorts</h3></a>
+                    <div class="shortsLockupViewModelHostOutsideMetadataMenu">
+                      <button-view-model>
+                        <button id="short-native-menu" type="button" aria-label="Altre azioni">⋮</button>
+                      </button-view-model>
+                    </div>
+                  </ytm-shorts-lockup-view-model>
+                </grid-shelf-view-model>
+              </div>
+            </ytd-section-list-renderer>
+          </div>
+          <div id="secondary">
+            <ytd-secondary-search-container-renderer>
+              <ytd-universal-watch-card-renderer>
+                <ytd-watch-card-compact-video-renderer id="side-watch-card-1">
+                  <a href="/watch?v=sideCard001">
+                    <span id="title" class="ytd-watch-card-compact-video-renderer">Grand Theft Auto VI: Pre-Load Now</span>
+                    <span id="subtitle" class="ytd-watch-card-compact-video-renderer">Rockstar Games</span>
+                  </a>
+                </ytd-watch-card-compact-video-renderer>
+                <ytd-watch-card-compact-video-renderer id="side-watch-card-2">
+                  <a href="/watch?v=sideCard002">
+                    <span id="title" class="ytd-watch-card-compact-video-renderer">Grand Theft Auto VI Launch Trailer</span>
+                    <span id="subtitle" class="ytd-watch-card-compact-video-renderer">Rockstar Games</span>
+                  </a>
+                </ytd-watch-card-compact-video-renderer>
+              </ytd-universal-watch-card-renderer>
+            </ytd-secondary-search-container-renderer>
+          </div>
+        </ytd-two-column-search-results-renderer>
+      </ytd-search>
+      <ytd-popup-container>
+        <tp-yt-iron-dropdown id="res-dd" style="display: none; position: fixed; left: 0px; top: 0px;">
+          <ytd-menu-popup-renderer></ytd-menu-popup-renderer>
+        </tp-yt-iron-dropdown>
+      </ytd-popup-container>
+    `;
+
+    const requested: VideoCardInput[] = [];
+    const clickedNativeIds: string[] = [];
+    const menuCleanups: Array<() => void> = [];
+
+    document.getElementById('short-native-menu')!.addEventListener('click', () => {
+      clickedNativeIds.push('short-native-menu');
+    });
+
+    const scanner = new CardSurfaceScanner({
+      surface: 'feed',
+      cardSelector: YT_SELECTORS.feedCards,
+      scanRootResolver: findFeedScanRoot,
+      mountResolver: findFeedShelfMountPoint,
+      deduplicateOriginal: () => !isSearchResultsPage(),
+      onRequestEvaluate: (batch) => requested.push(...batch),
+      onOpenNativeMenu: (source, anchor, card) => {
+        menuCleanups.push(
+          openNativeCardMenuForElements(source, anchor, {
+            immediate: true,
+            cardMeta: card,
+          })
+        );
+      },
+    });
+
+    try {
+      scanner.start('hash-results-fix', true);
+
+      // 1. Secondary Knowledge/Watch Card videos on the side of /results MUST NOT be scanned or highlighted
+      expect(requested.map((v) => v.videoId)).toEqual(['resVid00001', 'resShrt0001']);
+      expect(document.getElementById('side-watch-card-1')!.hasAttribute('data-ytai-inline-highlight')).toBe(false);
+      expect(document.getElementById('side-watch-card-2')!.hasAttribute('data-ytai-inline-highlight')).toBe(false);
+
+      const hl = (videoId: string): VideoEvaluationResult => ({
+        videoId,
+        surface: 'feed',
+        ruleSetHash: 'hash-results-fix',
+        topFilter: null,
+        topHighlighter: {
+          ruleId: 'h-gta6',
+          ruleName: 'Gta 6',
+          ruleType: 'highlighter',
+          score: 0.98,
+          modality: 'exact_text',
+          matchSource: 'title',
+          matchedExcerpt: 'gta 6',
+          glowColor: '#38bdf8',
+        },
+        allMatches: [],
+        inferenceMs: 1,
+        fromCache: false,
+      });
+
+      scanner.applyEvaluationResult(hl('resVid00001'));
+      scanner.applyEvaluationResult(hl('resShrt0001'));
+
+      const shelf = document.getElementById('ytai-feed-highlight-shelf')!;
+      const videoShelfCard = shelf.querySelector<HTMLElement>('[data-ytai-video-id="resVid00001"]')!;
+      const shortShelfCard = shelf.querySelector<HTMLElement>('[data-ytai-video-id="resShrt0001"]')!;
+      const originalThumbImg = videoShelfCard.querySelector<HTMLImageElement>('.ytai-shelf-thumb')!;
+
+      // Before hydration: lone "·" separator is NOT shown as metaText, and Shorts card ALREADY has its ⋮ button
+      expect(videoShelfCard.querySelector('.ytai-shelf-meta')).toBeNull();
+      expect(videoShelfCard.querySelector('.ytai-shelf-menu-btn')).toBeNull();
+      const shortMenuBtn = shortShelfCard.querySelector<HTMLButtonElement>('.ytai-shelf-menu-btn')!;
+      expect(shortMenuBtn).not.toBeNull();
+      shortMenuBtn.click();
+      expect(clickedNativeIds).toContain('short-native-menu');
+
+      // 2. Polymer hydrates ytd-video-renderer asynchronously with duration, views/date,
+      //    a hidden legacy yt-icon-button AND the active modern yt-button-shape menu button
+      const videoRow = document.getElementById('sr-late-video')!;
+      videoRow.querySelector('#metadata-line')!.innerHTML =
+        '<span class="inline-metadata-item">525K</span> · <span class="inline-metadata-item">4 h fa</span>';
+      const durBadge = document.createElement('ytd-thumbnail-overlay-time-status-renderer');
+      durBadge.innerHTML = '<span id="text">12:34</span>';
+      videoRow.appendChild(durBadge);
+      videoRow.querySelector('ytd-menu-renderer')!.innerHTML = `
+        <yt-icon-button id="button" hidden=""><button id="button" type="button" aria-label="Hidden legacy"></button></yt-icon-button>
+        <yt-button-shape id="button-shape"><button id="active-video-menu" type="button" aria-label="Menu delle azioni">⋮</button></yt-button-shape>
+      `;
+      document.getElementById('active-video-menu')!.addEventListener('click', () => {
+        clickedNativeIds.push('active-video-menu');
+      });
+
+      scanner.scanNow();
+
+      // Upgraded IN PLACE without replacing the thumbnail <img>!
+      expect(videoShelfCard.querySelector('.ytai-shelf-thumb')).toBe(originalThumbImg);
+      expect(videoShelfCard.querySelector('.ytai-shelf-duration')?.textContent).toBe('12:34');
+      expect(videoShelfCard.querySelector('.ytai-shelf-meta')?.textContent).toBe('525K · 4 h fa');
+      const videoMenuBtn = videoShelfCard.querySelector<HTMLButtonElement>('.ytai-shelf-menu-btn')!;
+      expect(videoMenuBtn).not.toBeNull();
+
+      // Clicking ⋮ hits the active non-hidden button (NOT the hidden legacy yt-icon-button!)
+      videoMenuBtn.click();
+      expect(clickedNativeIds).toContain('active-video-menu');
+    } finally {
+      for (const fn of menuCleanups) fn();
+      scanner.stop();
+      window.history.pushState({}, '', '/');
+    }
   });
 });

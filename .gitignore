@@ -7,3 +7,4 @@ models/
 *.crx
 .DS_Store
 /*.json
+CHANGELOG.md

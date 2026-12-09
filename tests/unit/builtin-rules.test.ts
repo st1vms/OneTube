@@ -95,6 +95,8 @@ function createMockPopupChrome(
 describe('Built-in Rules Registry & Hide NSFW Content Scoring', () => {
   it('registers Hide Ads in Shorts and Hide NSFW Content and synthesizes effective rules without mutating user rules', () => {
     expect(BUILT_IN_RULES.map((r) => r.id)).toEqual([SHORTS_AD_RULE_ID, NSFW_RULE_ID]);
+    const shortsAdDef = BUILT_IN_RULES.find((r) => r.id === SHORTS_AD_RULE_ID)!;
+    expect(shortsAdDef.description).toContain('Does not block ad network requests');
 
     const userRule = createNewRule({ name: 'Spoilers', type: 'filter', keywords: ['spoiler'] });
     const baseSettings: ExtensionSettings = { ...DEFAULT_SETTINGS };

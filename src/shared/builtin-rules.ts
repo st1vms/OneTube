@@ -48,9 +48,9 @@ export const BUILT_IN_RULES: readonly BuiltInRuleDefinition[] = [
     surfaces: ['shorts'],
     popupSurfaceLabel: 'Shorts',
     engineBadgeLabel: 'Zero AI',
-    shortDescription: 'Mute & hide Sponsored Shorts',
+    shortDescription: 'Pause, mute & overlay Sponsored Shorts',
     description:
-      'Automatically hide, mute, and pause Sponsored / Ad videos while scrolling YouTube Shorts with zero AI overhead.',
+      'Does not block ad network requests. Locally detects Sponsored Shorts in the page and pauses, mutes, and covers them with a dismissible mask overlay (with Reveal anyway) using zero AI overhead.',
   },
   {
     id: NSFW_RULE_ID,
@@ -82,7 +82,7 @@ export const NSFW_RULE_THRESHOLD = 0.75;
 
 /**
  * Curated multilingual-friendly NSFW text keywords evaluated via Stage 0 deterministic
- * matching and MiniLM 384-d multilingual semantic embeddings (100+ languages).
+ * matching and EmbeddingGemma-300M 768-d multilingual semantic embeddings (100+ languages).
  * Avoids broad everyday words (e.g. "hot", "adult", "mature", "beach", "blood") and avoids
  * "18+" here because text normalization strips "+" into bare "18"; explicit "18+" / "🔞"
  * markers are handled separately on raw un-normalized text via `matchNsfwExplicitMarker`.
@@ -112,7 +112,7 @@ export const NSFW_TEXT_KEYWORDS: readonly string[] = [
 ];
 
 /**
- * Curated CLIP ViT-B/16 visual descriptors paired with clean user-facing labels for
+ * Curated SigLIP 2 visual descriptors paired with clean user-facing labels for
  * thumbnails, mid-video keyframes, and live /watch video frames.
  */
 export const NSFW_VISUAL_PROMPTS: ReadonlyArray<{ prompt: string; label: string }> = [

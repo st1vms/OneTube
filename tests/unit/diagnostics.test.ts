@@ -140,7 +140,7 @@ describe('Diagnostic Logging, Sanitization & Privacy-Safe Export', () => {
           videoId: '5YG1hMaPWvc',
           ruleId: secretRule.id,
           ruleName: secretRule.name,
-          visionDetail: 'CLIP ViT-B/16 visual (wasm · 4 keyframes · 1/2 visual (privateKeyword))',
+          visionDetail: 'SigLIP 2 visual (wasm · 4 keyframes · 1/2 visual (privateKeyword))',
           descriptionDetail: 'otherSecret · 1 of 18 tags',
           categoryDetail: 'Category: Music',
           matchedExcerpt: 'privateKeyword',
@@ -199,7 +199,7 @@ describe('Diagnostic Logging, Sanitization & Privacy-Safe Export', () => {
     ];
 
     const baseEnv = {
-      extensionName: 'YoutubeOne',
+      extensionName: 'OneTube',
       extensionVersion: APP_VERSION,
       buildMode: 'cws' as const,
       userAgent: 'Chrome/131',
@@ -300,8 +300,27 @@ describe('Diagnostic Logging, Sanitization & Privacy-Safe Export', () => {
       `https://i.ytimg.com/vi/${vidPass1}/mqdefault.jpg`
     );
     expect(redacted.events[4].data?.visionDetail).toBe(
-      'CLIP ViT-B/16 visual (wasm · 4 keyframes · 1/2 visual [redacted])'
+      'SigLIP 2 visual (wasm · 4 keyframes · 1/2 visual [redacted])'
     );
+    expect(
+      redacted.events[4].data
+        ? (buildDiagnosticExportBundle({
+            redactionMode: 'redacted',
+            environment: baseEnv,
+            rules: [secretRule],
+            recentActivity: [],
+            eventsNewestFirst: [
+              {
+                ...eventsNewestFirst[1],
+                data: {
+                  visionDetail: 'CLIP ViT-B/16 visual (wasm · 2 keyframes · 1/2 visual (privateKeyword))',
+                },
+              },
+            ],
+            saltForTests: 'fixed-test-salt',
+          }).events[0].data?.visionDetail)
+        : ''
+    ).toBe('CLIP ViT-B/16 visual (wasm · 2 keyframes · 1/2 visual [redacted])');
     expect(String(redacted.events[4].data?.descriptionDetail)).toContain('· 1 of 18 tags');
     expect(redacted.events[4].data?.categoryDetail).toBe('Category: Music');
     expect(redacted.recentActivity[0].matchDetail).toBe('1 of 18 tags');
@@ -336,7 +355,7 @@ describe('Diagnostic Logging, Sanitization & Privacy-Safe Export', () => {
     expect(full.recentActivity[0].matchedExcerpt).toBe('#privateKeyword');
 
     expect(buildDiagnosticExportFilename('redacted')).toMatch(
-      /^youtubeone-diagnostics-redacted-\d{8}-\d{6}\.json$/
+      /^onetube-diagnostics-redacted-\d{8}-\d{6}\.json$/
     );
   });
 
@@ -444,7 +463,7 @@ describe('Diagnostic Logging, Sanitization & Privacy-Safe Export', () => {
               const mode = String(msg.redactionMode);
               exportedModes.push(mode);
               return {
-                filename: `youtubeone-diagnostics-${mode}.json`,
+                filename: `onetube-diagnostics-${mode}.json`,
                 bundle: { summary: { totalEvents: 1 } },
               };
             }
@@ -591,7 +610,7 @@ describe('Diagnostic Logging, Sanitization & Privacy-Safe Export', () => {
           },
         },
         runtime: {
-          getManifest: vi.fn(() => ({ name: 'YoutubeOne', version: '9.9.9-stale' })),
+          getManifest: vi.fn(() => ({ name: 'OneTube', version: '9.9.9-stale' })),
           sendMessage: vi.fn(async () => {
             throw new Error('SW unavailable in test');
           }),
@@ -607,7 +626,7 @@ describe('Diagnostic Logging, Sanitization & Privacy-Safe Export', () => {
 
   it('preserves Hide NSFW Content built-in metadata safely in redacted exports and factors it into diagnostic hints', () => {
     const baseEnv: DiagnosticEnvironmentSnapshot = {
-      extensionName: 'YoutubeOne',
+      extensionName: 'OneTube',
       extensionVersion: APP_VERSION,
       buildMode: 'cws',
       userAgent: 'Chrome/134',
@@ -675,5 +694,203 @@ describe('Diagnostic Logging, Sanitization & Privacy-Safe Export', () => {
     expect(
       redacted.summary.diagnosticHints.some((h) => h.includes('not been downloaded yet'))
     ).toBe(true);
+  });
+
+  it('omits captionTracks/captionSegments at capture time, tracks cardCaptionCooldowns, and formats caption_semantic cleanly', () => {
+    const entry = createDiagnosticEntry('sw', 'network', 'warn', 'card_caption_timedtext_cooldown', 'Timedtext cooldown', {
+      videoId: 'capLeak1234',
+      captionTracks: [{ baseUrl: 'https://www.youtube.com/api/timedtext?v=capLeak1234&pot=SECRET_POT&sig=SECRET_SIG' }],
+      captionSegments: [{ startSec: 0, text: 'Private spoken transcript line' }],
+    });
+    const entryStr = JSON.stringify(entry);
+    expect(entryStr).not.toContain('SECRET_POT');
+    expect(entryStr).not.toContain('SECRET_SIG');
+    expect(entryStr).not.toContain('Private spoken transcript line');
+    expect(entry.data?.captionTracks).toBe('[omitted]');
+    expect(entry.data?.captionSegments).toBe('[omitted]');
+
+    const baseEnv = {
+      extensionName: 'OneTube',
+      extensionVersion: '0.2.0',
+      buildMode: 'cws' as const,
+      userAgent: 'TestBrowser',
+      platform: 'Linux',
+      language: 'en-US',
+      hardwareConcurrency: 8,
+      deviceMemoryGb: 8,
+      crossOriginIsolated: false,
+      webgpu: { available: false },
+      modelStatus: {
+        state: 'ready' as const,
+        buildMode: 'cws' as const,
+        modelPack: 'multilingual-lite' as const,
+        modelId: 'minilm',
+        activeBackend: 'wasm' as const,
+        webgpuAvailable: false,
+        visionReady: true,
+        downloadProgress: 100,
+        bundledModels: [],
+      },
+      settings: { ...DEFAULT_SETTINGS },
+      cacheStats: { cachedVideos: 1, cachedRules: 1, logEntries: 1, diagnosticLogEntries: 1 },
+      transformersCache: { fileCount: 0, totalBytes: 0, files: [] },
+    };
+
+    const bundle = buildDiagnosticExportBundle({
+      redactionMode: 'redacted',
+      environment: baseEnv,
+      rules: [],
+      recentActivity: [
+        {
+          id: 2,
+          timestamp: 2000,
+          videoId: 'capLeak1234',
+          title: 'Secret Video Title',
+          channelName: 'Secret Channel',
+          surface: 'feed',
+          action: 'highlighted',
+          ruleId: 'r-wood',
+          ruleName: 'Woodworking',
+          modality: 'caption',
+          matchSource: 'caption_semantic',
+          matchedExcerpt: 'woodworking',
+          matchDetail: '3 caption sections',
+          score: 0.84,
+        },
+      ],
+      eventsNewestFirst: [{ ...entry, id: 1 }],
+      saltForTests: 'cap-diag-salt',
+    });
+
+    expect(bundle.summary.networkHealth.cardCaptionCooldowns).toBe(1);
+    expect(bundle.summary.activityCounts.byMatchSource.caption_semantic).toBe(1);
+    expect(
+      bundle.summary.diagnosticHints.some((h) => h.includes('backed off card caption fetches'))
+    ).toBe(true);
+    expect(JSON.stringify(bundle)).not.toContain('Secret Video Title');
+  });
+
+  it('strictly redacts structured video info labels (Game, Location, Entity) while keeping safe kind and video_info matchSource', () => {
+    const baseEnv = {
+      extensionName: 'OneTube',
+      extensionVersion: '0.2.0',
+      buildMode: 'cws' as const,
+      userAgent: 'TestBrowser',
+      platform: 'Linux',
+      language: 'en-US',
+      hardwareConcurrency: 8,
+      deviceMemoryGb: 8,
+      crossOriginIsolated: false,
+      webgpu: { available: false },
+      modelStatus: {
+        state: 'ready' as const,
+        buildMode: 'cws' as const,
+        modelPack: 'multilingual-lite' as const,
+        modelId: 'minilm',
+        activeBackend: 'wasm' as const,
+        webgpuAvailable: false,
+        visionReady: true,
+        downloadProgress: 100,
+        bundledModels: [],
+      },
+      settings: { ...DEFAULT_SETTINGS },
+      cacheStats: { cachedVideos: 1, cachedRules: 1, logEntries: 1, diagnosticLogEntries: 1 },
+      transformersCache: { fileCount: 0, totalBytes: 0, files: [] },
+    };
+
+    const eventEntry = createDiagnosticEntry(
+      'worker',
+      'eval',
+      'info',
+      'sandbox_rule_tested',
+      'Live Rule Sandbox evaluated in 4ms',
+      {
+        videoId: 'gtaGame9999',
+        category: 'Gaming',
+        categoryDetail: 'Game: Grand Theft Auto V',
+        structuredInfo: [
+          { kind: 'game', label: 'Grand Theft Auto V' },
+          { kind: 'location', label: 'Tokyo, Japan' },
+          { kind: 'entity', label: 'Arcane' },
+        ],
+        gameTitle: 'Grand Theft Auto V',
+        location: 'Tokyo, Japan',
+        matchedExcerpt: 'Grand Theft Auto V',
+        matchDetail: 'Game',
+        channelUrl: 'https://www.youtube.com/@SecretGamerHandle',
+        animatedPreviewUrl:
+          'https://i.ytimg.com/an_webp/gtaGame9999/mqdefault_6s.webp?du=3000&sqp=SECRET_TOKEN&rs=SECRET_RS',
+      }
+    );
+
+    const redacted = buildDiagnosticExportBundle({
+      redactionMode: 'redacted',
+      environment: baseEnv,
+      rules: [],
+      recentActivity: [
+        {
+          id: 5,
+          timestamp: 5000,
+          videoId: 'gtaGame9999',
+          title: 'Secret Stunt Video',
+          channelName: 'Secret Gamer',
+          surface: 'feed',
+          action: 'highlighted',
+          ruleId: 'rule-gta',
+          ruleName: 'GTA',
+          modality: 'description_tags',
+          matchSource: 'video_info',
+          matchedExcerpt: 'Grand Theft Auto V',
+          matchDetail: 'Game',
+          score: 0.92,
+        },
+      ],
+      eventsNewestFirst: [{ ...eventEntry, id: 10 }],
+      saltForTests: 'structured-info-salt',
+    });
+
+    const serialized = JSON.stringify(redacted);
+    expect(serialized).not.toContain('Grand Theft Auto V');
+    expect(serialized).not.toContain('Tokyo, Japan');
+    expect(serialized).not.toContain('Arcane');
+    expect(serialized).not.toContain('gtaGame9999');
+    expect(serialized).not.toContain('SecretGamerHandle');
+    expect(serialized).not.toContain('SECRET_TOKEN');
+    expect(serialized).not.toContain('SECRET_RS');
+    expect(redacted.events[0].data?.channelUrl).toMatch(
+      /^https:\/\/www\.youtube\.com\/@chan_[0-9a-f]+$/
+    );
+    expect(redacted.events[0].data?.animatedPreviewUrl).toMatch(
+      /^https:\/\/i\.ytimg\.com\/an_webp\/vid_[0-9a-f]+\/mqdefault_6s\.webp$/
+    );
+    expect(redacted.recentActivity[0].matchSource).toBe('video_info');
+    expect(redacted.recentActivity[0].matchDetail).toBe('Game');
+    expect(redacted.summary.activityCounts.byMatchSource.video_info).toBe(1);
+    const evStructured = redacted.events[0].data?.structuredInfo as Array<{
+      kind: string;
+      label: string;
+    }>;
+    expect(evStructured[0].kind).toBe('game');
+    expect(evStructured[0].label).toContain('[redacted videoInfo');
+    expect(evStructured[1].kind).toBe('location');
+    expect(evStructured[1].label).toContain('[redacted videoInfo');
+  });
+
+  it('emits an actionable hint when a Smart AI model download is paused', () => {
+    const hints = computeDiagnosticHints({
+      settings: { ...DEFAULT_SETTINGS, aiEnabled: true },
+      modelStatus: {
+        state: 'paused',
+        buildMode: 'cws',
+        modelPack: 'multilingual-lite',
+        modelId: 'test',
+        activeBackend: 'keyword-only',
+        webgpuAvailable: false,
+        downloadProgress: 40,
+        bundledModels: [],
+      },
+      rules: [],
+    });
+    expect(hints.some((h) => h.toLowerCase().includes('paused'))).toBe(true);
   });
 });

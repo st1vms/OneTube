@@ -3,15 +3,18 @@ import type {
   CacheStats,
   CaptionCue,
   CaptionTrackInfo,
+  CardCaptionSegment,
   DiagnosticExportBundle,
   DiagnosticLogEntry,
   DiagnosticRedactionMode,
   ExtensionSettings,
   ModelPackId,
   ModelStatus,
+  PageStats,
   Rule,
   RuleMatch,
   SessionStats,
+  StructuredVideoInfoItem,
   VideoCardInput,
   VideoEvaluationResult,
   WatchCaptionMatch,
@@ -66,6 +69,10 @@ export type ContentToSwMessage =
       clientVersion?: string;
     }
   | {
+      type: 'PAGE_STATS_UPDATED';
+      stats: PageStats;
+    }
+  | {
       type: 'DIAGNOSTIC_LOG_BATCH';
       entries: Array<Omit<DiagnosticLogEntry, 'id'>>;
     };
@@ -79,7 +86,11 @@ export type RulesUpdateReason =
 
 // Messages from Service Worker -> Content Script (over Port)
 export type SwToContentMessage =
-  | { type: 'VIDEO_EVALUATED'; result: VideoEvaluationResult }
+  | {
+      type: 'VIDEO_EVALUATED';
+      result: VideoEvaluationResult;
+      meta?: { title?: string; channelName?: string; channelUrl?: string };
+    }
   | { type: 'VIDEO_VISUAL_DONE'; videoId: string; ruleSetHash: string }
   | { type: 'WATCH_CAPTION_MATCHES'; videoId: string; matches: WatchCaptionMatch[] }
   | { type: 'WATCH_FRAME_MATCH'; videoId: string; timestampSec: number; match: RuleMatch | null }
@@ -121,6 +132,14 @@ export type SwToOffscreenMessage =
       thumbnailFramesBase64?: string[];
     }
   | {
+      type: 'EVALUATE_VIDEO_CAPTIONS_JOB';
+      tabId: number;
+      ruleSetHash: string;
+      video: VideoCardInput;
+      captionSegments: CardCaptionSegment[];
+      captionLanguage?: string;
+    }
+  | {
       type: 'EVALUATE_CAPTIONS_JOB';
       tabId: number;
       videoId: string;
@@ -152,6 +171,7 @@ export type SwToOffscreenMessage =
       sampleDescription?: string;
       sampleTags?: string[];
       sampleCategory?: string;
+      sampleStructuredInfo?: StructuredVideoInfoItem[];
       sampleIsLive?: boolean;
       sampleIsOfficialMusicTrack?: boolean;
       sampleImageBase64?: string;
@@ -162,6 +182,9 @@ export type SwToOffscreenMessage =
       videoMeta?: TestVideoMeta;
     }
   | { type: 'DOWNLOAD_MODEL_PACK'; modelPack: ModelPackId }
+  | { type: 'PAUSE_MODEL_DOWNLOAD' }
+  | { type: 'RESUME_MODEL_DOWNLOAD'; modelPack?: ModelPackId }
+  | { type: 'CANCEL_MODEL_DOWNLOAD' }
   | { type: 'CLEAR_MODEL_CACHE'; requestId?: string }
   | { type: 'CLEAR_EMBEDDING_CACHE' }
   | { type: 'GET_STATUS' }
@@ -179,6 +202,7 @@ export interface TestVideoMeta {
   descriptionPreview?: string;
   tagsCount?: number;
   category?: string;
+  structuredInfo?: StructuredVideoInfoItem[];
   hasDescription?: boolean;
 }
 
@@ -217,12 +241,20 @@ export type OffscreenToSwMessage =
       queueDepth: number;
       processingQueue: boolean;
       completedJobsCount: number;
+      progressCounter?: number;
       modelState: ModelStatus['state'];
     }
   | { type: 'MODEL_STATUS'; status: ModelStatus; reconnected?: boolean }
   | { type: 'VIDEO_RESULT'; tabId: number; result: VideoEvaluationResult }
   | {
       type: 'VISUAL_JOB_DONE';
+      tabId: number;
+      videoId: string;
+      ruleSetHash: string;
+      evaluated: boolean;
+    }
+  | {
+      type: 'CAPTIONS_JOB_DONE';
       tabId: number;
       videoId: string;
       ruleSetHash: string;
@@ -280,6 +312,9 @@ export type UiRequestMessage =
     }
   | { type: 'UI_CLEAR_EMBEDDINGS' }
   | { type: 'UI_DOWNLOAD_MODELS'; modelPack: ModelPackId }
+  | { type: 'UI_PAUSE_MODEL_DOWNLOAD' }
+  | { type: 'UI_RESUME_MODEL_DOWNLOAD'; modelPack?: ModelPackId }
+  | { type: 'UI_CANCEL_MODEL_DOWNLOAD' }
   | { type: 'UI_CLEAR_MODEL_CACHE' }
   | {
       type: 'UI_TEST_RULE';
@@ -303,7 +338,7 @@ export interface UiSnapshotResponse {
   rules: Rule[];
   settings: ExtensionSettings;
   stats: SessionStats;
-  pageStats: SessionStats | null;
+  pageStats: PageStats | null;
   modelStatus: ModelStatus;
   cacheStats: CacheStats;
   activeWatchContext: WatchContext | null;
@@ -328,6 +363,19 @@ export interface UiClearModelCacheResponse {
   deletedFiles: number;
   freedBytes: number;
   error?: string;
+}
+
+export interface ShortsSequenceItem {
+  videoId: string;
+  title?: string;
+  channelName?: string;
+  thumbnailUrl?: string;
+}
+
+export interface CardInteractionMetaItem {
+  videoId: string;
+  channelUrl?: string;
+  animatedPreviewUrl?: string;
 }
 
 export type MainWorldBridgePayload =
@@ -359,18 +407,47 @@ export type MainWorldBridgePayload =
       description?: string;
       tags?: string[];
       category?: string;
+      structuredInfo?: StructuredVideoInfoItem[];
       isLive?: boolean;
       isAd?: boolean;
       isAgeRestricted?: boolean;
     }
   | {
       channel: typeof MAIN_WORLD_CHANNEL;
+      type: 'SHORTS_SEQUENCE_ITEMS';
+      items: ShortsSequenceItem[];
+    }
+  | {
+      channel: typeof MAIN_WORLD_CHANNEL;
+      type: 'SHORTS_NAVIGATE_DONE';
+      videoId: string;
+      found: boolean;
+    }
+  | {
+      channel: typeof MAIN_WORLD_CHANNEL;
       type: 'YT_INNERTUBE_CONFIG';
       apiKey?: string;
       clientVersion?: string;
+    }
+  | {
+      channel: typeof MAIN_WORLD_CHANNEL;
+      type: 'CARD_INTERACTION_META';
+      items: CardInteractionMetaItem[];
+    }
+  | {
+      channel: typeof MAIN_WORLD_CHANNEL;
+      type: 'CARD_DISMISSED';
+      videoId: string;
+      scope: 'video' | 'channel';
+      channelName?: string;
+      channelUrl?: string;
     };
 
 export type MainWorldRequestPayload =
+  | {
+      channel: typeof MAIN_WORLD_CHANNEL;
+      type: 'BRIDGE_READY';
+    }
   | {
       channel: typeof MAIN_WORLD_CHANNEL;
       type: 'REQUEST_WATCH_CAPTIONS';
@@ -380,4 +457,20 @@ export type MainWorldRequestPayload =
       channel: typeof MAIN_WORLD_CHANNEL;
       type: 'SHORTS_PLAYER_CONTROL';
       action: 'pause' | 'play';
+    }
+  | {
+      channel: typeof MAIN_WORLD_CHANNEL;
+      type: 'SHORTS_NAVIGATE_TO_VIDEO';
+      videoId: string;
+      direction?: 'prev' | 'next';
+      expectedHops?: number;
+      beyondTargetIds?: string[];
+    }
+  | {
+      channel: typeof MAIN_WORLD_CHANNEL;
+      type: 'OPEN_NATIVE_CARD_MENU';
+      requestId: string;
+      videoId?: string;
+      channelName?: string;
+      channelUrl?: string;
     };

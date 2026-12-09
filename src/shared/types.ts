@@ -14,6 +14,7 @@ export type MatchSource =
   | 'title'
   | 'channel'
   | 'category'
+  | 'video_info'
   | 'description'
   | 'tag'
   | 'title_semantic'
@@ -23,9 +24,17 @@ export type MatchSource =
   | 'thumbnail'
   | 'cross_modal'
   | 'caption'
+  | 'caption_semantic'
   | 'video_frame'
   | 'shorts_ad'
   | 'age_restricted';
+
+export type StructuredVideoInfoKind = 'game' | 'entity' | 'location';
+
+export interface StructuredVideoInfoItem {
+  kind: StructuredVideoInfoKind;
+  label: string;
+}
 
 export const SHORTS_AD_RULE_ID = 'builtin:hide-shorts-ads';
 export const SHORTS_AD_RULE_NAME = 'Hide Ads in Shorts';
@@ -61,9 +70,9 @@ export interface Rule {
   surfaces: Record<SurfaceType, boolean>;
   modalities: {
     text: boolean;
-    /** Match against authoritative YouTube category, Live, and Mix labels (defaults to true when omitted) */
+    /** Match against authoritative YouTube category, structured video info (Game/Show/Podcast/Course/Location), Live, and Mix labels (defaults to true when omitted) */
     category?: boolean;
-    /** Match against video/Short description and YouTube tags/hashtags (defaults to true when omitted) */
+    /** Match against video/Short description, chapters, and YouTube tags/hashtags (defaults to true when omitted) */
     description?: boolean;
     visual: boolean;
     captions: boolean;
@@ -80,11 +89,17 @@ export interface VideoCardInput {
   surface: SurfaceType;
   title: string;
   channelName: string;
+  /** Canonical YouTube channel URL (e.g. `https://www.youtube.com/@handle` or `/channel/UC...`) */
+  channelUrl?: string;
+  /** Validated YouTube animated hover preview URL (`https://i.ytimg.com/an_webp/...`) */
+  animatedPreviewUrl?: string;
   snippet?: string;
   description?: string;
   tags?: string[];
   /** Authoritative YouTube microformat category (e.g. "Music", "Gaming", "Sports") */
   category?: string;
+  /** Authoritative non-music structured YouTube video info (e.g. attached Game, Movie/Show, Podcast, Course, or Location) */
+  structuredInfo?: StructuredVideoInfoItem[];
   /** True when the video is a live stream or live premiere */
   isLive?: boolean;
   /** True when the card is a YouTube Mix/Radio playlist */
@@ -146,6 +161,11 @@ export interface CaptionWindow {
   text: string;
 }
 
+export interface CardCaptionSegment {
+  startSec: number;
+  text: string;
+}
+
 export interface WatchCaptionMatch {
   startSec: number;
   endSec: number;
@@ -174,11 +194,53 @@ export interface ExtensionSettings {
   maxDiagnosticEntries: number;
 }
 
+export type ModelDownloadPhase =
+  | 'preparing'
+  | 'downloading'
+  | 'paused'
+  | 'verifying'
+  | 'initializing_text'
+  | 'initializing_vision'
+  | 'warming_up';
+
+export interface DownloadFileProgress {
+  id: string;
+  file: string;
+  label: string;
+  stage: 'text' | 'vision-text' | 'vision-image';
+  loadedBytes: number;
+  totalBytes: number;
+  progress: number; // 0 - 100
+  status: 'queued' | 'cached' | 'downloading' | 'paused' | 'done' | 'error';
+  speedBytesPerSec?: number;
+}
+
+export interface ModelDownloadDetails {
+  packId: ModelPackId;
+  phase: ModelDownloadPhase;
+  loadedBytes: number;
+  totalBytes: number;
+  networkLoadedBytes: number;
+  networkTotalBytes: number;
+  speedBytesPerSec: number;
+  etaSeconds: number | null;
+  completedFiles: number;
+  totalFiles: number;
+  cachedFiles: number;
+  activeConnections: number;
+  startedAt: number;
+  files: DownloadFileProgress[];
+  canPause: boolean;
+  canResume: boolean;
+  canCancel: boolean;
+}
+
 export interface ModelStatus {
   state:
     | 'uninitialized'
     | 'not_downloaded'
     | 'downloading'
+    | 'paused'
     | 'loading'
     | 'deleting'
     | 'ready'
@@ -187,10 +249,14 @@ export interface ModelStatus {
   modelPack: ModelPackId;
   modelId: string;
   activeBackend: ActiveBackend;
+  textBackend?: ActiveBackend;
+  wasmThreads?: number;
   webgpuAvailable: boolean;
   visionReady?: boolean;
   downloadProgress: number; // 0 - 100
   downloadFile?: string;
+  loadPhase?: ModelDownloadPhase;
+  downloadDetails?: ModelDownloadDetails;
   warning?: string;
   error?: string;
   bundledModels: string[];
@@ -211,6 +277,23 @@ export interface SessionStats {
   cacheHitRate: number;
   activeBackend: ActiveBackend;
   modelState: ModelStatus['state'];
+}
+
+export interface PageStats {
+  /** Active YouTube route ('feed' | 'watch' | 'shorts' | 'other') */
+  route: 'feed' | 'watch' | 'shorts' | 'other';
+  /** Privacy-safe YouTube page bucket ('home' | 'search' | 'subscriptions' | 'watch' | 'shorts' | 'channel' | 'explore' | 'other') */
+  pageType: string;
+  /** Unique videos/Shorts on the current page matched by active Hide rules (including built-in rules) */
+  videosBlocked: number;
+  /** Unique videos on the current page matched by active Highlight rules (excluding Hide+Highlight conflicts) */
+  videosHighlighted: number;
+  /** Unique videos/Shorts evaluated on the current page under the active ruleset */
+  videosScanned: number;
+  /** Average local inference latency (ms) observed on this page */
+  avgInferenceMs: number;
+  /** Effective ruleset hash corresponding to these page counts */
+  ruleSetHash: string;
 }
 
 export interface ActivityLogEntry {
@@ -271,10 +354,13 @@ export interface DiagnosticRuntimeState {
   dnrHeaderRulesRegistered?: boolean;
   pendingOffscreenQueueDepth: number;
   inFlightVisualJobs: number;
+  inFlightCaptionJobs?: number;
+  timedtextCooldownActive?: boolean;
   pass2Queues: {
     meta: number;
     attr: number;
     visual: number;
+    captions?: number;
   };
   activeTabs?: Array<{
     tabIndex: number;
@@ -363,6 +449,7 @@ export interface DiagnosticExportSummary {
   };
   networkHealth: {
     timedtextBlocks: number;
+    cardCaptionCooldowns?: number;
     playerHttpErrors: number;
     playerBotCooldowns: number;
     emptyCardMetaLookups: number;
@@ -381,7 +468,7 @@ export interface DiagnosticExportSummary {
 
 export interface DiagnosticExportBundle {
   schemaVersion: '1.0' | '1.1';
-  app: 'YoutubeOne';
+  app: 'OneTube';
   exportedAt: string;
   redactionMode: DiagnosticRedactionMode;
   disclaimer: string;
