@@ -185,18 +185,35 @@ function connectToServiceWorker(): void {
 
 // Allow the MV3 service worker to nudge an already-open offscreen document after cold wake
 // so handshake readiness never stalls waiting on a disconnect timer.
-chrome.runtime.onMessage.addListener((msg: { type?: string }, _sender, sendResponse) => {
-  if (msg?.type === 'YTAI_OFFSCREEN_PING') {
-    if (!port) {
-      connectToServiceWorker();
-    } else if (!announceReadyOnPort() && !port) {
-      connectToServiceWorker();
+chrome.runtime.onMessage.addListener(
+  (msg: { type?: string; forceReconnect?: boolean }, _sender, sendResponse) => {
+    if (msg?.type === 'YTAI_OFFSCREEN_PING') {
+      if (msg.forceReconnect) {
+        if (reconnectTimer !== null) {
+          window.clearTimeout(reconnectTimer);
+          reconnectTimer = null;
+        }
+        if (port) {
+          const stale = port;
+          port = null;
+          try {
+            stale.disconnect();
+          } catch {
+            // Ignore
+          }
+        }
+        connectToServiceWorker();
+      } else if (!port) {
+        connectToServiceWorker();
+      } else if (!announceReadyOnPort() && !port) {
+        connectToServiceWorker();
+      }
+      sendResponse({ ok: true, workerReady, connected: Boolean(port) });
+      return false;
     }
-    sendResponse({ ok: true, workerReady, connected: Boolean(port) });
     return false;
   }
-  return false;
-});
+);
 
 connectToServiceWorker();
 worker.postMessage({ type: 'WORKER_BOOT', paths: bootPaths });

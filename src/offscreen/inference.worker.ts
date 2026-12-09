@@ -148,12 +148,13 @@ const ruleEmbeddingsMemory = new Map<string, RuleEmbeddingBundle>();
 const channelEmbeddingsMemory = new Map<string, Float32Array>();
 const MAX_CHANNEL_EMBEDDINGS = 500;
 const MAX_TRACKED_CARD_MATCHES = 2000;
-const MICRO_BATCH_MAX_JOBS = 8;
-const MICRO_BATCH_MAX_TEXTS = 24;
+const MICRO_BATCH_MAX_JOBS = 4;
+const MICRO_BATCH_MAX_TEXTS = 8;
 let ruleEmbeddingMutex: Promise<void> | null = null;
 const jobQueue: QueuedJob[] = [];
 let processingQueue = false;
 let completedJobsCount = 0;
+let inferenceProgressCounter = 0;
 const tabJobGeneration = new Map<number, number>();
 let globalJobGeneration = 0;
 // Tracks ruleIds already decisively matched for (tabId, tabGen, ruleSetHash, videoId) so
@@ -332,6 +333,7 @@ async function ensureRuleEmbeddings(): Promise<void> {
           (cached && cached.vectors.length === rule.keywords.length
             ? cached.vectors
             : await activeEngine.encodeText(rule.keywords, 'query'));
+        inferenceProgressCounter++;
 
         // Immediately publish EmbeddingGemma text vectors so Pass 1 text semantic matching works right away
         const provisionalBundle: RuleEmbeddingBundle = {
@@ -448,6 +450,7 @@ async function ensureRuleEmbeddings(): Promise<void> {
           flatVisualKeywords.length > 0
             ? await activeEngine.encodeVisualPrompts(flatVisualKeywords)
             : [];
+        inferenceProgressCounter++;
         let offset = 0;
         for (let i = 0; i < needVisualRules.length; i++) {
           const item = needVisualRules[i];
@@ -915,8 +918,8 @@ async function drainQueue(): Promise<void> {
             message: Extract<SwToOffscreenMessage, { type: 'EVALUATE_VIDEO_JOB' }>;
           },
         ];
-        // Coalesce up to 8 compatible video metadata jobs in the same priority band into one
-        // batched ONNX MiniLM call & parallel IDB pass while never delaying Sandbox/Watch jobs!
+        // Coalesce up to 4 compatible video metadata jobs in the same priority band into one
+        // batched EmbeddingGemma call & parallel IDB pass while never delaying Sandbox/Watch jobs!
         while (batch.length < MICRO_BATCH_MAX_JOBS && jobQueue.length > 0) {
           const head = jobQueue[0];
           if (
@@ -1372,6 +1375,7 @@ async function processVideoJobBatch(
         const chunk = docStrings.slice(offset, offset + MICRO_BATCH_MAX_TEXTS);
         const vecs = await activeEngine.encodeText(chunk, 'document');
         allEncodedDocs.push(...vecs);
+        inferenceProgressCounter++;
       }
 
       const allEncodedPassages: Float32Array[] = [];
@@ -1379,6 +1383,7 @@ async function processVideoJobBatch(
         const chunk = passageStrings.slice(offset, offset + MICRO_BATCH_MAX_TEXTS);
         const vecs = await activeEngine.encodeText(chunk, 'passage');
         allEncodedPassages.push(...vecs);
+        inferenceProgressCounter++;
       }
 
       for (let i = 0; i < aiQueue.length; i++) {
@@ -3125,7 +3130,11 @@ self.onmessage = (event: MessageEvent<WorkerInbound>) => {
       currentSettings = msg.settings;
       workerDiag.setEnabled(currentSettings.diagnosticLoggingEnabled ?? true);
       currentRules = msg.rules;
-      currentRuleSetHash = computeRuleSetHash(msg.rules);
+      const nextRuleSetHash = computeRuleSetHash(msg.rules);
+      if (nextRuleSetHash !== currentRuleSetHash) {
+        settledRuleIdsByCard.clear();
+      }
+      currentRuleSetHash = nextRuleSetHash;
 
       // Never cancel an in-flight download/load or tear down a ready engine when the MV3
       // service worker wakes up and reconnects to the offscreen document.
@@ -3421,6 +3430,7 @@ self.onmessage = (event: MessageEvent<WorkerInbound>) => {
         queueDepth: jobQueue.length,
         processingQueue,
         completedJobsCount,
+        progressCounter: completedJobsCount + inferenceProgressCounter,
         modelState: currentStatus.state,
       });
       break;

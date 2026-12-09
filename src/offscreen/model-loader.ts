@@ -903,22 +903,50 @@ export async function loadInferenceEngine(options: {
       return next;
     };
 
+    const yieldToEventLoop = (): Promise<void> =>
+      new Promise<void>((resolve) => setTimeout(resolve, 0));
+
     const encodeText = (texts: string[], mode: TextEncodeMode = 'document'): Promise<Float32Array[]> => {
       if (texts.length === 0) return Promise.resolve([]);
       return runTextSerialized(async () => {
         if (textDisposed || !textModel) return [];
-        const formatted = texts.map((t) => formatGemmaText(t, mode));
-        const inputs = textTokenizer(formatted, {
-          padding: true,
-          truncation: true,
-        });
-        const out = (await withTimeout(
-          (textModel as unknown as (inp: unknown) => Promise<Record<string, unknown>>)(inputs),
-          25000,
-          'EmbeddingGemma text inference'
-        )) as Record<string, unknown>;
-        const tensor = pickEmbeddingTensor(out);
-        return tensor ? extractRowsFromTensor(tensor) : [];
+        const maxChunk =
+          activeTextBackend === 'wasm'
+            ? mode === 'passage'
+              ? 2
+              : mode === 'query'
+                ? 8
+                : 4
+            : 12;
+        const runSingleBatch = async (batch: string[]): Promise<Float32Array[]> => {
+          const formatted = batch.map((t) => formatGemmaText(t, mode));
+          const inputs = textTokenizer(formatted, {
+            padding: true,
+            truncation: true,
+          });
+          const out = (await withTimeout(
+            (textModel as unknown as (inp: unknown) => Promise<Record<string, unknown>>)(inputs),
+            25000,
+            'EmbeddingGemma text inference'
+          )) as Record<string, unknown>;
+          const tensor = pickEmbeddingTensor(out);
+          return tensor ? extractRowsFromTensor(tensor) : [];
+        };
+
+        if (texts.length <= maxChunk) {
+          return runSingleBatch(texts);
+        }
+
+        const results: Float32Array[] = [];
+        for (let offset = 0; offset < texts.length; offset += maxChunk) {
+          if (textDisposed || !textModel) return [];
+          const rows = await runSingleBatch(texts.slice(offset, offset + maxChunk));
+          results.push(...rows);
+          if (offset + maxChunk < texts.length) {
+            await yieldToEventLoop();
+          }
+        }
+        return results;
       });
     };
 
@@ -946,7 +974,7 @@ export async function loadInferenceEngine(options: {
     ];
     const queryAnchorVecs = await withTimeout(
       encodeText(queryAnchorBatch, 'query'),
-      35000,
+      60000,
       'EmbeddingGemma query anchor warmup'
     );
     if (
@@ -1175,25 +1203,43 @@ export async function loadInferenceEngine(options: {
 
       const runSiglipTextPrompts = async (prompts: string[]): Promise<Float32Array[]> => {
         if (prompts.length === 0 || !siglipTextModel) return [];
-        const inputs = siglipTokenizer(
-          prompts.map((p) => p.trim().toLowerCase()),
-          {
-            padding: 'max_length',
-            truncation: true,
-            max_length: 64,
+        const runSlice = async (slice: string[]): Promise<Float32Array[]> => {
+          if (!siglipTextModel) return [];
+          const inputs = siglipTokenizer(
+            slice.map((p) => p.trim().toLowerCase()),
+            {
+              padding: 'max_length',
+              truncation: true,
+              max_length: 64,
+            }
+          );
+          const out = (await (
+            siglipTextModel as unknown as (inp: unknown) => Promise<Record<string, unknown>>
+          )(inputs)) as Record<string, unknown>;
+          const tensor = pickEmbeddingTensor(out);
+          return tensor ? extractRowsFromTensor(tensor) : [];
+        };
+
+        const MAX_SIGLIP_PROMPTS = 8;
+        if (prompts.length <= MAX_SIGLIP_PROMPTS) {
+          return runSlice(prompts);
+        }
+        const results: Float32Array[] = [];
+        for (let offset = 0; offset < prompts.length; offset += MAX_SIGLIP_PROMPTS) {
+          if (!siglipTextModel) return [];
+          const rows = await runSlice(prompts.slice(offset, offset + MAX_SIGLIP_PROMPTS));
+          results.push(...rows);
+          if (offset + MAX_SIGLIP_PROMPTS < prompts.length) {
+            await yieldToEventLoop();
           }
-        );
-        const out = (await (
-          siglipTextModel as unknown as (inp: unknown) => Promise<Record<string, unknown>>
-        )(inputs)) as Record<string, unknown>;
-        const tensor = pickEmbeddingTensor(out);
-        return tensor ? extractRowsFromTensor(tensor) : [];
+        }
+        return results;
       };
 
       const encodeEnsembledSiglipLabels = async (labels: string[]): Promise<Float32Array[]> => {
         if (labels.length === 0 || !siglipTextModel) return [];
         const out: Float32Array[] = [];
-        const CHUNK = 24;
+        const CHUNK = 8;
         for (let i = 0; i < labels.length; i += CHUNK) {
           const slice = labels.slice(i, i + CHUNK);
           const ensembledPrompts = buildSymmetricSiglipPrompts(slice);
@@ -1205,6 +1251,9 @@ export async function loadInferenceEngine(options: {
               SIGLIP2_PROMPT_TEMPLATES.length
             )
           );
+          if (i + CHUNK < labels.length) {
+            await yieldToEventLoop();
+          }
         }
         return out;
       };
@@ -1458,7 +1507,7 @@ export async function loadInferenceEngine(options: {
           if (missing.length > 0) {
             const encoded = await withTimeout(
               encodeEnsembledSiglipLabels(missing),
-              25000,
+              60000,
               'SigLIP 2 visual prompt encoding'
             );
             for (let i = 0; i < missing.length; i++) {

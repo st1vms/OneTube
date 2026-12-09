@@ -241,6 +241,7 @@ export type OffscreenToSwMessage =
       queueDepth: number;
       processingQueue: boolean;
       completedJobsCount: number;
+      progressCounter?: number;
       modelState: ModelStatus['state'];
     }
   | { type: 'MODEL_STATUS'; status: ModelStatus; reconnected?: boolean }

@@ -91,6 +91,15 @@ import {
   hasOffscreenDocument,
   recreateOffscreenDocument,
 } from './offscreen-manager';
+import {
+  OFFSCREEN_READY_RECOVERY_MS,
+  OFFSCREEN_READY_RETRY_MS,
+  WORKER_LIVENESS_INITIAL_DELAY_MS,
+  WORKER_PING_RETRY_DELAY_MS,
+  WORKER_PING_TIMEOUT_MS,
+  decideWorkerPingTimeout,
+  decideWorkerPongStall,
+} from './offscreen-liveness';
 
 interface TabPageStats {
   ruleSetHash: string;
@@ -402,6 +411,8 @@ let lastObservedWorkerProgressAt = Date.now();
 let workerLivenessTimer: ReturnType<typeof setTimeout> | null = null;
 let workerPingTimeoutTimer: ReturnType<typeof setTimeout> | null = null;
 let activeWorkerPingId: string | null = null;
+let consecutiveWorkerPingTimeouts = 0;
+let offscreenRecoveryRetrySent = false;
 const pendingOffscreenQueue: SwToOffscreenMessage[] = [];
 
 let cachedRules: Rule[] = [];
@@ -672,6 +683,7 @@ function clearOffscreenRecoveryTimer(): void {
     clearTimeout(offscreenRecoveryTimer);
     offscreenRecoveryTimer = null;
   }
+  offscreenRecoveryRetrySent = false;
 }
 
 function clearWorkerLivenessTimers(): void {
@@ -684,11 +696,13 @@ function clearWorkerLivenessTimers(): void {
     workerPingTimeoutTimer = null;
   }
   activeWorkerPingId = null;
+  consecutiveWorkerPingTimeouts = 0;
 }
 
 function noteWorkerActivity(clearAwaiting: boolean): void {
   lastWorkerActivityAt = Date.now();
   lastObservedWorkerProgressAt = lastWorkerActivityAt;
+  consecutiveWorkerPingTimeouts = 0;
   if (clearAwaiting) {
     awaitingWorkerResponseSince = null;
     clearWorkerLivenessTimers();
@@ -756,7 +770,7 @@ function recoverStalledOffscreen(reason: string, extra?: Record<string, unknown>
     });
 }
 
-function scheduleWorkerLivenessCheck(delayMs = 10000): void {
+function scheduleWorkerLivenessCheck(delayMs = WORKER_LIVENESS_INITIAL_DELAY_MS): void {
   if (!offscreenReady || !offscreenPort || awaitingWorkerResponseSince === null) return;
   if (workerLivenessTimer !== null || workerPingTimeoutTimer !== null) return;
   workerLivenessTimer = setTimeout(() => {
@@ -769,7 +783,7 @@ function scheduleWorkerLivenessCheck(delayMs = 10000): void {
       currentModelStatus.state === 'loading' ||
       currentModelStatus.state === 'deleting';
     if (isBusyLifecycle && now - lastWorkerActivityAt < 45000) {
-      scheduleWorkerLivenessCheck(10000);
+      scheduleWorkerLivenessCheck(WORKER_PING_RETRY_DELAY_MS);
       return;
     }
 
@@ -778,7 +792,10 @@ function scheduleWorkerLivenessCheck(delayMs = 10000): void {
     try {
       offscreenPort.postMessage({ type: 'WORKER_PING', pingId } satisfies SwToOffscreenMessage);
     } catch {
-      recoverStalledOffscreen('worker_ping_post_failed');
+      offscreenPort = null;
+      offscreenReady = false;
+      clearWorkerLivenessTimers();
+      void bootOffscreen(false);
       return;
     }
 
@@ -786,10 +803,31 @@ function scheduleWorkerLivenessCheck(delayMs = 10000): void {
       workerPingTimeoutTimer = null;
       if (activeWorkerPingId !== pingId) return;
       activeWorkerPingId = null;
+      consecutiveWorkerPingTimeouts++;
+      const awaitingMs = awaitingWorkerResponseSince
+        ? Date.now() - awaitingWorkerResponseSince
+        : 0;
+      if (decideWorkerPingTimeout(consecutiveWorkerPingTimeouts) === 'retry') {
+        swDiag.log(
+          'lifecycle',
+          'warn',
+          'worker_ping_slow',
+          `Inference worker ping #${consecutiveWorkerPingTimeouts} timed out; waiting before recovery`,
+          {
+            missedPings: consecutiveWorkerPingTimeouts,
+            awaitingMs,
+            modelState: currentModelStatus.state,
+            activeBackend: currentModelStatus.activeBackend,
+          }
+        );
+        scheduleWorkerLivenessCheck(WORKER_PING_RETRY_DELAY_MS);
+        return;
+      }
       recoverStalledOffscreen('worker_ping_timeout', {
-        awaitingMs: awaitingWorkerResponseSince ? Date.now() - awaitingWorkerResponseSince : 0,
+        missedPings: consecutiveWorkerPingTimeouts,
+        awaitingMs,
       });
-    }, 4000);
+    }, WORKER_PING_TIMEOUT_MS);
   }, delayMs);
 }
 
@@ -807,7 +845,7 @@ function markJobDispatchedToWorker(msg: SwToOffscreenMessage): void {
   if (awaitingWorkerResponseSince === null) {
     awaitingWorkerResponseSince = Date.now();
   }
-  scheduleWorkerLivenessCheck(10000);
+  scheduleWorkerLivenessCheck(WORKER_LIVENESS_INITIAL_DELAY_MS);
 }
 
 function scheduleOffscreenRecoveryWatchdog(): void {
@@ -817,8 +855,30 @@ function scheduleOffscreenRecoveryWatchdog(): void {
     if (offscreenReady || offscreenRecoveryInFlight) return;
     if (pendingOffscreenQueue.length === 0 && pendingRuleTests.size === 0) return;
 
+    if (!offscreenRecoveryRetrySent) {
+      offscreenRecoveryRetrySent = true;
+      if (typeof chrome !== 'undefined' && chrome.runtime?.sendMessage) {
+        void chrome.runtime
+          .sendMessage({ type: 'YTAI_OFFSCREEN_PING', forceReconnect: true })
+          .catch(() => {});
+      }
+      swDiag.log(
+        'lifecycle',
+        'warn',
+        'offscreen_ready_retry_ping',
+        'Nudging offscreen document to reconnect before recovery'
+      );
+      offscreenRecoveryTimer = setTimeout(() => {
+        offscreenRecoveryTimer = null;
+        if (offscreenReady || offscreenRecoveryInFlight) return;
+        if (pendingOffscreenQueue.length === 0 && pendingRuleTests.size === 0) return;
+        recoverStalledOffscreen('offscreen_ready_timeout');
+      }, OFFSCREEN_READY_RECOVERY_MS - OFFSCREEN_READY_RETRY_MS);
+      return;
+    }
+
     recoverStalledOffscreen('offscreen_ready_timeout');
-  }, 4500);
+  }, OFFSCREEN_READY_RETRY_MS);
 }
 
 function sendToOffscreen(msg: SwToOffscreenMessage): void {
@@ -864,7 +924,10 @@ async function bootOffscreen(downloadIfMissing: boolean): Promise<void> {
     if (alreadyOpen && !offscreenReady && typeof chrome !== 'undefined' && chrome.runtime?.sendMessage) {
       // Nudge already-open offscreen page after MV3 SW cold wake so it reconnects immediately
       try {
-        await chrome.runtime.sendMessage({ type: 'YTAI_OFFSCREEN_PING' });
+        await chrome.runtime.sendMessage({
+          type: 'YTAI_OFFSCREEN_PING',
+          forceReconnect: !offscreenPort,
+        });
       } catch {
         // Offscreen may still be initializing; watchdog handles recovery if needed
       }
@@ -2573,14 +2636,17 @@ function handleOffscreenMessage(msg: OffscreenToSwMessage): void {
         break;
       }
       activeWorkerPingId = null;
+      consecutiveWorkerPingTimeouts = 0;
 
       if (awaitingWorkerResponseSince === null) {
         break;
       }
 
+      const observedProgress = msg.progressCounter ?? msg.completedJobsCount;
+
       if (!msg.processingQueue && msg.queueDepth === 0 && pendingRuleTests.size === 0) {
         // Worker already finished or dropped stale/cancelled jobs cleanly
-        lastObservedWorkerCompletedJobs = msg.completedJobsCount;
+        lastObservedWorkerCompletedJobs = observedProgress;
         lastObservedWorkerProgressAt = Date.now();
         awaitingWorkerResponseSince = null;
         clearWorkerLivenessTimers();
@@ -2588,22 +2654,23 @@ function handleOffscreenMessage(msg: OffscreenToSwMessage): void {
       }
 
       const now = Date.now();
-      if (msg.completedJobsCount !== lastObservedWorkerCompletedJobs) {
-        // Worker is actively finishing jobs (e.g. background CLIP thumbnails that didn't match):
+      if (observedProgress !== lastObservedWorkerCompletedJobs) {
+        // Worker is actively finishing jobs (or advancing sub-job WASM chunks):
         // update progress timestamp and never falsely restart a healthy busy worker!
-        lastObservedWorkerCompletedJobs = msg.completedJobsCount;
+        lastObservedWorkerCompletedJobs = observedProgress;
         lastObservedWorkerProgressAt = now;
-        scheduleWorkerLivenessCheck(10000);
+        scheduleWorkerLivenessCheck(WORKER_PING_RETRY_DELAY_MS);
         break;
       }
 
       const stalledMs = now - Math.max(awaitingWorkerResponseSince, lastObservedWorkerProgressAt);
-      const isBusyLifecycle =
-        msg.modelState === 'downloading' ||
-        msg.modelState === 'loading' ||
-        msg.modelState === 'deleting';
-      const maxAllowedStallMs = isBusyLifecycle ? 60000 : 30000;
-      if (msg.processingQueue && stalledMs >= maxAllowedStallMs) {
+      if (
+        decideWorkerPongStall({
+          processingQueue: msg.processingQueue,
+          stalledMs,
+          modelState: msg.modelState,
+        }) === 'recover'
+      ) {
         recoverStalledOffscreen('worker_queue_stalled', {
           stalledMs,
           queueDepth: msg.queueDepth,
@@ -2612,7 +2679,7 @@ function handleOffscreenMessage(msg: OffscreenToSwMessage): void {
           workerModelState: msg.modelState,
         });
       } else {
-        scheduleWorkerLivenessCheck(8000);
+        scheduleWorkerLivenessCheck(WORKER_PING_RETRY_DELAY_MS);
       }
       break;
     }
