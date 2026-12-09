@@ -213,6 +213,7 @@ export interface LoadedEngine {
   cacheModelId: string;
   backend: ActiveBackend;
   textBackend: ActiveBackend;
+  wasmThreads: number;
   encodeText: (texts: string[], mode?: TextEncodeMode) => Promise<Float32Array[]>;
   /** Returns 1 L2-normalized 768-d SigLIP 2 vector per keyword (or empty Float32Array(0) when blank) */
   encodeVisualPrompts?: (keywords: string[]) => Promise<Float32Array[]>;
@@ -237,6 +238,14 @@ export interface LoadedEngine {
   /** Keywords pre-encoded (or cached) in SigLIP 2 prompt space */
   preEncodedVisualPrompts?: Map<string, Float32Array>;
   dispose: () => Promise<void>;
+}
+
+export function resolveWasmThreadCount(
+  isolated: boolean,
+  hardwareConcurrency?: number
+): number {
+  if (!isolated) return 1;
+  return Math.min(4, Math.max(2, Math.floor((hardwareConcurrency || 4) - 1)));
 }
 
 export function buildLengthSortedChunks(
@@ -722,14 +731,16 @@ export async function loadInferenceEngine(options: {
   const initialInventory = await inspectCachedModelPacks({ preferWebGpuFp16 });
   const isCached = bundled || initialInventory.cachedPacks.includes(pack.id);
 
-  // CRITICAL FOR CHROME MV3:
-  // Extension offscreen pages do not have COOP/COEP headers (`crossOriginIsolated === false`),
-  // so `numThreads > 1` causes onnxruntime-web to stall trying to spawn pthread workers!
+  // Use multi-threaded WASM SIMD when COOP/COEP cross-origin isolation is active
+  // (unlocked via manifest.json); fall back safely to 1 thread when unavailable.
   const isolated = typeof crossOriginIsolated !== 'undefined' && crossOriginIsolated;
-  const resolvedNumThreads = isolated ? Math.min(4, navigator.hardwareConcurrency || 2) : 1;
+  let activeWasmThreads = resolveWasmThreadCount(
+    isolated,
+    typeof navigator !== 'undefined' ? navigator.hardwareConcurrency : undefined
+  );
   if (env.backends?.onnx?.wasm) {
     env.backends.onnx.wasm.wasmPaths = paths.ortUrl;
-    env.backends.onnx.wasm.numThreads = resolvedNumThreads;
+    env.backends.onnx.wasm.numThreads = activeWasmThreads;
     env.backends.onnx.wasm.proxy = false;
   }
   env.useBrowserCache = true;
@@ -753,7 +764,7 @@ export async function loadInferenceEngine(options: {
     webgpuAvailable,
     webgpuHasF16: webgpuCaps.hasF16,
     crossOriginIsolated: isolated,
-    wasmNumThreads: resolvedNumThreads,
+    wasmNumThreads: activeWasmThreads,
     initialKeywordCount: initialVisualKeywords.length,
   });
 
@@ -932,48 +943,90 @@ export async function loadInferenceEngine(options: {
       truncation: true,
     });
 
-    for (const cand of textCandidates) {
-      try {
-        const candidateModel = (await AutoModel.from_pretrained(pack.textRepoId, {
-          device: cand.device,
-          dtype: cand.dtype as never,
-          progress_callback: makeProgress(
-            `Step 1/${totalSteps}: Text AI (${cand.device.toUpperCase()})`,
-            6,
-            Math.max(8, textSpan - 4),
-            cand.device,
-            'initializing_text'
-          ),
-        })) as PreTrainedModel;
-
-        if (isCancelled?.()) {
-          await (candidateModel as unknown as { dispose?: () => Promise<void> }).dispose?.();
-          return { engine: null, status: baseStatus };
-        }
-
-        emitStage(
-          'loading',
-          2 + textSpan,
-          `Step 1/${totalSteps}: Warming up text AI (${cand.device.toUpperCase()})...`,
+    const tryLoadTextCandidate = async (cand: {
+      device: 'webgpu' | 'wasm';
+      dtype: string;
+    }): Promise<PreTrainedModel | null> => {
+      const candidateModel = (await AutoModel.from_pretrained(pack.textRepoId, {
+        device: cand.device,
+        dtype: cand.dtype as never,
+        progress_callback: makeProgress(
+          `Step 1/${totalSteps}: Text AI (${cand.device.toUpperCase()})`,
+          6,
+          Math.max(8, textSpan - 4),
           cand.device,
           'initializing_text'
-        );
-        const warmupOut = (await withTimeout(
-          (candidateModel as unknown as (inp: unknown) => Promise<Record<string, unknown>>)(
-            dummyTextInputs
-          ),
-          30000,
-          `EmbeddingGemma warmup (${cand.device})`
-        )) as Record<string, unknown>;
-        if (!pickEmbeddingTensor(warmupOut)) {
-          await (candidateModel as unknown as { dispose?: () => Promise<void> }).dispose?.();
-          throw new Error('Text warmup returned empty tensor');
-        }
+        ),
+      })) as PreTrainedModel;
 
+      if (isCancelled?.()) {
+        await (candidateModel as unknown as { dispose?: () => Promise<void> }).dispose?.();
+        return null;
+      }
+
+      emitStage(
+        'loading',
+        2 + textSpan,
+        `Step 1/${totalSteps}: Warming up text AI (${cand.device.toUpperCase()})...`,
+        cand.device,
+        'initializing_text'
+      );
+      const warmupOut = (await withTimeout(
+        (candidateModel as unknown as (inp: unknown) => Promise<Record<string, unknown>>)(
+          dummyTextInputs
+        ),
+        30000,
+        `EmbeddingGemma warmup (${cand.device})`
+      )) as Record<string, unknown>;
+      if (!pickEmbeddingTensor(warmupOut)) {
+        await (candidateModel as unknown as { dispose?: () => Promise<void> }).dispose?.();
+        throw new Error('Text warmup returned empty tensor');
+      }
+      return candidateModel;
+    };
+
+    for (const cand of textCandidates) {
+      try {
+        const candidateModel = await tryLoadTextCandidate(cand);
+        if (!candidateModel) {
+          return { engine: null, status: baseStatus };
+        }
         textModel = candidateModel;
         activeTextBackend = cand.device;
         break;
       } catch (tErr) {
+        if (cand.device === 'wasm' && activeWasmThreads > 1) {
+          const msg = tErr instanceof Error ? tErr.message : String(tErr);
+          onDiagnostic?.(
+            'warn',
+            'model_wasm_threads_fallback',
+            `Multi-threaded WASM (${activeWasmThreads}T) failed; retrying single-threaded WASM`,
+            { threads: activeWasmThreads, error: msg }
+          );
+          activeWasmThreads = 1;
+          if (env.backends?.onnx?.wasm) {
+            env.backends.onnx.wasm.numThreads = 1;
+          }
+          try {
+            const fallbackModel = await tryLoadTextCandidate(cand);
+            if (!fallbackModel) {
+              return { engine: null, status: baseStatus };
+            }
+            textModel = fallbackModel;
+            activeTextBackend = cand.device;
+            break;
+          } catch (fallbackErr) {
+            const fbMsg = fallbackErr instanceof Error ? fallbackErr.message : String(fallbackErr);
+            textErrors.push(`${cand.device}/${cand.dtype}/1T: ${fbMsg}`);
+            onDiagnostic?.('warn', 'model_text_candidate_failed', `Text model candidate failed on ${cand.device}/${cand.dtype}`, {
+              device: cand.device,
+              dtype: cand.dtype,
+              error: fbMsg,
+            });
+            console.warn(`[ytai-loader] EmbeddingGemma failed on ${cand.device} (${cand.dtype}):`, fallbackErr);
+            continue;
+          }
+        }
         const msg = tErr instanceof Error ? tErr.message : String(tErr);
         textErrors.push(`${cand.device}/${cand.dtype}: ${msg}`);
         onDiagnostic?.('warn', 'model_text_candidate_failed', `Text model candidate failed on ${cand.device}/${cand.dtype}`, {
@@ -1222,6 +1275,7 @@ export async function loadInferenceEngine(options: {
       cacheModelId: `${pack.id}:${pack.cacheVersion}`,
       backend: activeBackend,
       textBackend: activeTextBackend,
+      wasmThreads: activeWasmThreads,
       encodeText,
       textAnchorVectors,
       textTopicAnchorVectors,
@@ -1256,6 +1310,7 @@ export async function loadInferenceEngine(options: {
         state: 'ready',
         activeBackend: activeTextBackend,
         textBackend: activeTextBackend,
+        wasmThreads: activeWasmThreads,
         visionReady: false,
         downloadProgress: 100,
         loadPhase: undefined,
@@ -1692,6 +1747,7 @@ export async function loadInferenceEngine(options: {
       state: 'ready',
       activeBackend,
       textBackend: activeTextBackend,
+      wasmThreads: activeWasmThreads,
       visionReady: Boolean(engine.encodeImage),
       warning: visionWarning,
       downloadProgress: 100,
@@ -1705,6 +1761,7 @@ export async function loadInferenceEngine(options: {
       packId,
       activeBackend,
       textBackend: activeTextBackend,
+      wasmThreads: activeWasmThreads,
       visionReady: Boolean(engine.encodeImage),
       warning: visionWarning,
       totalMs: Math.round(performance.now() - initStartedAt),

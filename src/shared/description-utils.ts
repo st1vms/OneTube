@@ -1953,6 +1953,35 @@ export function buildTagsSemanticText(tags: string[]): string {
 }
 
 /**
+ * Returns true when `tagsSemanticText` introduces meaningful tokens not already covered by
+ * the video's title or description summary, avoiding redundant separate tag embedding passes
+ * when creator tags merely echo title/description keywords.
+ */
+export function hasNovelTagTerms(
+  tagsSemanticText: string,
+  titleText: string,
+  summaryText: string
+): boolean {
+  const tagMatches = tagsSemanticText.toLocaleLowerCase().match(/[\p{L}\p{N}]{3,}/gu);
+  if (!tagMatches || tagMatches.length === 0) return false;
+  const tagWords = new Set(tagMatches);
+
+  const existingMatches = `${titleText} ${summaryText}`
+    .toLocaleLowerCase()
+    .match(/[\p{L}\p{N}]{3,}/gu);
+  if (!existingMatches || existingMatches.length === 0) return true;
+  const existingWords = new Set(existingMatches);
+
+  let novelCount = 0;
+  for (const w of tagWords) {
+    if (!existingWords.has(w)) {
+      novelCount++;
+    }
+  }
+  return novelCount >= 2 || novelCount / tagWords.size > 0.2;
+}
+
+/**
  * Strips non-speech closed-caption / ASR sound & stage cues across all languages
  * (e.g. `[Music]`, `[संगीत]`, `[Applause]`, `[Música]`, `［音楽］`, `【음악】`, `♪`, `>>`)
  * while preserving actual spoken words and sung lyrics. Returns `''` if only cues or

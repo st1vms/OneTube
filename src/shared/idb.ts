@@ -1,11 +1,12 @@
 import type { ActivityLogEntry, CacheStats, DiagnosticLogEntry } from './types';
 
 const DB_NAME = 'yt_local_ai_db';
-const DB_VERSION = 2;
+const DB_VERSION = 3;
 
 const STORES = {
   VIDEO_EMBEDDINGS: 'videoEmbeddings',
   RULE_EMBEDDINGS: 'ruleEmbeddings',
+  CHANNEL_EMBEDDINGS: 'channelEmbeddings',
   ACTIVITY_LOG: 'activityLog',
   DIAGNOSTIC_LOGS: 'diagnosticLogs',
 } as const;
@@ -34,8 +35,16 @@ export interface RuleEmbeddingRecord {
   updatedAt: number;
 }
 
+export interface ChannelEmbeddingRecord {
+  cacheKey: string; // `${channelLower}:${modelId}`
+  modelId: string;
+  vector: Float32Array;
+  updatedAt: number;
+}
+
 let dbPromise: Promise<IDBDatabase> | null = null;
 let videoEmbeddingWriteCount = 0;
+let channelEmbeddingWriteCount = 0;
 
 function openDb(): Promise<IDBDatabase> {
   if (dbPromise) return dbPromise;
@@ -50,6 +59,10 @@ function openDb(): Promise<IDBDatabase> {
       if (!db.objectStoreNames.contains(STORES.RULE_EMBEDDINGS)) {
         const store = db.createObjectStore(STORES.RULE_EMBEDDINGS, { keyPath: 'cacheKey' });
         store.createIndex('byRuleId', 'ruleId');
+      }
+      if (!db.objectStoreNames.contains(STORES.CHANNEL_EMBEDDINGS)) {
+        const store = db.createObjectStore(STORES.CHANNEL_EMBEDDINGS, { keyPath: 'cacheKey' });
+        store.createIndex('byUpdatedAt', 'updatedAt');
       }
       if (!db.objectStoreNames.contains(STORES.ACTIVITY_LOG)) {
         const store = db.createObjectStore(STORES.ACTIVITY_LOG, {
@@ -150,11 +163,55 @@ export async function putRuleEmbedding(record: RuleEmbeddingRecord): Promise<voi
   await txDone(tx);
 }
 
+export async function getChannelEmbeddingsBatch(
+  cacheKeys: string[]
+): Promise<Map<string, Float32Array>> {
+  const uniqueKeys = [...new Set(cacheKeys.filter(Boolean))];
+  const out = new Map<string, Float32Array>();
+  if (uniqueKeys.length === 0) return out;
+
+  const db = await openDb();
+  const tx = db.transaction(STORES.CHANNEL_EMBEDDINGS, 'readonly');
+  const store = tx.objectStore(STORES.CHANNEL_EMBEDDINGS);
+  const recs = await Promise.all(
+    uniqueKeys.map((key) => reqToPromise(store.get(key)) as Promise<ChannelEmbeddingRecord | undefined>)
+  );
+  for (let i = 0; i < uniqueKeys.length; i++) {
+    const rec = recs[i];
+    if (rec?.vector && rec.vector.length > 0) {
+      out.set(uniqueKeys[i], rec.vector);
+    }
+  }
+  return out;
+}
+
+export async function putChannelEmbedding(
+  record: ChannelEmbeddingRecord,
+  maxCachedChannels = 2000
+): Promise<void> {
+  const db = await openDb();
+  const tx = db.transaction(STORES.CHANNEL_EMBEDDINGS, 'readwrite');
+  tx.objectStore(STORES.CHANNEL_EMBEDDINGS).put(record);
+  await txDone(tx);
+
+  channelEmbeddingWriteCount++;
+  if (maxCachedChannels <= 50 || channelEmbeddingWriteCount % 20 === 0) {
+    const count = await countStore(db, STORES.CHANNEL_EMBEDDINGS);
+    if (count > maxCachedChannels) {
+      await pruneOldest(db, STORES.CHANNEL_EMBEDDINGS, 'byUpdatedAt', count - maxCachedChannels);
+    }
+  }
+}
+
 export async function clearEmbeddingCache(): Promise<void> {
   const db = await openDb();
-  const tx = db.transaction([STORES.VIDEO_EMBEDDINGS, STORES.RULE_EMBEDDINGS], 'readwrite');
+  const tx = db.transaction(
+    [STORES.VIDEO_EMBEDDINGS, STORES.RULE_EMBEDDINGS, STORES.CHANNEL_EMBEDDINGS],
+    'readwrite'
+  );
   tx.objectStore(STORES.VIDEO_EMBEDDINGS).clear();
   tx.objectStore(STORES.RULE_EMBEDDINGS).clear();
+  tx.objectStore(STORES.CHANNEL_EMBEDDINGS).clear();
   await txDone(tx);
 }
 

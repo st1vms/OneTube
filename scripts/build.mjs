@@ -132,6 +132,12 @@ function writeManifest(outDir, mode) {
     content_security_policy: {
       extension_pages: "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'",
     },
+    cross_origin_embedder_policy: {
+      value: 'credentialless',
+    },
+    cross_origin_opener_policy: {
+      value: 'same-origin',
+    },
     content_scripts: [
       {
         matches: ['https://www.youtube.com/*'],

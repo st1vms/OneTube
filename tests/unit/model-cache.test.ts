@@ -4,8 +4,10 @@ import {
   clearTransformersBrowserCache,
   inspectCachedModelPacks,
   resolveVisionCandidates,
+  resolveWasmThreadCount,
   type CacheDeleteProgress,
 } from '../../src/offscreen/model-loader';
+import { hasNovelTagTerms } from '../../src/shared/description-utils';
 import {
   detectCachedPacksFromUrls,
   isPackCachedInUrls,
@@ -290,5 +292,35 @@ describe('Model Cache Inspection, Switching & Progressive Deletion', () => {
     const flattened = chunks.flat().sort((a, b) => a - b);
     expect(flattened).toEqual([0, 1, 2, 3, 4, 5]);
     expect(buildLengthSortedChunks([], 4)).toEqual([]);
+  });
+
+  it('resolves multi-threaded WASM thread counts only when cross-origin isolated', () => {
+    expect(resolveWasmThreadCount(false, 8)).toBe(1);
+    expect(resolveWasmThreadCount(false, 2)).toBe(1);
+    expect(resolveWasmThreadCount(true, 2)).toBe(2);
+    expect(resolveWasmThreadCount(true, 4)).toBe(3);
+    expect(resolveWasmThreadCount(true, 8)).toBe(4);
+    expect(resolveWasmThreadCount(true, 16)).toBe(4);
+  });
+
+  it('skips separate tag encoding when tags repeat title or description terms', () => {
+    expect(
+      hasNovelTagTerms(
+        'quantum physics, mechanics lecture, MIT',
+        'Quantum Physics & Mechanics Lecture',
+        'Full MIT lecture on quantum mechanics'
+      )
+    ).toBe(false);
+
+    expect(
+      hasNovelTagTerms(
+        'anime, shonen, fighting tournament, manga adaptation',
+        'Episode 12 Breakdown',
+        'Weekly review and analysis'
+      )
+    ).toBe(true);
+
+    expect(hasNovelTagTerms('gaming, speedrun', '', '')).toBe(true);
+    expect(hasNovelTagTerms('', 'Some Title', 'Some Summary')).toBe(false);
   });
 });

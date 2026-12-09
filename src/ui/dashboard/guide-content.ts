@@ -293,7 +293,7 @@ export const DASHBOARD_TAB_GUIDES: Record<DashboardTabKey, TabGuideSpec> = {
           },
           {
             label: 'Embedding cache',
-            text: 'Scored video and topic vectors are cached in IndexedDB so repeat visits resolve in milliseconds. Clear cached embeddings if you want to force fresh scoring.',
+            text: 'Scored video, channel, and topic vectors are cached in IndexedDB so repeat visits resolve in milliseconds. Clear cached embeddings if you want to force fresh scoring.',
           },
           {
             label: 'Hardware & FPS (Advanced)',

@@ -250,6 +250,7 @@ export interface ModelStatus {
   modelId: string;
   activeBackend: ActiveBackend;
   textBackend?: ActiveBackend;
+  wasmThreads?: number;
   webgpuAvailable: boolean;
   visionReady?: boolean;
   downloadProgress: number; // 0 - 100

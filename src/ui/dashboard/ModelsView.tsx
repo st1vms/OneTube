@@ -437,11 +437,21 @@ export function ModelsView({
                 Model: <code>{modelStatus.modelId}</code> · WebGPU:{' '}
                 {modelStatus.webgpuAvailable ? 'Supported' : 'Unavailable (WASM SIMD)'} · Active:{' '}
                 <strong>
-                  {modelStatus.activeBackend}
+                  {modelStatus.activeBackend === 'wasm' &&
+                  modelStatus.wasmThreads &&
+                  modelStatus.wasmThreads > 1
+                    ? `wasm (${modelStatus.wasmThreads}T)`
+                    : modelStatus.activeBackend}
                   {modelStatus.textBackend &&
                   modelStatus.visionReady &&
                   modelStatus.textBackend !== modelStatus.activeBackend
-                    ? ` (Text: ${modelStatus.textBackend} · Vision: ${modelStatus.activeBackend})`
+                    ? ` (Text: ${
+                        modelStatus.textBackend === 'wasm' &&
+                        modelStatus.wasmThreads &&
+                        modelStatus.wasmThreads > 1
+                          ? `wasm (${modelStatus.wasmThreads}T)`
+                          : modelStatus.textBackend
+                      } · Vision: ${modelStatus.activeBackend})`
                     : ''}
                 </strong>{' '}
                 · Vision:{' '}
