@@ -401,7 +401,7 @@ describe('Dashboard Right-Hand Guide & Tips Side Panel', () => {
     }
   });
 
-  it('describes the High Visual Precision pack accurately as a WebGPU visual-only precision upgrade sharing the same multilingual text encoder', async () => {
+  it('describes the High Precision pack accurately as a higher-precision 8-bit text + FP16 WebGPU visual upgrade', async () => {
     createMockChrome({ advancedMode: false });
 
     root = createRoot(container);
@@ -421,13 +421,13 @@ describe('Dashboard Right-Hand Guide & Tips Side Panel', () => {
     const mainText = container.querySelector('.dash-main')?.textContent ?? '';
     const guideText = container.querySelector('#dash-guide-panel')?.textContent ?? '';
 
-    expect(mainText).toContain('High Visual Precision (WebGPU)');
-    expect(mainText).toContain('same multilingual text AI as Recommended');
+    expect(mainText).toContain('High Precision (q8 Text + WebGPU Visual)');
+    expect(mainText).toContain('8-bit EmbeddingGemma text AI');
     expect(mainText).toContain('FP16');
     expect(mainText).not.toContain('Extra visual and language accuracy');
 
-    expect(guideText).toContain('High Visual Precision (WebGPU)');
-    expect(guideText).toContain('same multilingual text encoder as Recommended');
+    expect(guideText).toContain('High Precision (q8 Text + WebGPU Visual)');
+    expect(guideText).toContain('8-bit EmbeddingGemma text AI');
     expect(guideText).not.toContain('Extra visual and language accuracy');
   });
 

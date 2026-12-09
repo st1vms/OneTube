@@ -14,68 +14,73 @@ export interface ModelPackDescriptor {
   supportsVision: boolean;
   supportsMultilingual: boolean;
   estimatedDownloadMb: number;
-  /** MiniLM q8 runs fastest and most reliably on WASM SIMD (avoids WebGPU DynamicQuantizeLinear stalls) */
+  /** EmbeddingGemma dtype ('q4' 188 MB WebGPU/WASM or 'q8' 295 MB WASM SIMD) */
   textDtype: string;
-  /** CLIP ViT-B/16 visual text prompt encoder (62 MB q8 on WASM; encodes rule keywords once) */
+  /** True when ONNX weights split across external .onnx_data alongside .onnx */
+  textHasExternalData?: boolean;
+  /** SigLIP 2 Base-16-224 multilingual visual text prompt encoder (270 MB q8 on WASM; encodes rule keywords) */
   visionTextDtype?: string;
-  /** CLIP ViT-B/16 image encoder (thumbnails & /watch frames) */
+  /** SigLIP 2 Base-16-224 image encoder (thumbnails & /watch frames; always avoid buggy q8 vision!) */
   webgpuVisionDtype?: string;
   wasmVisionDtype?: string;
 }
 
-const MINILM_REPO = 'Xenova/paraphrase-multilingual-MiniLM-L12-v2';
-const CLIP_REPO = 'Xenova/clip-vit-base-patch16';
+const EMBEDDING_GEMMA_REPO = 'onnx-community/embeddinggemma-300m-ONNX';
+const SIGLIP2_REPO = 'onnx-community/siglip2-base-patch16-224-ONNX';
 
 export const MODEL_CATALOG: Record<ModelPackId, ModelPackDescriptor> = {
   'multilingual-lite': {
     id: 'multilingual-lite',
     label: 'Multilingual Text + Visual (Recommended)',
     description:
-      'MiniLM multilingual semantic text encoder + quantized CLIP ViT-B/16 visual encoder for titles, captions, thumbnails, and video frames.',
-    repoId: `${MINILM_REPO} + ${CLIP_REPO}`,
-    textRepoId: MINILM_REPO,
-    visionRepoId: CLIP_REPO,
-    cacheVersion: 'clip-v12',
+      'EmbeddingGemma-300M (q4) multilingual semantic text encoder + SigLIP 2 Base multilingual visual encoder for titles, captions, thumbnails, and video frames across 100+ languages.',
+    repoId: `${EMBEDDING_GEMMA_REPO} + ${SIGLIP2_REPO}`,
+    textRepoId: EMBEDDING_GEMMA_REPO,
+    visionRepoId: SIGLIP2_REPO,
+    cacheVersion: 'gemma-q4-siglip2-v1',
     kind: 'dual-multimodal',
     supportsVision: true,
     supportsMultilingual: true,
-    estimatedDownloadMb: 258,
-    textDtype: 'q8',
+    estimatedDownloadMb: 518,
+    textDtype: 'q4',
+    textHasExternalData: true,
     visionTextDtype: 'q8',
-    webgpuVisionDtype: 'q8',
-    wasmVisionDtype: 'q8',
+    webgpuVisionDtype: 'q4',
+    wasmVisionDtype: 'q4',
   },
   'multilingual-balanced': {
     id: 'multilingual-balanced',
-    label: 'Multilingual Text + High-Precision Visual',
+    label: 'Multilingual High Precision (q8 Text + WebGPU Visual)',
     description:
-      'Same quantized MiniLM multilingual text encoder as Recommended + FP16 WebGPU (or quantized CPU fallback) CLIP ViT-B/16 image encoder for higher thumbnail and video frame precision.',
-    repoId: `${MINILM_REPO} + ${CLIP_REPO}`,
-    textRepoId: MINILM_REPO,
-    visionRepoId: CLIP_REPO,
-    cacheVersion: 'clip-fp16-v12',
+      'Higher-precision 8-bit EmbeddingGemma-300M (q8) multilingual text encoder + SigLIP 2 Base with FP16 WebGPU (or q4 CPU fallback) visual encoder for maximum text and thumbnail precision.',
+    repoId: `${EMBEDDING_GEMMA_REPO} + ${SIGLIP2_REPO}`,
+    textRepoId: EMBEDDING_GEMMA_REPO,
+    visionRepoId: SIGLIP2_REPO,
+    cacheVersion: 'gemma-q8-siglip2-fp16-v1',
     kind: 'dual-multimodal',
     supportsVision: true,
     supportsMultilingual: true,
-    estimatedDownloadMb: 340,
+    estimatedDownloadMb: 742,
     textDtype: 'q8',
+    textHasExternalData: true,
     visionTextDtype: 'q8',
     webgpuVisionDtype: 'fp16',
-    wasmVisionDtype: 'q8',
+    wasmVisionDtype: 'q4',
   },
   'text-only-lite': {
     id: 'text-only-lite',
     label: 'Multilingual Text Only (Fast & Light)',
     description:
-      'Compact multilingual MiniLM (113 MB) matching related concepts across 50+ languages in titles, channels, and captions.',
-    repoId: MINILM_REPO,
-    textRepoId: MINILM_REPO,
-    cacheVersion: 'minilm-v10',
+      'EmbeddingGemma-300M (q4, 188 MB) matching related concepts and entities across 100+ languages in titles, channels, descriptions, and captions.',
+    repoId: EMBEDDING_GEMMA_REPO,
+    textRepoId: EMBEDDING_GEMMA_REPO,
+    cacheVersion: 'gemma-q4-v1',
     kind: 'text-embedding',
     supportsVision: false,
     supportsMultilingual: true,
-    estimatedDownloadMb: 113,
-    textDtype: 'q8',
+    estimatedDownloadMb: 188,
+    textDtype: 'q4',
+    textHasExternalData: true,
   },
 };
 
@@ -105,21 +110,36 @@ export function onnxFilenameForDtype(base: string, dtype: string): string {
   return `${base}${suffix}.onnx`;
 }
 
+function urlHasFilename(url: string, repoId: string, filename: string): boolean {
+  const cleanUrl = url.split(/[?#]/, 1)[0];
+  if (!cleanUrl.includes(repoId)) return false;
+  return cleanUrl.endsWith(`/${filename}`) || cleanUrl === filename;
+}
+
 export function isPackCachedInUrls(
   pack: ModelPackDescriptor,
   urls: readonly string[],
   options?: { preferWebGpuFp16?: boolean }
 ): boolean {
   const textTag = onnxFilenameForDtype('model', pack.textDtype);
-  const hasText = urls.some((url) => url.includes(pack.textRepoId) && url.includes(textTag));
+  const hasText = urls.some((url) => urlHasFilename(url, pack.textRepoId, textTag));
   if (!hasText) return false;
+  if (pack.textHasExternalData) {
+    const textDataTag = `${textTag}_data`;
+    const hasTextData = urls.some((url) => urlHasFilename(url, pack.textRepoId, textDataTag));
+    if (!hasTextData) return false;
+  }
   if (!pack.visionRepoId) return true;
 
   const visionTextTag = pack.visionTextDtype
     ? onnxFilenameForDtype('text_model', pack.visionTextDtype)
-    : 'text_model';
-  const hasVisionText = urls.some(
-    (url) => url.includes(pack.visionRepoId!) && url.includes(visionTextTag)
+    : null;
+  const hasVisionText = urls.some((url) =>
+    visionTextTag
+      ? urlHasFilename(url, pack.visionRepoId!, visionTextTag)
+      : url.includes(pack.visionRepoId!) &&
+        url.includes('text_model') &&
+        url.split(/[?#]/, 1)[0].endsWith('.onnx')
   );
   if (!hasVisionText) return false;
 
@@ -140,8 +160,8 @@ export function isPackCachedInUrls(
     (url) =>
       url.includes(pack.visionRepoId!) &&
       (requiredVisionImgTags.length > 0
-        ? requiredVisionImgTags.some((tag) => url.includes(tag))
-        : url.includes('vision_model') && url.endsWith('.onnx'))
+        ? requiredVisionImgTags.some((tag) => urlHasFilename(url, pack.visionRepoId!, tag))
+        : url.includes('vision_model') && url.split(/[?#]/, 1)[0].endsWith('.onnx'))
   );
 }
 

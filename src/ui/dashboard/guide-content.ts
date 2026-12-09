@@ -225,7 +225,7 @@ export const DASHBOARD_TAB_GUIDES: Record<DashboardTabKey, TabGuideSpec> = {
           },
           {
             label: 'Visual thumbnail & Watch frame screening',
-            text: 'When Smart AI is active with a Visual pack (Recommended or High Visual Precision), also scans thumbnails, mid-video keyframes, and live /watch frames for explicit or suggestive imagery.',
+            text: 'When Smart AI is active with a Visual pack (Recommended or High Precision), also scans thumbnails, mid-video keyframes, and live /watch frames for explicit or suggestive imagery.',
           },
         ],
       },
@@ -251,7 +251,7 @@ export const DASHBOARD_TAB_GUIDES: Record<DashboardTabKey, TabGuideSpec> = {
           },
           {
             label: 'Smart AI (On)',
-            text: 'Adds multilingual semantic understanding (100+ languages) so topics match related concepts and synonyms, plus CLIP visual scanning for thumbnails and video frames.',
+            text: 'Adds EmbeddingGemma-300M multilingual semantic understanding (100+ languages) so topics match related concepts and synonyms, plus multilingual SigLIP 2 visual scanning for thumbnails and video frames.',
           },
         ],
       },
@@ -264,15 +264,15 @@ export const DASHBOARD_TAB_GUIDES: Record<DashboardTabKey, TabGuideSpec> = {
         items: [
           {
             label: 'Recommended (Smart & Visual)',
-            text: 'Best balance of speed, memory, multilingual text accuracy, and thumbnail/frame vision for most desktops and laptops.',
+            text: 'Best balance of speed, memory, EmbeddingGemma multilingual text accuracy, and SigLIP 2 thumbnail/frame vision across 100+ languages.',
           },
           {
             label: 'Fast & Lightweight (Text Only)',
-            text: 'Smallest download and lowest RAM usage for older laptops or when you only want text/caption matching.',
+            text: 'Smallest download (~188 MB) and lowest RAM usage for older laptops or when you only want text, channel, description, and caption matching.',
           },
           {
-            label: 'High Visual Precision (WebGPU)',
-            text: 'Uses the same multilingual text encoder as Recommended while upgrading the CLIP visual encoder to FP16 on WebGPU GPUs for sharper thumbnail and video-frame precision (falls back to quantized vision on CPU/WASM).',
+            label: 'High Precision (q8 Text + WebGPU Visual)',
+            text: 'Upgrades to higher-precision 8-bit EmbeddingGemma text AI and FP16 WebGPU SigLIP 2 visual scanning (falling back to q4 vision on CPU/WASM) for maximum text and thumbnail precision.',
           },
         ],
       },

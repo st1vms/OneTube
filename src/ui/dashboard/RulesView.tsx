@@ -1051,7 +1051,7 @@ export function RulesView({
                             detail:
                               testResult.visionDetail ??
                               (testResult.imageScore !== null
-                                ? 'CLIP ViT-B/16 visual'
+                                ? 'SigLIP 2 visual'
                                 : 'Vision AI inactive'),
                             emptyLabel:
                               testResult.visionDetail === 'Thumbnails & Video Frames unchecked'

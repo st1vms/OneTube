@@ -18,9 +18,9 @@ import {
 } from '../shared/types';
 
 export interface RuleEmbeddingBundle {
-  /** Multilingual sentence-embedding vectors (MiniLM, 384-d) for text-to-text matching */
+  /** Multilingual sentence-embedding vectors (EmbeddingGemma-300M, 768-d) for text-to-text matching */
   textVectors: Float32Array[];
-  /** Visual-language text prompt vectors (CLIP ViT-B/16, 512-d) for image-to-text matching */
+  /** Visual-language text prompt vectors (SigLIP 2 Base-16-224, 768-d) for image-to-text matching */
   visualVectors: Float32Array[];
   /** Optional human-readable labels aligned with `visualVectors` (used by curated built-in rules) */
   visualPromptLabels?: string[];
@@ -58,20 +58,19 @@ export function cosineSimilarity(a: Float32Array, b: Float32Array): number {
  * Empirically calibrated mapping from raw cosine similarity to [0, 1] confidence
  * aligned with user sensitivity presets (Broad 52% / Balanced 70% / Strict 85% / Exact 96%+):
  *
- * - `text_text` (paraphrase-multilingual-MiniLM-L12-v2 on clean titles):
- *   Spread across the full dynamic range so raising the threshold smoothly filters weaker matches:
- *   Hard negatives across 10 topics [0.00, 0.24] -> 7%..37%.
- *   Related concepts (food -> burger/pasta/ramen/pizza, crypto -> bitcoin) [0.38, 0.46] -> 65%..79%.
- *   Direct synonyms (AI -> Artificial Intelligence, GTA 6 -> GTA VI) [0.50, 0.63] -> 84%..94%.
+ * - `text_text` (EmbeddingGemma-300M-ONNX with asymmetric query/document prompts):
+ *   Spread across the dynamic range so raising the threshold smoothly filters weaker matches:
+ *   Hard negatives across unrelated titles [0.05, 0.16] -> 9%..34%.
+ *   Related concepts / cross-lingual matches [0.23, 0.30] -> 60%..80%.
+ *   Direct entity/franchise matches [0.35, 0.48] -> 89%..95%.
  *   Capped at 0.95 so thresholds >= 96% act as exact-keyword-only mode.
  *
- * - `image_text` (CLIP ViT-B/16 projected 512-d image_embeds / text_embeds):
+ * - `image_text` (SigLIP 2 Base-16-224 pooled 768-d embeddings):
  *   Empirically calibrated on real YouTube thumbnails & frames:
- *   Raw cosine gate `(c - 0.228) * 28` AND competing-domain zero-shot margin
- *   `posCosine - top2CompetingMean` `(m - 0.012) * 38` so genuine food/meat thumbnails
- *   (raw ~0.25–0.29, margin +0.029..+0.078) pass Balanced (>=70%) and Strict (>=85%),
- *   while ads, music covers, dark screens, and off-topic frames stay <= 52%.
- *   Capped at 0.94 so high thresholds stay strictly respected.
+ *   Raw cosine gate `(c - 0.088) * 55` AND competing-domain zero-shot margin
+ *   `posCosine - topCompetingMean` `(m - 0.024) * 75` so genuine thumbnails
+ *   pass Balanced (>=70%) and Strict (>=85%), while ads, music covers, dark screens,
+ *   and off-topic frames stay <= 52%. Capped at 0.94 so high thresholds stay respected.
  */
 export type TextFieldKind = 'title' | 'channel' | 'description' | 'tags' | 'caption';
 
@@ -82,17 +81,14 @@ export function calibrateCosineToConfidence(
 ): number {
   const clamped = Math.max(-1, Math.min(1, rawCosine));
   if (kind === 'image_text') {
-    const z = (clamped - 0.228) * 28;
+    const z = (clamped - 0.088) * 55;
     return Math.min(0.94, 1 / (1 + Math.exp(-z)));
   }
-  // Bare YouTube channel handles/usernames ("ViniiTube", "Muse Asia", "Gigguk") are short proper nouns
-  // prone to subword hubness (~0.38..0.48) in MiniLM; require genuine semantic synonymy (>= ~0.54)
-  // while Stage 0A deterministic keyword matching still catches exact/prefix channel names at 90%–98%.
   if (fieldKind === 'channel') {
-    const z = (clamped - 0.5) * 15;
+    const z = (clamped - 0.2) * 16;
     return Math.min(0.92, 1 / (1 + Math.exp(-z)));
   }
-  const z = (clamped - 0.305) * 8.5;
+  const z = (clamped - 0.205) * 15;
   return Math.min(0.95, 1 / (1 + Math.exp(-z)));
 }
 
@@ -101,9 +97,9 @@ export interface TextCalibrationContext {
   uiAnchorVectors?: Float32Array[];
   /** Content topic/genre anchors (without geographic countries) for competing-domain checks */
   topicAnchorVectors?: Float32Array[];
-  /** Diverse topic + geographic reference anchors used for CSLS-style hubness debiasing */
+  /** Diverse topic + geographic reference anchors used for optional hubness checks */
   referenceVectors?: Float32Array[];
-  /** L2-normalized mean direction of `referenceVectors` for shared anisotropic-cone debiasing */
+  /** Optional L2-normalized mean direction of `referenceVectors` */
   centroidVector?: Float32Array;
   /** Mutually-exclusive country/region anchors used to disambiguate geographic rules */
   geoAnchorVectors?: Float32Array[];
@@ -123,6 +119,14 @@ export interface TextAnchorMetrics {
   geoSiblingSecond: number | null;
   kwCodeHub?: number | null;
   codeSiblingMax?: number | null;
+  codeGuardApplicable?: boolean;
+}
+
+function isShortCodeOrHandleKeyword(keyword: string): boolean {
+  const trimmed = keyword.trim();
+  if (!trimmed) return false;
+  const tokens = trimmed.split(/\s+/);
+  return tokens.length <= 3 && (/\d/.test(trimmed) || tokens.some((t) => t.length <= 4));
 }
 
 export function calibrateTextWithAnchors(
@@ -131,30 +135,38 @@ export function calibrateTextWithAnchors(
   fieldKind: TextFieldKind = 'title'
 ): number {
   const rawConf = calibrateCosineToConfidence(rawCosine, 'text_text', fieldKind);
-  // Suppress generic non-topical YouTube UI strings ("Guarda", "Guarda ora", "Watch",
-  // "Il mio mix", "My Mix") whose max cosine to generic noise anchors is >= 0.68,
-  // without penalizing genuine channel names like "SAMAA TV" or "CNN" (max ~0.48).
-  if (textAnchorMaxCosine === null || textAnchorMaxCosine < 0.68) {
+  // In EmbeddingGemma document space real titles score ~0.38–0.71 against "Watch video",
+  // while actual UI noise strings hit ~1.00; only engage the UI gate at >= 0.78.
+  if (textAnchorMaxCosine === null || textAnchorMaxCosine < 0.78) {
     return rawConf;
   }
   const margin = rawCosine - textAnchorMaxCosine;
-  const marginConf = Math.min(0.95, 1 / (1 + Math.exp(-(margin - 0.05) * 14)));
+  const marginConf = Math.min(0.95, 1 / (1 + Math.exp(-(margin + 0.2) * 14)));
   return Math.min(rawConf, marginConf);
 }
 
 /**
- * Calibrates MiniLM text-text cosine similarity using general, language-agnostic guards:
- * 1. Generic YouTube UI noise anchor suppression (`uiMax >= 0.68`).
- * 2. CSLS-style hubness/anisotropy debiasing & competing-domain check for short channel handles.
+ * Calibrates EmbeddingGemma text-text cosine similarity using general, language-agnostic guards:
+ * 1. Generic YouTube UI noise anchor suppression (`uiMax >= 0.78`).
+ * 2. Asymmetric home-topic blend + competing content-topic exclusion.
  * 3. Mutually-exclusive geographic sibling competition.
- * 4. Alphanumeric code-cluster guard.
+ * 4. Alphanumeric code-cluster & channel-handle guard.
  */
 export function calibrateTextWithContext(
   rawCosine: number,
   metrics: TextAnchorMetrics,
   fieldKind: TextFieldKind = 'title'
 ): number {
-  let conf = calibrateTextWithAnchors(rawCosine, metrics.uiMax, fieldKind);
+  const hasHomeTopic =
+    fieldKind !== 'channel' &&
+    metrics.geoSiblingMax === null &&
+    metrics.homeTopicSim !== undefined &&
+    metrics.homeTopicSim !== null;
+  const effectiveRaw = hasHomeTopic
+    ? Math.max(rawCosine, 0.55 * rawCosine + 0.45 * metrics.homeTopicSim!)
+    : rawCosine;
+
+  let conf = calibrateTextWithAnchors(effectiveRaw, metrics.uiMax, fieldKind);
 
   if (
     fieldKind !== 'channel' &&
@@ -162,127 +174,90 @@ export function calibrateTextWithContext(
     metrics.debiasedCosine !== undefined &&
     metrics.debiasedCosine !== null
   ) {
-    // Projecting out MiniLM's shared anisotropic cone (`centroidVector`) + gentle keyword-side CSLS
-    // excess removes spurious alignment on isolated/stylized song titles ("Iridescent", "Flower In A Hurricane..."),
-    // shifted +0.04 onto the standard text_text confidence curve (midpoint ~0.265).
-    const debiasedConf = calibrateCosineToConfidence(metrics.debiasedCosine + 0.04, 'text_text', fieldKind);
+    const debiasedConf = calibrateCosineToConfidence(metrics.debiasedCosine + 0.03, 'text_text', fieldKind);
     conf = Math.min(conf, debiasedConf);
   }
 
-  const hubFloor = fieldKind === 'channel' ? 0.2 : 0.25;
-  if (metrics.hubBaseline !== null && metrics.hubBaseline > hubFloor) {
+  if (
+    fieldKind !== 'channel' &&
+    metrics.geoSiblingMax === null &&
+    metrics.hubBaseline !== null &&
+    metrics.hubBaseline >= 0.14
+  ) {
     const hubMid =
-      fieldKind === 'channel'
-        ? 0.155
-        : fieldKind === 'caption' || fieldKind === 'description' || fieldKind === 'tags'
-          ? 0.08
-          : 0.065;
-    const hubMargin = rawCosine - metrics.hubBaseline;
-    const hubConf = Math.min(0.95, 1 / (1 + Math.exp(-(hubMargin - hubMid) * 14)));
+      fieldKind === 'caption' || fieldKind === 'description' || fieldKind === 'tags' ? 0.035 : 0.02;
+    const hubMargin = effectiveRaw - metrics.hubBaseline;
+    const hubConf = Math.min(0.95, 1 / (1 + Math.exp(-(hubMargin - hubMid) * 15)));
     conf = Math.min(conf, hubConf);
   }
 
-  if (
-    fieldKind === 'channel' &&
-    metrics.topCompetingTopic !== undefined &&
-    metrics.topCompetingTopic !== null
-  ) {
-    const topicMargin = rawCosine - metrics.topCompetingTopic;
-    const topicConf = Math.min(0.92, 1 / (1 + Math.exp(-(topicMargin - 0.03) * 14)));
-    conf = Math.min(conf, topicConf);
-    // Also apply symmetric home-topic comparison on channel names (excluding geographic rules)
-    // so non-matching TV show / drama channel names ("Taarak Mehta Ka Ooltah Chashmah Episodes")
-    // cannot rely on bare-word hubness when a competing content topic anchor clearly wins.
+  if (fieldKind === 'channel') {
     if (
       metrics.geoSiblingMax === null &&
       metrics.homeTopicSim !== undefined &&
       metrics.homeTopicSim !== null &&
       metrics.topicSiblingMax !== undefined &&
       metrics.topicSiblingMax !== null &&
-      metrics.topicSiblingMax >= 0.32
+      metrics.topicSiblingMax >= 0.26
     ) {
       const homeChannelConf = Math.min(
         0.92,
-        1 / (1 + Math.exp(-(metrics.homeTopicSim - metrics.topicSiblingMax - 0.015) * 15))
+        1 / (1 + Math.exp(-(metrics.homeTopicSim - metrics.topicSiblingMax - 0.01) * 16))
       );
       conf = Math.min(conf, homeChannelConf);
     }
   } else if (
-    fieldKind !== 'channel' &&
     metrics.geoSiblingMax === null &&
     metrics.topicSiblingMax !== undefined &&
     metrics.topicSiblingMax !== null &&
-    metrics.topicSiblingMax >= 0.32
+    metrics.topicSiblingMax >= 0.26
   ) {
-    // Symmetric competing content-topic guard (excluding geographic anchors so geo+topic titles like
-    // "Lahore Street Food" are never penalized, and preserving true dual-topic co-mentions like
-    // "Minecraft Piano Soundtrack" via the second-highest competing topic).
-    // When the keyword maps strongly to a home topic anchor (e.g. "anime", "music", "food", "gaming"),
-    // compare apples-to-apples (`homeTopicSim` vs competing multi-word topic anchors) so bare-word
-    // hubness on foreign/live-action titles cannot beat a higher-scoring competing topic anchor.
-    // Require genuinely strong home-topic alignment (>= 0.43) and tight closeness to topicSiblingMax
-    // (>= -0.025) before invoking dual-topic forgiveness so single-topic foreign drama titles with
-    // lukewarm hubness (~0.38–0.41) cannot discard their winning competing drama/movie anchor.
     const useHomeTopic =
       metrics.homeTopicSim !== undefined && metrics.homeTopicSim !== null;
     const topicLhs = useHomeTopic ? metrics.homeTopicSim! : rawCosine;
     const isDualTopic =
-      topicLhs >= (useHomeTopic ? 0.43 : 0.48) &&
+      topicLhs >= 0.27 &&
       metrics.topicSiblingSecond !== undefined &&
       metrics.topicSiblingSecond !== null &&
-      topicLhs - metrics.topicSiblingSecond >= 0.09 &&
-      topicLhs - metrics.topicSiblingMax >= (useHomeTopic ? -0.025 : -0.06);
+      topicLhs - metrics.topicSiblingSecond >= 0.08 &&
+      topicLhs - metrics.topicSiblingMax >= -0.04;
     const refTopic = isDualTopic ? metrics.topicSiblingSecond! : metrics.topicSiblingMax;
-    const topicMid = useHomeTopic
-      ? fieldKind === 'description' || fieldKind === 'tags'
-        ? 0.03
-        : 0.015
-      : fieldKind === 'description' || fieldKind === 'tags'
-        ? 0.05
-        : 0.025;
+    const topicMid = fieldKind === 'description' || fieldKind === 'tags' ? 0.02 : 0.01;
     const topicConf = Math.min(
       0.95,
-      1 / (1 + Math.exp(-(topicLhs - refTopic - topicMid) * 15))
+      1 / (1 + Math.exp(-(topicLhs - refTopic - topicMid) * 16))
     );
     conf = Math.min(conf, topicConf);
   }
 
-  if (metrics.geoSiblingMax !== null && metrics.geoSiblingMax >= 0.34) {
+  if (metrics.geoSiblingMax !== null && metrics.geoSiblingMax >= 0.24) {
     const isLikelyCoMention =
-      rawCosine >= 0.52 &&
+      rawCosine >= 0.34 &&
       metrics.geoSiblingSecond !== null &&
-      rawCosine - metrics.geoSiblingSecond >= 0.1 &&
-      rawCosine - metrics.geoSiblingMax >= -0.06;
+      rawCosine - metrics.geoSiblingSecond >= 0.08 &&
+      rawCosine - metrics.geoSiblingMax >= -0.05;
     const refSibling = isLikelyCoMention ? metrics.geoSiblingSecond! : metrics.geoSiblingMax;
     const geoMargin = rawCosine - refSibling;
-    const geoConf = Math.min(0.95, 1 / (1 + Math.exp(-(geoMargin + 0.045) * 18)));
+    const geoConf = Math.min(0.95, 1 / (1 + Math.exp(-(geoMargin - 0.01) * 18)));
     conf = Math.min(conf, geoConf);
   }
 
-  // 4. Alphanumeric code, short-acronym & OOV-handle cluster guard: when a non-home-topic keyword
-  //    collapses into MiniLM's degenerate code/acronym hub (e.g. "gta", "gta 6", "gpt 5", "ps5",
-  //    "cod", "ufc", kwCodeHub >= 0.41), require `rawCosine` to beat competing unrelated code,
-  //    acronym, and OOV handle anchors (with a stricter +0.08 margin on bare channel handles like
-  //    "NPCAPIENS", "KSI", "xQc", "IGN") AND clear the keyword-side CSLS floor.
+  // Alphanumeric code, short-acronym & OOV-handle cluster guard
   if (
     (metrics.homeTopicSim === undefined || metrics.homeTopicSim === null) &&
     metrics.kwCodeHub !== undefined &&
     metrics.kwCodeHub !== null &&
-    metrics.kwCodeHub >= 0.41 &&
+    metrics.kwCodeHub >= 0.36 &&
     metrics.codeSiblingMax !== undefined &&
-    metrics.codeSiblingMax !== null
+    metrics.codeSiblingMax !== null &&
+    (metrics.codeGuardApplicable !== false || fieldKind === 'channel')
   ) {
-    const codeSibMid = fieldKind === 'channel' ? 0.08 : 0.03;
+    const codeSibMid = fieldKind === 'channel' ? 0.035 : 0.025;
     const codeSibConf = Math.min(
       0.95,
       1 / (1 + Math.exp(-(rawCosine - metrics.codeSiblingMax - codeSibMid) * 16))
     );
-    const effectiveHub = Math.min(0.46, metrics.kwCodeHub);
-    const kwCslsConf = Math.min(
-      0.95,
-      1 / (1 + Math.exp(-(rawCosine - 0.55 * effectiveHub - 0.16) * 12))
-    );
-    conf = Math.min(conf, codeSibConf, kwCslsConf);
+    conf = Math.min(conf, codeSibConf);
   }
 
   return conf;
@@ -297,24 +272,21 @@ export function calibrateVisualWithAnchors(
     return rawConf;
   }
   const margin = rawCosine - anchorMeanCosine;
-  const marginConf = Math.min(0.94, 1 / (1 + Math.exp(-(margin - 0.015) * 36)));
+  const marginConf = Math.min(0.94, 1 / (1 + Math.exp(-(margin - 0.02) * 70)));
   return Math.min(rawConf, marginConf);
 }
 
 export function calibrateVisualWithCompetingDomains(
   rawCosine: number,
-  top2CompetingMean: number | null
+  topCompetingMean: number | null
 ): number {
-  if (top2CompetingMean === null) {
+  if (topCompetingMean === null) {
     return calibrateCosineToConfidence(rawCosine, 'image_text');
   }
   const clamped = Math.max(-1, Math.min(1, rawCosine));
-  // Gentle raw floor (mid=0.198) rejects orthogonal/empty noise while letting clear relative winners
-  // on text-heavy / non-English thumbnails (e.g. live Urdu/Hindi news banners at raw~0.224 vs top2~0.189)
-  // score cleanly from their competing-domain margin (+0.035 -> ~70%).
-  const rawFloor = Math.min(0.94, 1 / (1 + Math.exp(-(clamped - 0.198) * 32)));
-  const margin = clamped - top2CompetingMean;
-  const compConf = Math.min(0.94, 1 / (1 + Math.exp(-(margin - 0.012) * 38)));
+  const rawFloor = Math.min(0.94, 1 / (1 + Math.exp(-(clamped - 0.072) * 58)));
+  const margin = clamped - topCompetingMean;
+  const compConf = Math.min(0.94, 1 / (1 + Math.exp(-(margin - 0.024) * 75)));
   return Math.min(rawFloor, compConf);
 }
 
@@ -378,7 +350,8 @@ function computeTextAnchorMetricsForKeyword(
   refItemSims: Float32Array | null,
   geoItemSims: Float32Array | null,
   codeItemSims: Float32Array | null,
-  ctx?: TextCalibrationContext
+  ctx?: TextCalibrationContext,
+  keywordText?: string
 ): TextAnchorMetrics {
   let hubBaseline: number | null = null;
   let debiasedCosine: number | null = null;
@@ -386,6 +359,22 @@ function computeTextAnchorMetricsForKeyword(
   let homeTopicSim: number | null = null;
   let topicSiblingMax: number | null = null;
   let topicSiblingSecond: number | null = null;
+
+  const topicVecs = ctx?.topicAnchorVectors;
+  let bestTopicIdx = -1;
+  let bestTopicKwSim = -Infinity;
+  const topicKwSims: number[] = [];
+  if (topicVecs && topicVecs.length > 0 && topicItemSims) {
+    for (let t = 0; t < topicVecs.length; t++) {
+      const tv = topicVecs[t];
+      const kwTopicSim = tv.length === kwVec.length ? cosineSimilarity(kwVec, tv) : -Infinity;
+      topicKwSims.push(kwTopicSim);
+      if (kwTopicSim > bestTopicKwSim) {
+        bestTopicKwSim = kwTopicSim;
+        bestTopicIdx = t;
+      }
+    }
+  }
 
   let geoSiblingMax: number | null = null;
   let geoSiblingSecond: number | null = null;
@@ -403,7 +392,10 @@ function computeTextAnchorMetricsForKeyword(
       }
     }
 
-    if (bestGeoKwSim >= 0.65 && bestGeoIdx >= 0) {
+    // In EmbeddingGemma query space everyday topics can hit ~0.63 against country names
+    // (e.g. cos("food", "France") = 0.627); require >= 0.76 AND clear separation from topics.
+    const exceedsTopic = bestTopicKwSim === -Infinity || bestGeoKwSim > bestTopicKwSim + 0.04;
+    if (bestGeoKwSim >= 0.76 && bestGeoIdx >= 0 && exceedsTopic) {
       let g1 = -Infinity;
       let g2 = -Infinity;
       for (let g = 0; g < geoVecs.length; g++) {
@@ -431,23 +423,16 @@ function computeTextAnchorMetricsForKeyword(
   // country-weighted global centroid.
   const isGeoKeyword = geoSiblingMax !== null;
 
-  const topicVecs = ctx?.topicAnchorVectors;
+  const nonGeoTopicBgSims: number[] = [];
   if (!isGeoKeyword && topicVecs && topicVecs.length > 0 && topicItemSims) {
-    let bestTopicIdx = -1;
-    let bestTopicKwSim = -Infinity;
     let t1 = -Infinity;
     let t2 = -Infinity;
     for (let t = 0; t < topicVecs.length; t++) {
-      const tv = topicVecs[t];
-      if (tv.length !== kwVec.length) continue;
-      const kwTopicSim = cosineSimilarity(kwVec, tv);
-      if (kwTopicSim > bestTopicKwSim) {
-        bestTopicKwSim = kwTopicSim;
-        bestTopicIdx = t;
-      }
-      // Exclude home/adjacent topic anchors overlapping the keyword itself (e.g. drama <-> soap opera/movie, politics <-> news)
-      if (kwTopicSim >= 0.41) continue;
+      const kwTopicSim = topicKwSims[t];
+      if (kwTopicSim === -Infinity) continue;
+      if (kwTopicSim >= 0.62) continue;
       const sim = topicItemSims[t];
+      nonGeoTopicBgSims.push(sim);
       if (sim >= t1) {
         t2 = t1;
         t1 = sim;
@@ -455,7 +440,7 @@ function computeTextAnchorMetricsForKeyword(
         t2 = sim;
       }
     }
-    if (bestTopicKwSim >= 0.56 && bestTopicIdx >= 0) {
+    if (bestTopicKwSim >= 0.65 && bestTopicIdx >= 0) {
       homeTopicSim = topicItemSims[bestTopicIdx];
     }
     if (t1 > -Infinity) {
@@ -464,24 +449,25 @@ function computeTextAnchorMetricsForKeyword(
     }
   }
 
-  const refVecs = ctx?.referenceVectors;
-  const kwRefNonOverlappingSims: number[] = [];
-  if (refVecs && refVecs.length > 0 && refItemSims) {
+  if (!isGeoKeyword && nonGeoTopicBgSims.length > 0) {
+    nonGeoTopicBgSims.sort((a, b) => b - a);
+    topCompetingTopic = nonGeoTopicBgSims[0];
+    const start = nonGeoTopicBgSims.length > 2 ? 2 : 0;
+    const end = Math.min(start + 5, nonGeoTopicBgSims.length);
+    let sum = 0;
+    for (let i = start; i < end; i++) sum += nonGeoTopicBgSims[i];
+    hubBaseline = sum / (end - start);
+  } else if (!isGeoKeyword && ctx?.referenceVectors && ctx.referenceVectors.length > 0 && refItemSims) {
     const bgSims: number[] = [];
-    for (let i = 0; i < refVecs.length; i++) {
-      const rv = refVecs[i];
+    for (let i = 0; i < ctx.referenceVectors.length; i++) {
+      const rv = ctx.referenceVectors[i];
       if (rv.length !== kwVec.length) continue;
-      const kwRefSim = cosineSimilarity(kwVec, rv);
-      // Exclude anchors closely overlapping the target keyword itself
-      if (kwRefSim >= 0.48) continue;
+      if (cosineSimilarity(kwVec, rv) >= 0.62) continue;
       bgSims.push(refItemSims[i]);
-      kwRefNonOverlappingSims.push(kwRefSim);
     }
     if (bgSims.length > 0) {
       bgSims.sort((a, b) => b - a);
       topCompetingTopic = bgSims[0];
-      // Skip top 2 anchors so dual-topic videos (e.g. "Lahore Street Food") are not penalized
-      // by their legitimate orthogonal topic, then average the next 5 anchors as hub baseline.
       const start = bgSims.length > 2 ? 2 : 0;
       const end = Math.min(start + 5, bgSims.length);
       let sum = 0;
@@ -491,16 +477,7 @@ function computeTextAnchorMetricsForKeyword(
   }
 
   if (!isGeoKeyword && centroidVec && centroidVec.length === kwVec.length) {
-    let rawDebiased = computeCentroidDebiasedCosine(itemVec, kwVec, centroidVec, 0.85);
-    if (kwRefNonOverlappingSims.length > 0) {
-      kwRefNonOverlappingSims.sort((a, b) => b - a);
-      const topK = Math.min(7, kwRefNonOverlappingSims.length);
-      let kwHubSum = 0;
-      for (let i = 0; i < topK; i++) kwHubSum += kwRefNonOverlappingSims[i];
-      const kwHub = kwHubSum / topK;
-      rawDebiased -= 0.3 * Math.max(0, kwHub - 0.34);
-    }
-    debiasedCosine = rawDebiased;
+    debiasedCosine = computeCentroidDebiasedCosine(itemVec, kwVec, centroidVec, 0.5);
   }
 
   let kwCodeHub: number | null = null;
@@ -544,17 +521,18 @@ function computeTextAnchorMetricsForKeyword(
     geoSiblingSecond,
     kwCodeHub,
     codeSiblingMax,
+    codeGuardApplicable: keywordText !== undefined ? isShortCodeOrHandleKeyword(keywordText) : undefined,
   };
 }
 
 export interface VisualDomainContext {
-  /** Competing visual domain prompts encoded in CLIP ViT-B/16 512-d space */
+  /** Competing visual domain prompts encoded in SigLIP 2 768-d space */
   domainVisualVectors?: Float32Array[];
-  /** Same competing domain labels encoded in MiniLM 384-d space to exclude a rule's own home category */
+  /** Same competing domain labels encoded in EmbeddingGemma 768-d space to exclude a rule's own home category */
   domainTextVectors?: Float32Array[];
-  /** Competing geographic/regional prompts encoded in CLIP ViT-B/16 512-d space */
+  /** Competing geographic/regional prompts encoded in SigLIP 2 768-d space */
   geoVisualVectors?: Float32Array[];
-  /** Same geographic/regional labels encoded in MiniLM 384-d space to identify geographic rules */
+  /** Same geographic/regional labels encoded in EmbeddingGemma 768-d space to identify geographic rules */
   geoTextVectors?: Float32Array[];
 }
 
@@ -573,11 +551,11 @@ function computeVisualCompetingBaseline(
     const dv = domVis[d];
     if (dv.length !== imageVec.length) continue;
 
-    // Exclude domains that semantically overlap with the rule's own keywords in MiniLM space
+    // Exclude domains that semantically overlap with the rule's own keywords in EmbeddingGemma query space
     if (domTxt && domTxt[d] && ruleTextVectors && ruleTextVectors.length > 0) {
       let overlapsRule = false;
       for (let k = 0; k < ruleTextVectors.length; k++) {
-        if (cosineSimilarity(ruleTextVectors[k], domTxt[d]) >= 0.35) {
+        if (cosineSimilarity(ruleTextVectors[k], domTxt[d]) >= 0.52) {
           overlapsRule = true;
           break;
         }
@@ -590,9 +568,6 @@ function computeVisualCompetingBaseline(
 
   if (competingSims.length === 0) return null;
   competingSims.sort((a, b) => b - a);
-  // Average up to top-4 competing domains so one adjacent sibling (e.g. gaming or album art on
-  // stylized dark anime thumbnails) cannot single-handedly veto a clear visual winner while
-  // blank/dark frames and unrelated topics remain strongly suppressed.
   const topK = Math.min(4, competingSims.length);
   let sum = 0;
   for (let i = 0; i < topK; i++) {
@@ -601,7 +576,6 @@ function computeVisualCompetingBaseline(
   let baseline = sum / topK;
 
   // If the rule targets a country/region, also compete visually against other countries/regions
-  // (e.g. an Indian TV sitcom thumbnail scoring higher on "India" than "Pakistan").
   const geoVis = ctx?.geoVisualVectors;
   const geoTxt = ctx?.geoTextVectors;
   if (geoVis && geoTxt && geoVis.length > 1 && ruleTextVectors && ruleTextVectors.length > 0) {
@@ -619,7 +593,7 @@ function computeVisualCompetingBaseline(
       }
     }
 
-    if (bestGeoKwSim >= 0.55 && bestGeoIdx >= 0) {
+    if (bestGeoKwSim >= 0.72 && bestGeoIdx >= 0) {
       let geoBest = -Infinity;
       for (let g = 0; g < geoVis.length; g++) {
         if (g === bestGeoIdx) continue;
@@ -646,7 +620,8 @@ export function bestEmbeddingSimilarity(
   visualDomainCtx?: VisualDomainContext,
   ruleTextVectors?: Float32Array[],
   textCalibrationCtx?: TextCalibrationContext,
-  textFieldKind: TextFieldKind = 'title'
+  textFieldKind: TextFieldKind = 'title',
+  keywordTexts?: readonly string[]
 ): { score: number; bestIndex: number } {
   let bestScore = 0;
   let bestIndex = -1;
@@ -752,7 +727,8 @@ export function bestEmbeddingSimilarity(
         refItemSims,
         geoItemSims,
         codeItemSims,
-        textCalibrationCtx
+        textCalibrationCtx,
+        keywordTexts?.[i]
       );
       calibrated = calibrateTextWithContext(raw, metrics, textFieldKind);
     } else {
@@ -1430,7 +1406,8 @@ export function evaluateRulesHybrid(params: ScoreVideoParams): VideoEvaluationRe
           undefined,
           undefined,
           textCalibrationContext,
-          'title'
+          'title',
+          effectiveRule.keywords
         );
         if (res.bestIndex >= 0) {
           titleSemScore = res.score;
@@ -1448,7 +1425,8 @@ export function evaluateRulesHybrid(params: ScoreVideoParams): VideoEvaluationRe
           undefined,
           undefined,
           textCalibrationContext,
-          'channel'
+          'channel',
+          effectiveRule.keywords
         );
         if (res.bestIndex >= 0) {
           channelSemScore = res.score;
@@ -1571,7 +1549,8 @@ export function evaluateRulesHybrid(params: ScoreVideoParams): VideoEvaluationRe
           undefined,
           undefined,
           textCalibrationContext,
-          'description'
+          'description',
+          effectiveRule.keywords
         );
         if (res.bestIndex >= 0) {
           rawDescSemScore = res.score;
@@ -1589,7 +1568,8 @@ export function evaluateRulesHybrid(params: ScoreVideoParams): VideoEvaluationRe
           undefined,
           undefined,
           textCalibrationContext,
-          'tags'
+          'tags',
+          effectiveRule.keywords
         );
         if (res.bestIndex >= 0) {
           rawTagsSemScore = res.score;
@@ -1683,7 +1663,8 @@ export function evaluateRulesHybrid(params: ScoreVideoParams): VideoEvaluationRe
           undefined,
           undefined,
           textCalibrationContext,
-          'caption'
+          'caption',
+          effectiveRule.keywords
         );
         if (res.bestIndex >= 0) {
           if (res.score >= supportFloor) {
@@ -2247,7 +2228,8 @@ export function evaluateSingleModality(
         visualDomainContext,
         bundle?.textVectors,
         textCalibrationContext,
-        fieldKind
+        fieldKind,
+        kind === 'text_text' ? effectiveRule.keywords : undefined
       );
       if (bestIndex >= 0 && meetsThreshold(score, threshold) && (!best || score > best.score)) {
         best = {

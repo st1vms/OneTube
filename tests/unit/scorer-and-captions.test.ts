@@ -120,47 +120,40 @@ describe('Caption Parser & Windowing', () => {
 });
 
 describe('Hybrid Multimodal Scorer', () => {
-  it('calibrates MiniLM text-text and CLIP ViT-B/16 image-text cosines cleanly across thresholds', () => {
-    // MiniLM text-text: hard negatives (<= 0.24) stay below 40%, genuine concepts (0.39..0.44) pass Balanced (65%),
-    // direct synonyms (0.58) pass Strict (80%), and scores cap at 95% so >=96% requires exact match
-    expect(calibrateCosineToConfidence(0.18, 'text_text')).toBeLessThan(0.3);
-    expect(calibrateCosineToConfidence(0.24, 'text_text')).toBeLessThan(0.4);
-    expect(calibrateCosineToConfidence(0.393, 'text_text')).toBeGreaterThanOrEqual(0.65);
-    expect(calibrateCosineToConfidence(0.443, 'text_text')).toBeGreaterThanOrEqual(0.75);
-    expect(calibrateCosineToConfidence(0.58, 'text_text')).toBeGreaterThanOrEqual(0.88);
+  it('calibrates EmbeddingGemma text-text and SigLIP 2 image-text cosines cleanly across thresholds', () => {
+    // EmbeddingGemma text-text: hard negatives (<= 0.15) stay below 35%, genuine concepts (0.26..0.30) pass Balanced (68%),
+    // direct synonyms (0.38) pass Strict (90%), and scores cap at 95% so >=96% requires exact match
+    expect(calibrateCosineToConfidence(0.1, 'text_text')).toBeLessThan(0.25);
+    expect(calibrateCosineToConfidence(0.15, 'text_text')).toBeLessThan(0.35);
+    expect(calibrateCosineToConfidence(0.26, 'text_text')).toBeGreaterThanOrEqual(0.68);
+    expect(calibrateCosineToConfidence(0.3, 'text_text')).toBeGreaterThanOrEqual(0.78);
+    expect(calibrateCosineToConfidence(0.38, 'text_text')).toBeGreaterThanOrEqual(0.9);
     expect(calibrateCosineToConfidence(0.99, 'text_text')).toBeLessThanOrEqual(0.95);
 
-    // CLIP ViT-B/16 contrastive anchor calibration: high raw cosine on a blank/neutral frame (raw=0.245, anchorMean=0.242)
-    // is crushed down to ~39% instead of false-positiving, while a real meat/burger thumbnail (raw=0.260, anchorMean=0.210)
-    // clears Balanced (>=65%) cleanly and a direct burger match (raw=0.288, anchorMean=0.210) clears Strict (>=80%)!
-    expect(calibrateVisualWithAnchors(0.245, 0.242)).toBeLessThan(0.42);
-    expect(calibrateVisualWithAnchors(0.239, 0.243)).toBeLessThan(0.35);
-    expect(calibrateVisualWithAnchors(0.26, 0.21)).toBeGreaterThanOrEqual(0.68);
-    expect(calibrateVisualWithAnchors(0.288, 0.21)).toBeGreaterThanOrEqual(0.82);
+    // SigLIP 2 contrastive anchor calibration: high raw cosine on a blank/neutral frame (raw=0.095, anchorMean=0.092)
+    // is crushed down below 30%, while a real match (raw=0.115, anchorMean=0.065)
+    // clears Balanced (>=75%) cleanly and a direct strong match (raw=0.135, anchorMean=0.065) clears Strict (>=88%)!
+    expect(calibrateVisualWithAnchors(0.095, 0.092)).toBeLessThan(0.3);
+    expect(calibrateVisualWithAnchors(0.085, 0.09)).toBeLessThan(0.2);
+    expect(calibrateVisualWithAnchors(0.115, 0.065)).toBeGreaterThanOrEqual(0.75);
+    expect(calibrateVisualWithAnchors(0.135, 0.065)).toBeGreaterThanOrEqual(0.88);
 
     // Generic-UI max noise anchor guard crushes "Il mio mix" (anchorMax=1.0) and "Guarda" (anchorMax=1.0)
-    // even against broad topics like "news" (raw=0.54), while leaving real channels like "SAMAA TV" (anchorMax=0.48)
-    // and real food titles (anchorMax=0.42) completely unpenalized!
-    expect(calibrateTextWithAnchors(0.459, 1.0)).toBeLessThan(0.05);
-    expect(calibrateTextWithAnchors(0.541, 1.0)).toBeLessThan(0.05);
-    expect(calibrateTextWithAnchors(0.388, 0.793)).toBeLessThan(0.05);
-    expect(calibrateTextWithAnchors(0.377, 0.481)).toBeGreaterThanOrEqual(0.64);
-    expect(calibrateTextWithAnchors(0.411, 0.42)).toBeGreaterThanOrEqual(0.7);
+    // while leaving real channels like "SAMAA TV" and real food titles unpenalized!
+    expect(calibrateTextWithAnchors(0.28, 1.0)).toBeLessThan(0.05);
+    expect(calibrateTextWithAnchors(0.35, 1.0)).toBeLessThan(0.05);
+    expect(calibrateTextWithAnchors(0.26, 0.82)).toBeLessThan(0.05);
+    expect(calibrateTextWithAnchors(0.26, 0.55)).toBeGreaterThanOrEqual(0.65);
+    expect(calibrateTextWithAnchors(0.3, 0.48)).toBeGreaterThanOrEqual(0.75);
 
-    // Competing-domain visual zero-shot calibration (CLIP ViT-B/16):
-    // Live Urdu news thumbnail Tz6GsQJdlHU for "news" (raw=0.224 vs top2 0.189, mgn +0.035) -> >=68%
-    // Max the Meat Guy burger thumbnail for "meat" (0.260 vs top2 0.210, mgn +0.050) -> >=78%
-    // Max the Meat Guy burger thumbnail for "burger" (0.288 vs top2 0.210, mgn +0.078) -> >=85%
-    // Calzone / Ramen thumbnails for "food" (0.275 vs 0.246, 0.261 vs 0.221) -> >=65%
-    // Ads ("Guarda" 0.233 vs 0.232), music cover (0.190 vs 0.255), AI false positive (0.259 vs 0.245) -> <=55%
-    expect(calibrateVisualWithCompetingDomains(0.224, 0.189)).toBeGreaterThanOrEqual(0.68);
-    expect(calibrateVisualWithCompetingDomains(0.26, 0.21)).toBeGreaterThanOrEqual(0.78);
-    expect(calibrateVisualWithCompetingDomains(0.288, 0.21)).toBeGreaterThanOrEqual(0.85);
-    expect(calibrateVisualWithCompetingDomains(0.275, 0.246)).toBeGreaterThanOrEqual(0.65);
-    expect(calibrateVisualWithCompetingDomains(0.261, 0.221)).toBeGreaterThanOrEqual(0.7);
-    expect(calibrateVisualWithCompetingDomains(0.233, 0.232)).toBeLessThan(0.45);
-    expect(calibrateVisualWithCompetingDomains(0.19, 0.255)).toBeLessThan(0.15);
-    expect(calibrateVisualWithCompetingDomains(0.259, 0.245)).toBeLessThan(0.55);
+    // Competing-domain visual zero-shot calibration (SigLIP 2 Base-16-224):
+    expect(calibrateVisualWithCompetingDomains(0.105, 0.06)).toBeGreaterThanOrEqual(0.8);
+    expect(calibrateVisualWithCompetingDomains(0.132, 0.064)).toBeGreaterThanOrEqual(0.88);
+    expect(calibrateVisualWithCompetingDomains(0.1, 0.06)).toBeGreaterThanOrEqual(0.72);
+    expect(calibrateVisualWithCompetingDomains(0.092, 0.055)).toBeGreaterThanOrEqual(0.68);
+    expect(calibrateVisualWithCompetingDomains(0.078, 0.077)).toBeLessThan(0.3);
+    expect(calibrateVisualWithCompetingDomains(0.05, 0.09)).toBeLessThan(0.1);
+    expect(calibrateVisualWithCompetingDomains(0.085, 0.075)).toBeLessThan(0.4);
   });
 
   it('strictly respects rule.threshold and never lets two below-threshold scores bypass it', () => {
@@ -172,9 +165,9 @@ describe('Hybrid Multimodal Scorer', () => {
     });
     const textKw = l2Normalize(new Float32Array([1, 0]));
     const visKw = l2Normalize(new Float32Array([1, 0]));
-    // Text cosine 0.36 (~61%, below 75%), image cosine 0.245 (~62%, below 75%)
-    const textVec = l2Normalize(new Float32Array([0.36, 0.933]));
-    const imageVec = l2Normalize(new Float32Array([0.245, 0.9695]));
+    // Text cosine 0.22 (~56%, below 75%), image cosine 0.092 (~55%, below 75%)
+    const textVec = l2Normalize(new Float32Array([0.22, 0.975]));
+    const imageVec = l2Normalize(new Float32Array([0.092, 0.9958]));
 
     const res = evaluateRulesHybrid({
       videoId: 'belowThresh1',
@@ -195,8 +188,8 @@ describe('Hybrid Multimodal Scorer', () => {
     expect(res.topFilter).toBeNull();
     expect(res.allMatches).toHaveLength(0);
 
-    // Once text reaches >= 75% (cosine 0.46 -> ~79%), it triggers AND gets a small ranking boost from visual agreement
-    const strongTextVec = l2Normalize(new Float32Array([0.46, 0.888]));
+    // Once text reaches >= 75% (cosine 0.32 -> ~85%), it triggers AND gets a small ranking boost from visual agreement
+    const strongTextVec = l2Normalize(new Float32Array([0.32, 0.947]));
     const matchedRes = evaluateRulesHybrid({
       videoId: 'aboveThresh1',
       surface: 'feed',
@@ -347,8 +340,8 @@ describe('Hybrid Multimodal Scorer', () => {
     expect(capMatch?.modality).toBe('caption');
 
     const kwVec = l2Normalize(new Float32Array([1, 0, 0]));
-    // Weak/moderate CLIP cosine (0.24 -> ~58%) stays below the 75% threshold
-    const weakFrameVec = l2Normalize(new Float32Array([0.24, 0.9708, 0]));
+    // Weak/moderate SigLIP 2 cosine (0.09 -> ~53%) stays below the 75% threshold
+    const weakFrameVec = l2Normalize(new Float32Array([0.09, 0.9959, 0]));
     expect(
       evaluateSingleModality(
         [watchFilter],
@@ -361,8 +354,8 @@ describe('Hybrid Multimodal Scorer', () => {
       )
     ).toBeNull();
 
-    // Strong CLIP visual match cosine (0.285 -> ~83%) clears the 75% threshold
-    const frameVec = l2Normalize(new Float32Array([0.285, 0.9585, 0]));
+    // Strong SigLIP 2 visual match cosine (0.125 -> ~88%) clears the 75% threshold
+    const frameVec = l2Normalize(new Float32Array([0.125, 0.9922, 0]));
     const frameMatch = evaluateSingleModality(
       [watchFilter],
       'watch',
@@ -525,7 +518,7 @@ describe('Hybrid Multimodal Scorer', () => {
     ).toBeGreaterThanOrEqual(0.9);
   });
 
-  it('competes geographic visual rules against neighboring countries and skips non-Latin CLIP sentinels', () => {
+  it('competes geographic visual rules against neighboring countries and supports multilingual visual keywords while skipping empty sentinels', () => {
     const pakRule = createNewRule({
       name: 'Pakistan',
       type: 'highlighter',
@@ -543,8 +536,8 @@ describe('Hybrid Multimodal Scorer', () => {
     const sitVis = l2Normalize(new Float32Array([0, 0, 1, 0, 0]));
     const foodVis = l2Normalize(new Float32Array([0, 0, 0, 1, 0]));
 
-    // Indian sitcom thumbnail: raw cosine to Pakistan=0.245, India=0.260, Sitcom=0.255, Food=0.210
-    const indianThumb = l2Normalize(new Float32Array([0.245, 0.26, 0.255, 0.21, 0.881]));
+    // Indian sitcom thumbnail in SigLIP 2 scale: Pakistan=0.095, India=0.115, Sitcom=0.105, Food=0.065
+    const indianThumb = l2Normalize(new Float32Array([0.095, 0.115, 0.105, 0.065, 0.981]));
     const res = evaluateRulesHybrid({
       videoId: 'cRaDLf0cRqs',
       surface: 'feed',
@@ -564,12 +557,14 @@ describe('Hybrid Multimodal Scorer', () => {
     });
     expect(res.topHighlighter).toBeNull();
 
-    // Non-Latin CLIP compatibility check & empty sentinel handling (threshold=0 sandbox probe must not match!)
+    // Multilingual SigLIP 2 visual compatibility check (all non-empty scripts supported; empty rejected)
     expect(isClipCompatibleKeyword('pakistan')).toBe(true);
     expect(isClipCompatibleKeyword('GTA 6')).toBe(true);
-    expect(isClipCompatibleKeyword('पाकिस्तान')).toBe(false);
-    expect(isClipCompatibleKeyword('پاکستان')).toBe(false);
-    expect(isClipCompatibleKeyword('猫')).toBe(false);
+    expect(isClipCompatibleKeyword('पाकिस्तान')).toBe(true);
+    expect(isClipCompatibleKeyword('پاکستان')).toBe(true);
+    expect(isClipCompatibleKeyword('猫')).toBe(true);
+    expect(isClipCompatibleKeyword('')).toBe(false);
+    expect(isClipCompatibleKeyword('   ')).toBe(false);
 
     const nonLatinRule = createNewRule({
       name: 'Hindi Pakistan',
@@ -1015,11 +1010,11 @@ describe('Descriptions & Tags Sanitization and Scoring', () => {
     });
 
     const justiceVec = l2Normalize(new Float32Array([1, 0, 0]));
-    // Low Title/Channel cosine (~0.15 -> calibrated ~18%) simulating Daft Punk vs "justice"
-    const unrelatedTitleVec = l2Normalize(new Float32Array([0.15, 0.988, 0]));
-    const unrelatedChannelVec = l2Normalize(new Float32Array([0.18, 0, 0.983]));
-    // Corroborated Title cosine (~0.45 -> calibrated ~76%)
-    const corroboratedTitleVec = l2Normalize(new Float32Array([0.45, 0.893, 0]));
+    // Low Title/Channel cosine (~0.08 -> calibrated ~13%) simulating Daft Punk vs "justice"
+    const unrelatedTitleVec = l2Normalize(new Float32Array([0.08, 0.9968, 0]));
+    const unrelatedChannelVec = l2Normalize(new Float32Array([0.08, 0, 0.9968]));
+    // Corroborated Title cosine (~0.32 -> calibrated ~85%)
+    const corroboratedTitleVec = l2Normalize(new Float32Array([0.32, 0.947, 0]));
 
     const crowdedDaftPunkTags = [
       'daft punk',
@@ -1188,23 +1183,24 @@ describe('Descriptions & Tags Sanitization and Scoring', () => {
       glowColor: '#22c55e',
     });
 
-    // 1. Subword channel-handle overlap ("ViniiTube" vs "music", raw cosine ~0.42..0.48) stays below 50%
-    expect(calibrateCosineToConfidence(0.42, 'text_text', 'channel')).toBeLessThan(0.3);
-    expect(calibrateCosineToConfidence(0.48, 'text_text', 'channel')).toBeLessThan(0.5);
-    // High-hubness proper noun channel (raw=0.53, hubBaseline=0.38, topCompetingTopic=0.54) also stays < 50%
+    // 1. Subword channel-handle overlap ("ViniiTube" vs "music", EmbeddingGemma raw cosine ~0.10..0.16) stays below 50%
+    expect(calibrateCosineToConfidence(0.1, 'text_text', 'channel')).toBeLessThan(0.25);
+    expect(calibrateCosineToConfidence(0.16, 'text_text', 'channel')).toBeLessThan(0.4);
+    // Competing-topic channel (raw=0.28, homeTopicSim=0.20, topicSiblingMax=0.32) also stays < 30%
     expect(
       calibrateTextWithContext(
-        0.53,
+        0.28,
         {
           uiMax: 0.3,
-          hubBaseline: 0.38,
-          topCompetingTopic: 0.54,
+          hubBaseline: 0.18,
+          homeTopicSim: 0.2,
+          topicSiblingMax: 0.32,
           geoSiblingMax: null,
           geoSiblingSecond: null,
         },
         'channel'
       )
-    ).toBeLessThan(0.4);
+    ).toBeLessThan(0.3);
 
     // 2. Description sanitizer strips BGM, intro/outro song credits, bare "Music: <url>", and Content ID footers
     const rawAnimeDesc = [
@@ -1226,7 +1222,7 @@ describe('Descriptions & Tags Sanitization and Scoring', () => {
     const musicVec = l2Normalize(new Float32Array([1, 0, 0]));
     const animeVec = l2Normalize(new Float32Array([0, 1, 0]));
     const titleVec = l2Normalize(new Float32Array([0.08, 0.85, 0.52])); // Anime title, unrelated to music
-    const viniChannelVec = l2Normalize(new Float32Array([0.42, 0.55, 0.72])); // Former 72% channel subword false-positive!
+    const viniChannelVec = l2Normalize(new Float32Array([0.12, 0.35, 0.929])); // Low unrelated music score on channel
     const animeDescVec = l2Normalize(new Float32Array([0.12, 0.82, 0.56]));
 
     const res = evaluateRulesHybrid({
@@ -1414,14 +1410,14 @@ describe('Descriptions & Tags Sanitization and Scoring', () => {
     ]);
     const visualDomainContext = { domainVisualVectors, domainTextVectors };
 
-    // jfR6zNCLQZ8 real measured CLIP cosines under 3-prompt ensemble:
-    // anime=0.246 vs music=0.223, dark=0.214, gaming=0.212, logo=0.197 -> top4=0.2115 -> ~70% (clears Balanced 65%)
+    // jfR6zNCLQZ8 SigLIP 2 stylized anime thumbnail cosines:
+    // anime=0.105 vs gaming=0.068, dark=0.065, music=0.062, logo=0.055 -> top4=0.0625 (margin +0.0425 >= 75%)
     const makeImg = (c: number[]) => {
       const sumSq = c.reduce((s, x) => s + x * x, 0);
       return l2Normalize(new Float32Array([...c, Math.sqrt(Math.max(0.01, 1 - sumSq))]));
     };
 
-    const hinataNarutoThumb = makeImg([0.246, 0.212, 0.214, 0.223, 0.197, 0.18]);
+    const hinataNarutoThumb = makeImg([0.105, 0.068, 0.065, 0.062, 0.055, 0.05]);
     const hinataRes = evaluateRulesHybrid({
       videoId: 'jfR6zNCLQZ8',
       surface: 'feed',
@@ -1438,10 +1434,10 @@ describe('Descriptions & Tags Sanitization and Scoring', () => {
     });
     expect(hinataRes.topHighlighter?.ruleName).toBe('Anime');
     expect(hinataRes.topHighlighter?.modality).toBe('visual_thumbnail');
-    expect(hinataRes.topHighlighter?.score).toBeGreaterThanOrEqual(0.68);
+    expect(hinataRes.topHighlighter?.score).toBeGreaterThanOrEqual(0.75);
 
-    // 0rCwP6SnrmM real measured CLIP cosines: anime=0.272 vs gaming=0.235, dark=0.226, music=0.221, sports=0.196 -> ~82%
-    const kakashiNarutoThumb = makeImg([0.272, 0.235, 0.226, 0.221, 0.185, 0.196]);
+    // 0rCwP6SnrmM SigLIP 2 cosines: anime=0.125 vs top4=0.065 -> >= 85%
+    const kakashiNarutoThumb = makeImg([0.125, 0.072, 0.068, 0.065, 0.055, 0.052]);
     const kakashiRes = evaluateRulesHybrid({
       videoId: '0rCwP6SnrmM',
       surface: 'feed',
@@ -1457,10 +1453,10 @@ describe('Descriptions & Tags Sanitization and Scoring', () => {
       fromCache: false,
     });
     expect(kakashiRes.topHighlighter?.ruleName).toBe('Anime');
-    expect(kakashiRes.topHighlighter?.score).toBeGreaterThanOrEqual(0.8);
+    expect(kakashiRes.topHighlighter?.score).toBeGreaterThanOrEqual(0.85);
 
-    // Pure black frame (anime=0.239 vs dark=0.279, music=0.254, logo=0.240, gaming=0.240) must NOT match!
-    const blackFrame = makeImg([0.239, 0.24, 0.279, 0.254, 0.24, 0.19]);
+    // Pure black frame (anime=0.075 vs dark=0.115, music=0.09, gaming=0.08, logo=0.08) must NOT match!
+    const blackFrame = makeImg([0.075, 0.08, 0.115, 0.09, 0.08, 0.05]);
     const blackRes = evaluateRulesHybrid({
       videoId: 'blackFrm001',
       surface: 'feed',
@@ -1475,8 +1471,8 @@ describe('Descriptions & Tags Sanitization and Scoring', () => {
     });
     expect(blackRes.topHighlighter).toBeNull();
 
-    // Borderline thumbnail displaying 65% (~0.647 raw score) must satisfy Balanced (0.65 / 65%)
-    const borderline65Frame = makeImg([0.25, 0.222, 0.222, 0.222, 0.222, 0.19]);
+    // Borderline thumbnail displaying 65% (~0.6477 raw score) must satisfy Balanced (0.65 / 65%)
+    const borderline65Frame = makeImg([0.0825, 0.045, 0.045, 0.045, 0.045, 0.04]);
     const balancedAnimeRule = { ...animeRule, threshold: 0.65 };
     const probe65 = evaluateRulesHybrid({
       videoId: 'dc9Border65',
@@ -1914,42 +1910,42 @@ describe('Descriptions & Tags Sanitization and Scoring', () => {
     //    genuine anime matches and dual-topic / geo+topic videos.
     expect(
       calibrateTextWithContext(
-        0.408,
+        0.25,
         {
           uiMax: 0.25,
-          hubBaseline: 0.282,
-          topicSiblingMax: 0.365,
-          topicSiblingSecond: 0.313,
+          hubBaseline: 0.18,
+          topicSiblingMax: 0.3,
+          topicSiblingSecond: 0.22,
           geoSiblingMax: null,
           geoSiblingSecond: null,
         },
         'description'
       )
-    ).toBeLessThan(0.5);
+    ).toBeLessThan(0.45);
 
     // Genuine dual-topic title ("Minecraft Peaceful Piano Soundtrack" vs "music") stays unpenalized via topicSiblingSecond
     expect(
       calibrateTextWithContext(
-        0.58,
+        0.35,
         {
           uiMax: 0.2,
-          hubBaseline: 0.22,
-          topicSiblingMax: 0.54,
-          topicSiblingSecond: 0.26,
+          hubBaseline: 0.14,
+          topicSiblingMax: 0.33,
+          topicSiblingSecond: 0.18,
           geoSiblingMax: null,
           geoSiblingSecond: null,
         },
         'title'
       )
-    ).toBeGreaterThanOrEqual(0.85);
+    ).toBeGreaterThanOrEqual(0.8);
 
     // End-to-end evaluateRulesHybrid check on live-action drama metadata (MmMt7OTrPr8 pattern)
     const animeVec = l2Normalize(new Float32Array([1, 0, 0, 0]));
-    const tvDramaTopicVec = l2Normalize(new Float32Array([0.38, 0.925, 0, 0])); // cosine(anime, tvDrama) = 0.38 < 0.41
+    const tvDramaTopicVec = l2Normalize(new Float32Array([0.38, 0.925, 0, 0])); // cosine(anime, tvDrama) = 0.38 < 0.62
     const sportsTopicVec = l2Normalize(new Float32Array([0.1, 0, 0.995, 0]));
-    const dramaTitleVec = l2Normalize(new Float32Array([0.33, 0.35, 0.1, 0.87]));
-    const dramaDescVec = l2Normalize(new Float32Array([0.4, 0.42, 0.12, 0.806]));
-    const dramaTagsVec = l2Normalize(new Float32Array([0.41, 0.45, 0.1, 0.787]));
+    const dramaTitleVec = l2Normalize(new Float32Array([0.22, 0.34, 0.1, 0.91]));
+    const dramaDescVec = l2Normalize(new Float32Array([0.26, 0.38, 0.12, 0.88]));
+    const dramaTagsVec = l2Normalize(new Float32Array([0.26, 0.38, 0.1, 0.88]));
 
     const animeBroadRule = createNewRule({
       name: 'anime',
@@ -2026,10 +2022,10 @@ describe('Descriptions & Tags Sanitization and Scoring', () => {
       mockFetch.mockRestore();
     }
 
-    // Ambiguous cover frame (40%) + clear anime mid-video keyframe (68%) matches identically on feed and watch
+    // Ambiguous cover frame (~36%) + clear anime mid-video keyframe (~79%) matches identically on feed and watch
     const animeVisVec = l2Normalize(new Float32Array([1, 0, 0]));
-    const coverFrameVec = l2Normalize(new Float32Array([0.21, 0.978, 0])); // ~40%
-    const midVideoKeyframeVec = l2Normalize(new Float32Array([0.26, 0.965, 0])); // ~71%
+    const coverFrameVec = l2Normalize(new Float32Array([0.078, 0.9969, 0])); // ~36%
+    const midVideoKeyframeVec = l2Normalize(new Float32Array([0.112, 0.9937, 0])); // ~79%
     const animeRule = createNewRule({
       name: 'anime',
       type: 'filter',
@@ -2093,18 +2089,18 @@ describe('Descriptions & Tags Sanitization and Scoring', () => {
     //    (spurious shared-cone alignment on stylized titles like "Iridescent") caps confidence below Balanced.
     const baseMetrics = {
       uiMax: 0.3,
-      hubBaseline: 0.2,
+      hubBaseline: 0.15,
       geoSiblingMax: null,
       geoSiblingSecond: null,
     };
-    const spurious = calibrateTextWithContext(0.4, { ...baseMetrics, debiasedCosine: 0.23 }, 'title');
-    const genuine = calibrateTextWithContext(0.48, { ...baseMetrics, debiasedCosine: 0.47 }, 'title');
+    const spurious = calibrateTextWithContext(0.24, { ...baseMetrics, debiasedCosine: 0.14 }, 'title');
+    const genuine = calibrateTextWithContext(0.35, { ...baseMetrics, debiasedCosine: 0.34 }, 'title');
     expect(spurious).toBeLessThan(0.52);
-    expect(genuine).toBeGreaterThanOrEqual(0.8);
+    expect(genuine).toBeGreaterThanOrEqual(0.85);
 
     // 3. Channel names are never affected by centroid debiasing
     expect(
-      calibrateTextWithContext(0.64, { ...baseMetrics, hubBaseline: 0.34, debiasedCosine: 0.1 }, 'channel')
+      calibrateTextWithContext(0.35, { ...baseMetrics, hubBaseline: 0.2, debiasedCosine: 0.05 }, 'channel')
     ).toBeGreaterThanOrEqual(0.88);
 
     // 4. Geographic rules (e.g. "Italia" vs "Venice and Florence Travel Guide") are exempt
@@ -2404,7 +2400,7 @@ describe('Descriptions & Tags Sanitization and Scoring', () => {
     );
     expect(trueAnimeScore).toBeGreaterThanOrEqual(0.75);
 
-    // 4. End-to-end evaluateRulesHybrid automatically computes homeTopicSim when cos(kw, topicAnchor) >= 0.56
+    // 4. End-to-end evaluateRulesHybrid automatically computes homeTopicSim when cos(kw, topicAnchor) >= 0.65
     const norm = (arr: number[]) => {
       const n = Math.hypot(...arr);
       return new Float32Array(arr.map((x) => x / n));
@@ -2417,7 +2413,7 @@ describe('Descriptions & Tags Sanitization and Scoring', () => {
       modalities: { text: true, description: false, visual: false, captions: false },
     });
     // Basis: [0]=anime-home, [1]=drama/bollywood-competing, [2]=bare-keyword-hubness, [3]=music
-    const kwVec = norm([0.75, 0.0, 0.66, 0.0]);
+    const kwVec = norm([0.85, 0.0, 0.52, 0.0]);
     const animeHomeAnchor = norm([1.0, 0.0, 0.0, 0.0]);
     const dramaAnchor = norm([0.0, 1.0, 0.0, 0.0]);
     const musicAnchor = norm([0.0, 0.0, 0.0, 1.0]);
@@ -3256,35 +3252,33 @@ describe('Descriptions & Tags Sanitization and Scoring', () => {
 
   it('prevents false positives on Hindi/Urdu drama titles (kpP_9NCRhms), sitcom channels (E4XOAH7nWfE), stuffed SEO anime tags (YBMbAJDM7ww), and category-only tag leakage (lDPXVe6oZvE)', () => {
     // 1. kpP_9NCRhms ("Jo Kuch maine karliya hai... 😱 | Dar e Nijaat | ARY Digital Drama"):
-    //    Lukewarm homeTopicSim (~0.388) must NOT invoke dual-topic forgiveness to discard
-    //    its competing live-action/drama anchor (~0.383–0.407).
+    //    Lukewarm homeTopicSim (~0.22) must NOT invoke dual-topic forgiveness to discard
+    //    its competing live-action/drama anchor (~0.27).
     const kpPScore = calibrateTextWithContext(
-      0.523,
+      0.28,
       {
         uiMax: 0.24,
-        hubBaseline: 0.348,
-        debiasedCosine: 0.346,
-        homeTopicSim: 0.388,
-        topicSiblingMax: 0.383,
-        topicSiblingSecond: 0.276,
+        hubBaseline: 0.19,
+        homeTopicSim: 0.22,
+        topicSiblingMax: 0.27,
+        topicSiblingSecond: 0.18,
         geoSiblingMax: null,
         geoSiblingSecond: null,
       },
       'title'
     );
-    expect(kpPScore).toBeLessThan(0.5);
+    expect(kpPScore).toBeLessThan(0.4);
 
     // Genuine dual-topic Hindi-dubbed anime ("Jujutsu Kaisen vs Naruto Shippuden Part 3 | Fan animation in Hindi")
-    // has strong homeTopicSim (0.561 >= 0.43) and stays >= 80%!
+    // clears topic competition and stays >= 80%!
     const genuineHindiAnimeScore = calibrateTextWithContext(
-      0.553,
+      0.34,
       {
         uiMax: 0.2,
-        hubBaseline: 0.28,
-        debiasedCosine: 0.463,
-        homeTopicSim: 0.561,
-        topicSiblingMax: 0.481,
-        topicSiblingSecond: 0.342,
+        hubBaseline: 0.15,
+        homeTopicSim: 0.36,
+        topicSiblingMax: 0.31,
+        topicSiblingSecond: 0.18,
         geoSiblingMax: null,
         geoSiblingSecond: null,
       },
@@ -3354,11 +3348,11 @@ describe('Descriptions & Tags Sanitization and Scoring', () => {
       'Film & Animation',
     ];
     const animeVec = l2Normalize(new Float32Array([1, 0, 0, 0]));
-    // Low Title/Channel/Description similarities (~0.14..0.24 calibrated) matching real MiniLM outputs
-    const kdramaTitleVec = l2Normalize(new Float32Array([0.17, 0.985, 0, 0]));
-    const kdramaChannelVec = l2Normalize(new Float32Array([0.14, 0, 0.99, 0]));
-    const kdramaDescVec = l2Normalize(new Float32Array([0.1, 0, 0, 0.995]));
-    const kdramaTagsVec = l2Normalize(new Float32Array([0.48, 0.877, 0, 0]));
+    // Low Title/Channel/Description similarities (~0.10..0.18 calibrated) in EmbeddingGemma scale
+    const kdramaTitleVec = l2Normalize(new Float32Array([0.1, 0.995, 0, 0]));
+    const kdramaChannelVec = l2Normalize(new Float32Array([0.08, 0, 0.9968, 0]));
+    const kdramaDescVec = l2Normalize(new Float32Array([0.06, 0, 0, 0.998]));
+    const kdramaTagsVec = l2Normalize(new Float32Array([0.3, 0.954, 0, 0]));
     const ruleMap = new Map([
       [animeStrict.id, { textVectors: [animeVec], visualVectors: [] }],
       [animeBalanced.id, { textVectors: [animeVec], visualVectors: [] }],
@@ -4565,71 +4559,123 @@ describe('Structured YouTube Video Info (Game, Entities, Location, Chapters)', (
     ).toBeGreaterThanOrEqual(0.8);
 
     // OOV/ALL-CAPS YouTube channel handles ("NPCAPIENS", "@NPCAPIENS", "IGN", "xQc") against
-    // degenerate code-hub keywords ("gta") must stay well below Broad (52%) on channel_semantic,
-    // while genuine semantic channels ("Coin Bureau" vs "crypto", "CNN" vs "news") remain strong.
+    // short keywords ("gta") stay well below Broad (52%) in EmbeddingGemma,
+    // while genuine semantic channels ("Coin Bureau" vs "crypto", "Rockstar Games" vs "gta 6") remain strong.
     expect(
       calibrateTextWithContext(
-        0.737,
+        0.159,
         {
           uiMax: 0.3,
-          hubBaseline: 0.21,
-          topCompetingTopic: 0.32,
+          hubBaseline: 0.14,
           geoSiblingMax: null,
           geoSiblingSecond: null,
-          kwCodeHub: 0.7,
-          codeSiblingMax: 0.75,
+          kwCodeHub: 0.45,
+          codeSiblingMax: 0.22,
         },
         'channel'
       )
     ).toBeLessThan(0.25);
     expect(
       calibrateTextWithContext(
-        0.642,
+        0.22,
         {
           uiMax: 0.3,
-          hubBaseline: 0.22,
-          topCompetingTopic: 0.35,
+          hubBaseline: 0.14,
           geoSiblingMax: null,
           geoSiblingSecond: null,
-          kwCodeHub: 0.7,
-          codeSiblingMax: 0.58,
+          kwCodeHub: 0.45,
+          codeSiblingMax: 0.24,
         },
         'channel'
       )
     ).toBeLessThan(0.45);
     expect(
       calibrateTextWithContext(
-        0.528,
+        0.32,
         {
           uiMax: 0.25,
-          hubBaseline: 0.2,
-          topCompetingTopic: 0.31,
+          hubBaseline: 0.12,
           geoSiblingMax: null,
           geoSiblingSecond: null,
-          kwCodeHub: 0.5,
-          codeSiblingMax: 0.36,
+          kwCodeHub: 0.4,
+          codeSiblingMax: 0.16,
         },
         'channel'
       )
-    ).toBeGreaterThanOrEqual(0.58);
+    ).toBeGreaterThanOrEqual(0.7);
     expect(
       calibrateTextWithContext(
-        0.6,
+        0.34,
         {
-          uiMax: 0.45,
-          hubBaseline: 0.25,
-          topCompetingTopic: 0.41,
-          homeTopicSim: 0.58,
-          topicSiblingMax: 0.36,
-          topicSiblingSecond: 0.31,
+          uiMax: 0.3,
+          hubBaseline: 0.14,
+          homeTopicSim: 0.36,
+          topicSiblingMax: 0.2,
+          topicSiblingSecond: 0.16,
           geoSiblingMax: null,
           geoSiblingSecond: null,
-          kwCodeHub: 0.52,
-          codeSiblingMax: 0.54,
+          kwCodeHub: 0.4,
+          codeSiblingMax: 0.18,
         },
         'channel'
       )
     ).toBeGreaterThanOrEqual(0.75);
+
+    // Real reported EmbeddingGemma regressions:
+    // - qtqPung9G4Y ("EVERYTHING WILL KILL YOU | Shut In") vs "avengers doomsday" (cosine 0.126 -> < 30%)
+    expect(
+      calibrateTextWithContext(
+        0.126,
+        {
+          uiMax: 0.42,
+          hubBaseline: 0.11,
+          geoSiblingMax: null,
+          geoSiblingSecond: null,
+        },
+        'title'
+      )
+    ).toBeLessThan(0.3);
+    // - Wk4IKMpw4T8 ("GHOST HUNTING with FRIENDS! | Devour...") vs "avengers doomsday" (0.126) / "avengers" (0.157) -> < 35%
+    expect(
+      calibrateTextWithContext(
+        0.157,
+        {
+          uiMax: 0.4,
+          hubBaseline: 0.12,
+          geoSiblingMax: null,
+          geoSiblingSecond: null,
+        },
+        'title'
+      )
+    ).toBeLessThan(0.35);
+    // - Forza Horizon 6 vs "gta 6" (competing video game anchor 0.336 beats raw 0.305, racing/car 2nd anchor 0.25 -> < 45%)
+    expect(
+      calibrateTextWithContext(
+        0.305,
+        {
+          uiMax: 0.35,
+          hubBaseline: 0.16,
+          topicSiblingMax: 0.336,
+          topicSiblingSecond: 0.25,
+          geoSiblingMax: null,
+          geoSiblingSecond: null,
+        },
+        'title'
+      )
+    ).toBeLessThan(0.45);
+    // - "Robert Downey Jr Returns as Doctor Doom in MCU" vs "avengers doomsday" (cosine 0.394 -> >= 90%)
+    expect(
+      calibrateTextWithContext(
+        0.394,
+        {
+          uiMax: 0.35,
+          hubBaseline: 0.14,
+          geoSiblingMax: null,
+          geoSiblingSecond: null,
+        },
+        'title'
+      )
+    ).toBeGreaterThanOrEqual(0.9);
 
     // Title cache hash invalidates cached textVec when a video's title changes (e.g. recycled Short fix)
     expect(computeTitleCacheHash('')).toBe('');

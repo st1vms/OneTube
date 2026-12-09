@@ -30,20 +30,20 @@ const FRIENDLY_PACK_COPY: Record<
   'multilingual-lite': {
     title: 'Recommended (Smart & Visual)',
     summary:
-      'Understands titles, captions, thumbnails, and video scenes across 100+ languages.',
+      'Understands titles, captions, thumbnails, and video scenes across 100+ languages (EmbeddingGemma + multilingual SigLIP 2).',
     tag: 'Best for most computers',
   },
   'text-only-lite': {
     title: 'Fast & Lightweight (Text Only)',
     summary:
-      'Smallest download for older laptops. Understands titles, channels, and captions.',
+      'Smallest download (~188 MB) for older laptops. Smart EmbeddingGemma matching on titles, channels, descriptions, and captions across 100+ languages.',
     tag: 'Lowest memory',
   },
   'multilingual-balanced': {
-    title: 'High Visual Precision (WebGPU)',
+    title: 'High Precision (q8 Text + WebGPU Visual)',
     summary:
-      'Uses the same multilingual text AI as Recommended, with higher-precision FP16 thumbnail and video-frame scanning on WebGPU GPUs.',
-    tag: 'Best visual precision',
+      'Higher-precision 8-bit EmbeddingGemma text AI + FP16 WebGPU (or q4 CPU fallback) SigLIP 2 visual scanning for maximum accuracy.',
+    tag: 'Highest precision',
   },
 };
 

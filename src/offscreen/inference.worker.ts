@@ -320,9 +320,9 @@ async function ensureRuleEmbeddings(): Promise<void> {
           inMem?.textVectors ??
           (cached && cached.vectors.length === rule.keywords.length
             ? cached.vectors
-            : await activeEngine.encodeText(rule.keywords));
+            : await activeEngine.encodeText(rule.keywords, 'query'));
 
-        // Immediately publish MiniLM text vectors so Pass 1 text semantic matching works right away
+        // Immediately publish EmbeddingGemma text vectors so Pass 1 text semantic matching works right away
         const provisionalBundle: RuleEmbeddingBundle = {
           textVectors,
           visualVectors: [],
@@ -470,11 +470,11 @@ async function ensureRuleEmbeddings(): Promise<void> {
           elapsedMs: Math.round(performance.now() - visStart),
         });
       } catch (err) {
-        workerDiag.log('eval', 'warn', 'rule_visual_encode_error', 'Failed batch-encoding CLIP visual rule prompts', {
+        workerDiag.log('eval', 'warn', 'rule_visual_encode_error', 'Failed batch-encoding SigLIP 2 visual rule prompts', {
           ruleCount: needVisualRules.length,
           error: err instanceof Error ? err : String(err),
         });
-        console.warn('[ytai-worker] Failed batch-encoding CLIP visual rule prompts:', err);
+        console.warn('[ytai-worker] Failed batch-encoding SigLIP 2 visual rule prompts:', err);
       }
     }
 
@@ -1166,14 +1166,24 @@ async function processVideoJobBatch(
   );
 
   // Deduplicate strings within the micro-batch so repeated channel names / texts encode once
-  const stringToBatchIdx = new Map<string, number>();
-  const batchStrings: string[] = [];
-  const registerText = (txt: string): number => {
-    const existingIdx = stringToBatchIdx.get(txt);
+  const docStringToIdx = new Map<string, number>();
+  const docStrings: string[] = [];
+  const registerDocText = (txt: string): number => {
+    const existingIdx = docStringToIdx.get(txt);
     if (existingIdx !== undefined) return existingIdx;
-    const idx = batchStrings.length;
-    stringToBatchIdx.set(txt, idx);
-    batchStrings.push(txt);
+    const idx = docStrings.length;
+    docStringToIdx.set(txt, idx);
+    docStrings.push(txt);
+    return idx;
+  };
+  const passageStringToIdx = new Map<string, number>();
+  const passageStrings: string[] = [];
+  const registerPassageText = (txt: string): number => {
+    const existingIdx = passageStringToIdx.get(txt);
+    if (existingIdx !== undefined) return existingIdx;
+    const idx = passageStrings.length;
+    passageStringToIdx.set(txt, idx);
+    passageStrings.push(txt);
     return idx;
   };
 
@@ -1216,31 +1226,38 @@ async function processVideoJobBatch(
       item.fromCache = true;
     }
 
-    if (item.needTitleEncode) titleIdxByItem[i] = registerText(item.titleOnly);
-    if (item.needChannelEncode) channelIdxByItem[i] = registerText(item.trimmedChannel);
-    if (item.needDescEncode) descIdxByItem[i] = registerText(item.sanitizedDesc.summaryText);
-    if (item.needTagsEncode) tagsIdxByItem[i] = registerText(item.tagsSemanticText);
+    if (item.needTitleEncode) titleIdxByItem[i] = registerDocText(item.titleOnly);
+    if (item.needChannelEncode) channelIdxByItem[i] = registerDocText(item.trimmedChannel);
+    if (item.needDescEncode) descIdxByItem[i] = registerPassageText(item.sanitizedDesc.summaryText);
+    if (item.needTagsEncode) tagsIdxByItem[i] = registerDocText(item.tagsSemanticText);
   }
 
-  if (batchStrings.length > 0) {
+  if (docStrings.length > 0 || passageStrings.length > 0) {
     try {
-      const allEncoded: Float32Array[] = [];
-      for (let offset = 0; offset < batchStrings.length; offset += MICRO_BATCH_MAX_TEXTS) {
-        const chunk = batchStrings.slice(offset, offset + MICRO_BATCH_MAX_TEXTS);
-        const vecs = await activeEngine.encodeText(chunk);
-        allEncoded.push(...vecs);
+      const allEncodedDocs: Float32Array[] = [];
+      for (let offset = 0; offset < docStrings.length; offset += MICRO_BATCH_MAX_TEXTS) {
+        const chunk = docStrings.slice(offset, offset + MICRO_BATCH_MAX_TEXTS);
+        const vecs = await activeEngine.encodeText(chunk, 'document');
+        allEncodedDocs.push(...vecs);
+      }
+
+      const allEncodedPassages: Float32Array[] = [];
+      for (let offset = 0; offset < passageStrings.length; offset += MICRO_BATCH_MAX_TEXTS) {
+        const chunk = passageStrings.slice(offset, offset + MICRO_BATCH_MAX_TEXTS);
+        const vecs = await activeEngine.encodeText(chunk, 'passage');
+        allEncodedPassages.push(...vecs);
       }
 
       for (let i = 0; i < aiQueue.length; i++) {
         const item = aiQueue[i];
         const tIdx = titleIdxByItem[i];
-        if (tIdx >= 0 && allEncoded[tIdx] && allEncoded[tIdx].length > 0) {
-          item.textVec = allEncoded[tIdx];
+        if (tIdx >= 0 && allEncodedDocs[tIdx] && allEncodedDocs[tIdx].length > 0) {
+          item.textVec = allEncodedDocs[tIdx];
           item.cacheMutated = true;
         }
         const cIdx = channelIdxByItem[i];
-        if (cIdx >= 0 && allEncoded[cIdx] && allEncoded[cIdx].length > 0) {
-          const cv = allEncoded[cIdx];
+        if (cIdx >= 0 && allEncodedDocs[cIdx] && allEncodedDocs[cIdx].length > 0) {
+          const cv = allEncodedDocs[cIdx];
           item.channelVec = cv;
           if (channelEmbeddingsMemory.size >= MAX_CHANNEL_EMBEDDINGS) {
             const oldest = channelEmbeddingsMemory.keys().next().value;
@@ -1249,19 +1266,19 @@ async function processVideoJobBatch(
           channelEmbeddingsMemory.set(item.channelKey, cv);
         }
         const dIdx = descIdxByItem[i];
-        if (dIdx >= 0 && allEncoded[dIdx] && allEncoded[dIdx].length > 0) {
-          item.descVec = allEncoded[dIdx];
+        if (dIdx >= 0 && allEncodedPassages[dIdx] && allEncodedPassages[dIdx].length > 0) {
+          item.descVec = allEncodedPassages[dIdx];
           item.cacheMutated = true;
         }
         const gIdx = tagsIdxByItem[i];
-        if (gIdx >= 0 && allEncoded[gIdx] && allEncoded[gIdx].length > 0) {
-          item.tagsVec = allEncoded[gIdx];
+        if (gIdx >= 0 && allEncodedDocs[gIdx] && allEncodedDocs[gIdx].length > 0) {
+          item.tagsVec = allEncodedDocs[gIdx];
           item.cacheMutated = true;
         }
       }
     } catch (err) {
       workerDiag.log('eval', 'warn', 'batch_text_encode_error', 'Batched text encode error', {
-        stringCount: batchStrings.length,
+        stringCount: docStrings.length + passageStrings.length,
         error: err instanceof Error ? err : String(err),
       });
       console.warn('[ytai-worker] Batched text encode error:', err);
@@ -1734,7 +1751,10 @@ async function processJob(job: QueuedJob): Promise<void> {
           fromCache = true;
         } else if (hasSemanticCaptionRule && semanticChunks.length > 0) {
           try {
-            const encoded = await activeEngine.encodeText(semanticChunks.map((c) => c.text));
+            const encoded = await activeEngine.encodeText(
+              semanticChunks.map((c) => c.text),
+              'passage'
+            );
             const valid = encoded.filter((v) => v && v.length > 0);
             if (valid.length > 0) {
               captionVecs = valid;
@@ -1896,7 +1916,10 @@ async function processJob(job: QueuedJob): Promise<void> {
       let vectors: Float32Array[] = [];
       if (needSemantic && engine) {
         try {
-          vectors = await engine.encodeText(slice.map((w) => w.text));
+          vectors = await engine.encodeText(
+            slice.map((w) => w.text),
+            'passage'
+          );
         } catch (err) {
           workerDiag.log('eval', 'warn', 'watch_caption_encode_error', 'Caption batch encode error', {
             videoId,
@@ -1991,7 +2014,7 @@ async function processJob(job: QueuedJob): Promise<void> {
     if (engine && currentSettings.aiEnabled && needSemantic && text.trim()) {
       await ensureRuleEmbeddings();
       try {
-        [vec] = await engine.encodeText([text]);
+        [vec] = await engine.encodeText([text], 'passage');
       } catch (err) {
         workerDiag.log('eval', 'warn', 'watch_live_caption_encode_error', 'Live caption encode error', {
           videoId,
@@ -2249,19 +2272,21 @@ async function runRuleTestInternal(
     let visualVectors: Float32Array[] = [];
 
     try {
-      textVectors = await engine.encodeText(tempRule.keywords);
-      const textsToEncode: string[] = [];
-      if (titleInput) textsToEncode.push(titleInput);
-      if (channelInput) textsToEncode.push(channelInput);
-      if (sanitizedDesc.summaryText) textsToEncode.push(sanitizedDesc.summaryText);
-      if (tagsSemanticText) textsToEncode.push(tagsSemanticText);
-      if (textsToEncode.length > 0) {
-        const encoded = await engine.encodeText(textsToEncode);
+      textVectors = await engine.encodeText(tempRule.keywords, 'query');
+      const docTextsToEncode: string[] = [];
+      if (titleInput) docTextsToEncode.push(titleInput);
+      if (channelInput) docTextsToEncode.push(channelInput);
+      if (tagsSemanticText) docTextsToEncode.push(tagsSemanticText);
+      if (docTextsToEncode.length > 0) {
+        const encoded = await engine.encodeText(docTextsToEncode, 'document');
         let idx = 0;
         if (titleInput) titleVec = encoded[idx++];
         if (channelInput) channelVec = encoded[idx++];
-        if (sanitizedDesc.summaryText) descVec = encoded[idx++];
         if (tagsSemanticText) tagsVec = encoded[idx++];
+      }
+      if (sanitizedDesc.summaryText) {
+        const [encodedDesc] = await engine.encodeText([sanitizedDesc.summaryText], 'passage');
+        descVec = encodedDesc;
       }
     } catch (err) {
       workerDiag.log('eval', 'warn', 'sandbox_text_encode_error', 'Sandbox text encode error', {
@@ -2348,7 +2373,7 @@ async function runRuleTestInternal(
       skippedNonVisualNames.length > 0
         ? ` · ${visualKeywordNames.length}/${tempRule.keywords.length} visual (${visualKeywordNames.slice(0, 3).join(', ')})`
         : '';
-    visionDetail = `CLIP ViT-B/16 visual (${engine?.backend ?? 'wasm'}${frameLabel}${subsetLabel})`;
+    visionDetail = `SigLIP 2 visual (${engine?.backend ?? 'wasm'}${frameLabel}${subsetLabel})`;
   } else if (
     engine?.encodeVisualPrompts &&
     !hasVisualKeywords &&
@@ -2361,7 +2386,7 @@ async function runRuleTestInternal(
       .join(', ');
     visionDetail = `Skipped — non-visual topic (${listed})`;
   } else if (msg.sampleImageBase64 && engine?.encodeVisualPrompts && !hasVisualKeywords) {
-    visionDetail = 'CLIP visual matches Latin/English keywords (text AI active in all languages)';
+    visionDetail = 'No visual keywords configured';
   } else if (!msg.sampleImageBase64) {
     visionDetail = 'No thumbnail fetched';
   } else if (!currentSettings.aiEnabled) {
@@ -2518,7 +2543,10 @@ async function runRuleTestInternal(
       captionSemanticChunks.length > 0
     ) {
       try {
-        const encoded = await engine.encodeText(captionSemanticChunks.map((c) => c.text));
+        const encoded = await engine.encodeText(
+          captionSemanticChunks.map((c) => c.text),
+          'passage'
+        );
         const valid = encoded.filter((v) => v && v.length > 0);
         if (valid.length > 0) {
           captionChunkVecs = valid;

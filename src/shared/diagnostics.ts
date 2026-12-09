@@ -110,6 +110,7 @@ const SAFE_DETAIL_EXACT = new Set([
   'Download Recommended mode in Smart AI to enable vision',
   'Text-Only mode active — switch to Recommended in Smart AI',
   'CLIP visual matches Latin/English keywords (text AI active in all languages)',
+  'No visual keywords configured',
   'Vision AI inactive',
   'Vision encoder returned empty embedding',
   'Game',
@@ -513,7 +514,7 @@ class ExportRedactor {
     }
 
     if (keyName === 'visionDetail') {
-      if (clean.startsWith('CLIP ViT-B/16 visual (')) {
+      if (clean.startsWith('SigLIP 2 visual (') || clean.startsWith('CLIP ViT-B/16 visual (')) {
         // Strip listed visual keyword names while preserving backend, keyframe count, and active ratio
         return clean.replace(/(\d+\/\d+\s+visual)\s*\([^)]*\)/, '$1 [redacted]');
       }
@@ -607,7 +608,7 @@ function computeRuleKeywordStats(keywords: string[]): {
     if (/\s/.test(clean)) multiWordCount++;
     const hasLatinOrDigit = /[A-Za-z0-9]/.test(clean);
     if (!hasLatinOrDigit) nonLatinCount++;
-    if (hasLatinOrDigit && fallbackClassifyKeywordVisual(clean).visual) {
+    if (fallbackClassifyKeywordVisual(clean).visual) {
       likelyVisualCount++;
     }
   }
@@ -682,18 +683,6 @@ export function computeDiagnosticHints(params: {
     hints.push(
       `Vision AI is currently inactive (${modelStatus.warning || 'vision stage skipped'}); text, category, description, and caption matching remain active.`
     );
-  }
-
-  for (let i = 0; i < enabledRules.length; i++) {
-    const r = enabledRules[i];
-    if (!r.modalities.visual || r.keywords.length === 0) continue;
-    const stats = computeRuleKeywordStats(r.keywords);
-    if (stats.nonLatinCount === stats.total) {
-      hints.push(
-        `Rule #${i + 1} has Thumbnails & Video Frames enabled with non-Latin keywords only; CLIP visual matching requires Latin/English keywords (multilingual text AI still matches all scripts).`
-      );
-      break;
-    }
   }
 
   if (

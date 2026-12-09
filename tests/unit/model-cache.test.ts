@@ -69,37 +69,57 @@ describe('Model Cache Inspection, Switching & Progressive Deletion', () => {
   });
 
   it('accurately detects installed model packs for text-only, lite multimodal, and fp16 balanced packs', () => {
-    const minilmUrl =
-      'https://huggingface.co/Xenova/paraphrase-multilingual-MiniLM-L12-v2/resolve/main/onnx/model_quantized.onnx';
-    const clipTextUrl =
-      'https://huggingface.co/Xenova/clip-vit-base-patch16/resolve/main/onnx/text_model_quantized.onnx';
-    const clipVisionQ8Url =
-      'https://huggingface.co/Xenova/clip-vit-base-patch16/resolve/main/onnx/vision_model_quantized.onnx';
-    const clipVisionFp16Url =
-      'https://huggingface.co/Xenova/clip-vit-base-patch16/resolve/main/onnx/vision_model_fp16.onnx';
+    const gemmaQ4Url =
+      'https://huggingface.co/onnx-community/embeddinggemma-300m-ONNX/resolve/main/onnx/model_q4.onnx';
+    const gemmaQ4DataUrl =
+      'https://huggingface.co/onnx-community/embeddinggemma-300m-ONNX/resolve/main/onnx/model_q4.onnx_data';
+    const gemmaQ8Url =
+      'https://huggingface.co/onnx-community/embeddinggemma-300m-ONNX/resolve/main/onnx/model_quantized.onnx';
+    const gemmaQ8DataUrl =
+      'https://huggingface.co/onnx-community/embeddinggemma-300m-ONNX/resolve/main/onnx/model_quantized.onnx_data';
+    const siglipTextUrl =
+      'https://huggingface.co/onnx-community/siglip2-base-patch16-224-ONNX/resolve/main/onnx/text_model_quantized.onnx';
+    const siglipVisionQ4Url =
+      'https://huggingface.co/onnx-community/siglip2-base-patch16-224-ONNX/resolve/main/onnx/vision_model_q4.onnx';
+    const siglipVisionFp16Url =
+      'https://huggingface.co/onnx-community/siglip2-base-patch16-224-ONNX/resolve/main/onnx/vision_model_fp16.onnx';
 
-    // Text-only installed
-    expect(detectCachedPacksFromUrls([minilmUrl])).toEqual(['text-only-lite']);
+    // Partial download (missing external .onnx_data or missing .onnx) must NEVER count as cached
+    expect(isPackCachedInUrls(MODEL_CATALOG['text-only-lite'], [gemmaQ4Url])).toBe(false);
+    expect(isPackCachedInUrls(MODEL_CATALOG['text-only-lite'], [gemmaQ4DataUrl])).toBe(false);
 
-    // Recommended (q8) installed -> on WebGPU+f16 systems, balanced still needs fp16 vision weights
+    // Text-only installed (both .onnx and .onnx_data present)
+    expect(detectCachedPacksFromUrls([gemmaQ4Url, gemmaQ4DataUrl])).toEqual(['text-only-lite']);
+
+    // Recommended (q4 text + SigLIP2 text q8 + SigLIP2 vision q4) installed
     expect(
-      detectCachedPacksFromUrls([minilmUrl, clipTextUrl, clipVisionQ8Url], {
-        preferWebGpuFp16: true,
-      })
+      detectCachedPacksFromUrls(
+        [gemmaQ4Url, gemmaQ4DataUrl, siglipTextUrl, siglipVisionQ4Url],
+        { preferWebGpuFp16: true }
+      )
     ).toEqual(['multilingual-lite', 'text-only-lite']);
 
-    // Without WebGPU+f16, balanced falls back to q8 so all 3 packs are already cached locally
-    expect(
-      detectCachedPacksFromUrls([minilmUrl, clipTextUrl, clipVisionQ8Url], {
-        preferWebGpuFp16: false,
-      })
-    ).toEqual(['multilingual-lite', 'text-only-lite', 'multilingual-balanced']);
-
-    // Once fp16 vision weights are also cached, balanced is detected as installed on WebGPU+f16
+    // High Precision pack requires q8 EmbeddingGemma (.onnx + .onnx_data); without WebGPU+f16, vision falls back to q4
     expect(
       isPackCachedInUrls(
         MODEL_CATALOG['multilingual-balanced'],
-        [minilmUrl, clipTextUrl, clipVisionFp16Url],
+        [gemmaQ8Url, gemmaQ8DataUrl, siglipTextUrl, siglipVisionQ4Url],
+        { preferWebGpuFp16: false }
+      )
+    ).toBe(true);
+    expect(
+      isPackCachedInUrls(
+        MODEL_CATALOG['multilingual-balanced'],
+        [gemmaQ8Url, gemmaQ8DataUrl, siglipTextUrl, siglipVisionQ4Url],
+        { preferWebGpuFp16: true }
+      )
+    ).toBe(false);
+
+    // Once q8 text + fp16 vision weights are cached, balanced is detected on WebGPU+f16 systems
+    expect(
+      isPackCachedInUrls(
+        MODEL_CATALOG['multilingual-balanced'],
+        [gemmaQ8Url, gemmaQ8DataUrl, siglipTextUrl, siglipVisionFp16Url],
         { preferWebGpuFp16: true }
       )
     ).toBe(true);
@@ -109,35 +129,39 @@ describe('Model Cache Inspection, Switching & Progressive Deletion', () => {
     const mockCaches = new MockCacheStorage();
     mockCaches.seed('transformers-cache', [
       {
-        url: 'https://huggingface.co/Xenova/paraphrase-multilingual-MiniLM-L12-v2/resolve/main/onnx/model_quantized.onnx',
-        size: 113_000_000,
+        url: 'https://huggingface.co/onnx-community/embeddinggemma-300m-ONNX/resolve/main/onnx/model_q4.onnx',
+        size: 1_200_000,
       },
       {
-        url: 'https://huggingface.co/Xenova/clip-vit-base-patch16/resolve/main/onnx/text_model_quantized.onnx',
-        size: 62_000_000,
+        url: 'https://huggingface.co/onnx-community/embeddinggemma-300m-ONNX/resolve/main/onnx/model_q4.onnx_data',
+        size: 186_800_000,
       },
       {
-        url: 'https://huggingface.co/Xenova/clip-vit-base-patch16/resolve/main/onnx/vision_model_quantized.onnx',
-        size: 83_000_000,
+        url: 'https://huggingface.co/onnx-community/siglip2-base-patch16-224-ONNX/resolve/main/onnx/text_model_quantized.onnx',
+        size: 270_000_000,
+      },
+      {
+        url: 'https://huggingface.co/onnx-community/siglip2-base-patch16-224-ONNX/resolve/main/onnx/vision_model_q4.onnx',
+        size: 60_000_000,
       },
     ]);
     (globalThis as { caches?: CacheStorage }).caches = mockCaches as unknown as CacheStorage;
 
     const before = await inspectCachedModelPacks({ preferWebGpuFp16: true });
-    expect(before.fileCount).toBe(3);
-    expect(before.totalBytes).toBe(258_000_000);
+    expect(before.fileCount).toBe(4);
+    expect(before.totalBytes).toBe(518_000_000);
     expect(before.cachedPacks).toEqual(['multilingual-lite', 'text-only-lite']);
 
     const updates: CacheDeleteProgress[] = [];
     const result = await clearTransformersBrowserCache((prog) => updates.push(prog));
 
-    expect(result.deletedFiles).toBe(3);
-    expect(result.freedBytes).toBe(258_000_000);
-    expect(updates.length).toBe(4); // 3 files + finalizing step
+    expect(result.deletedFiles).toBe(4);
+    expect(result.freedBytes).toBe(518_000_000);
+    expect(updates.length).toBe(5); // 4 files + finalizing step
     expect(updates[0].deletedFiles).toBe(1);
-    expect(updates[0].currentFile).toBe('model_quantized.onnx');
-    expect(updates[2].deletedFiles).toBe(3);
-    expect(updates[3].progress).toBe(96);
+    expect(updates[0].currentFile).toBe('model_q4.onnx');
+    expect(updates[3].deletedFiles).toBe(4);
+    expect(updates[4].progress).toBe(96);
     // Progress strictly monotonic
     for (let i = 1; i < updates.length; i++) {
       expect(updates[i].progress).toBeGreaterThanOrEqual(updates[i - 1].progress);

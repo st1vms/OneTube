@@ -140,7 +140,7 @@ describe('Diagnostic Logging, Sanitization & Privacy-Safe Export', () => {
           videoId: '5YG1hMaPWvc',
           ruleId: secretRule.id,
           ruleName: secretRule.name,
-          visionDetail: 'CLIP ViT-B/16 visual (wasm · 4 keyframes · 1/2 visual (privateKeyword))',
+          visionDetail: 'SigLIP 2 visual (wasm · 4 keyframes · 1/2 visual (privateKeyword))',
           descriptionDetail: 'otherSecret · 1 of 18 tags',
           categoryDetail: 'Category: Music',
           matchedExcerpt: 'privateKeyword',
@@ -300,8 +300,27 @@ describe('Diagnostic Logging, Sanitization & Privacy-Safe Export', () => {
       `https://i.ytimg.com/vi/${vidPass1}/mqdefault.jpg`
     );
     expect(redacted.events[4].data?.visionDetail).toBe(
-      'CLIP ViT-B/16 visual (wasm · 4 keyframes · 1/2 visual [redacted])'
+      'SigLIP 2 visual (wasm · 4 keyframes · 1/2 visual [redacted])'
     );
+    expect(
+      redacted.events[4].data
+        ? (buildDiagnosticExportBundle({
+            redactionMode: 'redacted',
+            environment: baseEnv,
+            rules: [secretRule],
+            recentActivity: [],
+            eventsNewestFirst: [
+              {
+                ...eventsNewestFirst[1],
+                data: {
+                  visionDetail: 'CLIP ViT-B/16 visual (wasm · 2 keyframes · 1/2 visual (privateKeyword))',
+                },
+              },
+            ],
+            saltForTests: 'fixed-test-salt',
+          }).events[0].data?.visionDetail)
+        : ''
+    ).toBe('CLIP ViT-B/16 visual (wasm · 2 keyframes · 1/2 visual [redacted])');
     expect(String(redacted.events[4].data?.descriptionDetail)).toContain('· 1 of 18 tags');
     expect(redacted.events[4].data?.categoryDetail).toBe('Category: Music');
     expect(redacted.recentActivity[0].matchDetail).toBe('1 of 18 tags');

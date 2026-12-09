@@ -82,7 +82,7 @@ export const NSFW_RULE_THRESHOLD = 0.75;
 
 /**
  * Curated multilingual-friendly NSFW text keywords evaluated via Stage 0 deterministic
- * matching and MiniLM 384-d multilingual semantic embeddings (100+ languages).
+ * matching and EmbeddingGemma-300M 768-d multilingual semantic embeddings (100+ languages).
  * Avoids broad everyday words (e.g. "hot", "adult", "mature", "beach", "blood") and avoids
  * "18+" here because text normalization strips "+" into bare "18"; explicit "18+" / "🔞"
  * markers are handled separately on raw un-normalized text via `matchNsfwExplicitMarker`.
@@ -112,7 +112,7 @@ export const NSFW_TEXT_KEYWORDS: readonly string[] = [
 ];
 
 /**
- * Curated CLIP ViT-B/16 visual descriptors paired with clean user-facing labels for
+ * Curated SigLIP 2 visual descriptors paired with clean user-facing labels for
  * thumbnails, mid-video keyframes, and live /watch video frames.
  */
 export const NSFW_VISUAL_PROMPTS: ReadonlyArray<{ prompt: string; label: string }> = [
