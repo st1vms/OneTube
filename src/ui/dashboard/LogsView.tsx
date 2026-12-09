@@ -230,7 +230,7 @@ export function LogsView({
       const exported = await requestExportDiagnostics(redactionMode);
       if (!exported?.bundle?.summary) {
         throw new Error(
-          'Diagnostic bundle was empty — try reloading YoutubeOne in chrome://extensions.'
+          'Diagnostic bundle was empty — try reloading OneTube in chrome://extensions.'
         );
       }
       const { filename, bundle } = exported;

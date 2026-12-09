@@ -112,7 +112,9 @@ describe('Dashboard Right-Hand Guide & Tips Side Panel', () => {
     });
 
     const sidebar = container.querySelector('.dash-sidebar')!;
+    expect(sidebar.textContent).toContain('OneTube');
     expect(sidebar.textContent).toContain(`v${packageJson.version}`);
+    expect(sidebar.textContent).toContain('Not affiliated with Google LLC or YouTube.');
 
     const panel = container.querySelector('#dash-guide-panel')!;
     expect(panel).not.toBeNull();
@@ -434,10 +436,54 @@ describe('Dashboard Right-Hand Guide & Tips Side Panel', () => {
     expect(mainText).toContain('8-bit EmbeddingGemma text AI');
     expect(mainText).toContain('FP16');
     expect(mainText).not.toContain('Extra visual and language accuracy');
+    expect(mainText).toContain('huggingface.co');
+    expect(mainText).toContain('ai.google.dev/gemma/terms');
 
     expect(guideText).toContain('High Precision (q8 Text + WebGPU Visual)');
     expect(guideText).toContain('8-bit EmbeddingGemma text AI');
     expect(guideText).not.toContain('Extra visual and language accuracy');
+  });
+
+  it('opens the Privacy & Legal modal with mandatory model notices, non-affiliation disclaimer, and icon-bearing close button', async () => {
+    createMockChrome({ advancedMode: false });
+
+    root = createRoot(container);
+    await act(async () => {
+      root!.render(React.createElement(DashboardApp));
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    const legalBtn = [...container.querySelectorAll<HTMLButtonElement>('.dash-sidebar button')].find(
+      (b) => b.textContent?.includes('Privacy & Legal')
+    )!;
+    expect(legalBtn).toBeDefined();
+    expect(legalBtn.querySelector('svg[data-ui-icon]')).not.toBeNull();
+
+    await act(async () => {
+      legalBtn.click();
+    });
+
+    const dialog = container.querySelector('[role="dialog"]')!;
+    expect(dialog).not.toBeNull();
+    expect(dialog.textContent).toContain('Privacy, Terms & Licenses');
+    expect(dialog.textContent).toContain(
+      'Gemma is provided under and subject to the Gemma Terms of Use found at ai.google.dev/gemma/terms'
+    );
+    expect(dialog.textContent).toContain('Apache License, Version 2.0');
+    expect(dialog.textContent).toContain('not affiliated with, endorsed by, or sponsored by Google LLC or YouTube');
+
+    const closeBtn = dialog.querySelector<HTMLButtonElement>(
+      'button[aria-label="Close Privacy and Legal dialog"]'
+    )!;
+    expect(closeBtn).not.toBeNull();
+    expect(closeBtn.querySelector('svg[data-ui-icon]')).not.toBeNull();
+
+    await act(async () => {
+      closeBtn.click();
+    });
+    expect(container.querySelector('[role="dialog"]')).toBeNull();
   });
 
   it('organizes built-in rules into a dedicated Built-in Rules Dashboard tab and syncs the 4-tab Guide panel', async () => {

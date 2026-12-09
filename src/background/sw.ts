@@ -3424,7 +3424,7 @@ chrome.runtime.onMessage.addListener(
             recentActivity,
             eventsNewestFirst: events,
             environment: {
-              extensionName: manifest?.name ?? 'YoutubeOne',
+              extensionName: manifest?.name ?? 'OneTube',
               extensionVersion: APP_VERSION,
               buildMode: __BUILD_MODE__,
               userAgent: clientEnv?.userAgent ?? navigator.userAgent ?? 'unknown',

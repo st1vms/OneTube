@@ -1,9 +1,10 @@
 {
-  "name": "youtubeone",
+  "name": "onetube",
   "version": "0.2.0",
   "private": true,
+  "license": "PolyForm-Noncommercial-1.0.0",
   "type": "module",
-  "description": "YoutubeOne — Privacy-first local AI filter and highlighter extension for YouTube (Chromium MV3)",
+  "description": "OneTube — Privacy-first on-device AI filter and highlighter for YouTube (Chromium MV3)",
   "scripts": {
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
@@ -12,7 +13,8 @@
     "fetch-models": "node scripts/fetch-models.mjs",
     "build": "node scripts/build.mjs --mode=cws",
     "build:cws": "node scripts/build.mjs --mode=cws",
-    "build:bundled": "node scripts/build.mjs --mode=bundled"
+    "build:bundled": "node scripts/build.mjs --mode=bundled",
+    "package:cws": "node scripts/build.mjs --mode=cws --zip"
   },
   "dependencies": {
     "@huggingface/transformers": "^3.4.0",

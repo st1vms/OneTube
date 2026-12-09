@@ -60,7 +60,7 @@ export function BuiltInRulesView({
           </div>
         </div>
         <p className="section-subtitle">
-          Ready-to-use filters maintained by YoutubeOne. Toggle them on or off anytime—updates
+          Ready-to-use filters maintained by OneTube. Toggle them on or off anytime—updates
           apply live to open YouTube tabs without cluttering My Topics.
         </p>
       </div>

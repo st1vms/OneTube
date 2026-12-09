@@ -1,0 +1,41 @@
+OneTube — Legal & Third-Party Notices
+Copyright 2026 Stefano Raneri
+
+-------------------------------------------------------------------------------
+1. Google Gemma Notice (Mandatory under Gemma Terms of Use, Section 3.1)
+-------------------------------------------------------------------------------
+
+Gemma is provided under and subject to the Gemma Terms of Use found at ai.google.dev/gemma/terms
+
+OneTube uses Google's EmbeddingGemma-300M model (ONNX conversion:
+onnx-community/embeddinggemma-300m-ONNX, derived from google/embeddinggemma-300m).
+Use of EmbeddingGemma-300M (or any Gemma model weights downloaded or bundled by
+OneTube) is subject to the Gemma Terms of Use (https://ai.google.dev/gemma/terms)
+and the use restrictions in Section 3.2 and the Gemma Prohibited Use Policy
+(https://ai.google.dev/gemma/prohibited_use_policy).
+
+-------------------------------------------------------------------------------
+2. Google SigLIP 2 Notice
+-------------------------------------------------------------------------------
+
+OneTube uses Google's SigLIP 2 Base model (ONNX conversion:
+onnx-community/siglip2-base-patch16-224-ONNX, derived from
+google/siglip2-base-patch16-224), licensed under the Apache License, Version 2.0
+(https://www.apache.org/licenses/LICENSE-2.0).
+
+-------------------------------------------------------------------------------
+3. Third-Party Software Notice
+-------------------------------------------------------------------------------
+
+OneTube bundles open-source runtime libraries including @huggingface/transformers
+(Apache-2.0), onnxruntime-web & onnxruntime-common (MIT), React & ReactDOM (MIT),
+and @huggingface/jinja (MIT). Full license texts are provided in
+THIRD_PARTY_LICENSES.txt.
+
+-------------------------------------------------------------------------------
+4. Trademark & Non-Affiliation Disclaimer
+-------------------------------------------------------------------------------
+
+OneTube is an independent third-party browser extension and is not affiliated
+with, endorsed by, or sponsored by Google LLC or YouTube. YouTube™ is a
+registered trademark of Google LLC.

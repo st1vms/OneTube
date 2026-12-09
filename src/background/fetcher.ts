@@ -64,8 +64,7 @@ export interface CardVideoMetadata {
     | 'web_player'
     | 'watch_html'
     | 'web_plus_watch_html'
-    | 'watch_next'
-    | 'android_player';
+    | 'watch_next';
 }
 
 export interface CardStructuredAttributionResult {
@@ -869,11 +868,10 @@ export function parseYouTubeWatchHtml(
 
 /**
  * Lightweight, cached, in-flight-deduplicated metadata lookup for Feed / Search / Sidebar / Mix / Live cards.
- * 1. Tries Innertube `WEB` player with `credentials: 'include'` (~9 KB JSON, includes `microformat.category`).
+ * 1. Tries Innertube `WEB` player (~9 KB JSON, includes `microformat.category`).
  * 2. If YouTube bot-gates `/youtubei/v1/player` (e.g. `LOGIN_REQUIRED` on VEVO/major-label music videos or
  *    logged-out sessions), falls back to `/watch?v=<id>` parsed via `parseYouTubeWatchHtml()` (matching
- *    Live Rule Sandbox 100%, including `category` / `<meta itemprop="genre">`).
- * 3. Falls back to Innertube `ANDROID` player only if both WEB and watch HTML fail.
+ *    Live Rule Sandbox 100%, including `category` / `<meta itemprop="genre">`), then `/youtubei/v1/next`.
  */
 /**
  * Synchronous RAM lookup for recently fetched card metadata so Pass 1 can enrich
@@ -903,7 +901,7 @@ export async function fetchVideoMetadataForCard(
   if (inFlight) return inFlight;
 
   const fetchWithClient = async (
-    clientName: 'WEB' | 'ANDROID',
+    clientName: 'WEB',
     clientVersion: string,
     credentials: RequestCredentials
   ): Promise<{ meta: CardVideoMetadata | null; botBlocked: boolean; hasRawCategory: boolean }> => {
@@ -1241,11 +1239,6 @@ export async function fetchVideoMetadataForCard(
       }
 
       if (!meta) {
-        const androidRes = await fetchWithClient('ANDROID', '20.10.38', 'omit');
-        meta = androidRes.meta ? { ...androidRes.meta, resolvedVia: 'android_player' } : null;
-      }
-
-      if (!meta) {
         diagLog?.('network', 'debug', 'card_meta_fetch_empty', 'Card metadata lookup returned empty', {
           videoId,
           botBlockedActive: Date.now() < playerBotBlockedUntil,
@@ -1419,7 +1412,14 @@ async function fetchSingleImageAsBase64(candidateUrl: string): Promise<string | 
   if (cached) return cached;
 
   try {
-    const res = await fetchWithTimeout(candidateUrl, { credentials: 'omit' }, 8000);
+    const parsedUrl = new URL(candidateUrl);
+    if (
+      parsedUrl.protocol !== 'https:' ||
+      (parsedUrl.hostname !== 'i.ytimg.com' && parsedUrl.hostname !== 'i9.ytimg.com')
+    ) {
+      return undefined;
+    }
+    const res = await fetchWithTimeout(parsedUrl.toString(), { credentials: 'omit' }, 8000);
     if (!res.ok) return undefined;
     const contentType = res.headers.get('content-type') || 'image/jpeg';
     const buf = await res.arrayBuffer();

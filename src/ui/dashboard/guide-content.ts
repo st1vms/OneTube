@@ -95,7 +95,7 @@ export const DASHBOARD_TAB_GUIDES: Record<DashboardTabKey, TabGuideSpec> = {
       },
       {
         id: 'what-gets-scanned',
-        title: 'What YoutubeOne Scans',
+        title: 'What OneTube Scans',
         badge: 'Sources',
         badgeTone: 'neutral',
         defaultOpen: true,
@@ -168,7 +168,7 @@ export const DASHBOARD_TAB_GUIDES: Record<DashboardTabKey, TabGuideSpec> = {
     shortLabel: 'Built-in',
     heading: 'Using Built-in Rules',
     intro:
-      'Built-in Rules are ready-to-use filters maintained by YoutubeOne. Toggle them here or from the collapsible Built-in Rules selector in the toolbar popup—updates apply live to open YouTube tabs.',
+      'Built-in Rules are ready-to-use filters maintained by OneTube. Toggle them here or from the collapsible Built-in Rules selector in the toolbar popup—updates apply live to open YouTube tabs.',
     sections: [
       {
         id: 'builtin-overview',
@@ -199,12 +199,12 @@ export const DASHBOARD_TAB_GUIDES: Record<DashboardTabKey, TabGuideSpec> = {
         defaultOpen: true,
         items: [
           {
-            label: 'Structural blocking',
-            text: 'Detects Sponsored / Ad reels on /shorts directly from YouTube page structure with zero AI overhead.',
+            label: 'Overlay & pause only',
+            text: 'Does not block ad network requests or bypass YouTube ad delivery. Detects Sponsored / Ad reels on /shorts directly from page structure with zero AI overhead.',
           },
           {
-            label: 'Mute & pause',
-            text: 'Automatically hides, mutes, and pauses sponsored Shorts as you scroll, and cleans up immediately if YouTube recycles the DOM slot into an organic Short.',
+            label: 'Mute, pause & dismissible mask',
+            text: 'Locally pauses, mutes, and covers sponsored Shorts with a dismissible mask overlay (with Reveal anyway) as you scroll, and cleans up immediately if YouTube recycles the DOM slot into an organic Short.',
           },
         ],
       },
@@ -236,7 +236,7 @@ export const DASHBOARD_TAB_GUIDES: Record<DashboardTabKey, TabGuideSpec> = {
     shortLabel: 'Smart AI',
     heading: 'Choosing & Tuning Smart AI',
     intro:
-      'All AI models download once into local browser storage and run 100% on your computer—never in the cloud.',
+      'All AI models download once from Hugging Face Hub into local browser storage (with zero user data sent) and run 100% on your computer—never in the cloud. EmbeddingGemma-300M is subject to the Gemma Terms of Use & Prohibited Use Policy; SigLIP 2 Base is licensed under Apache 2.0.',
     sections: [
       {
         id: 'when-you-need-ai',
@@ -331,7 +331,7 @@ export const DASHBOARD_TAB_GUIDES: Record<DashboardTabKey, TabGuideSpec> = {
           },
           {
             label: 'Automated checks',
-            text: 'YoutubeOne highlights actionable setup or runtime notices automatically (such as un-downloaded Smart AI packs, Text-Only mode with Thumbnail rules, worker memory resets, or DRM-protected Watch frames).',
+            text: 'OneTube highlights actionable setup or runtime notices automatically (such as un-downloaded Smart AI packs, Text-Only mode with Thumbnail rules, worker memory resets, or DRM-protected Watch frames).',
           },
         ],
       },
@@ -381,7 +381,7 @@ export const DASHBOARD_TAB_GUIDES: Record<DashboardTabKey, TabGuideSpec> = {
 export const GLOBAL_QUICK_TIPS: GuideItem[] = [
   {
     label: 'Popup quick controls',
-    text: 'Click the YoutubeOne toolbar icon while on YouTube to see live "This page" rule-matched stats (or click "Open YouTube" from other tabs), pause filtering, expand the Built-in Rules selector (Hide Ads in Shorts, Hide NSFW Content), add a topic, click the pencil icon on any saved topic to edit it in place (label, keywords, Hide/Highlight mode, sensitivity, sources, glow color, and Advanced surfaces), or adjust sensitivity and sources on the fly.',
+    text: 'Click the OneTube toolbar icon while on YouTube to see live "This page" rule-matched stats (or click "Open YouTube" from other tabs), pause filtering, expand the Built-in Rules selector (Hide Ads in Shorts, Hide NSFW Content), add a topic, click the pencil icon on any saved topic to edit it in place (label, keywords, Hide/Highlight mode, sensitivity, sources, glow color, and Advanced surfaces), or adjust sensitivity and sources on the fly.',
   },
   {
     label: 'Advanced mode',
@@ -390,5 +390,9 @@ export const GLOBAL_QUICK_TIPS: GuideItem[] = [
   {
     label: '100% private & local',
     text: 'Your rules, watch history, embeddings, and AI inference stay strictly on this device.',
+  },
+  {
+    label: 'Privacy & Legal',
+    text: 'Click "Privacy & Legal" at the bottom of the left sidebar anytime to review OneTube\'s non-affiliation disclaimer, local-only privacy summary, Gemma & SigLIP 2 model terms, and open-source licenses.',
   },
 ];

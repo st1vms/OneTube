@@ -48,9 +48,9 @@ export const BUILT_IN_RULES: readonly BuiltInRuleDefinition[] = [
     surfaces: ['shorts'],
     popupSurfaceLabel: 'Shorts',
     engineBadgeLabel: 'Zero AI',
-    shortDescription: 'Mute & hide Sponsored Shorts',
+    shortDescription: 'Pause, mute & overlay Sponsored Shorts',
     description:
-      'Automatically hide, mute, and pause Sponsored / Ad videos while scrolling YouTube Shorts with zero AI overhead.',
+      'Does not block ad network requests. Locally detects Sponsored Shorts in the page and pauses, mutes, and covers them with a dismissible mask overlay (with Reveal anyway) using zero AI overhead.',
   },
   {
     id: NSFW_RULE_ID,

@@ -927,6 +927,23 @@ export function ModelsView({
             );
           })}
         </div>
+
+        <div
+          className="muted"
+          style={{
+            fontSize: 11.5,
+            lineHeight: 1.45,
+            paddingTop: 10,
+            borderTop: '1px solid var(--border)',
+          }}
+        >
+          Downloading a Smart AI pack connects directly to Hugging Face Hub (
+          <code>huggingface.co</code>) solely to fetch public ONNX weights into local browser
+          storage—no watch history or rules are transmitted. EmbeddingGemma-300M is provided under
+          Google&apos;s Gemma Terms of Use (<code>ai.google.dev/gemma/terms</code>) and Prohibited
+          Use Policy (<code>ai.google.dev/gemma/prohibited_use_policy</code>); SigLIP 2 Base is
+          licensed under Apache License 2.0.
+        </div>
       </div>
 
       {advancedMode && (

@@ -23,7 +23,7 @@ export async function ensureOffscreenDocument(): Promise<void> {
       url: OFFSCREEN_DOCUMENT_PATH,
       reasons: [chrome.offscreen.Reason.WORKERS],
       justification:
-        'Host YoutubeOne local WebGPU/WASM AI inference worker for YouTube filtering and highlighting.',
+        'Host OneTube local WebGPU/WASM AI inference worker for YouTube filtering and highlighting.',
     })
     .catch((err) => {
       // Ignore race if another call created it simultaneously
