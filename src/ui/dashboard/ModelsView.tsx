@@ -436,7 +436,15 @@ export function ModelsView({
               <div className="muted" style={{ fontSize: 11, marginTop: 4 }}>
                 Model: <code>{modelStatus.modelId}</code> · WebGPU:{' '}
                 {modelStatus.webgpuAvailable ? 'Supported' : 'Unavailable (WASM SIMD)'} · Active:{' '}
-                <strong>{modelStatus.activeBackend}</strong> · Vision:{' '}
+                <strong>
+                  {modelStatus.activeBackend}
+                  {modelStatus.textBackend &&
+                  modelStatus.visionReady &&
+                  modelStatus.textBackend !== modelStatus.activeBackend
+                    ? ` (Text: ${modelStatus.textBackend} · Vision: ${modelStatus.activeBackend})`
+                    : ''}
+                </strong>{' '}
+                · Vision:{' '}
                 <strong>{modelStatus.visionReady ? 'Active' : 'Inactive'}</strong>
               </div>
             )}

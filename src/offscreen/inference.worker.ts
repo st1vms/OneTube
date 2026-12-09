@@ -149,7 +149,6 @@ const channelEmbeddingsMemory = new Map<string, Float32Array>();
 const MAX_CHANNEL_EMBEDDINGS = 500;
 const MAX_TRACKED_CARD_MATCHES = 2000;
 const MICRO_BATCH_MAX_JOBS = 4;
-const MICRO_BATCH_MAX_TEXTS = 8;
 let ruleEmbeddingMutex: Promise<void> | null = null;
 const jobQueue: QueuedJob[] = [];
 let processingQueue = false;
@@ -555,6 +554,7 @@ async function initEngine(downloadIfMissing: boolean): Promise<void> {
       modelPack: currentSettings.modelPack,
       modelId: getModelPack(currentSettings.modelPack).repoId,
       activeBackend: 'keyword-only',
+      textBackend: 'keyword-only',
       visionReady: false,
       downloadProgress: 100,
       downloadFile: undefined,
@@ -918,9 +918,10 @@ async function drainQueue(): Promise<void> {
             message: Extract<SwToOffscreenMessage, { type: 'EVALUATE_VIDEO_JOB' }>;
           },
         ];
-        // Coalesce up to 4 compatible video metadata jobs in the same priority band into one
-        // batched EmbeddingGemma call & parallel IDB pass while never delaying Sandbox/Watch jobs!
-        while (batch.length < MICRO_BATCH_MAX_JOBS && jobQueue.length > 0) {
+        // Coalesce up to 2 videos when text runs on single-threaded CPU WASM (or 4 on WebGPU)
+        // while keeping Sandbox/Watch jobs responsive!
+        const maxBatchJobs = engine?.textBackend === 'wasm' ? 2 : MICRO_BATCH_MAX_JOBS;
+        while (batch.length < maxBatchJobs && jobQueue.length > 0) {
           const head = jobQueue[0];
           if (
             head.message.type === 'EVALUATE_VIDEO_JOB' &&
@@ -1040,6 +1041,7 @@ async function processVideoJobBatch(
     detResult: import('../shared/types').VideoEvaluationResult;
     emittedPreliminary: boolean;
     start: number;
+    stage0Ms: number;
     startTabGen: number;
     cardKey: string;
     titleOnly: string;
@@ -1249,6 +1251,7 @@ async function processVideoJobBatch(
       detResult,
       emittedPreliminary,
       start,
+      stage0Ms: Math.max(0, performance.now() - start),
       startTabGen,
       cardKey,
       titleOnly,
@@ -1297,9 +1300,11 @@ async function processVideoJobBatch(
 
   const modelId = activeEngine.cacheModelId;
   // Parallel IndexedDB lookups across the micro-batch
+  const idbStart = performance.now();
   const cachedRecords = await Promise.all(
     aiQueue.map((item) => safeIdb(getVideoEmbedding(item.message.video.videoId, modelId), null))
   );
+  const perItemIdbMs = (performance.now() - idbStart) / Math.max(1, aiQueue.length);
 
   // Deduplicate strings within the micro-batch so repeated channel names / texts encode once
   const docStringToIdx = new Map<string, number>();
@@ -1368,23 +1373,16 @@ async function processVideoJobBatch(
     if (item.needTagsEncode) tagsIdxByItem[i] = registerDocText(item.tagsSemanticText);
   }
 
+  const textEncodeStart = performance.now();
   if (docStrings.length > 0 || passageStrings.length > 0) {
     try {
-      const allEncodedDocs: Float32Array[] = [];
-      for (let offset = 0; offset < docStrings.length; offset += MICRO_BATCH_MAX_TEXTS) {
-        const chunk = docStrings.slice(offset, offset + MICRO_BATCH_MAX_TEXTS);
-        const vecs = await activeEngine.encodeText(chunk, 'document');
-        allEncodedDocs.push(...vecs);
-        inferenceProgressCounter++;
-      }
+      const allEncodedDocs =
+        docStrings.length > 0 ? await activeEngine.encodeText(docStrings, 'document') : [];
+      if (docStrings.length > 0) inferenceProgressCounter++;
 
-      const allEncodedPassages: Float32Array[] = [];
-      for (let offset = 0; offset < passageStrings.length; offset += MICRO_BATCH_MAX_TEXTS) {
-        const chunk = passageStrings.slice(offset, offset + MICRO_BATCH_MAX_TEXTS);
-        const vecs = await activeEngine.encodeText(chunk, 'passage');
-        allEncodedPassages.push(...vecs);
-        inferenceProgressCounter++;
-      }
+      const allEncodedPassages =
+        passageStrings.length > 0 ? await activeEngine.encodeText(passageStrings, 'passage') : [];
+      if (passageStrings.length > 0) inferenceProgressCounter++;
 
       for (let i = 0; i < aiQueue.length; i++) {
         const item = aiQueue[i];
@@ -1422,12 +1420,19 @@ async function processVideoJobBatch(
       console.warn('[ytai-worker] Batched text encode error:', err);
     }
   }
+  const batchTextEncodeMs = performance.now() - textEncodeStart;
+  const textEncodedItemCount = aiQueue.filter(
+    (it) => it.needTitleEncode || it.needChannelEncode || it.needDescEncode || it.needTagsEncode
+  ).length;
+  const perEncodedItemTextMs =
+    textEncodedItemCount > 0 ? batchTextEncodeMs / textEncodedItemCount : 0;
 
   const textCalCtx = getTextCalibrationContext();
   const visDomCtx = getVisualDomainContext();
   const dirtyWrites: Array<Promise<void>> = [];
 
   for (const item of aiQueue) {
+    const itemTailStart = performance.now();
     const { message } = item;
     if (
       (message.ruleSetHash && currentRuleSetHash && message.ruleSetHash !== currentRuleSetHash) ||
@@ -1494,7 +1499,17 @@ async function processVideoJobBatch(
       );
     }
 
-    const inferenceMs = Math.max(0, Math.round(performance.now() - item.start));
+    const itemNeededText =
+      item.needTitleEncode || item.needChannelEncode || item.needDescEncode || item.needTagsEncode;
+    const inferenceMs = Math.max(
+      0,
+      Math.round(
+        item.stage0Ms +
+          perItemIdbMs +
+          (itemNeededText ? perEncodedItemTextMs : 0) +
+          (performance.now() - itemTailStart)
+      )
+    );
     const result = evaluateRulesHybrid({
       videoId: message.video.videoId,
       surface: message.video.surface,
@@ -1874,7 +1889,10 @@ async function processJob(job: QueuedJob): Promise<void> {
           ? channelEmbeddingsMemory.get(`${trimmedChannel.toLowerCase()}:${modelId}`)
           : undefined;
 
-        const semanticChunks = selectCaptionSemanticChunks(captionSegments);
+        const semanticChunks =
+          activeEngine.textBackend === 'wasm'
+            ? selectCaptionSemanticChunks(captionSegments, 3, 320)
+            : selectCaptionSemanticChunks(captionSegments);
         const captionHash = computeCaptionSegmentsHash(semanticChunks);
         const hasSemanticCaptionRule = surfaceCaptionRules.some(
           (r) => r.threshold < 0.96 && !settledIds?.has(r.id)

@@ -249,6 +249,7 @@ export interface ModelStatus {
   modelPack: ModelPackId;
   modelId: string;
   activeBackend: ActiveBackend;
+  textBackend?: ActiveBackend;
   webgpuAvailable: boolean;
   visionReady?: boolean;
   downloadProgress: number; // 0 - 100

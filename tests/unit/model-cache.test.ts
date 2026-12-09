@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import {
+  buildLengthSortedChunks,
   clearTransformersBrowserCache,
   inspectCachedModelPacks,
   resolveVisionCandidates,
@@ -267,5 +268,27 @@ describe('Model Cache Inspection, Switching & Progressive Deletion', () => {
     const after = await inspectCachedModelPacks();
     expect(after).toEqual({ cachedPacks: [], fileCount: 0, totalBytes: 0 });
     expect(await mockCaches.has('transformers-cache')).toBe(false);
+  });
+
+  it('groups interleaved text strings by length into micro-chunks without losing indices', () => {
+    const inputs = [
+      'A full length video title about quantum mechanics', // 49 (idx 0)
+      'MKBHD', // 5 (idx 1)
+      'tech, review, gadgets, smartphone, camera, battery, benchmark, comparison, unboxing, flagship', // 92 (idx 2)
+      'Linus', // 5 (idx 3)
+      'How bridges survive earthquakes and resonance', // 45 (idx 4)
+      'NASA', // 4 (idx 5)
+    ];
+
+    const chunks = buildLengthSortedChunks(inputs, 2);
+    expect(chunks).toEqual([
+      [5, 1],
+      [3, 4],
+      [0, 2],
+    ]);
+
+    const flattened = chunks.flat().sort((a, b) => a - b);
+    expect(flattened).toEqual([0, 1, 2, 3, 4, 5]);
+    expect(buildLengthSortedChunks([], 4)).toEqual([]);
   });
 });

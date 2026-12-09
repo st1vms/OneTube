@@ -212,6 +212,7 @@ export interface LoadedEngine {
   pack: ModelPackDescriptor;
   cacheModelId: string;
   backend: ActiveBackend;
+  textBackend: ActiveBackend;
   encodeText: (texts: string[], mode?: TextEncodeMode) => Promise<Float32Array[]>;
   /** Returns 1 L2-normalized 768-d SigLIP 2 vector per keyword (or empty Float32Array(0) when blank) */
   encodeVisualPrompts?: (keywords: string[]) => Promise<Float32Array[]>;
@@ -236,6 +237,21 @@ export interface LoadedEngine {
   /** Keywords pre-encoded (or cached) in SigLIP 2 prompt space */
   preEncodedVisualPrompts?: Map<string, Float32Array>;
   dispose: () => Promise<void>;
+}
+
+export function buildLengthSortedChunks(
+  texts: readonly string[],
+  maxChunk: number
+): number[][] {
+  if (texts.length === 0) return [];
+  const step = Math.max(1, maxChunk);
+  const indices = Array.from({ length: texts.length }, (_, i) => i);
+  indices.sort((a, b) => texts[a].length - texts[b].length);
+  const chunks: number[][] = [];
+  for (let offset = 0; offset < indices.length; offset += step) {
+    chunks.push(indices.slice(offset, offset + step));
+  }
+  return chunks;
 }
 
 function isDynamicQuantizedDtype(dtype: string): boolean {
@@ -1006,11 +1022,13 @@ export async function loadInferenceEngine(options: {
                 ? 8
                 : 4
             : 12;
+        const maxLength = mode === 'query' ? 64 : mode === 'passage' ? 128 : 96;
         const runSingleBatch = async (batch: string[]): Promise<Float32Array[]> => {
           const formatted = batch.map((t) => formatGemmaText(t, mode));
           const inputs = textTokenizer(formatted, {
             padding: true,
             truncation: true,
+            max_length: maxLength,
           });
           const out = (await withTimeout(
             (textModel as unknown as (inp: unknown) => Promise<Record<string, unknown>>)(inputs),
@@ -1025,16 +1043,20 @@ export async function loadInferenceEngine(options: {
           return runSingleBatch(texts);
         }
 
-        const results: Float32Array[] = [];
-        for (let offset = 0; offset < texts.length; offset += maxChunk) {
+        const indexChunks = buildLengthSortedChunks(texts, maxChunk);
+        const results = new Array<Float32Array>(texts.length);
+        for (let c = 0; c < indexChunks.length; c++) {
           if (textDisposed || !textModel) return [];
-          const rows = await runSingleBatch(texts.slice(offset, offset + maxChunk));
-          results.push(...rows);
-          if (offset + maxChunk < texts.length) {
+          const chunkIndices = indexChunks[c];
+          const rows = await runSingleBatch(chunkIndices.map((idx) => texts[idx]));
+          for (let j = 0; j < chunkIndices.length; j++) {
+            results[chunkIndices[j]] = rows[j] ?? new Float32Array(0);
+          }
+          if (c + 1 < indexChunks.length) {
             await yieldToEventLoop();
           }
         }
-        return results;
+        return results.map((r) => r ?? new Float32Array(0));
       });
     };
 
@@ -1199,6 +1221,7 @@ export async function loadInferenceEngine(options: {
       pack,
       cacheModelId: `${pack.id}:${pack.cacheVersion}`,
       backend: activeBackend,
+      textBackend: activeTextBackend,
       encodeText,
       textAnchorVectors,
       textTopicAnchorVectors,
@@ -1232,6 +1255,7 @@ export async function loadInferenceEngine(options: {
         ...baseStatus,
         state: 'ready',
         activeBackend: activeTextBackend,
+        textBackend: activeTextBackend,
         visionReady: false,
         downloadProgress: 100,
         loadPhase: undefined,
@@ -1667,6 +1691,7 @@ export async function loadInferenceEngine(options: {
       ...baseStatus,
       state: 'ready',
       activeBackend,
+      textBackend: activeTextBackend,
       visionReady: Boolean(engine.encodeImage),
       warning: visionWarning,
       downloadProgress: 100,
@@ -1679,6 +1704,7 @@ export async function loadInferenceEngine(options: {
     onDiagnostic?.('info', 'model_init_ready', `Engine ready (${activeBackend}, vision=${Boolean(engine.encodeImage)})`, {
       packId,
       activeBackend,
+      textBackend: activeTextBackend,
       visionReady: Boolean(engine.encodeImage),
       warning: visionWarning,
       totalMs: Math.round(performance.now() - initStartedAt),
@@ -1698,6 +1724,7 @@ export async function loadInferenceEngine(options: {
       ...baseStatus,
       state: 'error',
       activeBackend: 'keyword-only',
+      textBackend: 'keyword-only',
       visionReady: false,
       loadPhase: undefined,
       downloadDetails: undefined,

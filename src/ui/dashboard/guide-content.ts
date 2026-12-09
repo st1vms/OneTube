@@ -264,7 +264,7 @@ export const DASHBOARD_TAB_GUIDES: Record<DashboardTabKey, TabGuideSpec> = {
         items: [
           {
             label: 'Recommended (Smart & Visual)',
-            text: 'Best balance of speed, memory, EmbeddingGemma multilingual text accuracy, and SigLIP 2 thumbnail/frame vision across 100+ languages.',
+            text: 'Best balance of speed and memory. Runs both EmbeddingGemma multilingual text AI and SigLIP 2 thumbnail/frame vision on WebGPU (when available) for the lowest scrolling latency across 100+ languages.',
           },
           {
             label: 'Fast & Lightweight (Text Only)',
@@ -272,7 +272,7 @@ export const DASHBOARD_TAB_GUIDES: Record<DashboardTabKey, TabGuideSpec> = {
           },
           {
             label: 'High Precision (q8 Text + WebGPU Visual)',
-            text: 'Upgrades to higher-precision 8-bit EmbeddingGemma text AI and FP16 WebGPU SigLIP 2 visual scanning (falling back to q4 vision on CPU/WASM) for maximum text and thumbnail precision.',
+            text: 'Upgrades to 8-bit EmbeddingGemma text AI (runs on CPU WASM because 8-bit dynamic quantization is CPU-only) paired with FP16 WebGPU SigLIP 2 visual scanning (falling back to q4 vision on CPU/WASM) for maximum precision.',
           },
         ],
       },
