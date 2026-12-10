@@ -29,6 +29,7 @@ import {
   findFeedShelfMountPoint,
   findNativeCardMenuButton,
   findSidebarScanRoot,
+  findSidebarShelfMountTarget,
   isSearchResultsPage,
   isShortsAdElement,
   YT_SELECTORS,
@@ -7200,6 +7201,121 @@ describe('Feed Card Masking, Multi-Filter Support & Hover Isolation', () => {
       expect(cont.hasAttribute('data-ytai-continuation-paused')).toBe(false);
     } finally {
       scanner.stop();
+      window.history.replaceState({}, '', '/');
+    }
+  });
+
+  it('discovers all Watch sidebar videos even when ytd-watch-flexy renders an empty or CSS-hidden #below #related before #secondary #related', () => {
+    window.history.replaceState({}, '', '/watch?v=activeWatch1');
+    document.body.innerHTML = `
+      <ytd-watch-flexy role="main">
+        <div id="columns">
+          <div id="primary">
+            <div id="primary-inner">
+              <div id="below">
+                <div id="related"></div>
+              </div>
+            </div>
+          </div>
+          <div id="secondary">
+            <div id="secondary-inner">
+              <div id="related">
+                <ytd-watch-next-secondary-results-renderer>
+                  <div id="items">
+                    <yt-lockup-view-model id="upnext-1">
+                      <a href="/watch?v=upNextVid01"><h3>First Sidebar Video</h3></a>
+                      <yt-content-metadata-view-model><span>Channel A</span></yt-content-metadata-view-model>
+                    </yt-lockup-view-model>
+                    <yt-lockup-view-model id="upnext-2">
+                      <a href="/watch?v=upNextVid02"><h3>Second Sidebar Video</h3></a>
+                      <yt-content-metadata-view-model><span>Channel B</span></yt-content-metadata-view-model>
+                    </yt-lockup-view-model>
+                    <ytd-compact-video-renderer id="upnext-3">
+                      <a id="video-title" href="/watch?v=upNextVid03" title="Third Sidebar Video">Third Sidebar Video</a>
+                      <ytd-channel-name><a href="/@chanC">Channel C</a></ytd-channel-name>
+                    </ytd-compact-video-renderer>
+                  </div>
+                </ytd-watch-next-secondary-results-renderer>
+              </div>
+            </div>
+          </div>
+        </div>
+      </ytd-watch-flexy>
+    `;
+
+    // Even when #below > #related has no inline style="display:none" (hidden only via stylesheet CSS)
+    // and comes first in DOM order, findSidebarScanRoot & findSidebarShelfMountTarget must pick #secondary's populated #related!
+    const root = findSidebarScanRoot() as HTMLElement | null;
+    expect(root).not.toBeNull();
+    expect(root!.closest('#secondary')).not.toBeNull();
+    const mountTarget = findSidebarShelfMountTarget();
+    expect(mountTarget?.id).toBe('items');
+    expect(mountTarget?.closest('#secondary')).not.toBeNull();
+
+    const batches: string[][] = [];
+    const scanner = new CardSurfaceScanner({
+      surface: 'sidebar',
+      cardSelector: YT_SELECTORS.sidebarCards,
+      scanRootResolver: findSidebarScanRoot,
+      mountResolver: findSidebarShelfMountTarget,
+      onRequestEvaluate: (videos) => batches.push(videos.map((v) => v.videoId)),
+    });
+
+    try {
+      scanner.start('hash-watch-dual', true);
+      expect(batches).toEqual([['upNextVid01', 'upNextVid02', 'upNextVid03']]);
+
+      scanner.applyEvaluationResult({
+        videoId: 'upNextVid02',
+        surface: 'sidebar',
+        ruleSetHash: 'hash-watch-dual',
+        topFilter: null,
+        topHighlighter: {
+          ruleId: 'r-watch',
+          ruleName: 'Channel B',
+          ruleType: 'highlighter',
+          score: 0.94,
+          modality: 'exact_text',
+          glowColor: '#38bdf8',
+        },
+        allMatches: [],
+        inferenceMs: 1,
+        fromCache: false,
+      });
+
+      const shelf = document.getElementById('ytai-sidebar-highlight-shelf')!;
+      expect(shelf).not.toBeNull();
+      expect(shelf.parentElement).toBe(mountTarget);
+      expect(shelf.contains(document.getElementById('upnext-2')!)).toBe(true);
+    } finally {
+      scanner.stop();
+    }
+
+    // 1-column narrow layout: #secondary is hidden via CSS (display: none) and #below > #related holds the cards
+    const belowRelated = document.querySelector<HTMLElement>('#below #related')!;
+    const secondary = document.querySelector<HTMLElement>('#secondary')!;
+    const secondaryRenderer = document.querySelector<HTMLElement>('#secondary ytd-watch-next-secondary-results-renderer')!;
+    belowRelated.appendChild(secondaryRenderer);
+    secondary.style.display = 'none';
+
+    const narrowRoot = findSidebarScanRoot() as HTMLElement | null;
+    expect(narrowRoot).toBe(belowRelated);
+    expect(findSidebarShelfMountTarget()?.id).toBe('items');
+    expect(findSidebarShelfMountTarget()?.closest('#related')).toBe(belowRelated);
+
+    batches.length = 0;
+    const narrowScanner = new CardSurfaceScanner({
+      surface: 'sidebar',
+      cardSelector: YT_SELECTORS.sidebarCards,
+      scanRootResolver: findSidebarScanRoot,
+      mountResolver: findSidebarShelfMountTarget,
+      onRequestEvaluate: (videos) => batches.push(videos.map((v) => v.videoId)),
+    });
+    try {
+      narrowScanner.start('hash-watch-narrow', true);
+      expect(batches).toEqual([['upNextVid01', 'upNextVid02', 'upNextVid03']]);
+    } finally {
+      narrowScanner.stop();
       window.history.replaceState({}, '', '/');
     }
   });

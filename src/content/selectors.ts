@@ -41,10 +41,18 @@ export const YT_SELECTORS = {
     '#related ytd-compact-radio-renderer',
     '#related ytd-compact-playlist-renderer',
     '#related yt-lockup-view-model',
+    '#related ytd-rich-item-renderer',
+    '#related ytd-video-renderer',
+    '#related ytm-shorts-lockup-view-model',
+    '#related ytd-reel-item-renderer',
     'ytd-watch-next-secondary-results-renderer ytd-compact-video-renderer',
     'ytd-watch-next-secondary-results-renderer ytd-compact-radio-renderer',
     'ytd-watch-next-secondary-results-renderer ytd-compact-playlist-renderer',
     'ytd-watch-next-secondary-results-renderer yt-lockup-view-model',
+    'ytd-watch-next-secondary-results-renderer ytd-rich-item-renderer',
+    'ytd-watch-next-secondary-results-renderer ytd-video-renderer',
+    'ytd-watch-next-secondary-results-renderer ytm-shorts-lockup-view-model',
+    'ytd-watch-next-secondary-results-renderer ytd-reel-item-renderer',
   ].join(', '),
 
   shortsContainer: '#shorts-container, ytd-shorts',
@@ -1140,14 +1148,80 @@ export function findFeedScanRoot(): ParentNode | null {
   return document;
 }
 
-export function findSidebarScanRoot(): ParentNode | null {
-  for (const sel of ['ytd-watch-flexy:not([hidden]) #related', '#related']) {
-    const candidates = document.querySelectorAll(sel);
-    for (const el of candidates) {
-      if (!isInsideHiddenYouTubePage(el)) return el;
+function isElementHiddenByCss(el: Element): boolean {
+  if (typeof window === 'undefined' || typeof window.getComputedStyle !== 'function') {
+    return false;
+  }
+  let cur: Element | null = el;
+  while (cur && cur.nodeType === 1) {
+    const isCollapsedShelfList =
+      cur.classList?.contains('ytai-shelf-grid') || cur.classList?.contains('ytai-shelf-list');
+    if (!isCollapsedShelfList) {
+      try {
+        if (window.getComputedStyle(cur).display === 'none') {
+          return true;
+        }
+      } catch {
+        // Ignore computed style failures in detached environments
+      }
+    }
+    if (cur === document.documentElement) break;
+    cur = cur.parentElement;
+  }
+  return false;
+}
+
+function hasVisibleSidebarCard(root: Element): boolean {
+  for (const card of root.querySelectorAll(YT_SELECTORS.sidebarCards)) {
+    if (!isInsideHiddenYouTubePage(card) && !isElementHiddenByCss(card)) {
+      return true;
     }
   }
-  if (document.querySelector('ytd-watch-flexy')) return null;
+  return false;
+}
+
+export function findSidebarScanRoot(): ParentNode | null {
+  const selectors = [
+    'ytd-watch-flexy:not([hidden]) #related',
+    'ytd-watch-grid:not([hidden]) #related',
+    'ytd-watch-flexy:not([hidden]) ytd-watch-next-secondary-results-renderer',
+    'ytd-watch-grid:not([hidden]) ytd-watch-next-secondary-results-renderer',
+    '#related',
+    'ytd-watch-next-secondary-results-renderer',
+  ] as const;
+
+  const seen = new Set<HTMLElement>();
+  const visibleCandidates: HTMLElement[] = [];
+  for (const sel of selectors) {
+    for (const el of document.querySelectorAll<HTMLElement>(sel)) {
+      if (seen.has(el)) continue;
+      seen.add(el);
+      if (isInsideHiddenYouTubePage(el) || isElementHiddenByCss(el)) continue;
+      visibleCandidates.push(el);
+    }
+  }
+
+  if (visibleCandidates.length > 0) {
+    // 1. Prefer the container that actually holds visible sidebar video cards
+    const withCards = visibleCandidates.find((el) => hasVisibleSidebarCard(el));
+    if (withCards) return withCards;
+
+    // 2. Next prefer a container that holds or is the secondary results renderer / #items
+    const withSecondaryList = visibleCandidates.find(
+      (el) =>
+        el.matches('ytd-watch-next-secondary-results-renderer') ||
+        Boolean(el.querySelector('ytd-watch-next-secondary-results-renderer, #items'))
+    );
+    if (withSecondaryList) return withSecondaryList;
+
+    // 3. Next prefer desktop #secondary over #primary #below #related
+    const inSecondary = visibleCandidates.find((el) => Boolean(el.closest('#secondary')));
+    if (inSecondary) return inSecondary;
+
+    return visibleCandidates[0];
+  }
+
+  if (document.querySelector('ytd-watch-flexy, ytd-watch-grid')) return null;
   return document;
 }
 
@@ -1205,19 +1279,53 @@ export function findFeedShelfMountPoint(): ShelfMountPoint | null {
   return null;
 }
 
+const SIDEBAR_MOUNT_EXCLUDED_ANCESTORS =
+  'yt-horizontal-list-renderer, ytd-menu-popup-renderer, yt-chip-cloud-renderer';
+
 export function findSidebarShelfMountTarget(): HTMLElement | null {
+  const root = findSidebarScanRoot();
+  if (!root) return null;
+
+  if (root instanceof HTMLElement) {
+    const isSecondaryRenderer = root.matches('ytd-watch-next-secondary-results-renderer');
+    const scopedSelectors = isSecondaryRenderer
+      ? [':scope > #items', ':scope > #contents', '#items']
+      : [
+          'ytd-watch-next-secondary-results-renderer > #items',
+          'ytd-watch-next-secondary-results-renderer > #contents',
+          'ytd-watch-next-secondary-results-renderer #items',
+          '#items',
+          'ytd-watch-next-secondary-results-renderer',
+        ];
+    for (const sel of scopedSelectors) {
+      for (const el of root.querySelectorAll<HTMLElement>(sel)) {
+        if (sel.includes('#items') || sel.includes('#contents')) {
+          if (el.closest(SIDEBAR_MOUNT_EXCLUDED_ANCESTORS)) continue;
+        }
+        if (!isInsideHiddenYouTubePage(el) && !isElementHiddenByCss(el)) {
+          return el;
+        }
+      }
+    }
+    return root;
+  }
+
   for (const sel of [
-    'ytd-watch-flexy:not([hidden]) #related #items',
     '#related #items',
+    'ytd-watch-next-secondary-results-renderer > #items',
+    'ytd-watch-next-secondary-results-renderer > #contents',
     'ytd-watch-next-secondary-results-renderer #items',
-    'ytd-watch-flexy:not([hidden]) #related ytd-watch-next-secondary-results-renderer',
     '#related ytd-watch-next-secondary-results-renderer',
-    'ytd-watch-flexy:not([hidden]) #related',
     '#related',
+    'ytd-watch-next-secondary-results-renderer',
   ]) {
-    const candidates = document.querySelectorAll<HTMLElement>(sel);
-    for (const el of candidates) {
-      if (!isInsideHiddenYouTubePage(el)) return el;
+    for (const el of document.querySelectorAll<HTMLElement>(sel)) {
+      if (sel.includes('#items') || sel.includes('#contents')) {
+        if (el.closest(SIDEBAR_MOUNT_EXCLUDED_ANCESTORS)) continue;
+      }
+      if (!isInsideHiddenYouTubePage(el) && !isElementHiddenByCss(el)) {
+        return el;
+      }
     }
   }
   return null;

@@ -661,7 +661,7 @@ export class CardSurfaceScanner {
     });
     // Also observe inline `style` visibility toggles directly on YouTube top-level page shells
     // (`subtree: false` keeps zero noise from video players while catching display:none swaps at 0ms!)
-    for (const pageEl of document.querySelectorAll('ytd-search, ytd-browse, ytd-watch-flexy')) {
+    for (const pageEl of document.querySelectorAll('ytd-search, ytd-browse, ytd-watch-flexy, ytd-watch-grid')) {
       this.mutationObserver.observe(pageEl, {
         attributes: true,
         attributeFilter: ['hidden', 'style', 'role'],
