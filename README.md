@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/banner_one.jpeg" alt="OneTube — On-Device AI Feed Filter & Highlighter (100% Local · Private)" width="100%" />
+</p>
+
 # OneTube
 
 **OneTube** is a privacy-first Chromium Extension (Manifest V3) that runs **100% local on-device AI** (WebGPU with WASM SIMD fallback) to filter, highlight, deduplicate, and monitor YouTube videos across feeds, search, Up Next sidebars, preloaded Shorts, and `/watch` playback.
