@@ -255,6 +255,7 @@ export class HighlightShelfController {
   private toggleBtnCollapsedState: boolean | null = null;
   private listEl: HTMLDivElement | null = null;
   private collapsed = false;
+  private dirtyWhileCollapsed = false;
   private nextOrder = 0;
   private activePreview: ActiveHoverPreview | null = null;
   private hoveredNativeCardEl: HTMLElement | null = null;
@@ -296,7 +297,6 @@ export class HighlightShelfController {
       }
     }
     if (hasShelfPreview) {
-      this.suppressPreviewAfterScroll = true;
       this.dismissNativeHoverPreviewOnScroll();
     }
   };
@@ -961,6 +961,7 @@ export class HighlightShelfController {
   }
 
   public clear(): void {
+    this.dirtyWhileCollapsed = false;
     this.stopActivePreview();
     this.clearNativeHoverPreviewClip(true);
     this.restoreAllRelocatedCards();
@@ -1253,6 +1254,7 @@ export class HighlightShelfController {
   }
 
   private dismissNativeHoverPreviewOnScroll(): void {
+    if (this.suppressPreviewAfterScroll) return;
     this.suppressPreviewAfterScroll = true;
     const hovered = this.hoveredNativeCardEl;
     this.syncNativeHoverPreviewClip();
@@ -1339,8 +1341,7 @@ export class HighlightShelfController {
       toggleBtn.type = 'button';
       toggleBtn.className = 'ytai-btn';
       toggleBtn.addEventListener('click', () => {
-        this.collapsed = !this.collapsed;
-        this.render();
+        this.toggleCollapsed();
       });
 
       header.append(titleWrap, toggleBtn);
@@ -1352,8 +1353,17 @@ export class HighlightShelfController {
         const host = (e.target instanceof Element ? e.target : null)?.closest(
           '.ytai-shelf-native-host'
         );
-        if (host && host.firstElementChild instanceof HTMLElement) {
-          this.hoveredNativeCardEl = host.firstElementChild;
+        const nextCard =
+          host && host.firstElementChild instanceof HTMLElement ? host.firstElementChild : null;
+        if (
+          !this.suppressPreviewAfterScroll &&
+          nextCard === this.hoveredNativeCardEl &&
+          this.observedPreviewEl
+        ) {
+          return;
+        }
+        if (nextCard) {
+          this.hoveredNativeCardEl = nextCard;
         }
         this.suppressPreviewAfterScroll = false;
         this.ensureNativePreviewWatch();
@@ -1677,9 +1687,33 @@ export class HighlightShelfController {
     );
   }
 
+  private toggleCollapsed(): void {
+    this.collapsed = !this.collapsed;
+    if (!this.shelfEl || !this.listEl) {
+      this.render();
+      return;
+    }
+    this.syncToggleButton();
+    this.shelfEl.classList.toggle('ytai-shelf--collapsed', this.collapsed);
+    this.listEl.style.display = this.collapsed ? 'none' : '';
+    if (this.collapsed) {
+      this.stopActivePreview();
+      this.clearNativeHoverPreviewClip(true);
+      return;
+    }
+    if (this.dirtyWhileCollapsed) {
+      this.render();
+      return;
+    }
+    if (this.relocatedByVideoId.size > 0) {
+      this.ensureNativePreviewWatch();
+    }
+  }
+
   public render(): void {
     const allEntries = this.getSortedEntries();
     if (allEntries.length === 0) {
+      this.dirtyWhileCollapsed = false;
       this.stopActivePreview();
       this.clearNativeHoverPreviewClip(true);
       hideTagTooltip();
@@ -1730,6 +1764,7 @@ export class HighlightShelfController {
     container.classList.toggle('ytai-shelf--collapsed', this.collapsed);
     this.listEl.style.display = this.collapsed ? 'none' : '';
     if (this.collapsed) {
+      this.dirtyWhileCollapsed = true;
       this.stopActivePreview();
       this.clearNativeHoverPreviewClip(true);
       return;
@@ -1806,6 +1841,7 @@ export class HighlightShelfController {
         moveDomNode(this.listEl, cardEl, currentAtIndex);
       }
     }
+    this.dirtyWhileCollapsed = false;
     dismissDisconnectedTagTooltip();
   }
 

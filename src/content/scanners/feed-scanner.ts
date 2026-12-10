@@ -274,7 +274,10 @@ export class CardSurfaceScanner {
   private searchLastScrollY: number | null = null;
   private searchPausedContinuationEl: HTMLElement | null = null;
   private searchLoadMoreWrapEl: HTMLDivElement | null = null;
-  private readonly onScroll = () => {
+  private readonly onScroll = (event: Event) => {
+    if (event.target instanceof Element && event.target.closest('.ytai-shelf')) {
+      return;
+    }
     if (
       typeof window !== 'undefined' &&
       this.searchLastScrollY !== null &&

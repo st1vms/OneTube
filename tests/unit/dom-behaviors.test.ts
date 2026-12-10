@@ -8161,4 +8161,121 @@ describe('Feed Card Masking, Multi-Filter Support & Hover Isolation', () => {
       window.history.replaceState({}, '', '/');
     }
   });
+
+  it('avoids rescanning or layout thrashing during shelf scroll and toggles Collapse/Expand cleanly when dirty or clean', () => {
+    vi.useFakeTimers();
+    document.body.innerHTML = `
+      <div id="mount"></div>
+      <div id="grid">
+        <ytd-rich-item-renderer id="lag-card-1">
+          <a id="video-title-link" href="/watch?v=lagVid00001">First Highlight</a>
+        </ytd-rich-item-renderer>
+        <ytd-rich-item-renderer id="lag-card-2">
+          <a id="video-title-link" href="/watch?v=lagVid00002">Second Highlight</a>
+        </ytd-rich-item-renderer>
+      </div>
+      <ytd-video-preview id="lag-preview" active>
+        <a id="media-container-link" href="/watch?v=lagVid00001"></a>
+      </ytd-video-preview>
+    `;
+
+    const scanner = new CardSurfaceScanner({
+      surface: 'feed',
+      cardSelector: 'ytd-rich-item-renderer',
+      mountResolver: () => document.getElementById('mount'),
+      onRequestEvaluate: () => {},
+    });
+
+    try {
+      scanner.start('hash-shelf-perf', true);
+      const makeHl = (videoId: string): VideoEvaluationResult => ({
+        videoId,
+        surface: 'feed',
+        ruleSetHash: 'hash-shelf-perf',
+        topFilter: null,
+        topHighlighter: {
+          ruleId: 'r-perf',
+          ruleName: 'Topic',
+          ruleType: 'highlighter',
+          score: 0.95,
+          modality: 'exact_text',
+          glowColor: '#38bdf8',
+        },
+        allMatches: [],
+        inferenceMs: 1,
+        fromCache: false,
+      });
+
+      scanner.applyEvaluationResult(makeHl('lagVid00001'));
+
+      const shelf = document.getElementById('ytai-feed-highlight-shelf')!;
+      const listEl = shelf.querySelector<HTMLElement>('.ytai-shelf-grid')!;
+      const toggleBtn = shelf.querySelector<HTMLButtonElement>('.ytai-shelf-header .ytai-btn')!;
+      const nativeHost = shelf.querySelector<HTMLElement>('.ytai-shelf-native-host')!;
+      const card1 = document.getElementById('lag-card-1')!;
+      const card2 = document.getElementById('lag-card-2')!;
+      const preview = document.getElementById('lag-preview')!;
+
+      const rectSpy = vi
+        .spyOn(listEl, 'getBoundingClientRect')
+        .mockReturnValue(new DOMRect(20, 100, 880, 400));
+      vi.spyOn(preview, 'getBoundingClientRect').mockReturnValue(new DOMRect(30, 400, 360, 160));
+      const previewDispatchSpy = vi.spyOn(preview, 'dispatchEvent');
+      const scanSpy = vi.spyOn(scanner, 'scanNow');
+
+      // 1. Hovering native card settles observer; subsequent mousemoves on same card do not re-measure layout
+      nativeHost.dispatchEvent(new MouseEvent('mouseenter', { bubbles: false }));
+      rectSpy.mockClear();
+      for (let i = 0; i < 10; i++) {
+        nativeHost.dispatchEvent(new MouseEvent('mousemove', { bubbles: true }));
+      }
+      expect(rectSpy).not.toHaveBeenCalled();
+
+      // 2. Rapid shelf scrolls neither trigger CardSurfaceScanner.scanNow() nor re-dispatch dismissal past the 1st tick
+      previewDispatchSpy.mockClear();
+      for (let i = 0; i < 5; i++) {
+        listEl.dispatchEvent(new Event('scroll'));
+      }
+      vi.advanceTimersByTime(500);
+      expect(scanSpy).not.toHaveBeenCalled();
+      const firstScrollLeaves = previewDispatchSpy.mock.calls.filter(
+        ([ev]) => ev instanceof MouseEvent && ev.type === 'mouseleave'
+      ).length;
+      expect(firstScrollLeaves).toBe(1);
+
+      // Moving pointer again re-arms dismissal for a new scroll gesture
+      nativeHost.dispatchEvent(new MouseEvent('mousemove', { bubbles: true }));
+      listEl.dispatchEvent(new Event('scroll'));
+      const totalLeaves = previewDispatchSpy.mock.calls.filter(
+        ([ev]) => ev instanceof MouseEvent && ev.type === 'mouseleave'
+      ).length;
+      expect(totalLeaves).toBe(2);
+
+      // 3. O(1) Collapse / Expand without mutations preserves items & updates DOM state
+      toggleBtn.click();
+      expect(toggleBtn.getAttribute('aria-expanded')).toBe('false');
+      expect(shelf.classList.contains('ytai-shelf--collapsed')).toBe(true);
+      expect(listEl.style.display).toBe('none');
+
+      toggleBtn.click();
+      expect(toggleBtn.getAttribute('aria-expanded')).toBe('true');
+      expect(shelf.classList.contains('ytai-shelf--collapsed')).toBe(false);
+      expect(listEl.style.display).toBe('');
+      expect(shelf.contains(card1)).toBe(true);
+
+      // 4. Adding a highlighted card while collapsed marks dirty and mounts it cleanly on Expand
+      toggleBtn.click();
+      scanner.applyEvaluationResult(makeHl('lagVid00002'));
+      expect(shelf.querySelector('.ytai-shelf-count')?.textContent).toBe('2');
+      expect(listEl.style.display).toBe('none');
+
+      toggleBtn.click();
+      expect(listEl.style.display).toBe('');
+      expect(shelf.contains(card1)).toBe(true);
+      expect(shelf.contains(card2)).toBe(true);
+    } finally {
+      scanner.stop();
+      vi.useRealTimers();
+    }
+  });
 });

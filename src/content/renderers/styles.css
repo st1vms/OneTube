@@ -721,6 +721,7 @@ ytd-browse ytd-section-list-renderer > .ytai-shelf--horizontal {
   justify-content: space-between;
   gap: 8px;
   margin-bottom: 12px;
+  contain: layout style;
 }
 
 .ytai-shelf--collapsed {
@@ -766,6 +767,7 @@ ytd-browse ytd-section-list-renderer > .ytai-shelf--horizontal {
   padding: 8px;
   scrollbar-width: thin;
   scrollbar-color: var(--ytai-border) transparent;
+  contain: layout style paint;
 }
 
 .ytai-shelf-list {
@@ -779,6 +781,7 @@ ytd-browse ytd-section-list-renderer > .ytai-shelf--horizontal {
   padding: 8px 6px 8px 8px;
   scrollbar-width: thin;
   scrollbar-color: var(--ytai-border) transparent;
+  contain: layout style paint;
 }
 
 .ytai-shelf-list--search {
@@ -814,6 +817,7 @@ ytd-browse ytd-section-list-renderer > .ytai-shelf--horizontal {
   display: flex;
   flex-direction: column;
   flex-shrink: 0;
+  contain: layout style;
   border-radius: 12px;
   overflow: hidden;
   background: var(--ytai-surface);
