@@ -89,6 +89,7 @@ export class PreloadedShortsScanner {
   ) => void;
   private readonly highlightQueue: ShortsHighlightQueueController;
   private readonly trackedByVideoId = new Map<string, TrackedShort>();
+  private readonly blockedResultsByVideoId = new Map<string, VideoEvaluationResult>();
   private readonly sequenceByVideoId = new Map<string, SequenceShortRecord>();
   private nextSequenceOrder = 0;
   private readonly elementToVideoId = new WeakMap<HTMLElement, string>();
@@ -698,6 +699,7 @@ export class PreloadedShortsScanner {
       removeHighlightedShortState(el);
     }
     this.trackedByVideoId.clear();
+    this.blockedResultsByVideoId.clear();
     this.sequenceByVideoId.clear();
     this.nextSequenceOrder = 0;
     this.highlightQueue.clear();
@@ -766,6 +768,7 @@ export class PreloadedShortsScanner {
     this.metaByVideoId.set(videoId, merged);
 
     if (merged.isAd) {
+      this.blockedResultsByVideoId.delete(videoId);
       this.highlightQueue.remove(videoId);
       if (this.hideShortsAds && this.active && this.masterEnabled) {
         const tracked = this.trackedByVideoId.get(videoId);
@@ -826,6 +829,7 @@ export class PreloadedShortsScanner {
       );
       if (titleCorrected || channelCorrected) {
         seqRec.lastResult = undefined;
+        this.blockedResultsByVideoId.delete(videoId);
         this.highlightQueue.remove(videoId);
       }
       if (
@@ -871,6 +875,7 @@ export class PreloadedShortsScanner {
         tracked.lastResult = undefined;
         tracked.blockedResult = undefined;
         tracked.lastEvaluatedHash = '';
+        this.blockedResultsByVideoId.delete(videoId);
         if (tracked.element.isConnected) {
           removeMaskFromCard(tracked.element);
           removeRevealedBlockedState(tracked.element);
@@ -903,12 +908,14 @@ export class PreloadedShortsScanner {
     this.masterEnabled = masterEnabled;
     this.hideShortsAds = hideShortsAds;
     if (hashChanged) {
-      // Preserve revealedRuleKeys (${videoId}:${ruleId}) so old rules stay revealed while new rules still apply
       this.revealedIds.clear();
+      this.revealedRuleKeys.clear();
+      this.blockedResultsByVideoId.clear();
     }
     if (!this.active) return;
 
     if (!masterEnabled) {
+      this.blockedResultsByVideoId.clear();
       for (const rec of this.trackedByVideoId.values()) {
         rec.blockedResult = undefined;
         removeMaskFromCard(rec.element);
@@ -971,9 +978,12 @@ export class PreloadedShortsScanner {
       }
       if (hashChanged || resumedFromDisabled) {
         rec.lastResult = undefined;
+        rec.blockedResult = undefined;
         if (hashChanged) {
+          removeMaskFromCard(rec.element);
           removeRevealedBlockedState(rec.element);
           removeHighlightedShortState(rec.element);
+          this.revealedOnElement.delete(rec.element);
         }
       }
       rec.lastEvaluatedHash = '';
@@ -981,6 +991,7 @@ export class PreloadedShortsScanner {
 
     this.scanNow();
     this.dispatchUpcomingSequenceShorts();
+    this.enforcePausedOnBlockedActive();
     this.onPageStatsChanged?.();
   }
 
@@ -1060,11 +1071,19 @@ export class PreloadedShortsScanner {
     return false;
   }
 
+  private storeBlockedResult(videoId: string, result: VideoEvaluationResult): void {
+    if (this.blockedResultsByVideoId.size >= MAX_STORED_SEQUENCE && !this.blockedResultsByVideoId.has(videoId)) {
+      const oldest = this.blockedResultsByVideoId.keys().next().value;
+      if (oldest) this.blockedResultsByVideoId.delete(oldest);
+    }
+    this.blockedResultsByVideoId.set(videoId, result);
+  }
+
   /**
-   * Preserves already-confirmed highlights/Pass 2 matches for the exact same `videoId` under the
+   * Preserves already-confirmed filter/highlight matches for the exact same `videoId` under the
    * same `ruleSetHash` so mid-recycle DOM churn (e.g. YouTube swapping `<h2>` before poster ID
-   * while jumping via the menu) or a Pass 1 empty rescan can NEVER delete a previously highlighted
-   * Short from the queue. When authoritative metadata corrected a previously wrong/stale title,
+   * while jumping via the menu) or a Pass 1 empty rescan can NEVER drop a previously blocked or
+   * highlighted Short. When authoritative metadata corrected a previously wrong/stale title,
    * returns `incoming` verbatim so stale title matches are cleared instead of locked.
    */
   private mergePreservedMatchResult(
@@ -1079,23 +1098,19 @@ export class PreloadedShortsScanner {
     ) {
       return incoming;
     }
-    const isPass2Modality = (mod?: string) =>
-      mod === 'visual_thumbnail' || mod === 'description_tags' || mod === 'caption';
-    const prevHadPass2Filter = Boolean(
-      prevResult.topFilter && isPass2Modality(prevResult.topFilter.modality)
-    );
+    const prevHadConfirmedFilter = Boolean(prevResult.topFilter);
     const prevHadConfirmedHighlighter = Boolean(prevResult.topHighlighter && !incoming.topFilter);
     let effective = incoming;
     if (
-      (prevHadPass2Filter && prevResult.topFilter && !incoming.topFilter) ||
+      (prevHadConfirmedFilter && prevResult.topFilter && !incoming.topFilter) ||
       (prevHadConfirmedHighlighter && prevResult.topHighlighter && !incoming.topHighlighter)
     ) {
       const preservedMatches = [...incoming.allMatches];
       const nextTopFilter =
-        incoming.topFilter ?? (prevHadPass2Filter ? prevResult.topFilter : null);
+        incoming.topFilter ?? (prevHadConfirmedFilter ? prevResult.topFilter : null);
       const nextTopHighlighter =
         incoming.topHighlighter ?? (prevHadConfirmedHighlighter ? prevResult.topHighlighter : null);
-      if (prevHadPass2Filter && prevResult.topFilter && !incoming.topFilter) {
+      if (prevHadConfirmedFilter && prevResult.topFilter && !incoming.topFilter) {
         const prevFilters = prevResult.allMatches.filter((m) => m.ruleType === 'filter');
         preservedMatches.push(...(prevFilters.length > 0 ? prevFilters : [prevResult.topFilter]));
       }
@@ -1207,8 +1222,9 @@ export class PreloadedShortsScanner {
     }
 
     const queuedPrevResult = this.highlightQueue.getEntry(rawResult.videoId)?.result;
+    const cachedBlockedPrev = this.blockedResultsByVideoId.get(rawResult.videoId);
     const result = this.mergePreservedMatchResult(
-      rec?.lastResult ?? seqRec?.lastResult ?? queuedPrevResult,
+      rec?.lastResult ?? seqRec?.lastResult ?? cachedBlockedPrev ?? queuedPrevResult,
       rawResult,
       authoritativeTitleCorrected
     );
@@ -1225,6 +1241,14 @@ export class PreloadedShortsScanner {
       }
       seqRec.lastEvaluatedHash = result.ruleSetHash || this.getEvalToken();
       seqRec.lastResult = result;
+    }
+
+    if (!this.metaByVideoId.get(result.videoId)?.isAd) {
+      if (result.topFilter) {
+        this.storeBlockedResult(result.videoId, result);
+      } else {
+        this.blockedResultsByVideoId.delete(result.videoId);
+      }
     }
 
     if (!rec || !rec.element.isConnected) {
@@ -1267,6 +1291,7 @@ export class PreloadedShortsScanner {
       removeHighlightedShortState(rec.element);
       const liveOwnOnAd = extractReelOwnVideoId(rec.element);
       if (this.isVideoIdConfirmedAd(rec.element, result.videoId, liveOwnOnAd)) {
+        this.blockedResultsByVideoId.delete(result.videoId);
         this.highlightQueue.remove(result.videoId);
       }
       if (this.hideShortsAds) {
@@ -2308,6 +2333,28 @@ export class PreloadedShortsScanner {
         ) {
           nextTracked.element = reel;
           this.applyEvaluationResult(nextTracked.lastResult);
+        } else if (!nextTracked && !this.isOwnedByAnotherConnectedReel(liveOwnId, reel)) {
+          const cachedBlocked = this.blockedResultsByVideoId.get(liveOwnId);
+          if (
+            cachedBlocked &&
+            !this.isResultFullyRevealed(liveOwnId, cachedBlocked) &&
+            (!this.ruleSetHash ||
+              !cachedBlocked.ruleSetHash ||
+              cachedBlocked.ruleSetHash === this.ruleSetHash)
+          ) {
+            this.trackedByVideoId.set(liveOwnId, {
+              videoId: liveOwnId,
+              element: reel,
+              input: this.buildSequenceVideoInput(liveOwnId, {
+                videoId: liveOwnId,
+                thumbnailUrl: extractOwnReelThumbnailUrl(reel, liveOwnId),
+              }),
+              lastEvaluatedHash: this.getEvalToken(),
+              lastResult: cachedBlocked,
+              blockedResult: cachedBlocked,
+            });
+            this.applyEvaluationResult(cachedBlocked);
+          }
         }
         this.onPageStatsChanged?.();
         continue;
@@ -2500,6 +2547,22 @@ export class PreloadedShortsScanner {
             }),
             priority: 1,
           };
+        } else {
+          const cachedBlocked = this.blockedResultsByVideoId.get(candidateId);
+          if (
+            cachedBlocked &&
+            (!this.ruleSetHash ||
+              !cachedBlocked.ruleSetHash ||
+              cachedBlocked.ruleSetHash === this.ruleSetHash)
+          ) {
+            input = {
+              ...this.buildSequenceVideoInput(candidateId, {
+                videoId: candidateId,
+                thumbnailUrl: extractOwnReelThumbnailUrl(reel, candidateId),
+              }),
+              priority: 1,
+            };
+          }
         }
       }
 
@@ -2605,7 +2668,14 @@ export class PreloadedShortsScanner {
             existing.blockedResult &&
             !this.isResultFullyRevealed(prioritizedInput.videoId, existing.blockedResult)
           ) {
-            this.syncBlockedMaskSize(reel);
+            if (
+              reel.getAttribute('data-ytai-masked') !== 'true' ||
+              !reel.querySelector(':scope > [data-ytai-role="mask-overlay"]')
+            ) {
+              this.applyEvaluationResult(existing.blockedResult);
+            } else {
+              this.syncBlockedMaskSize(reel);
+            }
           } else if (
             existing.lastResult &&
             !existing.lastResult.topFilter &&
@@ -2679,6 +2749,24 @@ export class PreloadedShortsScanner {
           });
           continue;
         } else {
+          const cachedBlocked = this.blockedResultsByVideoId.get(mergedWithSeqInput.videoId);
+          if (
+            cachedBlocked &&
+            (!this.ruleSetHash ||
+              !cachedBlocked.ruleSetHash ||
+              cachedBlocked.ruleSetHash === this.ruleSetHash)
+          ) {
+            this.trackedByVideoId.set(mergedWithSeqInput.videoId, {
+              videoId: mergedWithSeqInput.videoId,
+              element: reel,
+              input: mergedWithSeqInput,
+              lastEvaluatedHash: evalToken,
+              lastResult: cachedBlocked,
+              blockedResult: cachedBlocked,
+            });
+            this.applyEvaluationResult(cachedBlocked);
+            continue;
+          }
           const queuedEntry = this.highlightQueue.getEntry(mergedWithSeqInput.videoId);
           if (
             queuedEntry?.result &&

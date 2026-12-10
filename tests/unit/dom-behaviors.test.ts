@@ -6477,6 +6477,172 @@ describe('Feed Card Masking, Multi-Filter Support & Hover Isolation', () => {
     }
   });
 
+  it('persists Hide rules across partial rescans and reel recycling, self-heals stripped masks, and handles live Highlight/Hide rule switches on Shorts', () => {
+    window.history.replaceState({}, '', '/shorts/hideSh00001');
+    document.body.innerHTML = `
+      <ytd-shorts id="shorts-container">
+        <ytd-reel-video-renderer id="0" is-active data-video-id="hideSh00001">
+          <div id="player-container">
+            <div id="shorts-player">
+              <video class="video-stream html5-main-video"></video>
+            </div>
+          </div>
+          <h2 class="title">Gaming Clips Compilation</h2>
+          <ytd-channel-name><a href="/@gamer">Gamer</a></ytd-channel-name>
+        </ytd-reel-video-renderer>
+        <ytd-reel-video-renderer id="1" data-video-id="hideSh00002">
+          <h2 class="title">Second Gaming Short</h2>
+          <ytd-channel-name><a href="/@gamer2">Gamer2</a></ytd-channel-name>
+        </ytd-reel-video-renderer>
+      </ytd-shorts>
+    `;
+
+    const reel0 = document.getElementById('0')!;
+    const reel1 = document.getElementById('1')!;
+    const sharedVideo = reel0.querySelector('video')!;
+    let isPaused = false;
+    Object.defineProperty(sharedVideo, 'paused', {
+      configurable: true,
+      get: () => isPaused,
+    });
+    const pauseSpy = vi.spyOn(sharedVideo, 'pause').mockImplementation(() => {
+      isPaused = true;
+    });
+
+    const requested: VideoCardInput[] = [];
+    const scanner = new PreloadedShortsScanner((batch) => requested.push(...batch));
+
+    const makeHide = (
+      videoId: string,
+      ruleSetHash: string,
+      modality: 'exact_text' | 'semantic_text' = 'semantic_text'
+    ): VideoEvaluationResult => ({
+      videoId,
+      surface: 'shorts',
+      ruleSetHash,
+      topFilter: {
+        ruleId: 'r-switch-short',
+        ruleName: 'Gaming',
+        ruleType: 'filter',
+        score: 0.91,
+        modality,
+      },
+      topHighlighter: null,
+      allMatches: [
+        {
+          ruleId: 'r-switch-short',
+          ruleName: 'Gaming',
+          ruleType: 'filter',
+          score: 0.91,
+          modality,
+        },
+      ],
+      inferenceMs: 2,
+      fromCache: false,
+    });
+
+    const makeHighlight = (videoId: string, ruleSetHash: string): VideoEvaluationResult => ({
+      videoId,
+      surface: 'shorts',
+      ruleSetHash,
+      topFilter: null,
+      topHighlighter: {
+        ruleId: 'r-switch-short',
+        ruleName: 'Gaming',
+        ruleType: 'highlighter',
+        score: 0.91,
+        modality: 'semantic_text',
+        glowColor: '#38bdf8',
+      },
+      allMatches: [
+        {
+          ruleId: 'r-switch-short',
+          ruleName: 'Gaming',
+          ruleType: 'highlighter',
+          score: 0.91,
+          modality: 'semantic_text',
+          glowColor: '#38bdf8',
+        },
+      ],
+      inferenceMs: 2,
+      fromCache: false,
+    });
+
+    const makeCleanPass1 = (videoId: string, ruleSetHash: string): VideoEvaluationResult => ({
+      videoId,
+      surface: 'shorts',
+      ruleSetHash,
+      topFilter: null,
+      topHighlighter: null,
+      allMatches: [],
+      inferenceMs: 1,
+      fromCache: false,
+    });
+
+    try {
+      // 1. Start with Highlight rule -> highlight renders cleanly
+      scanner.start('hash-hl', true, false);
+      scanner.applyEvaluationResult(makeHighlight('hideSh00001', 'hash-hl'));
+      expect(reel0.getAttribute('data-ytai-highlighted-short')).toBe('true');
+      expect(reel0.querySelector(':scope > [data-ytai-role="mask-overlay"]')).toBeNull();
+
+      // 2. Switch same rule live to Hide -> highlight removed, mask mounted, video paused
+      scanner.onRulesOrSettingsUpdated('hash-hide-1', true, false);
+      scanner.applyEvaluationResult(makeHide('hideSh00001', 'hash-hide-1', 'semantic_text'));
+      expect(reel0.getAttribute('data-ytai-highlighted-short')).toBeNull();
+      expect(reel0.getAttribute('data-ytai-masked')).toBe('true');
+      expect(reel0.querySelector(':scope > [data-ytai-role="mask-overlay"]')).not.toBeNull();
+      expect(pauseSpy).toHaveBeenCalled();
+
+      // 3. Subsequent empty Pass 1 DOM rescan under same hash must NOT drop semantic_text / exact_text Hide match
+      scanner.applyEvaluationResult(makeCleanPass1('hideSh00001', 'hash-hide-1'));
+      expect(reel0.getAttribute('data-ytai-masked')).toBe('true');
+      expect(reel0.querySelector(':scope > [data-ytai-role="mask-overlay"]')).not.toBeNull();
+
+      // 4. Reveal / Continue unmasks and clears pause, then switching Highlight -> Hide re-masks again!
+      reel0.querySelector<HTMLButtonElement>('.ytai-shorts-frame button')!.click();
+      expect(reel0.querySelector(':scope > [data-ytai-role="mask-overlay"]')).toBeNull();
+      expect(reel0.getAttribute('data-ytai-revealed-blocked')).toBe('true');
+
+      scanner.onRulesOrSettingsUpdated('hash-hl-2', true, false);
+      expect(reel0.getAttribute('data-ytai-revealed-blocked')).toBeNull();
+      scanner.applyEvaluationResult(makeHighlight('hideSh00001', 'hash-hl-2'));
+      expect(reel0.getAttribute('data-ytai-highlighted-short')).toBe('true');
+
+      isPaused = false;
+      scanner.onRulesOrSettingsUpdated('hash-hide-2', true, false);
+      scanner.applyEvaluationResult(makeHide('hideSh00001', 'hash-hide-2', 'exact_text'));
+      expect(reel0.getAttribute('data-ytai-masked')).toBe('true');
+      expect(reel0.querySelector(':scope > [data-ytai-role="mask-overlay"]')).not.toBeNull();
+
+      // 5. If YouTube Polymer strips the mask overlay on reel0, scanNow() self-heals & remounts it
+      reel0.querySelector(':scope > [data-ytai-role="mask-overlay"]')?.remove();
+      reel0.removeAttribute('data-ytai-masked');
+      scanner.scanNow();
+      expect(reel0.getAttribute('data-ytai-masked')).toBe('true');
+      expect(reel0.querySelector(':scope > [data-ytai-role="mask-overlay"]')).not.toBeNull();
+
+      // 6. Switching to Highlight removes mask/blockedResult cleanly even if reel1 hasn't evaluated yet
+      scanner.onRulesOrSettingsUpdated('hash-hl-3', true, false);
+      expect(reel0.getAttribute('data-ytai-masked')).toBeNull();
+      expect(reel0.querySelector(':scope > [data-ytai-role="mask-overlay"]')).toBeNull();
+
+      // 7. Off-DOM Hide result for a non-sequence Short (hideSh00003) persists in blockedResultsByVideoId
+      //    and masks immediately when its reel mounts/recycles onto DOM without needing a worker re-emit
+      scanner.onRulesOrSettingsUpdated('hash-hide-3', true, false);
+      scanner.applyEvaluationResult(makeHide('hideSh00003', 'hash-hide-3', 'exact_text'));
+
+      reel1.setAttribute('data-video-id', 'hideSh00003');
+      reel1.querySelector('h2')!.textContent = 'Mounted Later Gaming Short';
+      scanner.scanNow();
+      expect(reel1.getAttribute('data-ytai-masked')).toBe('true');
+      expect(reel1.querySelector(':scope > [data-ytai-role="mask-overlay"]')).not.toBeNull();
+    } finally {
+      scanner.stop();
+      window.history.replaceState({}, '', '/');
+    }
+  });
+
   it('supports interactive Highlighted Shelf cards: full title tooltips, clickable channel links, native three-dot menus, and tiered hover previews with Volume/CC on Feed/Search and lightweight previews on Watch Sidebar', () => {
     vi.useFakeTimers();
     try {
