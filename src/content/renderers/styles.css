@@ -775,7 +775,7 @@ ytd-browse ytd-section-list-renderer > .ytai-shelf--horizontal {
   overflow-y: auto;
   overflow-x: hidden;
   overscroll-behavior: contain;
-  padding: 4px 6px 6px 4px;
+  padding: 8px 6px 8px 8px;
   scrollbar-width: thin;
   scrollbar-color: var(--ytai-border) transparent;
 }
@@ -812,6 +812,7 @@ ytd-browse ytd-section-list-renderer > .ytai-shelf--horizontal {
   position: relative;
   display: flex;
   flex-direction: column;
+  flex-shrink: 0;
   border-radius: 12px;
   overflow: hidden;
   background: var(--ytai-surface);
@@ -829,7 +830,6 @@ ytd-browse ytd-section-list-renderer > .ytai-shelf--horizontal {
 
 .ytai-shelf--vertical .ytai-shelf-card--native {
   padding: 6px;
-  min-height: 0;
 }
 
 .ytai-shelf-list--search .ytai-shelf-card--native {
@@ -858,6 +858,7 @@ ytd-browse ytd-section-list-renderer > .ytai-shelf--horizontal {
 .ytai-shelf-native-host {
   width: 100%;
   min-width: 0;
+  flex-shrink: 0;
   --ytd-rich-grid-items-per-row: 1;
   --ytd-rich-grid-posts-per-row: 1;
   --ytd-rich-grid-item-margin: 0px;
@@ -896,6 +897,7 @@ ytd-browse ytd-section-list-renderer > .ytai-shelf--horizontal {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
+  flex-shrink: 0;
   gap: 5px;
   margin-top: 8px;
   padding-top: 7px;

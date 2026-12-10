@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   findNativeMenuButtonInCard,
@@ -7925,5 +7927,116 @@ describe('Feed Card Masking, Multi-Filter Support & Hover Isolation', () => {
       narrowScanner.stop();
       window.history.replaceState({}, '', '/');
     }
+  });
+
+  it('clips global ytd-video-preview overlays to shelf scroll bounds and prevents sidebar card flex squishing', async () => {
+    document.body.innerHTML = `
+      <div id="mount"></div>
+      <div id="grid">
+        <ytd-rich-item-renderer id="clip-card">
+          <a id="video-title-link" href="/watch?v=clipVid0001">Clipped Preview Video</a>
+          <ytd-channel-name><a href="/@clip">Clip</a></ytd-channel-name>
+        </ytd-rich-item-renderer>
+      </div>
+      <ytd-video-preview id="global-preview" active>
+        <div id="preview-inner"></div>
+      </ytd-video-preview>
+    `;
+
+    const scanner = new CardSurfaceScanner({
+      surface: 'feed',
+      cardSelector: 'ytd-rich-item-renderer',
+      mountResolver: () => document.getElementById('mount'),
+      onRequestEvaluate: () => {},
+    });
+
+    try {
+      scanner.start('hash-preview-clip', true);
+      scanner.applyEvaluationResult({
+        videoId: 'clipVid0001',
+        surface: 'feed',
+        ruleSetHash: 'hash-preview-clip',
+        topFilter: null,
+        topHighlighter: {
+          ruleId: 'r-clip',
+          ruleName: 'Topic',
+          ruleType: 'highlighter',
+          score: 0.95,
+          modality: 'exact_text',
+          glowColor: '#38bdf8',
+        },
+        allMatches: [],
+        inferenceMs: 1,
+        fromCache: false,
+      });
+
+      const listEl = document.querySelector<HTMLElement>('#ytai-feed-highlight-shelf .ytai-shelf-grid')!;
+      const nativeHost = document.querySelector<HTMLElement>('.ytai-shelf-native-host')!;
+      const card = document.getElementById('clip-card')!;
+      const preview = document.getElementById('global-preview')!;
+      const previewInner = document.getElementById('preview-inner')!;
+
+      const makeRect = (top: number, bottom: number, left = 20, right = 900): DOMRect =>
+        ({
+          top,
+          bottom,
+          left,
+          right,
+          width: right - left,
+          height: bottom - top,
+          x: left,
+          y: top,
+          toJSON: () => ({}),
+        }) as DOMRect;
+
+      listEl.getBoundingClientRect = () => makeRect(100, 500, 20, 900);
+      let currentCardRect = makeRect(400, 560, 30, 390);
+      let currentPreviewRect = makeRect(400, 560, 30, 390);
+      card.getBoundingClientRect = () => currentCardRect;
+      preview.getBoundingClientRect = () => currentPreviewRect;
+
+      // 1. Hovering native card clips overflowing bottom of global ytd-video-preview
+      nativeHost.dispatchEvent(new MouseEvent('mouseenter', { bubbles: false }));
+      expect(preview.style.clipPath).toBe('inset(0px 0px 60px 0px)');
+
+      // 2. Moving pointer from card onto ytd-video-preview keeps clipPath intact
+      nativeHost.dispatchEvent(
+        new MouseEvent('mouseleave', { bubbles: false, relatedTarget: previewInner })
+      );
+      expect(preview.style.clipPath).toBe('inset(0px 0px 60px 0px)');
+
+      // 3. Updating card & preview to overflow top + mutating preview style updates clipPath via MutationObserver
+      currentCardRect = makeRect(60, 220, 30, 390);
+      currentPreviewRect = makeRect(60, 220, 30, 390);
+      preview.setAttribute('style', `${preview.getAttribute('style') ?? ''} opacity: 1;`);
+      await Promise.resolve();
+      await new Promise((r) => setTimeout(r, 0));
+      expect(preview.style.clipPath).toBe('inset(40px 0px 0px 0px)');
+
+      // 4. Leaving ytd-video-preview to outside shelf clears clipPath
+      preview.dispatchEvent(
+        new MouseEvent('mouseleave', { bubbles: false, relatedTarget: document.body })
+      );
+      expect(preview.style.clipPath).toBe('');
+
+      // 5. Non-overlapping ytd-video-preview (outside hovered card) is never clipped
+      currentCardRect = makeRect(150, 310, 30, 390);
+      currentPreviewRect = makeRect(700, 860, 30, 390);
+      nativeHost.dispatchEvent(new MouseEvent('mouseenter', { bubbles: false }));
+      expect(preview.style.clipPath).toBe('');
+    } finally {
+      scanner.stop();
+    }
+
+    // 6. Watch Sidebar non-squishing CSS guard
+    const stylesCss = fs.readFileSync(
+      path.resolve('src/content/renderers/styles.css'),
+      'utf8'
+    );
+    const shelfCardRule = /\.ytai-shelf-card\s*\{([^}]*)\}/.exec(stylesCss)?.[1] ?? '';
+    expect(shelfCardRule).toContain('flex-shrink: 0;');
+    const verticalNativeRule =
+      /\.ytai-shelf--vertical\s+\.ytai-shelf-card--native\s*\{([^}]*)\}/.exec(stylesCss)?.[1] ?? '';
+    expect(verticalNativeRule).not.toContain('min-height: 0;');
   });
 });
