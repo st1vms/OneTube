@@ -68,7 +68,7 @@ Review and update the affected legal, licensing, and CWS submission files (plus 
 
 ## Enforce Zero Dependency Vulnerabilities and Passing Verification Before Committing
 
-OneTube enforces a zero-vulnerability policy (`low` and above) and a clean verification suite on every pull request and merge to `main` via `.github/workflows/pr-checks.yml` and `.github/workflows/main-checks.yml`.
+OneTube enforces a zero-vulnerability policy (`low` and above) and a clean verification suite on every pull request, merge to `main`, and weekly scheduled run via `.github/workflows/ci-checks.yml`.
 
 **Required before committing or opening a pull request:**
 1. **Audit all dependencies at the lowest severity threshold:**
@@ -80,7 +80,7 @@ OneTube enforces a zero-vulnerability policy (`low` and above) and a clean verif
 3. **Verify the full test suite passes after fixes:**
    - Run `npm run typecheck` and `npm test` after any code or dependency change and confirm all checks pass before committing.
 4. **Preserve strict CI security gates:**
-   - Keep `--audit-level=low` and `fail-on-severity: low` intact in `.github/workflows/pr-checks.yml` and `.github/workflows/main-checks.yml`; do not weaken severity thresholds or bypass workflow checks.
+   - Keep `--audit-level=low` and `fail-on-severity: low` intact in `.github/workflows/ci-checks.yml`; do not weaken severity thresholds or bypass workflow checks.
 
 ## Include a Short Commit Message and Update `CHANGELOG.md` on Completion
 
