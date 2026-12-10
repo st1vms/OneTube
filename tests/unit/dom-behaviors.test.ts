@@ -8067,4 +8067,98 @@ describe('Feed Card Masking, Multi-Filter Support & Hover Isolation', () => {
       /\.ytai-shelf--vertical\s+\.ytai-shelf-card--native\s*\{([^}]*)\}/.exec(stylesCss)?.[1] ?? '';
     expect(verticalNativeRule).not.toContain('min-height: 0;');
   });
+
+  it('hides orphaned Watch sidebar continuation spinners and guards runaway Up Next loading', () => {
+    window.history.replaceState({}, '', '/watch?v=activeWatch9');
+    document.body.innerHTML = `
+      <ytd-watch-flexy role="main">
+        <div id="secondary">
+          <div id="related">
+            <ytd-watch-next-secondary-results-renderer>
+              <div id="items">
+                <yt-lockup-view-model id="up1"><a href="/watch?v=upNextSb001"><h3>Track 1</h3></a></yt-lockup-view-model>
+                <yt-lockup-view-model id="up2"><a href="/watch?v=upNextSb002"><h3>Track 2</h3></a></yt-lockup-view-model>
+                <yt-lockup-view-model id="up3"><a href="/watch?v=upNextSb003"><h3>Track 3</h3></a></yt-lockup-view-model>
+                <yt-lockup-view-model id="up4"><a href="/watch?v=upNextSb004"><h3>Other 4</h3></a></yt-lockup-view-model>
+                <ytd-continuation-item-renderer id="cont-1"></ytd-continuation-item-renderer>
+              </div>
+            </ytd-watch-next-secondary-results-renderer>
+          </div>
+        </div>
+      </ytd-watch-flexy>
+    `;
+
+    const itemsEl = document.getElementById('items')!;
+    const cont1 = document.getElementById('cont-1')!;
+    cont1.getBoundingClientRect = () => new DOMRect(0, 420, 360, 48);
+
+    const scanner = new CardSurfaceScanner({
+      surface: 'sidebar',
+      cardSelector: YT_SELECTORS.sidebarCards,
+      scanRootResolver: findSidebarScanRoot,
+      mountResolver: findSidebarShelfMountTarget,
+      onRequestEvaluate: () => {},
+    });
+
+    try {
+      scanner.start('hash-sb-cont', true);
+      const makeHl = (videoId: string): VideoEvaluationResult => ({
+        videoId,
+        surface: 'sidebar',
+        ruleSetHash: 'hash-sb-cont',
+        topFilter: null,
+        topHighlighter: {
+          ruleId: 'r-music',
+          ruleName: 'Music',
+          ruleType: 'highlighter',
+          score: 0.92,
+          modality: 'exact_text',
+          glowColor: '#38bdf8',
+        },
+        allMatches: [],
+        inferenceMs: 1,
+        fromCache: false,
+      });
+
+      scanner.applyEvaluationResult(makeHl('upNextSb001'));
+      scanner.applyEvaluationResult(makeHl('upNextSb002'));
+      expect(cont1.hasAttribute('data-ytai-continuation-paused')).toBe(false);
+
+      // 1. 3rd relocated card leaves < 5 remaining Up Next cards -> pauses trailing continuation & shows Load more Up Next
+      scanner.applyEvaluationResult(makeHl('upNextSb003'));
+      expect(cont1.getAttribute('data-ytai-continuation-paused')).toBe('true');
+      const loadMoreBtn = document.querySelector<HTMLButtonElement>(
+        '[data-ytai-role="search-load-more"] button'
+      )!;
+      expect(loadMoreBtn).not.toBeNull();
+      expect(loadMoreBtn.textContent).toContain('Load more Up Next');
+
+      // Clicking Load more Up Next resumes continuation cleanly
+      loadMoreBtn.click();
+      expect(cont1.hasAttribute('data-ytai-continuation-paused')).toBe(false);
+      expect(document.querySelector('[data-ytai-role="search-load-more"]')).toBeNull();
+
+      // 2. YouTube appends a second batch after cont1 without removing cont1, plus a new trailing cont2
+      const up5 = document.createElement('yt-lockup-view-model');
+      up5.id = 'up5';
+      up5.innerHTML = '<a href="/watch?v=upNextSb005"><h3>Other 5</h3></a>';
+      const cont2 = document.createElement('ytd-continuation-item-renderer');
+      cont2.id = 'cont-2';
+      cont2.getBoundingClientRect = () => new DOMRect(0, 480, 360, 48);
+      itemsEl.append(up5, cont2);
+
+      scanner.scanNow();
+
+      // Orphaned mid-list cont1 is hidden immediately; trailing cont2 remains non-stale
+      expect(cont1.getAttribute('data-ytai-stale-continuation')).toBe('true');
+      expect(cont2.hasAttribute('data-ytai-stale-continuation')).toBe(false);
+
+      // 3. stop() clears stale continuation attributes cleanly
+      scanner.stop();
+      expect(cont1.hasAttribute('data-ytai-stale-continuation')).toBe(false);
+    } finally {
+      scanner.stop();
+      window.history.replaceState({}, '', '/');
+    }
+  });
 });

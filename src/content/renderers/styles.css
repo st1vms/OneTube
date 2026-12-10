@@ -35,7 +35,8 @@ html[dark] {
 /* Deduplicate highlighted original cards without mutating Polymer DOM tree */
 [data-ytai-deduped="true"],
 [data-ytai-empty-shelf="true"],
-[data-ytai-continuation-paused="true"] {
+[data-ytai-continuation-paused="true"],
+[data-ytai-stale-continuation="true"] {
   display: none !important;
 }
 

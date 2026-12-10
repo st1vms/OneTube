@@ -257,6 +257,7 @@ export class CardSurfaceScanner {
   private readonly dismissedChannelKeys = new Set<string>();
   private readonly recentResultsByKey = new Map<string, CachedCardResult>();
   private readonly visibleElements = new WeakSet<Element>();
+  private readonly staleContinuationEls = new Set<HTMLElement>();
 
   private mutationObserver: MutationObserver | null = null;
   private intersectionObserver: IntersectionObserver | null = null;
@@ -296,6 +297,7 @@ export class CardSurfaceScanner {
       if (chip && !isSelected) {
         this.shelf.clear();
         this.clearSearchContinuationGuard();
+        this.clearStaleContinuationSpinners();
       }
       this.scheduleScan(60);
     }
@@ -789,13 +791,74 @@ export class CardSurfaceScanner {
     this.dismissedChannelKeys.clear();
     this.lastActiveChipSignature = null;
     this.clearSearchContinuationGuard(true);
+    this.clearStaleContinuationSpinners();
     this.shelf.clear();
     this.onPageStatsChanged?.();
   }
 
   public restoreRelocatedCards(): void {
     this.clearSearchContinuationGuard(true);
+    this.clearStaleContinuationSpinners();
     this.shelf.clear();
+  }
+
+  private clearStaleContinuationSpinners(): void {
+    for (const el of this.staleContinuationEls) {
+      el.removeAttribute('data-ytai-stale-continuation');
+    }
+    this.staleContinuationEls.clear();
+  }
+
+  private syncStaleContinuationSpinners(scanRoot: ParentNode): void {
+    for (const el of [...this.staleContinuationEls]) {
+      if (!el.isConnected) {
+        this.staleContinuationEls.delete(el);
+      }
+    }
+    for (const cont of scanRoot.querySelectorAll<HTMLElement>('ytd-continuation-item-renderer')) {
+      if (isInsideHiddenYouTubePage(cont)) continue;
+      let isStale = false;
+      let sib = cont.nextElementSibling;
+      while (sib) {
+        if (
+          !sib.matches(OWN_OVERLAY_SELECTOR) &&
+          (sib.matches('ytd-continuation-item-renderer') ||
+            sib.matches(this.cardSelector) ||
+            Boolean(sib.querySelector(this.cardSelector)))
+        ) {
+          isStale = true;
+          break;
+        }
+        sib = sib.nextElementSibling;
+      }
+      if (!isStale) {
+        const section = cont.closest('ytd-item-section-renderer');
+        let secSib = section?.nextElementSibling ?? null;
+        while (secSib) {
+          if (
+            !secSib.matches(OWN_OVERLAY_SELECTOR) &&
+            Boolean(
+              secSib.querySelector(`ytd-continuation-item-renderer, ${this.cardSelector}`)
+            )
+          ) {
+            isStale = true;
+            break;
+          }
+          secSib = secSib.nextElementSibling;
+        }
+      }
+      if (isStale) {
+        if (cont.getAttribute('data-ytai-stale-continuation') !== 'true') {
+          cont.setAttribute('data-ytai-stale-continuation', 'true');
+        }
+        this.staleContinuationEls.add(cont);
+      } else {
+        if (cont.hasAttribute('data-ytai-stale-continuation')) {
+          cont.removeAttribute('data-ytai-stale-continuation');
+        }
+        this.staleContinuationEls.delete(cont);
+      }
+    }
   }
 
   private clearSearchContinuationGuard(resetRequested = true): void {
@@ -814,13 +877,23 @@ export class CardSurfaceScanner {
   }
 
   private syncSearchContinuationGuard(scanRoot: ParentNode, newlyDiscoveredCount: number): void {
-    if (this.surface !== 'feed' || !isSearchResultsPage() || this.shelf.getRelocatedCount() < 3) {
+    this.syncStaleContinuationSpinners(scanRoot);
+    const isSearchFeed = this.surface === 'feed' && isSearchResultsPage();
+    const isWatchSidebar = this.surface === 'sidebar';
+    if ((!isSearchFeed && !isWatchSidebar) || this.shelf.getRelocatedCount() < 3) {
       this.clearSearchContinuationGuard(true);
       return;
     }
 
-    const continuationEl = scanRoot.querySelector<HTMLElement>('ytd-continuation-item-renderer');
-    if (!continuationEl || isInsideHiddenYouTubePage(continuationEl)) {
+    const liveContinuations = [
+      ...scanRoot.querySelectorAll<HTMLElement>('ytd-continuation-item-renderer'),
+    ].filter(
+      (el) =>
+        !isInsideHiddenYouTubePage(el) &&
+        el.getAttribute('data-ytai-stale-continuation') !== 'true'
+    );
+    const continuationEl = liveContinuations[liveContinuations.length - 1] ?? null;
+    if (!continuationEl) {
       this.clearSearchContinuationGuard(true);
       return;
     }
@@ -833,7 +906,11 @@ export class CardSurfaceScanner {
       return;
     }
 
-    const contentsEl = scanRoot.querySelector<HTMLElement>('ytd-section-list-renderer > #contents');
+    const contentsEl = isSearchFeed
+      ? scanRoot.querySelector<HTMLElement>('ytd-section-list-renderer > #contents')
+      : (scanRoot.querySelector<HTMLElement>(
+          'ytd-watch-next-secondary-results-renderer > #items, #related #items, ytd-watch-next-secondary-results-renderer > #contents'
+        ) ?? (scanRoot instanceof HTMLElement ? scanRoot : null));
     let remainingRegularCards = 0;
     if (contentsEl) {
       for (const c of contentsEl.querySelectorAll<HTMLElement>(this.cardSelector)) {
@@ -847,7 +924,8 @@ export class CardSurfaceScanner {
       }
     }
 
-    if (remainingRegularCards >= 4) {
+    const minRemaining = isWatchSidebar ? 5 : 4;
+    if (remainingRegularCards >= minRemaining) {
       this.clearSearchContinuationGuard(true);
       return;
     }
@@ -887,7 +965,7 @@ export class CardSurfaceScanner {
     btn.type = 'button';
     btn.className = 'ytai-btn ytai-search-load-more';
     const label = document.createElement('span');
-    label.textContent = 'Load more search results';
+    label.textContent = isWatchSidebar ? 'Load more Up Next' : 'Load more search results';
     btn.append(createContentIcon('chevron-down', 13), label);
     btn.addEventListener('click', (e) => {
       e.preventDefault();
@@ -931,6 +1009,7 @@ export class CardSurfaceScanner {
     if (!masterEnabled) {
       this.clearAllRetryTimers();
       this.clearSearchContinuationGuard(true);
+      this.clearStaleContinuationSpinners();
       this.shelf.clear();
       for (const rec of this.trackedByVideoId.values()) {
         for (const el of rec.elements) {
