@@ -64,7 +64,7 @@ export const DASHBOARD_TAB_GUIDES: Record<DashboardTabKey, TabGuideSpec> = {
           },
           {
             label: 'Hide + Highlight conflicts',
-            text: 'Safety wins: a video or Short matching both stays masked without highlight glow (and stays out of the Highlighted Shorts queue) until you choose "Reveal anyway".',
+            text: 'Safety wins: a video or Short matching both is never placed in the Highlighted Shelf (or Highlighted Shorts queue) and stays masked in its original position. If an already-highlighted video later matches a Hide rule, it is removed from the Highlighted Shelf and returned to where it was, masked in place (click "Reveal anyway" to inspect it there).',
           },
         ],
       },

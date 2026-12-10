@@ -3119,8 +3119,7 @@ function handleOffscreenMessage(msg: OffscreenToSwMessage): void {
             score: result.topFilter.score,
           });
         }
-      }
-      if (result.topHighlighter) {
+      } else if (result.topHighlighter) {
         const hlKey = `${tabId}:${result.videoId}:${result.ruleSetHash}:highlighted:${result.topHighlighter.ruleId}`;
         if (!loggedSessionEvents.has(hlKey)) {
           loggedSessionEvents.add(hlKey);

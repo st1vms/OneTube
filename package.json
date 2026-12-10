@@ -1,6 +1,6 @@
 {
   "name": "onetube",
-  "version": "0.3.1",
+  "version": "0.4.0",
   "private": true,
   "license": "PolyForm-Noncommercial-1.0.0",
   "type": "module",
@@ -15,6 +15,7 @@
     "build:cws": "node scripts/build.mjs --mode=cws",
     "build:bundled": "node scripts/build.mjs --mode=bundled",
     "package:cws": "node scripts/build.mjs --mode=cws --zip",
+    "package:bundled": "node scripts/build.mjs --mode=bundled --zip",
     "security:alerts": "node scripts/fetch-code-scanning-alerts.mjs"
   },
   "dependencies": {

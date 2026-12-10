@@ -257,6 +257,7 @@ export class CardSurfaceScanner {
   private readonly dismissedChannelKeys = new Set<string>();
   private readonly recentResultsByKey = new Map<string, CachedCardResult>();
   private readonly visibleElements = new WeakSet<Element>();
+  private readonly staleContinuationEls = new Set<HTMLElement>();
 
   private mutationObserver: MutationObserver | null = null;
   private intersectionObserver: IntersectionObserver | null = null;
@@ -273,7 +274,10 @@ export class CardSurfaceScanner {
   private searchLastScrollY: number | null = null;
   private searchPausedContinuationEl: HTMLElement | null = null;
   private searchLoadMoreWrapEl: HTMLDivElement | null = null;
-  private readonly onScroll = () => {
+  private readonly onScroll = (event: Event) => {
+    if (event.target instanceof Element && event.target.closest('.ytai-shelf')) {
+      return;
+    }
     if (
       typeof window !== 'undefined' &&
       this.searchLastScrollY !== null &&
@@ -296,6 +300,7 @@ export class CardSurfaceScanner {
       if (chip && !isSelected) {
         this.shelf.clear();
         this.clearSearchContinuationGuard();
+        this.clearStaleContinuationSpinners();
       }
       this.scheduleScan(60);
     }
@@ -342,24 +347,6 @@ export class CardSurfaceScanner {
       mountResolver: options.mountResolver,
       deduplicateOriginal: this.deduplicateOriginal,
       maxDisplayedItems: options.maxShelfItems,
-      onRevealConflict: (videoId) => {
-        const rec = this.trackedByVideoId.get(videoId);
-        if (!rec?.lastResult) return;
-        const allFilters = rec.lastResult.allMatches.filter((m) => m.ruleType === 'filter');
-        const activeFilters =
-          allFilters.length > 0
-            ? allFilters
-            : rec.lastResult.topFilter
-              ? [rec.lastResult.topFilter]
-              : [];
-        for (const f of activeFilters) {
-          this.revealedFeedMasks.add(`${videoId}:${f.ruleId}`);
-        }
-        this.applyEvaluationResult(rec.lastResult, true);
-      },
-      onRehideConflict: (videoId) => {
-        this.rehideVideo(videoId);
-      },
       onOpenNativeMenu: options.onOpenNativeMenu,
     });
   }
@@ -531,7 +518,6 @@ export class CardSurfaceScanner {
 
   private rehideVideo(videoId: string): void {
     this.clearRevealedForVideo(videoId);
-    this.shelf.unmarkRevealed(videoId);
     const rec = this.trackedByVideoId.get(videoId);
     if (!rec) return;
     for (const targetEl of rec.elements) {
@@ -808,13 +794,74 @@ export class CardSurfaceScanner {
     this.dismissedChannelKeys.clear();
     this.lastActiveChipSignature = null;
     this.clearSearchContinuationGuard(true);
+    this.clearStaleContinuationSpinners();
     this.shelf.clear();
     this.onPageStatsChanged?.();
   }
 
   public restoreRelocatedCards(): void {
     this.clearSearchContinuationGuard(true);
+    this.clearStaleContinuationSpinners();
     this.shelf.clear();
+  }
+
+  private clearStaleContinuationSpinners(): void {
+    for (const el of this.staleContinuationEls) {
+      el.removeAttribute('data-ytai-stale-continuation');
+    }
+    this.staleContinuationEls.clear();
+  }
+
+  private syncStaleContinuationSpinners(scanRoot: ParentNode): void {
+    for (const el of [...this.staleContinuationEls]) {
+      if (!el.isConnected) {
+        this.staleContinuationEls.delete(el);
+      }
+    }
+    for (const cont of scanRoot.querySelectorAll<HTMLElement>('ytd-continuation-item-renderer')) {
+      if (isInsideHiddenYouTubePage(cont)) continue;
+      let isStale = false;
+      let sib = cont.nextElementSibling;
+      while (sib) {
+        if (
+          !sib.matches(OWN_OVERLAY_SELECTOR) &&
+          (sib.matches('ytd-continuation-item-renderer') ||
+            sib.matches(this.cardSelector) ||
+            Boolean(sib.querySelector(this.cardSelector)))
+        ) {
+          isStale = true;
+          break;
+        }
+        sib = sib.nextElementSibling;
+      }
+      if (!isStale) {
+        const section = cont.closest('ytd-item-section-renderer');
+        let secSib = section?.nextElementSibling ?? null;
+        while (secSib) {
+          if (
+            !secSib.matches(OWN_OVERLAY_SELECTOR) &&
+            Boolean(
+              secSib.querySelector(`ytd-continuation-item-renderer, ${this.cardSelector}`)
+            )
+          ) {
+            isStale = true;
+            break;
+          }
+          secSib = secSib.nextElementSibling;
+        }
+      }
+      if (isStale) {
+        if (cont.getAttribute('data-ytai-stale-continuation') !== 'true') {
+          cont.setAttribute('data-ytai-stale-continuation', 'true');
+        }
+        this.staleContinuationEls.add(cont);
+      } else {
+        if (cont.hasAttribute('data-ytai-stale-continuation')) {
+          cont.removeAttribute('data-ytai-stale-continuation');
+        }
+        this.staleContinuationEls.delete(cont);
+      }
+    }
   }
 
   private clearSearchContinuationGuard(resetRequested = true): void {
@@ -833,13 +880,23 @@ export class CardSurfaceScanner {
   }
 
   private syncSearchContinuationGuard(scanRoot: ParentNode, newlyDiscoveredCount: number): void {
-    if (this.surface !== 'feed' || !isSearchResultsPage() || this.shelf.getRelocatedCount() < 3) {
+    this.syncStaleContinuationSpinners(scanRoot);
+    const isSearchFeed = this.surface === 'feed' && isSearchResultsPage();
+    const isWatchSidebar = this.surface === 'sidebar';
+    if ((!isSearchFeed && !isWatchSidebar) || this.shelf.getRelocatedCount() < 3) {
       this.clearSearchContinuationGuard(true);
       return;
     }
 
-    const continuationEl = scanRoot.querySelector<HTMLElement>('ytd-continuation-item-renderer');
-    if (!continuationEl || isInsideHiddenYouTubePage(continuationEl)) {
+    const liveContinuations = [
+      ...scanRoot.querySelectorAll<HTMLElement>('ytd-continuation-item-renderer'),
+    ].filter(
+      (el) =>
+        !isInsideHiddenYouTubePage(el) &&
+        el.getAttribute('data-ytai-stale-continuation') !== 'true'
+    );
+    const continuationEl = liveContinuations[liveContinuations.length - 1] ?? null;
+    if (!continuationEl) {
       this.clearSearchContinuationGuard(true);
       return;
     }
@@ -852,7 +909,11 @@ export class CardSurfaceScanner {
       return;
     }
 
-    const contentsEl = scanRoot.querySelector<HTMLElement>('ytd-section-list-renderer > #contents');
+    const contentsEl = isSearchFeed
+      ? scanRoot.querySelector<HTMLElement>('ytd-section-list-renderer > #contents')
+      : (scanRoot.querySelector<HTMLElement>(
+          'ytd-watch-next-secondary-results-renderer > #items, #related #items, ytd-watch-next-secondary-results-renderer > #contents'
+        ) ?? (scanRoot instanceof HTMLElement ? scanRoot : null));
     let remainingRegularCards = 0;
     if (contentsEl) {
       for (const c of contentsEl.querySelectorAll<HTMLElement>(this.cardSelector)) {
@@ -866,7 +927,8 @@ export class CardSurfaceScanner {
       }
     }
 
-    if (remainingRegularCards >= 4) {
+    const minRemaining = isWatchSidebar ? 5 : 4;
+    if (remainingRegularCards >= minRemaining) {
       this.clearSearchContinuationGuard(true);
       return;
     }
@@ -906,7 +968,7 @@ export class CardSurfaceScanner {
     btn.type = 'button';
     btn.className = 'ytai-btn ytai-search-load-more';
     const label = document.createElement('span');
-    label.textContent = 'Load more search results';
+    label.textContent = isWatchSidebar ? 'Load more Up Next' : 'Load more search results';
     btn.append(createContentIcon('chevron-down', 13), label);
     btn.addEventListener('click', (e) => {
       e.preventDefault();
@@ -931,11 +993,9 @@ export class CardSurfaceScanner {
 
   private resetAllRevealedMasks(): void {
     if (this.revealedFeedMasks.size === 0) {
-      this.shelf.clearRevealed();
       return;
     }
     this.revealedFeedMasks.clear();
-    this.shelf.clearRevealed();
     for (const rec of this.trackedByVideoId.values()) {
       if (rec.lastResult && rec.lastEvaluatedHash === this.ruleSetHash) {
         this.applyEvaluationResult(rec.lastResult, true);
@@ -952,6 +1012,7 @@ export class CardSurfaceScanner {
     if (!masterEnabled) {
       this.clearAllRetryTimers();
       this.clearSearchContinuationGuard(true);
+      this.clearStaleContinuationSpinners();
       this.shelf.clear();
       for (const rec of this.trackedByVideoId.values()) {
         for (const el of rec.elements) {
@@ -1050,7 +1111,7 @@ export class CardSurfaceScanner {
 
     const prevResult = rec.lastResult;
     const isPass2Modality = (mod?: string) =>
-      mod === 'visual_thumbnail' || mod === 'description_tags';
+      mod === 'visual_thumbnail' || mod === 'description_tags' || mod === 'caption';
     const prevHadPass2Filter = Boolean(
       prevResult &&
         prevResult.ruleSetHash === result.ruleSetHash &&
@@ -1152,9 +1213,54 @@ export class CardSurfaceScanner {
       }
     };
 
-    // 1. Highlighted video -> moves original native card into dedicated Highlighted Shelf (excluding Shorts).
-    //    On Home/Subs/Sidebar, duplicate copies & Shorts fallback originals are deduplicated via attribute.
-    //    On Search Results (/results), Shorts shelves & duplicate copies stay intact with zero-layout-shift inline glow.
+    // 1. Hide (Filter) ALWAYS wins over Highlight: remove from Highlighted Shelf (returning any
+    //    relocated card to its original position) and mask/reveal in place.
+    if (effectiveResult.topFilter) {
+      this.shelf.removeVideo(effectiveResult.videoId);
+      this.syncSearchContinuationGuard(this.scanRootResolver() ?? document, 0);
+      const liveConnectedEls = connectedEls.filter((el) => el.isConnected);
+      for (const el of liveConnectedEls) {
+        removeInlineHighlight(el);
+      }
+
+      if (unrevealedFilters.length > 0) {
+        const primaryFilter = unrevealedFilters[0];
+        for (const el of liveConnectedEls) {
+          mountMaskOnCard(el, {
+            match: primaryFilter,
+            allFilterMatches: unrevealedFilters,
+            variant: this.resolveMaskVariant(el),
+            buttonLabel: 'Reveal anyway',
+            onReveal: () => {
+              for (const f of activeFilters) {
+                this.revealedFeedMasks.add(`${effectiveResult.videoId}:${f.ruleId}`);
+              }
+              const liveEls = [...rec.elements].filter((targetEl) => targetEl.isConnected);
+              for (const targetEl of liveEls) {
+                removeMaskFromCard(targetEl);
+              }
+              applyFilterRevealedOnElements(liveEls);
+            },
+          });
+        }
+        this.onPageStatsChanged?.();
+        return;
+      }
+
+      if (activeFilters.length > 0) {
+        for (const el of liveConnectedEls) {
+          removeMaskFromCard(el);
+        }
+        applyFilterRevealedOnElements(liveConnectedEls);
+        this.onPageStatsChanged?.();
+        return;
+      }
+    }
+
+    // 2. Highlighted video (without any Filter match) -> moves original native card into dedicated
+    //    Highlighted Shelf (excluding Shorts). On Home/Subs/Sidebar, duplicate copies & Shorts fallback
+    //    originals are deduplicated via attribute. On Search Results (/results), Shorts shelves &
+    //    duplicate copies stay intact with zero-layout-shift inline glow.
     if (effectiveResult.topHighlighter) {
       const matchedHighlighters = getMatchedHighlighters(effectiveResult);
       this.shelf.upsertHighlighted(rec.input, effectiveResult, rec.element, connectedEls);
@@ -1166,42 +1272,6 @@ export class CardSurfaceScanner {
           removeRevealedBlockedState(el);
           removeInlineHighlight(el);
         }
-      } else if (effectiveResult.topFilter && unrevealedFilters.length > 0) {
-        const primaryFilter = unrevealedFilters[0];
-        for (const el of connectedEls) {
-          if (el === relocatedEl) {
-            removeMaskFromCard(el);
-            removeRevealedBlockedState(el);
-            removeInlineHighlight(el);
-            continue;
-          }
-          removeInlineHighlight(el);
-          mountMaskOnCard(el, {
-            match: primaryFilter,
-            allFilterMatches: unrevealedFilters,
-            variant: this.resolveMaskVariant(el),
-            buttonLabel: 'Reveal anyway',
-            onReveal: () => {
-              for (const f of activeFilters) {
-                this.revealedFeedMasks.add(`${effectiveResult.videoId}:${f.ruleId}`);
-              }
-              this.shelf.markRevealed(effectiveResult.videoId);
-              const liveEls = [...rec.elements].filter((targetEl) => targetEl.isConnected);
-              for (const targetEl of liveEls) {
-                if (targetEl === relocatedEl) continue;
-                removeMaskFromCard(targetEl);
-                if (matchedHighlighters.length > 0) {
-                  applyInlineHighlight(targetEl, matchedHighlighters);
-                }
-              }
-              const nonRelocated = liveEls.filter((targetEl) => targetEl !== relocatedEl);
-              applyFilterRevealedOnElements(nonRelocated, {
-                skipOutline: matchedHighlighters.length > 0,
-                skipFilterPills: matchedHighlighters.length > 0,
-              });
-            },
-          });
-        }
       } else {
         for (const el of connectedEls) {
           if (el === relocatedEl) {
@@ -1211,18 +1281,8 @@ export class CardSurfaceScanner {
             continue;
           }
           removeMaskFromCard(el);
+          removeRevealedBlockedState(el);
           applyInlineHighlight(el, matchedHighlighters);
-        }
-        if (effectiveResult.topFilter && activeFilters.length > 0) {
-          const nonRelocated = connectedEls.filter((el) => el !== relocatedEl);
-          applyFilterRevealedOnElements(nonRelocated, {
-            skipOutline: matchedHighlighters.length > 0,
-            skipFilterPills: matchedHighlighters.length > 0,
-          });
-        } else {
-          for (const el of connectedEls) {
-            removeRevealedBlockedState(el);
-          }
         }
       }
       this.syncSearchContinuationGuard(this.scanRootResolver() ?? document, 0);
@@ -1230,49 +1290,12 @@ export class CardSurfaceScanner {
       return;
     }
 
-    // Not highlighted -> ensure it is removed from shelf & inline highlight cleared
+    // 3. Clean video -> remove from shelf & remove any stale overlay, inline highlight, or revealed-blocked state
     this.shelf.removeVideo(effectiveResult.videoId);
+    this.syncSearchContinuationGuard(this.scanRootResolver() ?? document, 0);
     for (const el of connectedEls) {
+      if (!el.isConnected) continue;
       removeInlineHighlight(el);
-    }
-
-    // 2. Filter only -> mask in place unless every matching filter rule was already revealed
-    if (effectiveResult.topFilter && unrevealedFilters.length > 0) {
-      const primaryFilter = unrevealedFilters[0];
-      for (const el of connectedEls) {
-        mountMaskOnCard(el, {
-          match: primaryFilter,
-          allFilterMatches: unrevealedFilters,
-          variant: this.resolveMaskVariant(el),
-          buttonLabel: 'Reveal anyway',
-          onReveal: () => {
-            for (const f of activeFilters) {
-              this.revealedFeedMasks.add(`${effectiveResult.videoId}:${f.ruleId}`);
-            }
-            const liveEls = [...rec.elements].filter((targetEl) => targetEl.isConnected);
-            for (const targetEl of liveEls) {
-              removeMaskFromCard(targetEl);
-            }
-            applyFilterRevealedOnElements(liveEls);
-          },
-        });
-      }
-      this.onPageStatsChanged?.();
-      return;
-    }
-
-    // 2B. Filter matched but already revealed by user -> keep rose highlight + top-right Hide chip
-    if (effectiveResult.topFilter && activeFilters.length > 0) {
-      for (const el of connectedEls) {
-        removeMaskFromCard(el);
-      }
-      applyFilterRevealedOnElements(connectedEls);
-      this.onPageStatsChanged?.();
-      return;
-    }
-
-    // 3. Clean video -> remove any stale overlay or revealed-blocked highlight
-    for (const el of connectedEls) {
       removeMaskFromCard(el);
       removeRevealedBlockedState(el);
     }

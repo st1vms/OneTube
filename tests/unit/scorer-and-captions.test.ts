@@ -353,6 +353,57 @@ describe('Hybrid Multimodal Scorer', () => {
     expect(res.topFilter!.score).toBeGreaterThanOrEqual(0.85);
   });
 
+  it('Hide NSFW ignores channel-name embeddings and requires corroboration for Title-only semantic matches', () => {
+    const nsfwRule = createNewRule({
+      name: NSFW_RULE_NAME,
+      type: 'filter',
+      keywords: ['nsfw'],
+      threshold: 0.75,
+    });
+    nsfwRule.id = NSFW_RULE_ID;
+    const kw = l2Normalize(new Float32Array([1, 0]));
+    const closeVec = l2Normalize(new Float32Array([0.95, 0.31]));
+    const farVec = l2Normalize(new Float32Array([0.05, 0.999]));
+    const bundleMap = new Map([[nsfwRule.id, { textVectors: [kw], visualVectors: [] }]]);
+    const base = {
+      videoId: 'nsfwFalse01',
+      surface: 'shorts' as const,
+      ruleSetHash: 'h',
+      rules: [nsfwRule],
+      ruleEmbeddingsMap: bundleMap,
+      inferenceMs: 1,
+      fromCache: false,
+    };
+
+    // Channel name (e.g. "xplodivity") embedding close to the keyword must NOT hide the video
+    const chanOnly = evaluateRulesHybrid({
+      ...base,
+      combinedText: 'Prompt Engineer vs Senior Dev',
+      titleText: 'Prompt Engineer vs Senior Dev',
+      channelText: 'xplodivity',
+      textEmbedding: farVec,
+      channelEmbedding: closeVec,
+    });
+    expect(chanOnly.topFilter).toBeNull();
+
+    // A Title-only semantic hit with no corroborating source must NOT hide the video either
+    const titleOnly = evaluateRulesHybrid({
+      ...base,
+      combinedText: 'Some ordinary title',
+      titleText: 'Some ordinary title',
+      textEmbedding: closeVec,
+    });
+    expect(titleOnly.topFilter).toBeNull();
+
+    // Explicit markers still hide immediately
+    const explicit = evaluateRulesHybrid({
+      ...base,
+      combinedText: '🔞 clip',
+      titleText: '🔞 clip',
+    });
+    expect(explicit.topFilter?.ruleId).toBe(NSFW_RULE_ID);
+  });
+
   it('evaluates watch-page caption and video frame rules', () => {
     const watchFilter = createNewRule({
       name: 'No Gore',

@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   findNativeMenuButtonInCard,
@@ -15,6 +17,7 @@ import { CardSurfaceScanner } from '../../src/content/scanners/feed-scanner';
 import { PreloadedShortsScanner } from '../../src/content/scanners/shorts-scanner';
 import {
   advanceOneShortInFeed,
+  getOrderedShortsReels,
   ShortsFeedNavigator,
 } from '../../src/content/shorts-navigator';
 import { WatchPageMonitor } from '../../src/content/scanners/watch-monitor';
@@ -132,54 +135,81 @@ describe('Dedicated Highlighted Shelf (Feed & Sidebar)', () => {
     expect(origB.hasAttribute('data-ytai-deduped')).toBe(false);
   });
 
-  it('places Filter+Highlighter conflicts in shelf MASKED without glow until revealed', () => {
+  it('never places Filter+Highlighter conflicts in shelf and restores an already-highlighted native card when hidden', () => {
+    document.body.innerHTML = `
+      <div id="feed-mount"></div>
+      <div id="grid-contents">
+        <ytd-rich-item-renderer id="prev-card"></ytd-rich-item-renderer>
+        <ytd-rich-item-renderer id="orig-native"></ytd-rich-item-renderer>
+        <ytd-rich-item-renderer id="next-card"></ytd-rich-item-renderer>
+      </div>
+    `;
     const mount = document.getElementById('feed-mount')!;
-    const origA = document.getElementById('orig-a')!;
+    const grid = document.getElementById('grid-contents')!;
+    const prevCard = document.getElementById('prev-card')!;
+    const origNative = document.getElementById('orig-native')!;
+    const nextCard = document.getElementById('next-card')!;
 
     const shelf = new HighlightShelfController({
-      orientation: 'vertical',
+      orientation: 'horizontal',
       mountResolver: () => mount,
     });
 
+    const hlMatch = {
+      ruleId: 'h1',
+      ruleName: 'Rust',
+      ruleType: 'highlighter' as const,
+      score: 0.88,
+      modality: 'exact_text' as const,
+      glowColor: '#a855f7',
+    };
+    const filterMatch = {
+      ruleId: 'f1',
+      ruleName: 'Clickbait',
+      ruleType: 'filter' as const,
+      score: 0.91,
+      modality: 'exact_text' as const,
+    };
+
     const conflictResult: VideoEvaluationResult = {
       videoId: 'vidCONFLICT',
-      surface: 'sidebar',
+      surface: 'feed',
       ruleSetHash: 'h1',
-      topFilter: {
-        ruleId: 'f1',
-        ruleName: 'Clickbait',
-        ruleType: 'filter',
-        score: 0.91,
-        modality: 'exact_text',
-      },
-      topHighlighter: {
-        ruleId: 'h1',
-        ruleName: 'Rust',
-        ruleType: 'highlighter',
-        score: 0.88,
-        modality: 'exact_text',
-        glowColor: '#a855f7',
-      },
-      allMatches: [],
+      topFilter: filterMatch,
+      topHighlighter: hlMatch,
+      allMatches: [filterMatch, hlMatch],
       inferenceMs: 1,
       fromCache: false,
     };
 
-    shelf.upsertHighlighted(makeCard('vidCONFLICT', 'Rust Clickbait'), conflictResult, origA);
+    // 1. Direct conflict is never placed in the shelf and never dedupes/relocates the original card
+    shelf.upsertHighlighted(makeCard('vidCONFLICT', 'Rust Clickbait'), conflictResult, origNative);
+    expect(mount.querySelector('.ytai-shelf')).toBeNull();
+    expect(origNative.parentElement).toBe(grid);
+    expect(origNative.hasAttribute('data-ytai-relocated')).toBe(false);
+    expect(origNative.hasAttribute('data-ytai-deduped')).toBe(false);
 
-    const cardBefore = mount.querySelector('.ytai-shelf-card')!;
-    expect(cardBefore.classList.contains('ytai-shelf-card--masked')).toBe(true);
-    expect(cardBefore.classList.contains('ytai-shelf-card--glow')).toBe(false);
-    expect(cardBefore.querySelector('.ytai-mask-overlay')).not.toBeNull();
+    // 2. Card first highlighted (relocated into shelf), then hidden -> returns to exact original sibling spot
+    shelf.upsertHighlighted(
+      makeCard('vidCONFLICT', 'Rust Tutorial'),
+      {
+        ...conflictResult,
+        topFilter: null,
+        allMatches: [hlMatch],
+      },
+      origNative
+    );
+    const shelfEl = mount.querySelector('#ytai-feed-highlight-shelf')!;
+    expect(shelfEl).not.toBeNull();
+    expect(shelfEl.contains(origNative)).toBe(true);
+    expect(origNative.getAttribute('data-ytai-relocated')).toBe('true');
 
-    // Clicking "Reveal anyway" removes mask and restores highlight glow
-    const revealBtn = cardBefore.querySelector<HTMLButtonElement>('.ytai-mask-overlay button')!;
-    revealBtn.click();
-
-    const cardAfter = mount.querySelector('.ytai-shelf-card')!;
-    expect(cardAfter.classList.contains('ytai-shelf-card--masked')).toBe(false);
-    expect(cardAfter.classList.contains('ytai-shelf-card--glow')).toBe(true);
-    expect(cardAfter.querySelector('.ytai-mask-overlay')).toBeNull();
+    shelf.upsertHighlighted(makeCard('vidCONFLICT', 'Rust Clickbait'), conflictResult, origNative);
+    expect(mount.querySelector('#ytai-feed-highlight-shelf')).toBeNull();
+    expect(origNative.parentElement).toBe(grid);
+    expect(origNative.previousElementSibling).toBe(prevCard);
+    expect(origNative.nextElementSibling).toBe(nextCard);
+    expect(origNative.hasAttribute('data-ytai-relocated')).toBe(false);
   });
 
   it('orders multi-rule highlights by matched rule count first and renders a tag for every matched rule', () => {
@@ -1733,6 +1763,109 @@ describe('Preloaded Shorts Scanner', () => {
     expect(isShortsAdElement(document.getElementById('ad-it')!)).toBe(true);
     expect(isShortsAdElement(document.getElementById('ad-polymer')!)).toBe(true);
     expect(isShortsAdElement(document.getElementById('organic-sponsored-title')!)).toBe(false);
+  });
+
+  it('ignores hidden ad placeholder templates and substring class collisions while keeping visible Shorts ads blocked', () => {
+    document.body.innerHTML = `
+      <ytd-shorts id="shorts-container">
+        <ytd-reel-video-renderer-cow id="hidden-ad-template" data-ytai-reel-vid="orgHidden01">
+          <div hidden>
+            <ad-avatar-lockup-view-model><span>Placeholder</span></ad-avatar-lockup-view-model>
+          </div>
+          <div style="display: none;">
+            <span aria-label="Sponsored">Sponsored</span>
+          </div>
+        </ytd-reel-video-renderer-cow>
+        <ytd-reel-video-renderer-cow id="organic-class-collision" data-ytai-reel-vid="orgClass002">
+          <div class="shorts-adaptive-overlay reel-adaptive-controls">
+            <button class="download-button reload-button"></button>
+          </div>
+        </ytd-reel-video-renderer-cow>
+        <ytd-reel-video-renderer-cow id="visible-real-ad">
+          <ad-avatar-lockup-view-model><span>Brand</span></ad-avatar-lockup-view-model>
+        </ytd-reel-video-renderer-cow>
+      </ytd-shorts>
+    `;
+
+    expect(isShortsAdElement(document.getElementById('hidden-ad-template')!)).toBe(false);
+    expect(isShortsAdElement(document.getElementById('organic-class-collision')!)).toBe(false);
+    expect(isShortsAdElement(document.getElementById('visible-real-ad')!)).toBe(true);
+  });
+
+  it('never falsely blocks an organic COW Short as an ad when enabling Hide Ads in Shorts after disabled browsing, and clears prior isAd flags cleanly', () => {
+    window.history.replaceState({}, '', '/shorts/Z_3pyxx0_Dc');
+    document.body.innerHTML = `
+      <ytd-shorts id="shorts-container">
+        <div id="reel-overlay-container">
+          <ytd-reel-video-renderer-cow data-ytai-reel-vid="Z_3pyxx0_Dc">
+            <div id="short-video-container">
+              <div id="shorts-player">
+                <video class="video-stream html5-main-video"></video>
+              </div>
+            </div>
+          </ytd-reel-video-renderer-cow>
+          <div id="ads-overlay"></div>
+          <yt-shorts-video-title-view-model><h2>Organic Book Short</h2></yt-shorts-video-title-view-model>
+          <yt-reel-channel-bar-view-model><a href="/@AlfieCastley">Alfie Castley</a></yt-reel-channel-bar-view-model>
+        </div>
+      </ytd-shorts>
+    `;
+
+    const cowReel = document.querySelector<HTMLElement>('ytd-reel-video-renderer-cow')!;
+    const adBlockedEvents: string[] = [];
+    const requested: VideoCardInput[] = [];
+    const scanner = new PreloadedShortsScanner(
+      (batch) => requested.push(...batch),
+      undefined,
+      (info) => adBlockedEvents.push(info.videoId)
+    );
+
+    try {
+      // Loaded /shorts/Z_3pyxx0_Dc with master toggle OFF, then enabled with Hide Ads in Shorts ON:
+      // an organic COW reel (no ad markers anywhere) must NEVER be blocked as an ad
+      scanner.start('hash-off', false, false);
+      scanner.ingestVideoMeta('Z_3pyxx0_Dc', {
+        title: 'Organic Book Short',
+        channelName: 'Alfie Castley',
+      });
+
+      scanner.onRulesOrSettingsUpdated('hash-on', true, true);
+      expect(cowReel.hasAttribute('data-ytai-masked')).toBe(false);
+      expect(adBlockedEvents).toHaveLength(0);
+      expect(requested.some((v) => v.videoId === 'Z_3pyxx0_Dc')).toBe(true);
+
+      // A real ad flagged ONLY by authoritative metadata on a COW reel that already has a stamped
+      // own videoId (and no DOM ad badge) must still be blocked, and a later non-ad Polymer sync
+      // (which passes no isAd) must not clear it
+      const adReel = document.createElement('ytd-reel-video-renderer-cow');
+      adReel.setAttribute('data-ytai-reel-vid', 'realAdMeta1');
+      adReel.innerHTML = `<h2 class="title">Brand Promo</h2>`;
+      document.getElementById('shorts-container')!.appendChild(adReel);
+      scanner.ingestVideoMeta('realAdMeta1', { title: 'Brand Promo', isAd: true });
+      expect(adReel.getAttribute('data-ytai-masked')).toBe('true');
+      scanner.ingestVideoMeta('realAdMeta1', { title: 'Brand Promo', channelName: 'Brand' });
+      expect(adReel.getAttribute('data-ytai-masked')).toBe('true');
+
+      // Explicit authoritative isAd: false clears a stale ad block immediately
+      scanner.ingestVideoMeta('realAdMeta1', { title: 'Brand Promo', isAd: false });
+      expect(adReel.hasAttribute('data-ytai-masked')).toBe(false);
+
+      // Even if a non-COW reel lacked data-ytai-reel-vid during a stale isAd block,
+      // an explicit isAd: false metadata update clears the stale ad block immediately
+      const fallbackReel = document.createElement('ytd-reel-video-renderer');
+      fallbackReel.setAttribute('data-video-id', 'staleAdClr1');
+      fallbackReel.innerHTML = `<h2 class="title">Organic Short</h2>`;
+      document.getElementById('shorts-container')!.appendChild(fallbackReel);
+
+      scanner.ingestVideoMeta('staleAdClr1', { title: 'Organic Short', isAd: true });
+      expect(fallbackReel.getAttribute('data-ytai-masked')).toBe('true');
+
+      scanner.ingestVideoMeta('staleAdClr1', { title: 'Organic Short', isAd: false });
+      expect(fallbackReel.hasAttribute('data-ytai-masked')).toBe(false);
+    } finally {
+      scanner.stop();
+      window.history.replaceState({}, '', '/');
+    }
   });
 
   it('hides, mutes, pauses, reveals, and live-toggles Shorts ads (including ads without 11-char IDs) under Hide Ads in Shorts', () => {
@@ -3438,7 +3571,7 @@ describe('Feed Card Masking, Multi-Filter Support & Hover Isolation', () => {
       expect(hiddenCard.querySelector('.ytai-mask-overlay')).toBeNull();
       expect(document.getElementById('ytai-tag-tooltip')).toBeNull();
 
-      // Filter + Highlighter conflict card inside Highlighted Shelf also renders filter match tags + tooltips
+      // Filter + Highlighter conflict card stays in #feed-root (never enters Highlighted Shelf) and renders filter match tags + tooltips
       scanner.applyEvaluationResult({
         videoId: 'confVid0002',
         surface: 'feed',
@@ -3459,12 +3592,12 @@ describe('Feed Card Masking, Multi-Filter Support & Hover Isolation', () => {
         fromCache: false,
       });
 
-      const shelfConflictPills = [
-        ...document.querySelectorAll<HTMLElement>(
-          '#ytai-feed-highlight-shelf .ytai-mask-overlay .ytai-mask-rule-pill'
-        ),
+      expect(document.getElementById('ytai-feed-highlight-shelf')).toBeNull();
+      const conflictCard = document.getElementById('conflict-card-2')!;
+      const conflictPills = [
+        ...conflictCard.querySelectorAll<HTMLElement>('.ytai-mask-overlay .ytai-mask-rule-pill'),
       ];
-      expect(shelfConflictPills.map((p) => p.textContent)).toEqual([
+      expect(conflictPills.map((p) => p.textContent)).toEqual([
         '98% · Spoilers',
         '84% · Leaks',
       ]);
@@ -4639,31 +4772,32 @@ describe('Feed Card Masking, Multi-Filter Support & Hover Isolation', () => {
       expect(blockCard.querySelector('[data-ytai-role="rehide-chip"]')).toBeNull();
       expect(blockCard.querySelector('[data-ytai-role="mask-overlay"]')).not.toBeNull();
 
-      // 2. Conflict card inside Highlighted Shelf: Reveal shows glow + top-right Hide chip -> Hide re-masks it!
-      const shelfConflictCard = document.querySelector<HTMLElement>(
-        '.ytai-shelf-card[data-ytai-video-id="cnfCard0003"]'
-      )!;
-      expect(shelfConflictCard.classList.contains('ytai-shelf-card--masked')).toBe(true);
-      shelfConflictCard
+      // 2. Conflict card stays out of Highlighted Shelf and is masked/revealed/re-hidden in place!
+      const shelf = document.getElementById('ytai-feed-highlight-shelf')!;
+      expect(shelf).not.toBeNull();
+      expect(shelf.querySelector('.ytai-shelf-count')?.textContent).toBe('1');
+      expect(shelf.querySelector('.ytai-shelf-card[data-ytai-video-id="cnfCard0003"]')).toBeNull();
+
+      const conflictCard = document.getElementById('card-conflict')!;
+      expect(conflictCard.querySelector('[data-ytai-role="mask-overlay"]')).not.toBeNull();
+      conflictCard
         .querySelector<HTMLButtonElement>('[data-ytai-role="mask-overlay"] button')!
         .click();
 
-      const revealedShelfCard = document.querySelector<HTMLElement>(
-        '.ytai-shelf-card[data-ytai-video-id="cnfCard0003"]'
-      )!;
-      expect(revealedShelfCard.classList.contains('ytai-shelf-card--glow')).toBe(true);
-      const shelfRehideChip = revealedShelfCard.querySelector<HTMLButtonElement>(
+      expect(shelf.querySelector('.ytai-shelf-card[data-ytai-video-id="cnfCard0003"]')).toBeNull();
+      expect(conflictCard.getAttribute('data-ytai-revealed-blocked')).toBe('true');
+      expect(
+        conflictCard.querySelector('[data-ytai-role="revealed-filter-pills"]')?.textContent
+      ).toContain('Spoilers');
+      const conflictRehideChip = conflictCard.querySelector<HTMLButtonElement>(
         '[data-ytai-role="rehide-chip"]'
       )!;
-      expect(shelfRehideChip).not.toBeNull();
-      expect(revealedShelfCard.textContent).toContain('Spoilers');
+      expect(conflictRehideChip).not.toBeNull();
 
-      shelfRehideChip.click();
-      const reMaskedShelfCard = document.querySelector<HTMLElement>(
-        '.ytai-shelf-card[data-ytai-video-id="cnfCard0003"]'
-      )!;
-      expect(reMaskedShelfCard.classList.contains('ytai-shelf-card--masked')).toBe(true);
-      expect(reMaskedShelfCard.querySelector('[data-ytai-role="mask-overlay"]')).not.toBeNull();
+      conflictRehideChip.click();
+      expect(conflictCard.getAttribute('data-ytai-revealed-blocked')).toBeNull();
+      expect(conflictCard.querySelector('[data-ytai-role="rehide-chip"]')).toBeNull();
+      expect(conflictCard.querySelector('[data-ytai-role="mask-overlay"]')).not.toBeNull();
 
       // 3. Removing a card from the DOM (e.g. Home filter chip swap) immediately updates live page counts
       document.getElementById('card-hl')!.remove();
@@ -6447,6 +6581,340 @@ describe('Feed Card Masking, Multi-Filter Support & Hover Isolation', () => {
     }
   });
 
+  it('persists Hide rules across partial rescans and reel recycling, self-heals stripped masks, and handles live Highlight/Hide rule switches on Shorts', () => {
+    window.history.replaceState({}, '', '/shorts/hideSh00001');
+    document.body.innerHTML = `
+      <ytd-shorts id="shorts-container">
+        <ytd-reel-video-renderer id="0" is-active data-video-id="hideSh00001">
+          <div id="player-container">
+            <div id="shorts-player">
+              <video class="video-stream html5-main-video"></video>
+            </div>
+          </div>
+          <h2 class="title">Gaming Clips Compilation</h2>
+          <ytd-channel-name><a href="/@gamer">Gamer</a></ytd-channel-name>
+        </ytd-reel-video-renderer>
+        <ytd-reel-video-renderer id="1" data-video-id="hideSh00002">
+          <h2 class="title">Second Gaming Short</h2>
+          <ytd-channel-name><a href="/@gamer2">Gamer2</a></ytd-channel-name>
+        </ytd-reel-video-renderer>
+      </ytd-shorts>
+    `;
+
+    const reel0 = document.getElementById('0')!;
+    const reel1 = document.getElementById('1')!;
+    const sharedVideo = reel0.querySelector('video')!;
+    let isPaused = false;
+    Object.defineProperty(sharedVideo, 'paused', {
+      configurable: true,
+      get: () => isPaused,
+    });
+    const pauseSpy = vi.spyOn(sharedVideo, 'pause').mockImplementation(() => {
+      isPaused = true;
+    });
+
+    const requested: VideoCardInput[] = [];
+    const scanner = new PreloadedShortsScanner((batch) => requested.push(...batch));
+
+    const makeHide = (
+      videoId: string,
+      ruleSetHash: string,
+      modality: 'exact_text' | 'semantic_text' = 'semantic_text'
+    ): VideoEvaluationResult => ({
+      videoId,
+      surface: 'shorts',
+      ruleSetHash,
+      topFilter: {
+        ruleId: 'r-switch-short',
+        ruleName: 'Gaming',
+        ruleType: 'filter',
+        score: 0.91,
+        modality,
+      },
+      topHighlighter: null,
+      allMatches: [
+        {
+          ruleId: 'r-switch-short',
+          ruleName: 'Gaming',
+          ruleType: 'filter',
+          score: 0.91,
+          modality,
+        },
+      ],
+      inferenceMs: 2,
+      fromCache: false,
+    });
+
+    const makeHighlight = (videoId: string, ruleSetHash: string): VideoEvaluationResult => ({
+      videoId,
+      surface: 'shorts',
+      ruleSetHash,
+      topFilter: null,
+      topHighlighter: {
+        ruleId: 'r-switch-short',
+        ruleName: 'Gaming',
+        ruleType: 'highlighter',
+        score: 0.91,
+        modality: 'semantic_text',
+        glowColor: '#38bdf8',
+      },
+      allMatches: [
+        {
+          ruleId: 'r-switch-short',
+          ruleName: 'Gaming',
+          ruleType: 'highlighter',
+          score: 0.91,
+          modality: 'semantic_text',
+          glowColor: '#38bdf8',
+        },
+      ],
+      inferenceMs: 2,
+      fromCache: false,
+    });
+
+    const makeCleanPass1 = (videoId: string, ruleSetHash: string): VideoEvaluationResult => ({
+      videoId,
+      surface: 'shorts',
+      ruleSetHash,
+      topFilter: null,
+      topHighlighter: null,
+      allMatches: [],
+      inferenceMs: 1,
+      fromCache: false,
+    });
+
+    try {
+      // 1. Start with Highlight rule -> highlight renders cleanly
+      scanner.start('hash-hl', true, false);
+      scanner.applyEvaluationResult(makeHighlight('hideSh00001', 'hash-hl'));
+      expect(reel0.getAttribute('data-ytai-highlighted-short')).toBe('true');
+      expect(reel0.querySelector(':scope > [data-ytai-role="mask-overlay"]')).toBeNull();
+
+      // 2. Switch same rule live to Hide -> highlight removed, mask mounted, video paused
+      scanner.onRulesOrSettingsUpdated('hash-hide-1', true, false);
+      scanner.applyEvaluationResult(makeHide('hideSh00001', 'hash-hide-1', 'semantic_text'));
+      expect(reel0.getAttribute('data-ytai-highlighted-short')).toBeNull();
+      expect(reel0.getAttribute('data-ytai-masked')).toBe('true');
+      expect(reel0.querySelector(':scope > [data-ytai-role="mask-overlay"]')).not.toBeNull();
+      expect(pauseSpy).toHaveBeenCalled();
+
+      // 3. Subsequent empty Pass 1 DOM rescan under same hash must NOT drop semantic_text / exact_text Hide match
+      scanner.applyEvaluationResult(makeCleanPass1('hideSh00001', 'hash-hide-1'));
+      expect(reel0.getAttribute('data-ytai-masked')).toBe('true');
+      expect(reel0.querySelector(':scope > [data-ytai-role="mask-overlay"]')).not.toBeNull();
+
+      // 4. Reveal / Continue unmasks and clears pause, then switching Highlight -> Hide re-masks again!
+      reel0.querySelector<HTMLButtonElement>('.ytai-shorts-frame button')!.click();
+      expect(reel0.querySelector(':scope > [data-ytai-role="mask-overlay"]')).toBeNull();
+      expect(reel0.getAttribute('data-ytai-revealed-blocked')).toBe('true');
+
+      scanner.onRulesOrSettingsUpdated('hash-hl-2', true, false);
+      expect(reel0.getAttribute('data-ytai-revealed-blocked')).toBeNull();
+      scanner.applyEvaluationResult(makeHighlight('hideSh00001', 'hash-hl-2'));
+      expect(reel0.getAttribute('data-ytai-highlighted-short')).toBe('true');
+
+      isPaused = false;
+      scanner.onRulesOrSettingsUpdated('hash-hide-2', true, false);
+      scanner.applyEvaluationResult(makeHide('hideSh00001', 'hash-hide-2', 'exact_text'));
+      expect(reel0.getAttribute('data-ytai-masked')).toBe('true');
+      expect(reel0.querySelector(':scope > [data-ytai-role="mask-overlay"]')).not.toBeNull();
+
+      // 5. If YouTube Polymer strips the mask overlay on reel0, scanNow() self-heals & remounts it
+      reel0.querySelector(':scope > [data-ytai-role="mask-overlay"]')?.remove();
+      reel0.removeAttribute('data-ytai-masked');
+      scanner.scanNow();
+      expect(reel0.getAttribute('data-ytai-masked')).toBe('true');
+      expect(reel0.querySelector(':scope > [data-ytai-role="mask-overlay"]')).not.toBeNull();
+
+      // 6. Switching to Highlight removes mask/blockedResult cleanly even if reel1 hasn't evaluated yet
+      scanner.onRulesOrSettingsUpdated('hash-hl-3', true, false);
+      expect(reel0.getAttribute('data-ytai-masked')).toBeNull();
+      expect(reel0.querySelector(':scope > [data-ytai-role="mask-overlay"]')).toBeNull();
+
+      // 7. Off-DOM Hide result for a non-sequence Short (hideSh00003) persists in blockedResultsByVideoId
+      //    and masks immediately when its reel mounts/recycles onto DOM without needing a worker re-emit
+      scanner.onRulesOrSettingsUpdated('hash-hide-3', true, false);
+      scanner.applyEvaluationResult(makeHide('hideSh00003', 'hash-hide-3', 'exact_text'));
+
+      reel1.setAttribute('data-video-id', 'hideSh00003');
+      reel1.querySelector('h2')!.textContent = 'Mounted Later Gaming Short';
+      scanner.scanNow();
+      expect(reel1.getAttribute('data-ytai-masked')).toBe('true');
+      expect(reel1.querySelector(':scope > [data-ytai-role="mask-overlay"]')).not.toBeNull();
+    } finally {
+      scanner.stop();
+      window.history.replaceState({}, '', '/');
+    }
+  });
+
+  it('supports YouTube COW Shorts DOM (<ytd-reel-video-renderer-cow> without [is-active] inside #reel-overlay-container) for S0 eval, Highlight->Hide switch, pause, reveal/rehide, sequence binding, and navigator discovery', () => {
+    window.history.replaceState({}, '', '/shorts/cowShort001');
+    document.body.innerHTML = `
+      <ytd-shorts id="shorts-container">
+        <div id="shorts-inner-container">
+          <div class="reel-video-in-sequence-new style-scope ytd-shorts" id="12">
+            <div id="reel-overlay-container" class="style-scope ytd-shorts">
+              <ytd-reel-video-renderer-cow class="ytdReelVideoRendererHost">
+                <div id="short-video-container">
+                  <div id="player-container">
+                    <ytd-player id="player">
+                      <div id="container">
+                        <div id="shorts-player">
+                          <video class="video-stream html5-main-video"></video>
+                        </div>
+                      </div>
+                    </ytd-player>
+                  </div>
+                </div>
+                <div id="experiment-overlay"></div>
+              </ytd-reel-video-renderer-cow>
+              <div id="ads-overlay"></div>
+              <yt-reel-channel-bar-view-model>
+                <a href="/@musiccreator">@musiccreator</a>
+              </yt-reel-channel-bar-view-model>
+            </div>
+          </div>
+        </div>
+      </ytd-shorts>
+    `;
+
+    const cowReel = document.querySelector<HTMLElement>('ytd-reel-video-renderer-cow')!;
+    const sharedVideo = cowReel.querySelector('video')!;
+    let isPaused = false;
+    Object.defineProperty(sharedVideo, 'paused', {
+      configurable: true,
+      get: () => isPaused,
+    });
+    const pauseSpy = vi.spyOn(sharedVideo, 'pause').mockImplementation(() => {
+      isPaused = true;
+    });
+
+    // Navigator discovers <ytd-reel-video-renderer-cow>
+    expect(getOrderedShortsReels()).toEqual([cowReel]);
+
+    const requested: VideoCardInput[] = [];
+    const diagEvents: Array<{ event: string; data?: Record<string, unknown> }> = [];
+    const scanner = new PreloadedShortsScanner(
+      (batch) => requested.push(...batch),
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      (_level, event, _message, data) => diagEvents.push({ event, data })
+    );
+
+    const makeHighlight = (videoId: string, ruleSetHash: string): VideoEvaluationResult => ({
+      videoId,
+      surface: 'shorts',
+      ruleSetHash,
+      topFilter: null,
+      topHighlighter: {
+        ruleId: 'r-cow-hl',
+        ruleName: 'music',
+        ruleType: 'highlighter',
+        score: 0.98,
+        modality: 'exact_text',
+        glowColor: '#38bdf8',
+      },
+      allMatches: [
+        {
+          ruleId: 'r-cow-hl',
+          ruleName: 'music',
+          ruleType: 'highlighter',
+          score: 0.98,
+          modality: 'exact_text',
+          glowColor: '#38bdf8',
+        },
+      ],
+      inferenceMs: 1,
+      fromCache: false,
+    });
+
+    const makeHide = (videoId: string, ruleSetHash: string): VideoEvaluationResult => ({
+      videoId,
+      surface: 'shorts',
+      ruleSetHash,
+      topFilter: {
+        ruleId: 'r-cow-hide',
+        ruleName: 'Music',
+        ruleType: 'filter',
+        score: 0.98,
+        modality: 'exact_text',
+      },
+      topHighlighter: null,
+      allMatches: [
+        {
+          ruleId: 'r-cow-hide',
+          ruleName: 'Music',
+          ruleType: 'filter',
+          score: 0.98,
+          modality: 'exact_text',
+        },
+      ],
+      inferenceMs: 1,
+      fromCache: false,
+    });
+
+    try {
+      // 1. S0 initial COW Short (no [is-active], no <h2>, no poster <img>, sibling #ads-overlay present)
+      //    still dispatches immediately via active URL fallback & logs privacy-safe numeric diagnostic
+      scanner.start('hash-cow-hl', true, false);
+      expect(requested.some((v) => v.videoId === 'cowShort001' && v.priority === 0)).toBe(true);
+      expect(
+        diagEvents.some(
+          (d) =>
+            d.event === 'shorts_reels_scanned' &&
+            d.data?.cowCount === 1 &&
+            d.data?.activeBound === true
+        )
+      ).toBe(true);
+
+      // Highlight renders directly on <ytd-reel-video-renderer-cow>
+      scanner.applyEvaluationResult(makeHighlight('cowShort001', 'hash-cow-hl'));
+      expect(cowReel.getAttribute('data-ytai-highlighted-short')).toBe('true');
+      expect(cowReel.querySelector('[data-ytai-role="highlighted-shorts-frame"]')).not.toBeNull();
+      expect(cowReel.getAttribute('data-ytai-masked')).toBeNull();
+
+      // 2. Turn OFF Highlight & turn ON Hide -> Highlight removed, Hide mask + pause + hidden player applied!
+      scanner.onRulesOrSettingsUpdated('hash-cow-hide', true, false);
+      scanner.applyEvaluationResult(makeHide('cowShort001', 'hash-cow-hide'));
+      expect(cowReel.getAttribute('data-ytai-highlighted-short')).toBeNull();
+      expect(cowReel.getAttribute('data-ytai-masked')).toBe('true');
+      expect(cowReel.querySelector(':scope > [data-ytai-role="mask-overlay"]')).not.toBeNull();
+      expect(
+        cowReel.querySelector('#shorts-player')?.classList.contains('ytai-shorts-player-hidden')
+      ).toBe(true);
+      expect(pauseSpy).toHaveBeenCalled();
+
+      // 3. Reveal / Continue & Re-hide work cleanly on COW reel
+      cowReel.querySelector<HTMLButtonElement>('.ytai-shorts-frame button')!.click();
+      expect(cowReel.getAttribute('data-ytai-masked')).toBeNull();
+      expect(cowReel.getAttribute('data-ytai-revealed-blocked')).toBe('true');
+      cowReel.querySelector<HTMLButtonElement>('[data-ytai-role="rehide-chip"]')!.click();
+      expect(cowReel.getAttribute('data-ytai-masked')).toBe('true');
+
+      // 4. Off-DOM sequence result binds directly to a newly mounted COW reel before scanNow tracks it
+      scanner.onRulesOrSettingsUpdated('hash-cow-seq', true, false);
+      window.history.replaceState({}, '', '/shorts/cowShort002');
+      const cowReel2 = document.createElement('ytd-reel-video-renderer-cow');
+      cowReel2.className = 'ytdReelVideoRendererHost';
+      cowReel.replaceWith(cowReel2);
+      scanner.ingestSequenceShorts([
+        {
+          videoId: 'cowShort002',
+          title: 'Official Music Video',
+          channelName: 'Artist',
+        },
+      ]);
+      scanner.applyEvaluationResult(makeHide('cowShort002', 'hash-cow-seq'));
+      expect(cowReel2.getAttribute('data-ytai-masked')).toBe('true');
+      expect(cowReel2.querySelector(':scope > [data-ytai-role="mask-overlay"]')).not.toBeNull();
+    } finally {
+      scanner.stop();
+      window.history.replaceState({}, '', '/');
+    }
+  });
+
   it('supports interactive Highlighted Shelf cards: full title tooltips, clickable channel links, native three-dot menus, and tiered hover previews with Volume/CC on Feed/Search and lightweight previews on Watch Sidebar', () => {
     vi.useFakeTimers();
     try {
@@ -7286,18 +7754,36 @@ describe('Feed Card Masking, Multi-Filter Support & Hover Isolation', () => {
     }
   });
 
-  it('masks native Filter+Highlight conflict cards with hover isolation and reveals/rehides in place without detaching the native card', () => {
+  it('removes a previously highlighted native card from the shelf, returns it to its original position, and masks it in place when hidden', () => {
     document.body.innerHTML = `
       <div id="feed-outer">
         <div id="mount"></div>
-        <ytd-rich-item-renderer id="cnf-native">
-          <a id="video-title-link" href="/watch?v=cnfNative01">Spoiler Car Review</a>
-          <ytd-channel-name><a href="/@cars">Cars</a></ytd-channel-name>
-        </ytd-rich-item-renderer>
+        <div id="grid-contents">
+          <ytd-rich-item-renderer id="card-before">
+            <a id="video-title-link" href="/watch?v=befCard0001">Neutral Video</a>
+            <ytd-channel-name><a href="/@other">Other</a></ytd-channel-name>
+          </ytd-rich-item-renderer>
+          <ytd-rich-item-renderer id="cnf-native">
+            <a id="video-title-link" href="/watch?v=cnfNative01">Spoiler Car Review</a>
+            <ytd-channel-name><a href="/@cars">Cars</a></ytd-channel-name>
+          </ytd-rich-item-renderer>
+          <ytd-rich-item-renderer id="card-after">
+            <a id="video-title-link" href="/watch?v=aftCard0003">Another Neutral Video</a>
+            <ytd-channel-name><a href="/@other">Other</a></ytd-channel-name>
+          </ytd-rich-item-renderer>
+          <ytd-rich-item-renderer id="hl-other">
+            <a id="video-title-link" href="/watch?v=hlOther0002">Clean Car Build</a>
+            <ytd-channel-name><a href="/@cars">Cars</a></ytd-channel-name>
+          </ytd-rich-item-renderer>
+        </div>
       </div>
     `;
     const outer = document.getElementById('feed-outer')!;
+    const gridContents = document.getElementById('grid-contents')!;
+    const cardBefore = document.getElementById('card-before')!;
     const card = document.getElementById('cnf-native')!;
+    const cardAfter = document.getElementById('card-after')!;
+    const hlOtherCard = document.getElementById('hl-other')!;
     const outerHoverSpy = vi.fn();
     outer.addEventListener('mouseover', outerHoverSpy);
 
@@ -7315,7 +7801,7 @@ describe('Feed Card Masking, Multi-Filter Support & Hover Isolation', () => {
         ruleName: 'Spoilers',
         ruleType: 'filter' as const,
         score: 0.95,
-        modality: 'exact_text' as const,
+        modality: 'visual_thumbnail' as const,
       };
       const hlMatch = {
         ruleId: 'h1',
@@ -7325,6 +7811,36 @@ describe('Feed Card Masking, Multi-Filter Support & Hover Isolation', () => {
         modality: 'exact_text' as const,
         glowColor: '#38bdf8',
       };
+
+      // 1. Both cards initially highlight and relocate into the shelf
+      scanner.applyEvaluationResult({
+        videoId: 'cnfNative01',
+        surface: 'feed',
+        ruleSetHash: 'hash-native-cnf',
+        topFilter: null,
+        topHighlighter: hlMatch,
+        allMatches: [hlMatch],
+        inferenceMs: 1,
+        fromCache: false,
+      });
+      scanner.applyEvaluationResult({
+        videoId: 'hlOther0002',
+        surface: 'feed',
+        ruleSetHash: 'hash-native-cnf',
+        topFilter: null,
+        topHighlighter: hlMatch,
+        allMatches: [hlMatch],
+        inferenceMs: 1,
+        fromCache: false,
+      });
+
+      const shelf = document.getElementById('ytai-feed-highlight-shelf')!;
+      expect(shelf.querySelector('.ytai-shelf-count')?.textContent).toBe('2');
+      expect(shelf.contains(card)).toBe(true);
+      expect(shelf.contains(hlOtherCard)).toBe(true);
+      expect(card.getAttribute('data-ytai-relocated')).toBe('true');
+
+      // 2. Pass 2 hides cnfNative01 -> removed from shelf, restored to exact original position, and masked in place
       scanner.applyEvaluationResult({
         videoId: 'cnfNative01',
         surface: 'feed',
@@ -7336,31 +7852,233 @@ describe('Feed Card Masking, Multi-Filter Support & Hover Isolation', () => {
         fromCache: false,
       });
 
-      const slot = document.querySelector<HTMLElement>('.ytai-shelf-card--native[data-ytai-video-id="cnfNative01"]')!;
-      expect(slot.classList.contains('ytai-shelf-card--masked')).toBe(true);
-      const maskEl = slot.querySelector<HTMLElement>('[data-ytai-role="mask-overlay"]')!;
+      expect(shelf.querySelector('.ytai-shelf-count')?.textContent).toBe('1');
+      expect(shelf.contains(card)).toBe(false);
+      expect(shelf.contains(hlOtherCard)).toBe(true);
+      expect(card.parentElement).toBe(gridContents);
+      expect(card.previousElementSibling).toBe(cardBefore);
+      expect(card.nextElementSibling).toBe(cardAfter);
+      expect(card.hasAttribute('data-ytai-relocated')).toBe(false);
+
+      const maskEl = card.querySelector<HTMLElement>('[data-ytai-role="mask-overlay"]')!;
       expect(maskEl).not.toBeNull();
       // Hover over the mask overlay is isolated and never bubbles to YouTube's preview controller
       maskEl.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
       expect(outerHoverSpy).not.toHaveBeenCalled();
 
-      // Reveal anyway -> native card remains the exact same DOM node, glow activates, and footer shows inline Hide chip
+      // 3. Reveal anyway unmasks in place (stays between cardBefore and cardAfter, NOT in shelf)
       maskEl.querySelector<HTMLButtonElement>('button')!.click();
-      expect(slot.classList.contains('ytai-shelf-card--glow')).toBe(true);
-      expect(slot.querySelector('.ytai-shelf-native-host')?.firstElementChild).toBe(card);
-      const rehideChip = slot.querySelector<HTMLButtonElement>('.ytai-shelf-native-footer [data-ytai-role="rehide-chip"]')!;
+      expect(shelf.contains(card)).toBe(false);
+      expect(card.parentElement).toBe(gridContents);
+      expect(card.previousElementSibling).toBe(cardBefore);
+      expect(card.nextElementSibling).toBe(cardAfter);
+      expect(card.getAttribute('data-ytai-revealed-blocked')).toBe('true');
+      const rehideChip = card.querySelector<HTMLButtonElement>('[data-ytai-role="rehide-chip"]')!;
       expect(rehideChip).not.toBeNull();
 
       // Unmasked native card bubbles hover events normally
       card.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
       expect(outerHoverSpy).toHaveBeenCalledTimes(1);
 
-      // Click Hide chip -> re-masks without detaching native card
+      // Click Hide chip -> re-masks in place
       rehideChip.click();
-      expect(slot.classList.contains('ytai-shelf-card--masked')).toBe(true);
-      expect(slot.querySelector('.ytai-shelf-native-host')?.firstElementChild).toBe(card);
+      expect(card.querySelector('[data-ytai-role="mask-overlay"]')).not.toBeNull();
+      expect(card.getAttribute('data-ytai-revealed-blocked')).toBeNull();
+
+      // 4. Collapse shelf, then hide hlOther0002 -> returns to original position masked & empty shelf removed
+      shelf.querySelector<HTMLButtonElement>('.ytai-shelf-header .ytai-btn')!.click();
+      expect(shelf.querySelector<HTMLElement>('.ytai-shelf-list, .ytai-shelf-grid')?.style.display).toBe('none');
+
+      scanner.applyEvaluationResult({
+        videoId: 'hlOther0002',
+        surface: 'feed',
+        ruleSetHash: 'hash-native-cnf',
+        topFilter: filterMatch,
+        topHighlighter: hlMatch,
+        allMatches: [filterMatch, hlMatch],
+        inferenceMs: 1,
+        fromCache: false,
+      });
+
+      expect(document.getElementById('ytai-feed-highlight-shelf')).toBeNull();
+      expect(hlOtherCard.parentElement).toBe(gridContents);
+      expect(hlOtherCard.previousElementSibling).toBe(cardAfter);
+      expect(hlOtherCard.hasAttribute('data-ytai-relocated')).toBe(false);
+      expect(hlOtherCard.querySelector('[data-ytai-role="mask-overlay"]')).not.toBeNull();
     } finally {
       scanner.stop();
+    }
+  });
+
+  it('uses atomic moveBefore across repeated Hide/Highlight rule toggles and prevents duplicate cards on restoration', () => {
+    document.body.innerHTML = `
+      <div id="mount"></div>
+      <div id="grid-contents">
+        <ytd-rich-item-renderer id="card-prev">
+          <a id="video-title-link" href="/watch?v=prevVid0001">Previous</a>
+        </ytd-rich-item-renderer>
+        <ytd-rich-item-renderer id="card-toggle">
+          <a id="video-title-link" href="/watch?v=togVid00002">Toggle Rule Video</a>
+        </ytd-rich-item-renderer>
+        <ytd-rich-item-renderer id="card-next">
+          <a id="video-title-link" href="/watch?v=nextVid0003">Next</a>
+        </ytd-rich-item-renderer>
+      </div>
+    `;
+    const gridContents = document.getElementById('grid-contents')!;
+    const cardPrev = document.getElementById('card-prev')!;
+    const cardToggle = document.getElementById('card-toggle')!;
+    const cardNext = document.getElementById('card-next')!;
+
+    const origMoveBeforeDesc = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'moveBefore');
+    const origInsertBefore = Node.prototype.insertBefore;
+    const moveBeforeCalls: Array<{ parentClass: string; parentId: string; nodeId: string }> = [];
+    const cardInsertBeforeFallbacks: Array<{ parentId: string; nodeId: string }> = [];
+
+    Object.defineProperty(HTMLElement.prototype, 'moveBefore', {
+      configurable: true,
+      writable: true,
+      value: function (this: HTMLElement, node: Node, ref: Node | null) {
+        if (node instanceof HTMLElement && node.tagName.toUpperCase() === 'YTD-RICH-ITEM-RENDERER') {
+          moveBeforeCalls.push({
+            parentClass: this.className || '',
+            parentId: this.id || '',
+            nodeId: node.id,
+          });
+        }
+        return origInsertBefore.call(this, node, ref);
+      },
+    });
+
+    Node.prototype.insertBefore = function <T extends Node>(
+      this: Node,
+      node: T,
+      ref: Node | null
+    ): T {
+      if (node instanceof HTMLElement && node.tagName.toUpperCase() === 'YTD-RICH-ITEM-RENDERER') {
+        cardInsertBeforeFallbacks.push({
+          parentId: this instanceof HTMLElement ? this.id || this.className : '',
+          nodeId: node.id,
+        });
+      }
+      return origInsertBefore.call(this, node, ref) as T;
+    };
+
+    const scanner = new CardSurfaceScanner({
+      surface: 'feed',
+      cardSelector: 'ytd-rich-item-renderer',
+      mountResolver: () => document.getElementById('mount'),
+      onRequestEvaluate: () => {},
+    });
+
+    try {
+      const makeHl = (hash: string): VideoEvaluationResult => ({
+        videoId: 'togVid00002',
+        surface: 'feed',
+        ruleSetHash: hash,
+        topFilter: null,
+        topHighlighter: {
+          ruleId: 'r-toggle',
+          ruleName: 'Topic',
+          ruleType: 'highlighter',
+          score: 0.94,
+          modality: 'exact_text',
+          glowColor: '#38bdf8',
+        },
+        allMatches: [],
+        inferenceMs: 1,
+        fromCache: false,
+      });
+      const makeHide = (hash: string): VideoEvaluationResult => ({
+        videoId: 'togVid00002',
+        surface: 'feed',
+        ruleSetHash: hash,
+        topFilter: {
+          ruleId: 'r-toggle',
+          ruleName: 'Topic',
+          ruleType: 'filter',
+          score: 0.94,
+          modality: 'exact_text',
+        },
+        topHighlighter: null,
+        allMatches: [],
+        inferenceMs: 1,
+        fromCache: false,
+      });
+
+      scanner.start('hash-hl-1', true);
+      scanner.applyEvaluationResult(makeHl('hash-hl-1'));
+
+      // Repeatedly switch the same rule between Hide and Highlight
+      scanner.onRulesOrSettingsUpdated('hash-hide-1', true);
+      scanner.applyEvaluationResult(makeHide('hash-hide-1'));
+      expect([...gridContents.children].map((el) => el.id)).toEqual([
+        'card-prev',
+        'card-toggle',
+        'card-next',
+      ]);
+      expect(document.getElementById('ytai-feed-highlight-shelf')).toBeNull();
+      expect(cardToggle.querySelector('[data-ytai-role="mask-overlay"]')).not.toBeNull();
+
+      scanner.onRulesOrSettingsUpdated('hash-hl-2', true);
+      scanner.applyEvaluationResult(makeHl('hash-hl-2'));
+      expect([...gridContents.children].map((el) => el.id)).toEqual(['card-prev', 'card-next']);
+      expect(document.querySelectorAll('#ytai-feed-highlight-shelf .ytai-shelf-card')).toHaveLength(1);
+      expect(cardToggle.querySelector('[data-ytai-role="mask-overlay"]')).toBeNull();
+
+      scanner.onRulesOrSettingsUpdated('hash-hide-2', true);
+      scanner.applyEvaluationResult(makeHide('hash-hide-2'));
+      expect([...gridContents.children].map((el) => el.id)).toEqual([
+        'card-prev',
+        'card-toggle',
+        'card-next',
+      ]);
+      expect(cardToggle.previousElementSibling).toBe(cardPrev);
+      expect(cardToggle.nextElementSibling).toBe(cardNext);
+
+      scanner.onRulesOrSettingsUpdated('hash-hl-3', true);
+      scanner.applyEvaluationResult(makeHl('hash-hl-3'));
+      expect([...gridContents.children].map((el) => el.id)).toEqual(['card-prev', 'card-next']);
+      expect(document.querySelectorAll('a[href*="/watch?v=togVid00002"]')).toHaveLength(1);
+
+      // Every single move into .ytai-shelf-native-host and back into #grid-contents used moveBefore, never insertBefore
+      expect(cardInsertBeforeFallbacks).toEqual([]);
+      expect(moveBeforeCalls).toEqual([
+        { parentClass: 'ytai-shelf-native-host', parentId: '', nodeId: 'card-toggle' },
+        { parentClass: '', parentId: 'grid-contents', nodeId: 'card-toggle' },
+        { parentClass: 'ytai-shelf-native-host', parentId: '', nodeId: 'card-toggle' },
+        { parentClass: '', parentId: 'grid-contents', nodeId: 'card-toggle' },
+        { parentClass: 'ytai-shelf-native-host', parentId: '', nodeId: 'card-toggle' },
+      ]);
+
+      // Fallback duplicate guard: if YouTube stamps a replacement card in #grid-contents while card-toggle is in the shelf,
+      // switching to Hide must not leave two duplicate cards in #grid-contents
+      const stamped = document.createElement('ytd-rich-item-renderer');
+      stamped.id = 'card-stamped';
+      stamped.innerHTML = '<a id="video-title-link" href="/watch?v=togVid00002">Toggle Rule Video</a>';
+      gridContents.insertBefore(stamped, cardNext);
+      scanner.scanNow();
+
+      scanner.onRulesOrSettingsUpdated('hash-hide-3', true);
+      scanner.applyEvaluationResult(makeHide('hash-hide-3'));
+
+      expect(document.getElementById('ytai-feed-highlight-shelf')).toBeNull();
+      expect([...gridContents.children].map((el) => el.id)).toEqual([
+        'card-prev',
+        'card-stamped',
+        'card-next',
+      ]);
+      expect(document.querySelectorAll('a[href*="/watch?v=togVid00002"]')).toHaveLength(1);
+      expect(stamped.hasAttribute('data-ytai-deduped')).toBe(false);
+      expect(stamped.querySelector('[data-ytai-role="mask-overlay"]')).not.toBeNull();
+    } finally {
+      scanner.stop();
+      Node.prototype.insertBefore = origInsertBefore;
+      if (origMoveBeforeDesc) {
+        Object.defineProperty(HTMLElement.prototype, 'moveBefore', origMoveBeforeDesc);
+      } else {
+        delete (HTMLElement.prototype as unknown as { moveBefore?: unknown }).moveBefore;
+      }
     }
   });
 
@@ -7413,12 +8131,14 @@ describe('Feed Card Masking, Multi-Filter Support & Hover Isolation', () => {
 
       // 1. Collapse shelf -> subsequent scanNow() MUST NOT prune relocated card!
       shelf.querySelector<HTMLButtonElement>('.ytai-shelf-header .ytai-btn')!.click();
+      expect(shelf.classList.contains('ytai-shelf--collapsed')).toBe(true);
       expect(shelf.querySelector<HTMLElement>('.ytai-shelf-grid')?.style.display).toBe('none');
       scanner.scanNow();
       expect(document.getElementById('ytai-feed-highlight-shelf')).not.toBeNull();
       expect(shelf.contains(card)).toBe(true);
       // Expand back
       shelf.querySelector<HTMLButtonElement>('.ytai-shelf-header .ytai-btn')!.click();
+      expect(shelf.classList.contains('ytai-shelf--collapsed')).toBe(false);
 
       // 2. Polymer recycles the relocated card in place to another videoId -> restores to anchor & queues new ID
       batches.length = 0;
@@ -7644,6 +8364,663 @@ describe('Feed Card Masking, Multi-Filter Support & Hover Isolation', () => {
     } finally {
       narrowScanner.stop();
       window.history.replaceState({}, '', '/');
+    }
+  });
+
+  it('clips global ytd-video-preview overlays to shelf scroll bounds and prevents sidebar card flex squishing', async () => {
+    document.body.innerHTML = `
+      <div id="mount"></div>
+      <div id="grid">
+        <ytd-rich-item-renderer id="clip-card">
+          <a id="video-title-link" href="/watch?v=clipVid0001">Clipped Preview Video</a>
+          <ytd-channel-name><a href="/@clip">Clip</a></ytd-channel-name>
+        </ytd-rich-item-renderer>
+      </div>
+      <ytd-video-preview id="global-preview" active>
+        <div id="preview-inner"></div>
+      </ytd-video-preview>
+    `;
+
+    const scanner = new CardSurfaceScanner({
+      surface: 'feed',
+      cardSelector: 'ytd-rich-item-renderer',
+      mountResolver: () => document.getElementById('mount'),
+      onRequestEvaluate: () => {},
+    });
+
+    try {
+      scanner.start('hash-preview-clip', true);
+      scanner.applyEvaluationResult({
+        videoId: 'clipVid0001',
+        surface: 'feed',
+        ruleSetHash: 'hash-preview-clip',
+        topFilter: null,
+        topHighlighter: {
+          ruleId: 'r-clip',
+          ruleName: 'Topic',
+          ruleType: 'highlighter',
+          score: 0.95,
+          modality: 'exact_text',
+          glowColor: '#38bdf8',
+        },
+        allMatches: [],
+        inferenceMs: 1,
+        fromCache: false,
+      });
+
+      const listEl = document.querySelector<HTMLElement>('#ytai-feed-highlight-shelf .ytai-shelf-grid')!;
+      const nativeHost = document.querySelector<HTMLElement>('.ytai-shelf-native-host')!;
+      const card = document.getElementById('clip-card')!;
+      const preview = document.getElementById('global-preview')!;
+      const previewInner = document.getElementById('preview-inner')!;
+
+      const makeRect = (top: number, bottom: number, left = 20, right = 900): DOMRect =>
+        ({
+          top,
+          bottom,
+          left,
+          right,
+          width: right - left,
+          height: bottom - top,
+          x: left,
+          y: top,
+          toJSON: () => ({}),
+        }) as DOMRect;
+
+      listEl.getBoundingClientRect = () => makeRect(100, 500, 20, 900);
+      let currentCardRect = makeRect(400, 560, 30, 390);
+      let currentPreviewRect = makeRect(400, 560, 30, 390);
+      card.getBoundingClientRect = () => currentCardRect;
+      preview.getBoundingClientRect = () => currentPreviewRect;
+
+      // 1. Hovering native card clips overflowing bottom of global ytd-video-preview
+      nativeHost.dispatchEvent(new MouseEvent('mouseenter', { bubbles: false }));
+      expect(preview.style.clipPath).toBe('inset(0px 0px 60px 0px)');
+
+      // 2. Moving pointer from card onto ytd-video-preview keeps clipPath intact
+      nativeHost.dispatchEvent(
+        new MouseEvent('mouseleave', { bubbles: false, relatedTarget: previewInner })
+      );
+      expect(preview.style.clipPath).toBe('inset(0px 0px 60px 0px)');
+
+      // 3. Updating card & preview to overflow top + mutating preview style updates clipPath via MutationObserver
+      currentCardRect = makeRect(60, 220, 30, 390);
+      currentPreviewRect = makeRect(60, 220, 30, 390);
+      preview.setAttribute('style', `${preview.getAttribute('style') ?? ''} opacity: 1;`);
+      await Promise.resolve();
+      await new Promise((r) => setTimeout(r, 0));
+      expect(preview.style.clipPath).toBe('inset(40px 0px 0px 0px)');
+
+      // 4. Leaving ytd-video-preview to outside shelf clears clipPath
+      preview.dispatchEvent(
+        new MouseEvent('mouseleave', { bubbles: false, relatedTarget: document.body })
+      );
+      expect(preview.style.clipPath).toBe('');
+
+      // 5. Non-overlapping ytd-video-preview (outside hovered card) is never clipped
+      currentCardRect = makeRect(150, 310, 30, 390);
+      currentPreviewRect = makeRect(700, 860, 30, 390);
+      nativeHost.dispatchEvent(new MouseEvent('mouseenter', { bubbles: false }));
+      expect(preview.style.clipPath).toBe('');
+
+      // 6. Shelf scroll suppresses a shelf-owned preview immediately with inset(100%)
+      const previewLink = document.createElement('a');
+      previewLink.id = 'media-container-link';
+      previewLink.href = '/watch?v=clipVid0001';
+      previewInner.appendChild(previewLink);
+      currentCardRect = makeRect(400, 560, 30, 390);
+      currentPreviewRect = makeRect(400, 560, 30, 390);
+      nativeHost.dispatchEvent(new MouseEvent('mouseenter', { bubbles: false }));
+      expect(preview.style.clipPath).toBe('inset(0px 0px 60px 0px)');
+
+      listEl.dispatchEvent(new Event('scroll'));
+      expect(preview.style.clipPath).toBe('inset(100%)');
+
+      // 7. Moving pointer over the shelf card again (even without mouseenter) clears scroll suppression & restores bounds clipping
+      nativeHost.dispatchEvent(new MouseEvent('mousemove', { bubbles: true }));
+      expect(preview.style.clipPath).toBe('inset(0px 0px 60px 0px)');
+
+      // 8. Wheeling directly over ytd-video-preview while previewing a shelf card suppresses it immediately
+      preview.dispatchEvent(new Event('wheel', { bubbles: true }));
+      expect(preview.style.clipPath).toBe('inset(100%)');
+
+      // 9. Switching ytd-video-preview to a video outside the shelf immediately clears clipPath
+      previewLink.setAttribute('href', '/watch?v=outside0009');
+      preview.setAttribute('style', `${preview.getAttribute('style') ?? ''} z-index: 9;`);
+      await Promise.resolve();
+      await new Promise((r) => setTimeout(r, 0));
+      expect(preview.style.clipPath).toBe('');
+    } finally {
+      scanner.stop();
+    }
+
+    // 10. Watch Sidebar non-squishing CSS guard
+    const stylesCss = fs.readFileSync(
+      path.resolve('src/content/renderers/styles.css'),
+      'utf8'
+    );
+    const shelfCardRule = /\.ytai-shelf-card\s*\{([^}]*)\}/.exec(stylesCss)?.[1] ?? '';
+    expect(shelfCardRule).toContain('flex-shrink: 0;');
+    const verticalNativeRule =
+      /\.ytai-shelf--vertical\s+\.ytai-shelf-card--native\s*\{([^}]*)\}/.exec(stylesCss)?.[1] ?? '';
+    expect(verticalNativeRule).not.toContain('min-height: 0;');
+  });
+
+  it('hides orphaned Watch sidebar continuation spinners and guards runaway Up Next loading', () => {
+    window.history.replaceState({}, '', '/watch?v=activeWatch9');
+    document.body.innerHTML = `
+      <ytd-watch-flexy role="main">
+        <div id="secondary">
+          <div id="related">
+            <ytd-watch-next-secondary-results-renderer>
+              <div id="items">
+                <yt-lockup-view-model id="up1"><a href="/watch?v=upNextSb001"><h3>Track 1</h3></a></yt-lockup-view-model>
+                <yt-lockup-view-model id="up2"><a href="/watch?v=upNextSb002"><h3>Track 2</h3></a></yt-lockup-view-model>
+                <yt-lockup-view-model id="up3"><a href="/watch?v=upNextSb003"><h3>Track 3</h3></a></yt-lockup-view-model>
+                <yt-lockup-view-model id="up4"><a href="/watch?v=upNextSb004"><h3>Other 4</h3></a></yt-lockup-view-model>
+                <ytd-continuation-item-renderer id="cont-1"></ytd-continuation-item-renderer>
+              </div>
+            </ytd-watch-next-secondary-results-renderer>
+          </div>
+        </div>
+      </ytd-watch-flexy>
+    `;
+
+    const itemsEl = document.getElementById('items')!;
+    const cont1 = document.getElementById('cont-1')!;
+    cont1.getBoundingClientRect = () => new DOMRect(0, 420, 360, 48);
+
+    const scanner = new CardSurfaceScanner({
+      surface: 'sidebar',
+      cardSelector: YT_SELECTORS.sidebarCards,
+      scanRootResolver: findSidebarScanRoot,
+      mountResolver: findSidebarShelfMountTarget,
+      onRequestEvaluate: () => {},
+    });
+
+    try {
+      scanner.start('hash-sb-cont', true);
+      const makeHl = (videoId: string): VideoEvaluationResult => ({
+        videoId,
+        surface: 'sidebar',
+        ruleSetHash: 'hash-sb-cont',
+        topFilter: null,
+        topHighlighter: {
+          ruleId: 'r-music',
+          ruleName: 'Music',
+          ruleType: 'highlighter',
+          score: 0.92,
+          modality: 'exact_text',
+          glowColor: '#38bdf8',
+        },
+        allMatches: [],
+        inferenceMs: 1,
+        fromCache: false,
+      });
+
+      scanner.applyEvaluationResult(makeHl('upNextSb001'));
+      scanner.applyEvaluationResult(makeHl('upNextSb002'));
+      expect(cont1.hasAttribute('data-ytai-continuation-paused')).toBe(false);
+
+      // 1. 3rd relocated card leaves < 5 remaining Up Next cards -> pauses trailing continuation & shows Load more Up Next
+      scanner.applyEvaluationResult(makeHl('upNextSb003'));
+      expect(cont1.getAttribute('data-ytai-continuation-paused')).toBe('true');
+      const loadMoreBtn = document.querySelector<HTMLButtonElement>(
+        '[data-ytai-role="search-load-more"] button'
+      )!;
+      expect(loadMoreBtn).not.toBeNull();
+      expect(loadMoreBtn.textContent).toContain('Load more Up Next');
+
+      // Clicking Load more Up Next resumes continuation cleanly
+      loadMoreBtn.click();
+      expect(cont1.hasAttribute('data-ytai-continuation-paused')).toBe(false);
+      expect(document.querySelector('[data-ytai-role="search-load-more"]')).toBeNull();
+
+      // 2. YouTube appends a second batch after cont1 without removing cont1, plus a new trailing cont2
+      const up5 = document.createElement('yt-lockup-view-model');
+      up5.id = 'up5';
+      up5.innerHTML = '<a href="/watch?v=upNextSb005"><h3>Other 5</h3></a>';
+      const cont2 = document.createElement('ytd-continuation-item-renderer');
+      cont2.id = 'cont-2';
+      cont2.getBoundingClientRect = () => new DOMRect(0, 480, 360, 48);
+      itemsEl.append(up5, cont2);
+
+      scanner.scanNow();
+
+      // Orphaned mid-list cont1 is hidden immediately; trailing cont2 remains non-stale
+      expect(cont1.getAttribute('data-ytai-stale-continuation')).toBe('true');
+      expect(cont2.hasAttribute('data-ytai-stale-continuation')).toBe(false);
+
+      // 3. stop() clears stale continuation attributes cleanly
+      scanner.stop();
+      expect(cont1.hasAttribute('data-ytai-stale-continuation')).toBe(false);
+    } finally {
+      scanner.stop();
+      window.history.replaceState({}, '', '/');
+    }
+  });
+
+  it('avoids rescanning or layout thrashing during shelf scroll and toggles Collapse/Expand cleanly when dirty or clean', () => {
+    vi.useFakeTimers();
+    document.body.innerHTML = `
+      <div id="mount"></div>
+      <div id="grid">
+        <ytd-rich-item-renderer id="lag-card-1">
+          <a id="video-title-link" href="/watch?v=lagVid00001">First Highlight</a>
+        </ytd-rich-item-renderer>
+        <ytd-rich-item-renderer id="lag-card-2">
+          <a id="video-title-link" href="/watch?v=lagVid00002">Second Highlight</a>
+        </ytd-rich-item-renderer>
+      </div>
+      <ytd-video-preview id="lag-preview" active>
+        <a id="media-container-link" href="/watch?v=lagVid00001"></a>
+      </ytd-video-preview>
+    `;
+
+    const scanner = new CardSurfaceScanner({
+      surface: 'feed',
+      cardSelector: 'ytd-rich-item-renderer',
+      mountResolver: () => document.getElementById('mount'),
+      onRequestEvaluate: () => {},
+    });
+
+    try {
+      scanner.start('hash-shelf-perf', true);
+      const makeHl = (videoId: string): VideoEvaluationResult => ({
+        videoId,
+        surface: 'feed',
+        ruleSetHash: 'hash-shelf-perf',
+        topFilter: null,
+        topHighlighter: {
+          ruleId: 'r-perf',
+          ruleName: 'Topic',
+          ruleType: 'highlighter',
+          score: 0.95,
+          modality: 'exact_text',
+          glowColor: '#38bdf8',
+        },
+        allMatches: [],
+        inferenceMs: 1,
+        fromCache: false,
+      });
+
+      scanner.applyEvaluationResult(makeHl('lagVid00001'));
+
+      const shelf = document.getElementById('ytai-feed-highlight-shelf')!;
+      const listEl = shelf.querySelector<HTMLElement>('.ytai-shelf-grid')!;
+      const toggleBtn = shelf.querySelector<HTMLButtonElement>('.ytai-shelf-header .ytai-btn')!;
+      const nativeHost = shelf.querySelector<HTMLElement>('.ytai-shelf-native-host')!;
+      const card1 = document.getElementById('lag-card-1')!;
+      const card2 = document.getElementById('lag-card-2')!;
+      const preview = document.getElementById('lag-preview')!;
+
+      const rectSpy = vi
+        .spyOn(listEl, 'getBoundingClientRect')
+        .mockReturnValue(new DOMRect(20, 100, 880, 400));
+      vi.spyOn(preview, 'getBoundingClientRect').mockReturnValue(new DOMRect(30, 400, 360, 160));
+      const previewDispatchSpy = vi.spyOn(preview, 'dispatchEvent');
+      const scanSpy = vi.spyOn(scanner, 'scanNow');
+
+      // 1. Hovering native card settles observer; subsequent mousemoves on same card do not re-measure layout
+      nativeHost.dispatchEvent(new MouseEvent('mouseenter', { bubbles: false }));
+      rectSpy.mockClear();
+      for (let i = 0; i < 10; i++) {
+        nativeHost.dispatchEvent(new MouseEvent('mousemove', { bubbles: true }));
+      }
+      expect(rectSpy).not.toHaveBeenCalled();
+
+      // 2. Rapid shelf scrolls neither trigger CardSurfaceScanner.scanNow() nor re-dispatch dismissal past the 1st tick
+      previewDispatchSpy.mockClear();
+      for (let i = 0; i < 5; i++) {
+        listEl.dispatchEvent(new Event('scroll'));
+      }
+      vi.advanceTimersByTime(500);
+      expect(scanSpy).not.toHaveBeenCalled();
+      const firstScrollLeaves = previewDispatchSpy.mock.calls.filter(
+        ([ev]) => ev instanceof MouseEvent && ev.type === 'mouseleave'
+      ).length;
+      expect(firstScrollLeaves).toBe(1);
+
+      // Moving pointer again re-arms dismissal for a new scroll gesture
+      nativeHost.dispatchEvent(new MouseEvent('mousemove', { bubbles: true }));
+      listEl.dispatchEvent(new Event('scroll'));
+      const totalLeaves = previewDispatchSpy.mock.calls.filter(
+        ([ev]) => ev instanceof MouseEvent && ev.type === 'mouseleave'
+      ).length;
+      expect(totalLeaves).toBe(2);
+
+      // 3. O(1) Collapse / Expand without mutations preserves items & updates DOM state
+      toggleBtn.click();
+      expect(toggleBtn.getAttribute('aria-expanded')).toBe('false');
+      expect(shelf.classList.contains('ytai-shelf--collapsed')).toBe(true);
+      expect(listEl.style.display).toBe('none');
+
+      toggleBtn.click();
+      expect(toggleBtn.getAttribute('aria-expanded')).toBe('true');
+      expect(shelf.classList.contains('ytai-shelf--collapsed')).toBe(false);
+      expect(listEl.style.display).toBe('');
+      expect(shelf.contains(card1)).toBe(true);
+
+      // 4. Adding a highlighted card while collapsed marks dirty and mounts it cleanly on Expand
+      toggleBtn.click();
+      scanner.applyEvaluationResult(makeHl('lagVid00002'));
+      expect(shelf.querySelector('.ytai-shelf-count')?.textContent).toBe('2');
+      expect(listEl.style.display).toBe('none');
+
+      toggleBtn.click();
+      expect(listEl.style.display).toBe('');
+      expect(shelf.contains(card1)).toBe(true);
+      expect(shelf.contains(card2)).toBe(true);
+    } finally {
+      scanner.stop();
+      vi.useRealTimers();
+    }
+  });
+
+  it('clips and dismisses Mix, Playlist, and expanded hover previews inside the Highlighted Shelf', async () => {
+    document.body.innerHTML = `
+      <div id="mount"></div>
+      <div id="grid">
+        <yt-lockup-view-model id="mix-card">
+          <yt-collection-thumbnail-view-model></yt-collection-thumbnail-view-model>
+          <a href="/watch?v=mixSeed0001&amp;list=RDAMVMmixSeed0001"><h3>My Mix</h3></a>
+          <a href="/watch?v=mixTrack002&amp;list=RDAMVMmixSeed0001">Secondary Track</a>
+        </yt-lockup-view-model>
+        <ytd-playlist-renderer id="pl-card">
+          <a href="/playlist?list=PLtest123456"><h3>Saved Playlist</h3></a>
+        </ytd-playlist-renderer>
+      </div>
+      <ytd-video-preview id="coll-preview" active>
+        <div id="video-preview-container">
+          <a id="media-container-link" href="/watch?v=mixSeed0001&amp;list=RDAMVMmixSeed0001"></a>
+        </div>
+      </ytd-video-preview>
+    `;
+
+    const scanner = new CardSurfaceScanner({
+      surface: 'feed',
+      cardSelector: 'yt-lockup-view-model, ytd-playlist-renderer',
+      mountResolver: () => document.getElementById('mount'),
+      onRequestEvaluate: () => {},
+    });
+
+    try {
+      scanner.start('hash-coll-preview', true);
+      const makeHl = (videoId: string): VideoEvaluationResult => ({
+        videoId,
+        surface: 'feed',
+        ruleSetHash: 'hash-coll-preview',
+        topFilter: null,
+        topHighlighter: {
+          ruleId: 'r-mix',
+          ruleName: 'Music',
+          ruleType: 'highlighter',
+          score: 0.96,
+          modality: 'exact_text',
+          glowColor: '#38bdf8',
+        },
+        allMatches: [],
+        inferenceMs: 1,
+        fromCache: false,
+      });
+
+      scanner.applyEvaluationResult(makeHl('mix:RDAMVMmixSeed0001'));
+      scanner.applyEvaluationResult(makeHl('pl:PLtest123456'));
+
+      const shelf = document.getElementById('ytai-feed-highlight-shelf')!;
+      const listEl = shelf.querySelector<HTMLElement>('.ytai-shelf-grid')!;
+      const mixCard = document.getElementById('mix-card')!;
+      const plCard = document.getElementById('pl-card')!;
+      const mixHost = mixCard.closest<HTMLElement>('.ytai-shelf-native-host')!;
+      const plHost = plCard.closest<HTMLElement>('.ytai-shelf-native-host')!;
+      const preview = document.getElementById('coll-preview')!;
+      const previewContainer = document.getElementById('video-preview-container')!;
+      const previewLink = preview.querySelector<HTMLAnchorElement>('#media-container-link')!;
+
+      listEl.getBoundingClientRect = () => new DOMRect(20, 100, 880, 400);
+      mixCard.getBoundingClientRect = () => new DOMRect(30, 400, 360, 160);
+      plCard.getBoundingClientRect = () => new DOMRect(410, 400, 360, 160);
+      let currentPreviewRect = new DOMRect(30, 400, 360, 160);
+      let currentContainerRect = new DOMRect(30, 400, 360, 160);
+      preview.getBoundingClientRect = () => currentPreviewRect;
+      previewContainer.getBoundingClientRect = () => currentContainerRect;
+
+      // 1. Mix card preview with list=RD... clips cleanly to shelf bottom
+      mixHost.dispatchEvent(new MouseEvent('mouseenter', { bubbles: false }));
+      expect(preview.style.clipPath).toBe('inset(0px 0px 60px 0px)');
+
+      // 2. Mix preview playing seed track WITHOUT list= parameter still clips
+      previewLink.setAttribute('href', '/watch?v=mixSeed0001');
+      await Promise.resolve();
+      await new Promise((r) => setTimeout(r, 0));
+      expect(preview.style.clipPath).toBe('inset(0px 0px 60px 0px)');
+
+      // 3. Mix preview playing a secondary track from inside the Mix card still clips
+      previewLink.setAttribute('href', '/watch?v=mixTrack002');
+      await Promise.resolve();
+      await new Promise((r) => setTimeout(r, 0));
+      expect(preview.style.clipPath).toBe('inset(0px 0px 60px 0px)');
+
+      // 4. Shelf scroll suppresses Mix preview immediately with inset(100%), and wheeling preview also suppresses
+      listEl.dispatchEvent(new Event('scroll'));
+      expect(preview.style.clipPath).toBe('inset(100%)');
+      mixHost.dispatchEvent(new MouseEvent('mousemove', { bubbles: true }));
+      expect(preview.style.clipPath).toBe('inset(0px 0px 60px 0px)');
+      preview.dispatchEvent(new Event('wheel', { bubbles: true }));
+      expect(preview.style.clipPath).toBe('inset(100%)');
+
+      // 5. Playlist card (/playlist?list=PLtest123456) with expanded #video-preview-container overflows preview box and clips container
+      plHost.dispatchEvent(new MouseEvent('mouseenter', { bubbles: false }));
+      previewLink.setAttribute('href', '/playlist?list=PLtest123456');
+      currentPreviewRect = new DOMRect(410, 390, 360, 110);
+      currentContainerRect = new DOMRect(400, 380, 400, 190);
+      await Promise.resolve();
+      await new Promise((r) => setTimeout(r, 0));
+      expect(previewContainer.style.clipPath).toBe('inset(0px 0px 70px 0px)');
+
+      // 6. Switching to an unrelated video outside the shelf clears clipPath
+      previewLink.setAttribute('href', '/watch?v=outside9999');
+      currentPreviewRect = new DOMRect(410, 390, 360, 110);
+      currentContainerRect = new DOMRect(410, 390, 360, 110);
+      await Promise.resolve();
+      await new Promise((r) => setTimeout(r, 0));
+      expect(previewContainer.style.clipPath).toBe('');
+      expect(preview.style.clipPath).toBe('');
+    } finally {
+      scanner.stop();
+    }
+  });
+
+  it('confines wheel scrolling to Highlighted Shelf even over header, boundaries, non-overflowing list, and hover previews', () => {
+    document.body.innerHTML = `
+      <div id="mount"></div>
+      <div id="grid">
+        <ytd-rich-item-renderer id="wh-card-1">
+          <a id="video-title-link" href="/watch?v=wheelVid001">Wheel Video 1</a>
+        </ytd-rich-item-renderer>
+        <ytd-rich-item-renderer id="wh-card-2">
+          <a id="video-title-link" href="/watch?v=wheelVid002">Wheel Video 2</a>
+        </ytd-rich-item-renderer>
+      </div>
+      <ytd-video-preview id="wh-preview" active>
+        <div id="video-preview-container">
+          <a id="media-container-link" href="/watch?v=wheelVid001"></a>
+        </div>
+      </ytd-video-preview>
+    `;
+
+    const scanner = new CardSurfaceScanner({
+      surface: 'feed',
+      cardSelector: 'ytd-rich-item-renderer',
+      mountResolver: () => document.getElementById('mount'),
+      onRequestEvaluate: () => {},
+    });
+
+    try {
+      scanner.start('hash-wheel-lock', true);
+      const makeHl = (videoId: string): VideoEvaluationResult => ({
+        videoId,
+        surface: 'feed',
+        ruleSetHash: 'hash-wheel-lock',
+        topFilter: null,
+        topHighlighter: {
+          ruleId: 'r-wheel',
+          ruleName: 'Music',
+          ruleType: 'highlighter',
+          score: 0.95,
+          modality: 'exact_text',
+          glowColor: '#38bdf8',
+        },
+        allMatches: [],
+        inferenceMs: 1,
+        fromCache: false,
+      });
+
+      scanner.applyEvaluationResult(makeHl('wheelVid001'));
+      scanner.applyEvaluationResult(makeHl('wheelVid002'));
+
+      const shelf = document.getElementById('ytai-feed-highlight-shelf')!;
+      const header = shelf.querySelector<HTMLElement>('.ytai-shelf-header')!;
+      const listEl = shelf.querySelector<HTMLElement>('.ytai-shelf-grid')!;
+      const toggleBtn = shelf.querySelector<HTMLButtonElement>('.ytai-shelf-header .ytai-btn')!;
+      const host1 = shelf.querySelector<HTMLElement>('.ytai-shelf-native-host')!;
+      const card1 = document.getElementById('wh-card-1')!;
+      const preview = document.getElementById('wh-preview')!;
+      const previewLink = preview.querySelector<HTMLAnchorElement>('#media-container-link')!;
+
+      let mockScrollHeight = 1000;
+      const mockClientHeight = 400;
+      Object.defineProperty(listEl, 'scrollHeight', {
+        configurable: true,
+        get: () => mockScrollHeight,
+      });
+      Object.defineProperty(listEl, 'clientHeight', {
+        configurable: true,
+        get: () => mockClientHeight,
+      });
+      listEl.scrollTop = 0;
+
+      shelf.getBoundingClientRect = () => new DOMRect(20, 60, 880, 460);
+      listEl.getBoundingClientRect = () => new DOMRect(20, 100, 880, 400);
+      card1.getBoundingClientRect = () => new DOMRect(30, 350, 360, 160);
+      preview.getBoundingClientRect = () => new DOMRect(30, 350, 360, 160);
+
+      // 1. Wheeling over shelf header calls preventDefault() and scrolls listEl
+      const headerWheel = new WheelEvent('wheel', { deltaY: 120, bubbles: true, cancelable: true });
+      header.dispatchEvent(headerWheel);
+      expect(headerWheel.defaultPrevented).toBe(true);
+      expect(listEl.scrollTop).toBe(120);
+
+      // 2. Wheeling inside listEl at top/bottom boundary calls preventDefault(); mid-scroll does not
+      const midDown = new WheelEvent('wheel', { deltaY: 80, bubbles: true, cancelable: true });
+      listEl.dispatchEvent(midDown);
+      expect(midDown.defaultPrevented).toBe(false);
+
+      listEl.scrollTop = 0;
+      const atTopUp = new WheelEvent('wheel', { deltaY: -80, bubbles: true, cancelable: true });
+      listEl.dispatchEvent(atTopUp);
+      expect(atTopUp.defaultPrevented).toBe(true);
+
+      listEl.scrollTop = 600;
+      const atBottomDown = new WheelEvent('wheel', { deltaY: 80, bubbles: true, cancelable: true });
+      listEl.dispatchEvent(atBottomDown);
+      expect(atBottomDown.defaultPrevented).toBe(true);
+
+      // Non-overflowing list also prevents window scroll while cursor is over the shelf
+      mockScrollHeight = 400;
+      listEl.scrollTop = 0;
+      const nonOverflowDown = new WheelEvent('wheel', { deltaY: 80, bubbles: true, cancelable: true });
+      listEl.dispatchEvent(nonOverflowDown);
+      expect(nonOverflowDown.defaultPrevented).toBe(true);
+      mockScrollHeight = 1000;
+
+      // 3. Wheeling directly over ytd-video-preview while previewing a shelf card prevents window scroll,
+      //    scrolls listEl, suppresses preview (clipPath = inset(100%)), and sets pointerEvents = 'none'
+      host1.dispatchEvent(new MouseEvent('mouseenter', { bubbles: false }));
+      const previewWheel = new WheelEvent('wheel', {
+        deltaY: 150,
+        clientX: 120,
+        clientY: 400,
+        bubbles: true,
+        cancelable: true,
+      });
+      preview.dispatchEvent(previewWheel);
+      expect(previewWheel.defaultPrevented).toBe(true);
+      expect(listEl.scrollTop).toBe(150);
+      expect(preview.style.clipPath).toBe('inset(100%)');
+      expect(preview.style.pointerEvents).toBe('none');
+
+      // Moving pointer over shelf card again clears suppression and removes pointerEvents: none
+      host1.dispatchEvent(new MouseEvent('mousemove', { bubbles: true }));
+      expect(preview.style.pointerEvents).toBe('');
+
+      // 4. Wheeling over ytd-video-preview for an unrelated outside card does NOT call preventDefault()
+      host1.dispatchEvent(new MouseEvent('mouseleave', { bubbles: false, relatedTarget: document.body }));
+      previewLink.setAttribute('href', '/watch?v=outsideVid9');
+      const outsideWheel = new WheelEvent('wheel', {
+        deltaY: 120,
+        clientX: 120,
+        clientY: 750,
+        bubbles: true,
+        cancelable: true,
+      });
+      preview.dispatchEvent(outsideWheel);
+      expect(outsideWheel.defaultPrevented).toBe(false);
+      expect(listEl.scrollTop).toBe(150);
+
+      // 5. Collapsed shelf does NOT prevent window scroll
+      toggleBtn.click();
+      const collapsedWheel = new WheelEvent('wheel', { deltaY: 120, bubbles: true, cancelable: true });
+      header.dispatchEvent(collapsedWheel);
+      expect(collapsedWheel.defaultPrevented).toBe(false);
+
+      // 6. Discrete mouse wheel notches over preview use native smooth scrollTo with cumulative target tracking,
+      //    while fine trackpad deltas update scrollTop directly 1:1
+      toggleBtn.click();
+      listEl.scrollTop = 100;
+      const scrollToSpy = vi.fn();
+      listEl.scrollTo = scrollToSpy;
+      host1.dispatchEvent(new MouseEvent('mouseenter', { bubbles: false }));
+
+      preview.dispatchEvent(
+        new WheelEvent('wheel', {
+          deltaY: 120,
+          clientX: 120,
+          clientY: 400,
+          bubbles: true,
+          cancelable: true,
+        })
+      );
+      expect(scrollToSpy).toHaveBeenNthCalledWith(1, { top: 220, behavior: 'smooth' });
+
+      // Second rapid notch while scrollTop is still 100 accumulates from previous target (220 + 120 = 340)
+      preview.dispatchEvent(
+        new WheelEvent('wheel', {
+          deltaY: 120,
+          clientX: 120,
+          clientY: 400,
+          bubbles: true,
+          cancelable: true,
+        })
+      );
+      expect(scrollToSpy).toHaveBeenNthCalledWith(2, { top: 340, behavior: 'smooth' });
+
+      // Fine trackpad wheel delta updates scrollTop directly without invoking smooth scrollTo
+      scrollToSpy.mockClear();
+      preview.dispatchEvent(
+        new WheelEvent('wheel', {
+          deltaY: 12,
+          deltaMode: 0,
+          clientX: 120,
+          clientY: 400,
+          bubbles: true,
+          cancelable: true,
+        })
+      );
+      expect(scrollToSpy).not.toHaveBeenCalled();
+      expect(listEl.scrollTop).toBe(112);
+    } finally {
+      scanner.stop();
     }
   });
 });

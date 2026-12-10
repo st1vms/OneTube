@@ -20,10 +20,19 @@ if (!APP_VERSION) {
   console.error('[build] Missing "version" in package.json.');
   process.exit(1);
 }
+const APP_NAME =
+  String(PACKAGE_JSON.name ?? 'onetube')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9-]+/g, '-')
+    .replace(/^-+|-+$/g, '') || 'onetube';
 const MANIFEST_VERSION = APP_VERSION.split('-')[0].split('+')[0];
-const OUT_DIR = path.resolve(
-  modeArg === 'bundled' ? `dist-bundled-v${APP_VERSION}` : `dist-cws-v${APP_VERSION}`
-);
+const VERSION_SLUG = APP_VERSION.replace(/\./g, '_')
+  .replace(/[^a-zA-Z0-9_-]+/g, '-')
+  .replace(/^-+|-+$/g, '');
+const BUILD_NAME = `${APP_NAME}-${modeArg}-v${VERSION_SLUG}`;
+const DIST_ROOT = path.resolve(ROOT, 'dist');
+const OUT_DIR = path.join(DIST_ROOT, BUILD_NAME);
 
 function copyDirRecursive(src, dest) {
   if (!fs.existsSync(src)) return;
@@ -340,14 +349,14 @@ async function runBuild() {
 
   console.log(`[build] Completed ${modeArg.toUpperCase()} extension in ${path.relative(ROOT, OUT_DIR)}`);
 
-  if (shouldZip && modeArg === 'cws') {
-    const zipName = `onetube-cws-v${APP_VERSION}.zip`;
-    const zipPath = path.join(ROOT, zipName);
+  if (shouldZip) {
+    const zipName = `${BUILD_NAME}.zip`;
+    const zipPath = path.join(DIST_ROOT, zipName);
     if (fs.existsSync(zipPath)) {
       fs.rmSync(zipPath);
     }
     execFileSync('zip', ['-rq', zipPath, '.'], { cwd: OUT_DIR });
-    console.log(`[build] Packaged CWS archive -> ${zipName}`);
+    console.log(`[build] Packaged ${modeArg.toUpperCase()} archive -> ${path.relative(ROOT, zipPath)}`);
   }
 }
 

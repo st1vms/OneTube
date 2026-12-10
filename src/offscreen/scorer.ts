@@ -1278,6 +1278,7 @@ export function evaluateRulesHybrid(params: ScoreVideoParams): VideoEvaluationRe
     const descriptionEnabled = effectiveRule.modalities.description !== false;
     const ruleHasGenericMusicKw = effectiveRule.keywords.some((kw) => isGenericMusicKeyword(kw));
     let bestRuleMatch: RuleMatch | null = null;
+    let nsfwTitleSemCandidate: RuleMatch | null = null;
     let primaryDetScore = 0;
     let titleDetIsMusic = false;
     let channelDetIsMusic = false;
@@ -1435,7 +1436,11 @@ export function evaluateRulesHybrid(params: ScoreVideoParams): VideoEvaluationRe
       }
 
       if (effectiveRule.modalities.text) {
-        const useChannel = channelSemIdx >= 0 && channelSemScore > titleSemScore;
+        // NSFW built-in: channel names are unreliable semantic evidence (handles / brand names like
+        // "xplodivity" embed close to "explicit"), and a Title-only embedding match must be
+        // corroborated by an independent source (see step 4) before it can hide a video.
+        const useChannel =
+          !isNsfwBuiltIn && channelSemIdx >= 0 && channelSemScore > titleSemScore;
         const bestTextScore = useChannel ? channelSemScore : titleSemScore;
         const bestTextIdx = useChannel ? channelSemIdx : titleSemIdx;
         if (bestTextIdx >= 0) {
@@ -1447,7 +1452,7 @@ export function evaluateRulesHybrid(params: ScoreVideoParams): VideoEvaluationRe
             meetsThreshold(bestTextScore, threshold) &&
             (!bestRuleMatch || bestTextScore > bestRuleMatch.score)
           ) {
-            bestRuleMatch = {
+            const semMatch: RuleMatch = {
               ruleId: effectiveRule.id,
               ruleName: effectiveRule.name,
               ruleType: effectiveRule.type,
@@ -1457,6 +1462,11 @@ export function evaluateRulesHybrid(params: ScoreVideoParams): VideoEvaluationRe
               matchedExcerpt: semanticTextExcerpt,
               glowColor: effectiveRule.type === 'highlighter' ? effectiveRule.glowColor : undefined,
             };
+            if (isNsfwBuiltIn) {
+              nsfwTitleSemCandidate = semMatch;
+            } else {
+              bestRuleMatch = semMatch;
+            }
           }
         }
       }
@@ -2127,6 +2137,22 @@ export function evaluateRulesHybrid(params: ScoreVideoParams): VideoEvaluationRe
             glowColor: effectiveRule.type === 'highlighter' ? effectiveRule.glowColor : undefined,
           };
         }
+      }
+    }
+
+    // NSFW built-in: a Title-only semantic match (no explicit marker, no keyword hit) is only
+    // trusted when an independent source agrees: thumbnail, description, tags, captions, or
+    // another modality that already cleared the threshold.
+    if (nsfwTitleSemCandidate) {
+      const corroborated = Boolean(
+        bestRuleMatch ||
+          visualScore >= 0.5 ||
+          rawDescSemScore >= 0.5 ||
+          rawTagsSemScore >= 0.5 ||
+          (derivedCaptionCorroboration !== undefined && derivedCaptionCorroboration >= 0.5)
+      );
+      if (corroborated && (!bestRuleMatch || nsfwTitleSemCandidate.score > bestRuleMatch.score)) {
+        bestRuleMatch = nsfwTitleSemCandidate;
       }
     }
 

@@ -1,6 +1,8 @@
 import { formatMatchReason } from '../../shared/match-reason';
 import type { RuleMatch, VideoCardInput, VideoEvaluationResult } from '../../shared/types';
 import {
+  extractPlaylistIdFromUrl,
+  extractVideoIdFromUrl,
   findNativeCardMenuButton,
   isInsideHiddenYouTubePage,
   isYouTubeShortCardElement,
@@ -8,12 +10,6 @@ import {
   type ShelfMountPoint,
 } from '../selectors';
 import { createContentIcon } from './icons';
-import {
-  createFilterRulePill,
-  createMaskOverlayElement,
-  createRehideChipButton,
-  getMatchedFilters,
-} from './mask-overlay';
 import {
   dismissDisconnectedTagTooltip,
   getReadablePillTextColor,
@@ -198,23 +194,11 @@ function computeShelfItemSignature(card: VideoCardInput, result: VideoEvaluation
         `${m.ruleId}:${m.ruleName}:${Math.round(m.score * 100)}:${m.glowColor ?? ''}:${m.matchSource ?? ''}:${m.matchedExcerpt ?? ''}:${m.matchDetail ?? ''}`
     )
     .join(',');
-  const filterSig = result.topFilter
-    ? getMatchedFilters(
-        result.topFilter,
-        result.allMatches.filter((m) => m.ruleType === 'filter')
-      )
-        .map(
-          (m) =>
-            `${m.ruleId}:${m.ruleName}:${Math.round(m.score * 100)}:${m.modality}:${m.matchSource ?? ''}:${m.matchedExcerpt ?? ''}:${m.matchDetail ?? ''}`
-        )
-        .join(',')
-    : '';
   return [
     card.videoId,
     card.title,
     result.ruleSetHash,
     hlSig,
-    filterSig,
   ].join('|');
 }
 
@@ -254,8 +238,6 @@ export class HighlightShelfController {
   private readonly mountResolver: () => HTMLElement | ShelfMountPoint | null;
   private readonly deduplicateOriginal: () => boolean;
   private readonly maxDisplayedItems: () => number;
-  private readonly onRevealConflict?: (videoId: string) => void;
-  private readonly onRehideConflict?: (videoId: string) => void;
   private readonly onOpenNativeMenu?: (
     sourceCard: HTMLElement,
     anchorBtn: HTMLElement,
@@ -263,7 +245,6 @@ export class HighlightShelfController {
   ) => void;
   private readonly shelfId: string;
   private readonly items = new Map<string, ShelfItemRecord>();
-  private readonly revealedIds = new Set<string>();
   private readonly renderedCards = new Map<string, { el: HTMLDivElement; renderSig: string }>();
   private readonly relocatedByVideoId = new Map<string, NativeCardRelocation>();
   private readonly relocatedByElement = new WeakMap<HTMLElement, string>();
@@ -275,9 +256,150 @@ export class HighlightShelfController {
   private toggleBtnCollapsedState: boolean | null = null;
   private listEl: HTMLDivElement | null = null;
   private collapsed = false;
+  private dirtyWhileCollapsed = false;
   private nextOrder = 0;
   private activePreview: ActiveHoverPreview | null = null;
   private hoveredNativeCardEl: HTMLElement | null = null;
+  private readonly clippedPreviewEls = new Set<HTMLElement>();
+  private readonly pointerDisabledPreviewEls = new Set<HTMLElement>();
+  private nativePreviewObserver: MutationObserver | null = null;
+  private observedPreviewEl: HTMLElement | null = null;
+  private nativePreviewScrollAttached = false;
+  private nativePreviewPollTimer: number | null = null;
+  private suppressPreviewAfterScroll = false;
+  private dispatchingSyntheticPreviewLeave = false;
+  private nativePreviewRafId: number | null = null;
+  private wheelScrollTargetTop: number | null = null;
+  private lastSyntheticWheelAt = 0;
+  private normalizeWheelDeltaY(e: Event): number {
+    if (!('deltaY' in e)) return 0;
+    const raw = Number((e as WheelEvent).deltaY);
+    if (!Number.isFinite(raw) || raw === 0) return 0;
+    const mode = 'deltaMode' in e ? Number((e as WheelEvent).deltaMode) : 0;
+    if (mode === 1) return raw * 16;
+    if (mode === 2) return raw * (this.listEl?.clientHeight || 400);
+    return raw;
+  }
+  private scrollShelfListByWheel(e: Event): void {
+    if (!this.listEl || this.collapsed) return;
+    const deltaY = this.normalizeWheelDeltaY(e);
+    if (deltaY === 0) return;
+    const maxScrollTop = Math.max(0, this.listEl.scrollHeight - this.listEl.clientHeight);
+    if (maxScrollTop <= 0) return;
+    const deltaMode = 'deltaMode' in e ? Number((e as WheelEvent).deltaMode) : 0;
+    const isDiscreteWheel = deltaMode !== 0 || Math.abs(deltaY) >= 40;
+    if (isDiscreteWheel && typeof this.listEl.scrollTo === 'function') {
+      const now = Date.now();
+      const baseTop =
+        this.wheelScrollTargetTop !== null && now - this.lastSyntheticWheelAt < 300
+          ? this.wheelScrollTargetTop
+          : this.listEl.scrollTop;
+      const nextTop = Math.min(maxScrollTop, Math.max(0, baseTop + deltaY));
+      this.wheelScrollTargetTop = nextTop;
+      this.lastSyntheticWheelAt = now;
+      try {
+        this.listEl.scrollTo({ top: nextTop, behavior: 'smooth' });
+        return;
+      } catch {
+        // Fall back to direct scrollTop assignment if smooth scrollTo is unsupported
+      }
+    }
+    this.wheelScrollTargetTop = null;
+    const nextTop = Math.min(maxScrollTop, Math.max(0, this.listEl.scrollTop + deltaY));
+    if (nextTop !== this.listEl.scrollTop) {
+      this.listEl.scrollTop = nextTop;
+    }
+  }
+  private isPointInsideExpandedShelf(clientX: number, clientY: number): boolean {
+    if (this.collapsed || !this.shelfEl?.isConnected || !this.listEl?.isConnected) return false;
+    if (!Number.isFinite(clientX) || !Number.isFinite(clientY) || (clientX === 0 && clientY === 0)) {
+      return false;
+    }
+    const rect = this.shelfEl.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return false;
+    return (
+      clientX >= rect.left &&
+      clientX <= rect.right &&
+      clientY >= rect.top &&
+      clientY <= rect.bottom
+    );
+  }
+  private readonly handleShelfWheel = (e: WheelEvent): void => {
+    if (this.collapsed || !this.listEl?.isConnected || e.ctrlKey) return;
+    const deltaY = this.normalizeWheelDeltaY(e);
+    const deltaX = 'deltaX' in e ? Number(e.deltaX) || 0 : 0;
+    if (deltaY === 0 && deltaX === 0) return;
+    if (deltaY === 0) return;
+    const insideList = e.target instanceof Node && this.listEl.contains(e.target);
+    const maxScrollTop = Math.max(0, this.listEl.scrollHeight - this.listEl.clientHeight);
+    if (!insideList) {
+      e.preventDefault();
+      this.scrollShelfListByWheel(e);
+      return;
+    }
+    const canScrollDown = deltaY > 0 && this.listEl.scrollTop < maxScrollTop - 1;
+    const canScrollUp = deltaY < 0 && this.listEl.scrollTop > 0;
+    if (maxScrollTop <= 0 || (!canScrollDown && !canScrollUp)) {
+      e.preventDefault();
+    } else {
+      this.wheelScrollTargetTop = null;
+    }
+  };
+  private readonly handleNativePreviewSync = (e?: Event): void => {
+    if (e && e.target === this.listEl) return;
+    this.syncNativeHoverPreviewClip();
+    if (
+      this.nativePreviewRafId === null &&
+      typeof window !== 'undefined' &&
+      typeof window.requestAnimationFrame === 'function'
+    ) {
+      this.nativePreviewRafId = window.requestAnimationFrame(() => {
+        this.nativePreviewRafId = null;
+        this.syncNativeHoverPreviewClip();
+      });
+    }
+  };
+  private readonly handlePreviewWheel = (e: Event): void => {
+    if (this.relocatedByVideoId.size === 0 || this.collapsed || !this.listEl?.isConnected) return;
+    const targetPreview =
+      e.currentTarget instanceof HTMLElement ? e.currentTarget : this.observedPreviewEl;
+    let hasShelfPreview = false;
+    if (targetPreview && !targetPreview.hasAttribute('hidden')) {
+      const { reloc, hasExplicitIdentifier } = this.findRelocatedCardForPreviewEl(targetPreview);
+      if (reloc) {
+        hasShelfPreview = true;
+      } else if (!hasExplicitIdentifier) {
+        hasShelfPreview = this.clippedPreviewEls.size > 0 || Boolean(this.hoveredNativeCardEl);
+      }
+    } else if (!targetPreview) {
+      hasShelfPreview = this.clippedPreviewEls.size > 0 || Boolean(this.hoveredNativeCardEl);
+    }
+    const clientX = 'clientX' in e ? Number((e as WheelEvent).clientX) : NaN;
+    const clientY = 'clientY' in e ? Number((e as WheelEvent).clientY) : NaN;
+    const overShelf = this.isPointInsideExpandedShelf(clientX, clientY);
+    if (!hasShelfPreview && !overShelf) return;
+    if (!('ctrlKey' in e && (e as WheelEvent).ctrlKey)) {
+      const deltaY = this.normalizeWheelDeltaY(e);
+      if (deltaY !== 0 || hasShelfPreview) {
+        e.preventDefault();
+        this.scrollShelfListByWheel(e);
+      }
+    }
+    if (hasShelfPreview) {
+      this.dismissNativeHoverPreviewOnScroll();
+    }
+  };
+  private readonly handlePreviewMouseLeave = (e: MouseEvent): void => {
+    if (this.dispatchingSyntheticPreviewLeave) return;
+    this.suppressPreviewAfterScroll = false;
+    const related = e.relatedTarget instanceof Node ? e.relatedTarget : null;
+    if (related && this.shelfEl?.contains(related)) {
+      this.syncNativeHoverPreviewClip();
+      return;
+    }
+    this.hoveredNativeCardEl = null;
+    this.syncNativeHoverPreviewClip();
+  };
 
   // Off-screen "new highlighted results" toast state (feed/results shelf & Watch Up Next sidebar shelf)
   private readonly unseenOffscreenIds = new Set<string>();
@@ -324,8 +446,6 @@ export class HighlightShelfController {
     mountResolver: () => HTMLElement | ShelfMountPoint | null;
     deduplicateOriginal?: () => boolean;
     maxDisplayedItems?: () => number;
-    onRevealConflict?: (videoId: string) => void;
-    onRehideConflict?: (videoId: string) => void;
     onOpenNativeMenu?: (
       sourceCard: HTMLElement,
       anchorBtn: HTMLElement,
@@ -339,8 +459,6 @@ export class HighlightShelfController {
     this.mountResolver = options.mountResolver;
     this.deduplicateOriginal = options.deduplicateOriginal ?? (() => true);
     this.maxDisplayedItems = options.maxDisplayedItems ?? (() => Number.POSITIVE_INFINITY);
-    this.onRevealConflict = options.onRevealConflict;
-    this.onRehideConflict = options.onRehideConflict;
     this.onOpenNativeMenu = options.onOpenNativeMenu;
     this.shelfId =
       options.orientation === 'vertical'
@@ -419,7 +537,9 @@ export class HighlightShelfController {
   private relocateNativeCard(
     videoId: string,
     nativeEl: HTMLElement,
-    card: VideoCardInput
+    card: VideoCardInput,
+    listEl: HTMLDivElement,
+    beforeSlot: Node | null
   ): NativeCardRelocation {
     const existingReloc = this.relocatedByVideoId.get(videoId);
     if (existingReloc) {
@@ -431,8 +551,6 @@ export class HighlightShelfController {
     const fallbackGridContents = nativeEl.closest<HTMLElement>(
       'ytd-rich-grid-renderer > #contents, ytd-section-list-renderer > #contents, #related #items, ytd-watch-next-secondary-results-renderer #items'
     );
-    const anchor = document.createComment('ytai-slot');
-    originalParent.insertBefore(anchor, nativeEl);
 
     const slotEl = document.createElement('div');
     slotEl.className = 'ytai-shelf-card ytai-shelf-card--native';
@@ -447,12 +565,21 @@ export class HighlightShelfController {
     const nativeHostEl = document.createElement('div');
     nativeHostEl.className = 'ytai-shelf-native-host';
     nativeHostEl.addEventListener('mouseenter', () => {
+      this.suppressPreviewAfterScroll = false;
       this.hoveredNativeCardEl = nativeEl;
+      this.ensureNativePreviewWatch();
+      this.syncNativeHoverPreviewClip();
     });
-    nativeHostEl.addEventListener('mouseleave', () => {
+    nativeHostEl.addEventListener('mouseleave', (e: MouseEvent) => {
+      const related = e.relatedTarget instanceof Element ? e.relatedTarget : null;
+      if (related && related.closest('ytd-video-preview')) {
+        this.syncNativeHoverPreviewClip();
+        return;
+      }
       if (this.hoveredNativeCardEl === nativeEl) {
         this.hoveredNativeCardEl = null;
       }
+      this.syncNativeHoverPreviewClip();
     });
 
     const footerEl = document.createElement('div');
@@ -460,10 +587,16 @@ export class HighlightShelfController {
     footerEl.setAttribute('data-ytai-role', 'shelf-native-footer');
     isolateHoverEvents(footerEl);
 
+    // Mount slotEl into the live shelf list BEFORE moving nativeEl so nativeHostEl.isConnected
+    // is true and moveDomNode can use Chrome's atomic moveBefore() without disconnectedCallback.
+    slotEl.append(nativeHostEl, footerEl);
+    moveDomNode(listEl, slotEl, beforeSlot);
+
+    const anchor = document.createComment('ytai-slot');
+    originalParent.insertBefore(anchor, nativeEl);
     clearInlineDecorationsFromNativeCard(nativeEl);
     nativeEl.setAttribute('data-ytai-relocated', 'true');
     moveDomNode(nativeHostEl, nativeEl, null);
-    slotEl.append(nativeHostEl, footerEl);
 
     const reloc: NativeCardRelocation = {
       videoId,
@@ -488,6 +621,7 @@ export class HighlightShelfController {
       set.add(videoId);
       this.syncParentShelfEmptyState(parentShelfWrap);
     }
+    this.ensureNativePreviewWatch();
 
     return reloc;
   }
@@ -499,11 +633,19 @@ export class HighlightShelfController {
     const reloc = this.relocatedByVideoId.get(videoId);
     if (!reloc) return;
 
-    if (this.hoveredNativeCardEl === reloc.el) {
-      this.hoveredNativeCardEl = null;
-    }
-
     reloc.el.removeAttribute('data-ytai-relocated');
+
+    const hasOtherLiveElementIn = (container: Node, directChildOnly: boolean): boolean => {
+      const entry = this.items.get(videoId);
+      if (!entry) return false;
+      for (const el of entry.originalElements) {
+        if (el === reloc.el || !el.isConnected) continue;
+        if (directChildOnly ? el.parentNode === container : container.contains(el)) {
+          return true;
+        }
+      }
+      return false;
+    };
 
     const stillOwnedOrConnected =
       reloc.el.parentElement === reloc.nativeHostEl || reloc.el.isConnected;
@@ -512,13 +654,21 @@ export class HighlightShelfController {
         reloc.anchor.parentNode &&
         (reloc.anchor.isConnected || !reloc.fallbackGridContents?.isConnected)
       ) {
-        moveDomNode(reloc.anchor.parentNode, reloc.el, reloc.anchor);
+        if (hasOtherLiveElementIn(reloc.anchor.parentNode, true)) {
+          reloc.el.remove();
+        } else {
+          moveDomNode(reloc.anchor.parentNode, reloc.el, reloc.anchor);
+        }
       } else if (reloc.fallbackGridContents?.isConnected) {
-        moveDomNode(reloc.fallbackGridContents, reloc.el, null);
+        if (hasOtherLiveElementIn(reloc.fallbackGridContents, false)) {
+          reloc.el.remove();
+        } else {
+          moveDomNode(reloc.fallbackGridContents, reloc.el, null);
+        }
       } else {
         reloc.el.remove();
       }
-      if (options?.preserveDeduped) {
+      if (options?.preserveDeduped && reloc.el.isConnected) {
         setDedupedState(reloc.el, true);
       }
     }
@@ -527,6 +677,15 @@ export class HighlightShelfController {
     reloc.slotEl.remove();
     this.relocatedByVideoId.delete(videoId);
     this.relocatedByElement.delete(reloc.el);
+
+    if (this.hoveredNativeCardEl === reloc.el) {
+      this.hoveredNativeCardEl = null;
+    }
+    if (this.relocatedByVideoId.size === 0) {
+      this.clearNativeHoverPreviewClip(true);
+    } else {
+      this.syncNativeHoverPreviewClip();
+    }
 
     if (reloc.parentShelfWrap) {
       const set = this.relocatedIdsByParentShelf.get(reloc.parentShelfWrap);
@@ -549,21 +708,9 @@ export class HighlightShelfController {
     const { card, result } = entry;
     const matchedHighlighters = getMatchedHighlighters(result);
     const highlighter = matchedHighlighters[0] ?? result.topHighlighter!;
-    const filter = result.topFilter;
-    const isMaskedConflict = Boolean(filter) && !this.revealedIds.has(card.videoId);
-    const isRevealedConflict = Boolean(filter) && this.revealedIds.has(card.videoId);
-    const matchedFilters = filter
-      ? getMatchedFilters(
-          filter,
-          result.allMatches.filter((m) => m.ruleType === 'filter')
-        )
-      : [];
 
     const compactClass = layout === 'vertical' ? ' ytai-shelf-card--compact' : '';
-    const visualClass = isMaskedConflict
-      ? ' ytai-shelf-card--masked'
-      : ' ytai-shelf-card--glow';
-    reloc.slotEl.className = `ytai-shelf-card ytai-shelf-card--native${compactClass}${visualClass}`;
+    reloc.slotEl.className = `ytai-shelf-card ytai-shelf-card--native${compactClass} ytai-shelf-card--glow`;
     reloc.slotEl.setAttribute('data-ytai-video-id', card.videoId);
     reloc.slotEl.style.setProperty('--ytai-glow-color', highlighter.glowColor || '#38bdf8');
     if (card.channelName) {
@@ -578,70 +725,34 @@ export class HighlightShelfController {
     }
 
     reloc.footerEl.replaceChildren();
-    if (!isMaskedConflict) {
-      if (matchedHighlighters.length > 1) {
-        const countPill = document.createElement('span');
-        countPill.className = 'ytai-shelf-match-count';
-        countPill.textContent = `${matchedHighlighters.length} rules matched`;
-        reloc.footerEl.appendChild(countPill);
+    if (matchedHighlighters.length > 1) {
+      const countPill = document.createElement('span');
+      countPill.className = 'ytai-shelf-match-count';
+      countPill.textContent = `${matchedHighlighters.length} rules matched`;
+      reloc.footerEl.appendChild(countPill);
+    }
+    for (const hl of matchedHighlighters) {
+      const pillColor = hl.glowColor || '#38bdf8';
+      const reason = formatMatchReason(hl);
+      const pill = document.createElement('span');
+      pill.className = 'ytai-shelf-rule-pill';
+      pill.setAttribute('data-ytai-rule-id', hl.ruleId);
+      if (hl.matchSource) {
+        pill.setAttribute('data-ytai-match-source', hl.matchSource);
       }
-      for (const hl of matchedHighlighters) {
-        const pillColor = hl.glowColor || '#38bdf8';
-        const reason = formatMatchReason(hl);
-        const pill = document.createElement('span');
-        pill.className = 'ytai-shelf-rule-pill';
-        pill.setAttribute('data-ytai-rule-id', hl.ruleId);
-        if (hl.matchSource) {
-          pill.setAttribute('data-ytai-match-source', hl.matchSource);
-        }
-        pill.setAttribute('data-ytai-match-reason', reason.summary);
-        pill.setAttribute('aria-label', reason.summary);
-        pill.style.backgroundColor = pillColor;
-        pill.style.color = getReadablePillTextColor(pillColor);
-        pill.textContent = `${Math.round(hl.score * 100)}% · ${hl.ruleName}`;
-        pill.addEventListener('mouseenter', () => showTagTooltip(pill, hl));
-        pill.addEventListener('mouseleave', () => hideTagTooltip(pill));
-        reloc.footerEl.appendChild(pill);
-      }
-      if (isRevealedConflict && matchedFilters.length > 0) {
-        for (const f of matchedFilters) {
-          reloc.footerEl.appendChild(createFilterRulePill(f));
-        }
-        reloc.footerEl.appendChild(
-          createRehideChipButton(
-            matchedFilters,
-            () => {
-              this.unmarkRevealed(card.videoId);
-              this.onRehideConflict?.(card.videoId);
-            },
-            'ytai-rehide-chip--inline'
-          )
-        );
-      }
+      pill.setAttribute('data-ytai-match-reason', reason.summary);
+      pill.setAttribute('aria-label', reason.summary);
+      pill.style.backgroundColor = pillColor;
+      pill.style.color = getReadablePillTextColor(pillColor);
+      pill.textContent = `${Math.round(hl.score * 100)}% · ${hl.ruleName}`;
+      pill.addEventListener('mouseenter', () => showTagTooltip(pill, hl));
+      pill.addEventListener('mouseleave', () => hideTagTooltip(pill));
+      reloc.footerEl.appendChild(pill);
     }
     reloc.footerEl.style.display = reloc.footerEl.childElementCount === 0 ? 'none' : '';
 
     const existingMask = reloc.slotEl.querySelector<HTMLElement>(':scope > [data-ytai-role="mask-overlay"]');
-    if (isMaskedConflict && filter) {
-      const maskVariant =
-        layout === 'vertical' ? 'compact' : layout === 'search-list' ? 'search-row' : 'feed';
-      const nextMask = createMaskOverlayElement({
-        match: filter,
-        allFilterMatches: matchedFilters.length > 0 ? matchedFilters : [filter],
-        variant: maskVariant,
-        buttonLabel: 'Reveal anyway',
-        onReveal: () => {
-          this.revealedIds.add(card.videoId);
-          this.render();
-          this.onRevealConflict?.(card.videoId);
-        },
-      });
-      if (existingMask) {
-        existingMask.replaceWith(nextMask);
-      } else {
-        reloc.slotEl.appendChild(nextMask);
-      }
-    } else if (existingMask) {
+    if (existingMask) {
       existingMask.remove();
     }
   }
@@ -652,6 +763,10 @@ export class HighlightShelfController {
     originalElement: HTMLElement,
     allElements?: Iterable<HTMLElement>
   ): void {
+    if (result.topFilter) {
+      this.removeVideo(card.videoId);
+      return;
+    }
     const signature = computeShelfItemSignature(card, result);
     const existing = this.items.get(card.videoId);
     const shouldDedup = this.deduplicateOriginal();
@@ -756,36 +871,6 @@ export class HighlightShelfController {
     }
   }
 
-  public markRevealed(videoId: string): void {
-    if (this.revealedIds.has(videoId)) return;
-    this.revealedIds.add(videoId);
-    if (this.items.has(videoId)) {
-      this.render();
-    }
-  }
-
-  public unmarkRevealed(videoId: string): void {
-    if (!this.revealedIds.delete(videoId)) return;
-    if (this.items.has(videoId)) {
-      this.render();
-    }
-  }
-
-  public clearRevealed(): void {
-    if (this.revealedIds.size === 0) return;
-    this.revealedIds.clear();
-    let hasConflictItem = false;
-    for (const entry of this.items.values()) {
-      if (entry.result.topFilter) {
-        hasConflictItem = true;
-        break;
-      }
-    }
-    if (hasConflictItem) {
-      this.render();
-    }
-  }
-
   /**
    * Upgrades an already-rendered card's clickable channel link and hover preview URL in place
    * without tearing down or flashing its static thumbnail image.
@@ -861,16 +946,13 @@ export class HighlightShelfController {
     const rendered = this.renderedCards.get(videoId);
     if (!rendered || !rendered.el.isConnected) return;
 
-    const isMaskedConflict = Boolean(entry.result.topFilter) && !this.revealedIds.has(videoId);
-    if (!isMaskedConflict) {
-      const titleRow = rendered.el.querySelector<HTMLElement>('.ytai-shelf-title-row');
-      if (
-        titleRow &&
-        !titleRow.querySelector('.ytai-shelf-menu-btn') &&
-        this.findLiveOriginalCardForMenu(videoId)
-      ) {
-        titleRow.appendChild(this.createCardMenuButton(videoId));
-      }
+    const titleRow = rendered.el.querySelector<HTMLElement>('.ytai-shelf-title-row');
+    if (
+      titleRow &&
+      !titleRow.querySelector('.ytai-shelf-menu-btn') &&
+      this.findLiveOriginalCardForMenu(videoId)
+    ) {
+      titleRow.appendChild(this.createCardMenuButton(videoId));
     }
 
     if (entry.card.durationText) {
@@ -940,6 +1022,11 @@ export class HighlightShelfController {
       this.stopActivePreview();
     }
     this.restoreNativeCard(videoId, { preserveDeduped: options?.preserveDeduped });
+    const rendered = this.renderedCards.get(videoId);
+    if (rendered) {
+      rendered.el.remove();
+      this.renderedCards.delete(videoId);
+    }
     if (existing && !options?.preserveDeduped) {
       const wraps = new Set<HTMLElement>();
       for (const el of existing.originalElements) {
@@ -952,7 +1039,6 @@ export class HighlightShelfController {
       }
     }
     this.items.delete(videoId);
-    this.revealedIds.delete(videoId);
     this.unseenOffscreenIds.delete(videoId);
     this.render();
     if (this.items.size === 0 || this.unseenOffscreenIds.size === 0) {
@@ -964,7 +1050,9 @@ export class HighlightShelfController {
   }
 
   public clear(): void {
+    this.dirtyWhileCollapsed = false;
     this.stopActivePreview();
+    this.clearNativeHoverPreviewClip(true);
     this.restoreAllRelocatedCards();
     const wraps = new Set<HTMLElement>();
     for (const entry of this.items.values()) {
@@ -978,7 +1066,6 @@ export class HighlightShelfController {
       this.syncParentShelfEmptyState(wrap);
     }
     this.items.clear();
-    this.revealedIds.clear();
     this.renderedCards.clear();
     hideTagTooltip();
     this.teardownToast();
@@ -1074,19 +1161,342 @@ export class HighlightShelfController {
     }
   }
 
+  private attachNativePreviewObserver(): void {
+    if (typeof document === 'undefined') return;
+    const previewEl = document.querySelector<HTMLElement>('ytd-video-preview');
+    if (!previewEl || previewEl === this.observedPreviewEl) return;
+    this.nativePreviewObserver?.disconnect();
+    this.nativePreviewObserver = null;
+    if (this.observedPreviewEl) {
+      this.observedPreviewEl.removeEventListener('mouseleave', this.handlePreviewMouseLeave);
+      this.observedPreviewEl.removeEventListener('wheel', this.handlePreviewWheel);
+    }
+    this.observedPreviewEl = previewEl;
+    previewEl.addEventListener('mouseleave', this.handlePreviewMouseLeave);
+    previewEl.addEventListener('wheel', this.handlePreviewWheel, { passive: false });
+    if (typeof MutationObserver !== 'undefined') {
+      this.nativePreviewObserver = new MutationObserver(() => {
+        this.syncNativeHoverPreviewClip();
+      });
+      this.nativePreviewObserver.observe(previewEl, {
+        attributes: true,
+        subtree: true,
+        childList: true,
+        attributeFilter: ['active', 'style', 'hidden', 'class', 'href'],
+      });
+    }
+  }
+
+  private ensureNativePreviewWatch(): void {
+    this.attachNativePreviewObserver();
+    if (!this.nativePreviewScrollAttached && typeof window !== 'undefined') {
+      window.addEventListener('scroll', this.handleNativePreviewSync, {
+        passive: true,
+        capture: true,
+      });
+      window.addEventListener('resize', this.handleNativePreviewSync, { passive: true });
+      this.nativePreviewScrollAttached = true;
+    }
+    if (
+      !this.observedPreviewEl &&
+      this.relocatedByVideoId.size > 0 &&
+      this.nativePreviewPollTimer === null &&
+      typeof window !== 'undefined'
+    ) {
+      this.nativePreviewPollTimer = window.setTimeout(() => {
+        this.nativePreviewPollTimer = null;
+        if (this.relocatedByVideoId.size === 0) return;
+        this.attachNativePreviewObserver();
+        this.syncNativeHoverPreviewClip();
+      }, 250);
+    }
+  }
+
+  private findRelocatedCardForPreviewEl(previewEl: HTMLElement): {
+    reloc: NativeCardRelocation | undefined;
+    hasExplicitIdentifier: boolean;
+    listIds: Set<string>;
+  } {
+    const videoIds = new Set<string>();
+    const listIds = new Set<string>();
+    const anchors = previewEl.querySelectorAll<HTMLAnchorElement>(
+      'a#media-container-link[href], a#thumbnail[href], a[href*="/watch"], a[href*="/shorts/"], a[href*="/live/"], a[href*="/playlist"]'
+    );
+    for (const anchor of anchors) {
+      const href = anchor.getAttribute('href');
+      if (!href) continue;
+      const vid = extractVideoIdFromUrl(href);
+      if (vid) videoIds.add(vid);
+      const listId = extractPlaylistIdFromUrl(href);
+      if (listId) listIds.add(listId);
+    }
+
+    const hasExplicitIdentifier = videoIds.size > 0 || listIds.size > 0;
+    for (const vid of videoIds) {
+      const reloc = this.relocatedByVideoId.get(vid);
+      if (reloc && reloc.el.isConnected) {
+        return { reloc, hasExplicitIdentifier, listIds };
+      }
+    }
+    for (const listId of listIds) {
+      const mixReloc = this.relocatedByVideoId.get(`mix:${listId}`);
+      if (mixReloc && mixReloc.el.isConnected) {
+        return { reloc: mixReloc, hasExplicitIdentifier, listIds };
+      }
+      const plReloc = this.relocatedByVideoId.get(`pl:${listId}`);
+      if (plReloc && plReloc.el.isConnected) {
+        return { reloc: plReloc, hasExplicitIdentifier, listIds };
+      }
+    }
+    if (hasExplicitIdentifier) {
+      for (const reloc of this.relocatedByVideoId.values()) {
+        if (!reloc.el.isConnected) continue;
+        if (!reloc.videoId.startsWith('mix:') && !reloc.videoId.startsWith('pl:')) continue;
+        const seedId = this.items.get(reloc.videoId)?.card.seedVideoId;
+        if (seedId && videoIds.has(seedId)) {
+          return { reloc, hasExplicitIdentifier, listIds };
+        }
+        const cardAnchors = reloc.el.querySelectorAll<HTMLAnchorElement>(
+          'a[href*="/watch"], a[href*="/playlist"]'
+        );
+        for (const a of cardAnchors) {
+          const href = a.getAttribute('href');
+          if (!href) continue;
+          const cardVid = extractVideoIdFromUrl(href);
+          if (cardVid && videoIds.has(cardVid)) {
+            return { reloc, hasExplicitIdentifier, listIds };
+          }
+          const cardListId = extractPlaylistIdFromUrl(href);
+          if (cardListId && listIds.has(cardListId)) {
+            return { reloc, hasExplicitIdentifier, listIds };
+          }
+        }
+      }
+    }
+    return { reloc: undefined, hasExplicitIdentifier, listIds };
+  }
+
+  private syncNativeHoverPreviewClip(): void {
+    if (!this.listEl?.isConnected || this.relocatedByVideoId.size === 0 || this.collapsed) {
+      this.clearNativeHoverPreviewClip(true);
+      return;
+    }
+    const listRect = this.listEl.getBoundingClientRect();
+    if (listRect.width <= 0 || listRect.height <= 0) {
+      for (const el of this.clippedPreviewEls) {
+        el.style.removeProperty('clip-path');
+      }
+      this.clippedPreviewEls.clear();
+      for (const el of this.pointerDisabledPreviewEls) {
+        el.style.removeProperty('pointer-events');
+      }
+      this.pointerDisabledPreviewEls.clear();
+      return;
+    }
+
+    const cardRect = this.hoveredNativeCardEl?.isConnected
+      ? this.hoveredNativeCardEl.getBoundingClientRect()
+      : null;
+    const hoveredRelocId = this.hoveredNativeCardEl
+      ? this.relocatedByElement.get(this.hoveredNativeCardEl)
+      : undefined;
+    const isHoveredCollection = Boolean(
+      hoveredRelocId && (hoveredRelocId.startsWith('mix:') || hoveredRelocId.startsWith('pl:'))
+    );
+    const activeClipped = new Set<HTMLElement>();
+    const activePointerDisabled = new Set<HTMLElement>();
+    let hasVisibleShelfPreview = false;
+
+    if (typeof document !== 'undefined') {
+      for (const previewEl of document.querySelectorAll<HTMLElement>('ytd-video-preview')) {
+        if (previewEl.hasAttribute('hidden')) continue;
+        const containerEl = previewEl.querySelector<HTMLElement>('#video-preview-container');
+        const previewRect = previewEl.getBoundingClientRect();
+        const containerRect = containerEl?.getBoundingClientRect();
+        const contentRect =
+          containerRect && containerRect.width > 0 && containerRect.height > 0
+            ? containerRect
+            : previewRect;
+        if (contentRect.width <= 0 || contentRect.height <= 0) continue;
+
+        const containerOverflowsPreview = Boolean(
+          containerRect &&
+            containerRect.width > 0 &&
+            containerRect.height > 0 &&
+            (containerRect.top < previewRect.top - 1 ||
+              containerRect.left < previewRect.left - 1 ||
+              containerRect.right > previewRect.right + 1 ||
+              containerRect.bottom > previewRect.bottom + 1)
+        );
+        const targetEl =
+          containerEl &&
+          containerRect &&
+          containerRect.width > 0 &&
+          containerRect.height > 0 &&
+          (previewRect.width <= 0 ||
+            previewRect.height <= 0 ||
+            previewRect.width > containerRect.width + 80 ||
+            previewRect.height > containerRect.height + 80 ||
+            containerOverflowsPreview)
+            ? containerEl
+            : previewEl;
+        const targetRect = targetEl === previewEl ? previewRect : containerRect!;
+
+        const {
+          reloc: relocForPreview,
+          hasExplicitIdentifier,
+          listIds,
+        } = this.findRelocatedCardForPreviewEl(previewEl);
+        const intersectsCard = Boolean(
+          cardRect &&
+            contentRect.right > cardRect.left - 24 &&
+            contentRect.left < cardRect.right + 24 &&
+            contentRect.bottom > cardRect.top - 24 &&
+            contentRect.top < cardRect.bottom + 24
+        );
+        const wasAlreadyClipped =
+          this.clippedPreviewEls.has(targetEl) || this.clippedPreviewEls.has(previewEl);
+        const belongsToShelf = Boolean(
+          (relocForPreview && relocForPreview.el.isConnected) ||
+            ((!hasExplicitIdentifier || (isHoveredCollection && listIds.size === 0)) &&
+              (intersectsCard || (this.suppressPreviewAfterScroll && wasAlreadyClipped)))
+        );
+        if (!belongsToShelf) continue;
+
+        hasVisibleShelfPreview = true;
+        if (this.suppressPreviewAfterScroll) {
+          targetEl.style.clipPath = 'inset(100%)';
+          this.clippedPreviewEls.add(targetEl);
+          activeClipped.add(targetEl);
+          targetEl.style.pointerEvents = 'none';
+          this.pointerDisabledPreviewEls.add(targetEl);
+          activePointerDisabled.add(targetEl);
+          if (previewEl !== targetEl) {
+            previewEl.style.pointerEvents = 'none';
+            this.pointerDisabledPreviewEls.add(previewEl);
+            activePointerDisabled.add(previewEl);
+          }
+        } else {
+          const clipTop = Math.max(0, Math.ceil(listRect.top - targetRect.top));
+          const clipRight = Math.max(0, Math.ceil(targetRect.right - listRect.right));
+          const clipBottom = Math.max(0, Math.ceil(targetRect.bottom - listRect.bottom));
+          const clipLeft = Math.max(0, Math.ceil(listRect.left - targetRect.left));
+          if (clipTop > 0 || clipRight > 0 || clipBottom > 0 || clipLeft > 0) {
+            targetEl.style.clipPath = `inset(${clipTop}px ${clipRight}px ${clipBottom}px ${clipLeft}px)`;
+            this.clippedPreviewEls.add(targetEl);
+            activeClipped.add(targetEl);
+          }
+        }
+      }
+    }
+
+    for (const el of this.clippedPreviewEls) {
+      if (!activeClipped.has(el)) {
+        el.style.removeProperty('clip-path');
+        this.clippedPreviewEls.delete(el);
+      }
+    }
+    for (const el of this.pointerDisabledPreviewEls) {
+      if (!activePointerDisabled.has(el)) {
+        el.style.removeProperty('pointer-events');
+        this.pointerDisabledPreviewEls.delete(el);
+      }
+    }
+
+    if (activeClipped.size === 0 && !hasVisibleShelfPreview) {
+      this.suppressPreviewAfterScroll = false;
+    }
+  }
+
+  private clearNativeHoverPreviewClip(clearHoverCard = false): void {
+    this.suppressPreviewAfterScroll = false;
+    this.wheelScrollTargetTop = null;
+    if (clearHoverCard) {
+      this.hoveredNativeCardEl = null;
+    }
+    if (this.nativePreviewPollTimer !== null) {
+      window.clearTimeout(this.nativePreviewPollTimer);
+      this.nativePreviewPollTimer = null;
+    }
+    if (this.nativePreviewRafId !== null && typeof window !== 'undefined') {
+      window.cancelAnimationFrame(this.nativePreviewRafId);
+      this.nativePreviewRafId = null;
+    }
+    for (const el of this.clippedPreviewEls) {
+      el.style.removeProperty('clip-path');
+    }
+    this.clippedPreviewEls.clear();
+    for (const el of this.pointerDisabledPreviewEls) {
+      el.style.removeProperty('pointer-events');
+    }
+    this.pointerDisabledPreviewEls.clear();
+    if (this.nativePreviewObserver) {
+      this.nativePreviewObserver.disconnect();
+      this.nativePreviewObserver = null;
+    }
+    if (this.observedPreviewEl) {
+      this.observedPreviewEl.removeEventListener('mouseleave', this.handlePreviewMouseLeave);
+      this.observedPreviewEl.removeEventListener('wheel', this.handlePreviewWheel);
+      this.observedPreviewEl = null;
+    }
+    if (this.nativePreviewScrollAttached && typeof window !== 'undefined') {
+      window.removeEventListener('scroll', this.handleNativePreviewSync, { capture: true });
+      window.removeEventListener('resize', this.handleNativePreviewSync);
+      this.nativePreviewScrollAttached = false;
+    }
+  }
+
   private dismissNativeHoverPreviewOnScroll(): void {
+    if (this.suppressPreviewAfterScroll) return;
+    this.suppressPreviewAfterScroll = true;
     const hovered = this.hoveredNativeCardEl;
-    if (!hovered) return;
-    this.hoveredNativeCardEl = null;
+    this.syncNativeHoverPreviewClip();
+    if (!hovered && this.clippedPreviewEls.size === 0) return;
+    this.dispatchingSyntheticPreviewLeave = true;
     try {
       for (const preview of document.querySelectorAll<HTMLElement>(
         'ytd-video-preview[active], ytd-video-preview'
       )) {
+        const { reloc: relocForPreview, hasExplicitIdentifier } =
+          this.findRelocatedCardForPreviewEl(preview);
+        if (hasExplicitIdentifier && !relocForPreview) {
+          const hoveredId = hovered ? this.relocatedByElement.get(hovered) : undefined;
+          const isHoveredCollection = Boolean(
+            hoveredId && (hoveredId.startsWith('mix:') || hoveredId.startsWith('pl:'))
+          );
+          if (!isHoveredCollection) continue;
+        }
+        preview.dispatchEvent(new MouseEvent('mouseout', { bubbles: true }));
         preview.dispatchEvent(new MouseEvent('mouseleave', { bubbles: false }));
+        if (typeof PointerEvent !== 'undefined') {
+          preview.dispatchEvent(new PointerEvent('pointerout', { bubbles: true }));
+          preview.dispatchEvent(new PointerEvent('pointerleave', { bubbles: false }));
+        }
+        const inner = preview.querySelector<HTMLElement>('#video-preview-container');
+        if (inner) {
+          inner.dispatchEvent(new MouseEvent('mouseout', { bubbles: true }));
+          inner.dispatchEvent(new MouseEvent('mouseleave', { bubbles: false }));
+        }
       }
-      hovered.dispatchEvent(new MouseEvent('mouseleave', { bubbles: false }));
+      if (hovered) {
+        const targets: HTMLElement[] = [hovered];
+        const thumb = hovered.querySelector<HTMLElement>(
+          'ytd-thumbnail, yt-thumbnail-view-model, a#thumbnail'
+        );
+        if (thumb) targets.push(thumb);
+        for (const t of targets) {
+          t.dispatchEvent(new MouseEvent('mouseout', { bubbles: true }));
+          t.dispatchEvent(new MouseEvent('mouseleave', { bubbles: false }));
+          if (typeof PointerEvent !== 'undefined') {
+            t.dispatchEvent(new PointerEvent('pointerout', { bubbles: true }));
+            t.dispatchEvent(new PointerEvent('pointerleave', { bubbles: false }));
+          }
+        }
+      }
     } catch {
       // Ignore synthetic event errors
+    } finally {
+      this.dispatchingSyntheticPreviewLeave = false;
     }
   }
 
@@ -1109,6 +1519,7 @@ export class HighlightShelfController {
       el.className = `ytai-shelf ${
         this.orientation === 'vertical' ? 'ytai-shelf--vertical' : 'ytai-shelf--horizontal'
       }`;
+      el.addEventListener('wheel', this.handleShelfWheel, { passive: false });
 
       const header = document.createElement('div');
       header.className = 'ytai-shelf-header';
@@ -1128,8 +1539,7 @@ export class HighlightShelfController {
       toggleBtn.type = 'button';
       toggleBtn.className = 'ytai-btn';
       toggleBtn.addEventListener('click', () => {
-        this.collapsed = !this.collapsed;
-        this.render();
+        this.toggleCollapsed();
       });
 
       header.append(titleWrap, toggleBtn);
@@ -1137,6 +1547,28 @@ export class HighlightShelfController {
       const listEl = document.createElement('div');
       listEl.className =
         this.orientation === 'vertical' ? 'ytai-shelf-list' : 'ytai-shelf-grid';
+      const handleListPointer = (e: MouseEvent) => {
+        const host = (e.target instanceof Element ? e.target : null)?.closest(
+          '.ytai-shelf-native-host'
+        );
+        const nextCard =
+          host && host.firstElementChild instanceof HTMLElement ? host.firstElementChild : null;
+        if (
+          !this.suppressPreviewAfterScroll &&
+          nextCard === this.hoveredNativeCardEl &&
+          this.observedPreviewEl
+        ) {
+          return;
+        }
+        if (nextCard) {
+          this.hoveredNativeCardEl = nextCard;
+        }
+        this.suppressPreviewAfterScroll = false;
+        this.ensureNativePreviewWatch();
+        this.syncNativeHoverPreviewClip();
+      };
+      listEl.addEventListener('mouseover', handleListPointer, { passive: true });
+      listEl.addEventListener('mousemove', handleListPointer, { passive: true });
       listEl.addEventListener(
         'scroll',
         () => {
@@ -1453,10 +1885,36 @@ export class HighlightShelfController {
     );
   }
 
+  private toggleCollapsed(): void {
+    this.collapsed = !this.collapsed;
+    if (!this.shelfEl || !this.listEl) {
+      this.render();
+      return;
+    }
+    this.syncToggleButton();
+    this.shelfEl.classList.toggle('ytai-shelf--collapsed', this.collapsed);
+    this.listEl.style.display = this.collapsed ? 'none' : '';
+    if (this.collapsed) {
+      this.wheelScrollTargetTop = null;
+      this.stopActivePreview();
+      this.clearNativeHoverPreviewClip(true);
+      return;
+    }
+    if (this.dirtyWhileCollapsed) {
+      this.render();
+      return;
+    }
+    if (this.relocatedByVideoId.size > 0) {
+      this.ensureNativePreviewWatch();
+    }
+  }
+
   public render(): void {
     const allEntries = this.getSortedEntries();
     if (allEntries.length === 0) {
+      this.dirtyWhileCollapsed = false;
       this.stopActivePreview();
+      this.clearNativeHoverPreviewClip(true);
       hideTagTooltip();
       this.teardownToast();
       this.restoreAllRelocatedCards();
@@ -1502,9 +1960,12 @@ export class HighlightShelfController {
 
     this.syncToggleButton();
 
+    container.classList.toggle('ytai-shelf--collapsed', this.collapsed);
     this.listEl.style.display = this.collapsed ? 'none' : '';
     if (this.collapsed) {
+      this.dirtyWhileCollapsed = true;
       this.stopActivePreview();
+      this.clearNativeHoverPreviewClip(true);
       return;
     }
 
@@ -1527,8 +1988,7 @@ export class HighlightShelfController {
     for (let i = 0; i < entries.length; i++) {
       const entry = entries[i];
       const vid = entry.card.videoId;
-      const isMaskedConflict = Boolean(entry.result.topFilter) && !this.revealedIds.has(vid);
-      const renderSig = `${entry.signature}|${isMaskedConflict ? 1 : 0}|${layout}`;
+      const renderSig = `${entry.signature}|${layout}`;
 
       const nativeCandidate = this.pickNativeCandidate(
         entry.card,
@@ -1544,7 +2004,14 @@ export class HighlightShelfController {
           if (cached) {
             cached.el.remove();
           }
-          reloc = this.relocateNativeCard(vid, nativeCandidate, entry.card);
+          const currentAtIndex = this.listEl.children[i] ?? null;
+          reloc = this.relocateNativeCard(
+            vid,
+            nativeCandidate,
+            entry.card,
+            this.listEl,
+            currentAtIndex
+          );
         }
         if (reloc.renderSig !== renderSig) {
           this.updateNativeSlotChrome(reloc, entry, layout);
@@ -1573,6 +2040,7 @@ export class HighlightShelfController {
         moveDomNode(this.listEl, cardEl, currentAtIndex);
       }
     }
+    this.dirtyWhileCollapsed = false;
     dismissDisconnectedTagTooltip();
   }
 
@@ -1674,10 +2142,8 @@ export class HighlightShelfController {
   private startHoverPreview(
     videoId: string,
     thumbWrap: HTMLDivElement,
-    thumbLink: HTMLAnchorElement,
-    cardEl: HTMLDivElement
+    thumbLink: HTMLAnchorElement
   ): void {
-    if (cardEl.classList.contains('ytai-shelf-card--masked')) return;
     const entry = this.items.get(videoId);
     if (!entry) return;
     const previewVideoId = resolvePreviewVideoId(entry.card);
@@ -1752,16 +2218,7 @@ export class HighlightShelfController {
     const { card, result } = entry;
     const matchedHighlighters = getMatchedHighlighters(result);
     const highlighter = matchedHighlighters[0] ?? result.topHighlighter!;
-    const filter = result.topFilter;
-    const isMaskedConflict = Boolean(filter) && !this.revealedIds.has(card.videoId);
-    const isRevealedConflict = Boolean(filter) && this.revealedIds.has(card.videoId);
     const isShortCard = isYouTubeShortCardElement(entry.originalElement, card.videoUrl);
-    const matchedFilters = filter
-      ? getMatchedFilters(
-          filter,
-          result.allMatches.filter((m) => m.ruleType === 'filter')
-        )
-      : [];
 
     if (this.activePreview?.videoId === card.videoId) {
       this.stopActivePreview();
@@ -1770,13 +2227,8 @@ export class HighlightShelfController {
     const cardEl = document.createElement('div');
     const isCompact = layout === 'vertical' || layout === 'search-list';
     const compactClass = isCompact ? ' ytai-shelf-card--compact' : '';
-    // Per locked spec (2A): Filter + Highlighter appears in shelf MASKED and WITHOUT glow.
-    // Once revealed, glow + colorized overlay activate.
-    const visualClass = isMaskedConflict
-      ? ' ytai-shelf-card--masked'
-      : ' ytai-shelf-card--glow';
 
-    cardEl.className = `ytai-shelf-card${compactClass}${visualClass}`;
+    cardEl.className = `ytai-shelf-card${compactClass} ytai-shelf-card--glow`;
     cardEl.setAttribute('data-ytai-video-id', card.videoId);
     cardEl.style.setProperty('--ytai-glow-color', highlighter.glowColor || '#38bdf8');
     // Custom fallback / Shorts cards do not use YouTube's parent <ytd-video-preview> controller
@@ -1786,10 +2238,7 @@ export class HighlightShelfController {
     inner.className = 'ytai-shelf-card-inner';
 
     const thumbWrap = document.createElement('div');
-    thumbWrap.className =
-      isRevealedConflict && matchedFilters.length > 0
-        ? 'ytai-shelf-thumb-wrap ytai-shelf-thumb-wrap--has-rehide'
-        : 'ytai-shelf-thumb-wrap';
+    thumbWrap.className = 'ytai-shelf-thumb-wrap';
 
     const thumbLink = document.createElement('a');
     thumbLink.className = 'ytai-shelf-thumb-link';
@@ -1805,14 +2254,14 @@ export class HighlightShelfController {
     img.loading = 'lazy';
     thumbLink.appendChild(img);
 
-    if (!isMaskedConflict && matchedHighlighters.length > 1) {
+    if (matchedHighlighters.length > 1) {
       const countPill = document.createElement('span');
       countPill.className = 'ytai-shelf-match-count';
       countPill.textContent = `${matchedHighlighters.length} rules matched`;
       thumbLink.appendChild(countPill);
     }
 
-    if (!isMaskedConflict && isShortCard) {
+    if (isShortCard) {
       const shortBadge = document.createElement('span');
       shortBadge.className = 'ytai-shelf-short-badge';
       shortBadge.setAttribute('data-ytai-role', 'short-badge');
@@ -1833,28 +2282,15 @@ export class HighlightShelfController {
 
     thumbWrap.appendChild(thumbLink);
 
-    if (!isMaskedConflict && resolvePreviewVideoId(card)) {
+    if (resolvePreviewVideoId(card)) {
       thumbWrap.addEventListener('mouseenter', () => {
-        this.startHoverPreview(card.videoId, thumbWrap, thumbLink, cardEl);
+        this.startHoverPreview(card.videoId, thumbWrap, thumbLink);
       });
       thumbWrap.addEventListener('mouseleave', () => {
         if (this.activePreview?.videoId === card.videoId) {
           this.stopActivePreview();
         }
       });
-    }
-
-    if (isRevealedConflict && matchedFilters.length > 0) {
-      thumbWrap.appendChild(
-        createRehideChipButton(
-          matchedFilters,
-          () => {
-            this.unmarkRevealed(card.videoId);
-            this.onRehideConflict?.(card.videoId);
-          },
-          'ytai-rehide-chip--shelf'
-        )
-      );
     }
 
     const body = document.createElement('div');
@@ -1872,7 +2308,7 @@ export class HighlightShelfController {
     }
     titleRow.appendChild(titleEl);
 
-    if (!isMaskedConflict && this.findLiveOriginalCardForMenu(card.videoId)) {
+    if (this.findLiveOriginalCardForMenu(card.videoId)) {
       titleRow.appendChild(this.createCardMenuButton(card.videoId));
     }
 
@@ -1905,7 +2341,7 @@ export class HighlightShelfController {
       body.appendChild(metaEl);
     }
 
-    if (!isMaskedConflict && (matchedHighlighters.length > 0 || matchedFilters.length > 0)) {
+    if (matchedHighlighters.length > 0) {
       const tagsRow = document.createElement('div');
       tagsRow.className = 'ytai-shelf-tags';
       for (const hl of matchedHighlighters) {
@@ -1927,31 +2363,11 @@ export class HighlightShelfController {
         pill.addEventListener('mouseleave', () => hideTagTooltip(pill));
         tagsRow.appendChild(pill);
       }
-      if (isRevealedConflict) {
-        for (const f of matchedFilters) {
-          tagsRow.appendChild(createFilterRulePill(f));
-        }
-      }
       body.appendChild(tagsRow);
     }
 
     inner.append(thumbWrap, body);
     cardEl.appendChild(inner);
-
-    if (isMaskedConflict && filter) {
-      const mask = createMaskOverlayElement({
-        match: filter,
-        allFilterMatches: matchedFilters.length > 0 ? matchedFilters : [filter],
-        variant: isCompact ? 'compact' : 'feed',
-        buttonLabel: 'Reveal anyway',
-        onReveal: () => {
-          this.revealedIds.add(card.videoId);
-          this.render();
-          this.onRevealConflict?.(card.videoId);
-        },
-      });
-      cardEl.appendChild(mask);
-    }
 
     return cardEl;
   }

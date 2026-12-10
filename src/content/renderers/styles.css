@@ -35,7 +35,8 @@ html[dark] {
 /* Deduplicate highlighted original cards without mutating Polymer DOM tree */
 [data-ytai-deduped="true"],
 [data-ytai-empty-shelf="true"],
-[data-ytai-continuation-paused="true"] {
+[data-ytai-continuation-paused="true"],
+[data-ytai-stale-continuation="true"] {
   display: none !important;
 }
 
@@ -91,7 +92,7 @@ html[dark] {
 }
 
 /* Revealed-Blocked State — mirrors highlighted cards in rose/crimson with a top-right Hide chip */
-[data-ytai-revealed-blocked="true"]:not(ytd-reel-video-renderer) {
+[data-ytai-revealed-blocked="true"]:not(ytd-reel-video-renderer):not(ytd-reel-video-renderer-cow) {
   position: relative !important;
   border-radius: 12px !important;
   outline: 2px solid var(--ytai-hide-glow, #fb7185) !important;
@@ -99,7 +100,8 @@ html[dark] {
   box-shadow: 0 0 18px -2px color-mix(in srgb, var(--ytai-hide-glow, #fb7185) 54%, transparent) !important;
 }
 
-ytd-reel-video-renderer[data-ytai-revealed-blocked="true"] {
+ytd-reel-video-renderer[data-ytai-revealed-blocked="true"],
+ytd-reel-video-renderer-cow[data-ytai-revealed-blocked="true"] {
   position: relative !important;
 }
 
@@ -206,8 +208,7 @@ html:not([dark]) .ytai-rehide-chip:hover {
   color: #ffffff;
 }
 
-.ytai-rehide-chip--compact,
-.ytai-rehide-chip--shelf {
+.ytai-rehide-chip--compact {
   top: 6px;
   right: 6px;
   padding: 2px 8px;
@@ -251,7 +252,8 @@ html:not([dark]) .ytai-rehide-chip:hover {
 }
 
 /* Highlighted Shorts 9:16 Glow Frame & Rule Pills */
-ytd-reel-video-renderer[data-ytai-highlighted-short="true"] {
+ytd-reel-video-renderer[data-ytai-highlighted-short="true"],
+ytd-reel-video-renderer-cow[data-ytai-highlighted-short="true"] {
   position: relative !important;
 }
 
@@ -360,7 +362,8 @@ ytd-reel-video-renderer[data-ytai-highlighted-short="true"] {
   pointer-events: none !important;
 }
 
-ytd-reel-video-renderer:not([data-ytai-masked="true"]) .ytai-shorts-player-hidden {
+ytd-reel-video-renderer:not([data-ytai-masked="true"]) .ytai-shorts-player-hidden,
+ytd-reel-video-renderer-cow:not([data-ytai-masked="true"]) .ytai-shorts-player-hidden {
   opacity: revert !important;
   visibility: revert !important;
   pointer-events: revert !important;
@@ -681,6 +684,7 @@ html:not([dark]) .ytai-mask-rule-pill:hover {
   display: block;
   flex-shrink: 0;
   scroll-margin-top: 72px;
+  overscroll-behavior: contain;
   position: relative;
   width: 100%;
   box-sizing: border-box;
@@ -721,6 +725,16 @@ ytd-browse ytd-section-list-renderer > .ytai-shelf--horizontal {
   justify-content: space-between;
   gap: 8px;
   margin-bottom: 12px;
+  contain: layout style;
+}
+
+.ytai-shelf--collapsed {
+  padding-top: 12px;
+  padding-bottom: 12px;
+}
+
+.ytai-shelf--collapsed .ytai-shelf-header {
+  margin-bottom: 0;
 }
 
 .ytai-shelf-title {
@@ -757,6 +771,7 @@ ytd-browse ytd-section-list-renderer > .ytai-shelf--horizontal {
   padding: 8px;
   scrollbar-width: thin;
   scrollbar-color: var(--ytai-border) transparent;
+  contain: layout style paint;
 }
 
 .ytai-shelf-list {
@@ -767,9 +782,10 @@ ytd-browse ytd-section-list-renderer > .ytai-shelf--horizontal {
   overflow-y: auto;
   overflow-x: hidden;
   overscroll-behavior: contain;
-  padding: 4px 6px 6px 4px;
+  padding: 8px 6px 8px 8px;
   scrollbar-width: thin;
   scrollbar-color: var(--ytai-border) transparent;
+  contain: layout style paint;
 }
 
 .ytai-shelf-list--search {
@@ -804,6 +820,8 @@ ytd-browse ytd-section-list-renderer > .ytai-shelf--horizontal {
   position: relative;
   display: flex;
   flex-direction: column;
+  flex-shrink: 0;
+  contain: layout style;
   border-radius: 12px;
   overflow: hidden;
   background: var(--ytai-surface);
@@ -821,7 +839,6 @@ ytd-browse ytd-section-list-renderer > .ytai-shelf--horizontal {
 
 .ytai-shelf--vertical .ytai-shelf-card--native {
   padding: 6px;
-  min-height: 0;
 }
 
 .ytai-shelf-list--search .ytai-shelf-card--native {
@@ -847,38 +864,10 @@ ytd-browse ytd-section-list-renderer > .ytai-shelf--horizontal {
     0 0 24px 0px color-mix(in srgb, var(--ytai-glow-color, #38bdf8) 76%, transparent);
 }
 
-/* Explicit Conflict State: Masked in shelf WITHOUT glow */
-.ytai-shelf-card--masked {
-  border-color: transparent !important;
-  box-shadow: none !important;
-  background: transparent !important;
-  overflow: visible;
-}
-
-.ytai-shelf-card--native.ytai-shelf-card--masked {
-  min-height: 220px;
-}
-
-.ytai-shelf--vertical .ytai-shelf-card--native.ytai-shelf-card--masked {
-  min-height: 112px;
-}
-
-.ytai-shelf-list--search .ytai-shelf-card--native.ytai-shelf-card--masked {
-  min-height: 168px;
-}
-
-.ytai-shelf-card--masked > .ytai-shelf-card-inner,
-.ytai-shelf-card--masked > .ytai-shelf-link,
-.ytai-shelf-card--native.ytai-shelf-card--masked > .ytai-shelf-native-host,
-.ytai-shelf-card--native.ytai-shelf-card--masked > .ytai-shelf-native-footer {
-  opacity: 0 !important;
-  visibility: hidden !important;
-  pointer-events: none !important;
-}
-
 .ytai-shelf-native-host {
   width: 100%;
   min-width: 0;
+  flex-shrink: 0;
   --ytd-rich-grid-items-per-row: 1;
   --ytd-rich-grid-posts-per-row: 1;
   --ytd-rich-grid-item-margin: 0px;
@@ -917,6 +906,7 @@ ytd-browse ytd-section-list-renderer > .ytai-shelf--horizontal {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
+  flex-shrink: 0;
   gap: 5px;
   margin-top: 8px;
   padding-top: 7px;
@@ -941,15 +931,6 @@ ytd-browse ytd-section-list-renderer > .ytai-shelf--horizontal {
 .ytai-shelf--vertical .ytai-shelf-native-footer .ytai-shelf-rule-pill {
   font-size: 10px;
   padding: 1px 6px;
-}
-
-.ytai-rehide-chip--inline {
-  position: static;
-  top: auto;
-  right: auto;
-  margin-left: auto;
-  padding: 2px 8px;
-  font-size: 10.5px;
 }
 
 .ytai-shelf-short-badge {
