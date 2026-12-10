@@ -394,7 +394,9 @@ export class HighlightShelfController {
   private relocateNativeCard(
     videoId: string,
     nativeEl: HTMLElement,
-    card: VideoCardInput
+    card: VideoCardInput,
+    listEl: HTMLDivElement,
+    beforeSlot: Node | null
   ): NativeCardRelocation {
     const existingReloc = this.relocatedByVideoId.get(videoId);
     if (existingReloc) {
@@ -406,8 +408,6 @@ export class HighlightShelfController {
     const fallbackGridContents = nativeEl.closest<HTMLElement>(
       'ytd-rich-grid-renderer > #contents, ytd-section-list-renderer > #contents, #related #items, ytd-watch-next-secondary-results-renderer #items'
     );
-    const anchor = document.createComment('ytai-slot');
-    originalParent.insertBefore(anchor, nativeEl);
 
     const slotEl = document.createElement('div');
     slotEl.className = 'ytai-shelf-card ytai-shelf-card--native';
@@ -435,10 +435,16 @@ export class HighlightShelfController {
     footerEl.setAttribute('data-ytai-role', 'shelf-native-footer');
     isolateHoverEvents(footerEl);
 
+    // Mount slotEl into the live shelf list BEFORE moving nativeEl so nativeHostEl.isConnected
+    // is true and moveDomNode can use Chrome's atomic moveBefore() without disconnectedCallback.
+    slotEl.append(nativeHostEl, footerEl);
+    moveDomNode(listEl, slotEl, beforeSlot);
+
+    const anchor = document.createComment('ytai-slot');
+    originalParent.insertBefore(anchor, nativeEl);
     clearInlineDecorationsFromNativeCard(nativeEl);
     nativeEl.setAttribute('data-ytai-relocated', 'true');
     moveDomNode(nativeHostEl, nativeEl, null);
-    slotEl.append(nativeHostEl, footerEl);
 
     const reloc: NativeCardRelocation = {
       videoId,
@@ -480,6 +486,18 @@ export class HighlightShelfController {
 
     reloc.el.removeAttribute('data-ytai-relocated');
 
+    const hasOtherLiveElementIn = (container: Node, directChildOnly: boolean): boolean => {
+      const entry = this.items.get(videoId);
+      if (!entry) return false;
+      for (const el of entry.originalElements) {
+        if (el === reloc.el || !el.isConnected) continue;
+        if (directChildOnly ? el.parentNode === container : container.contains(el)) {
+          return true;
+        }
+      }
+      return false;
+    };
+
     const stillOwnedOrConnected =
       reloc.el.parentElement === reloc.nativeHostEl || reloc.el.isConnected;
     if (stillOwnedOrConnected) {
@@ -487,13 +505,21 @@ export class HighlightShelfController {
         reloc.anchor.parentNode &&
         (reloc.anchor.isConnected || !reloc.fallbackGridContents?.isConnected)
       ) {
-        moveDomNode(reloc.anchor.parentNode, reloc.el, reloc.anchor);
+        if (hasOtherLiveElementIn(reloc.anchor.parentNode, true)) {
+          reloc.el.remove();
+        } else {
+          moveDomNode(reloc.anchor.parentNode, reloc.el, reloc.anchor);
+        }
       } else if (reloc.fallbackGridContents?.isConnected) {
-        moveDomNode(reloc.fallbackGridContents, reloc.el, null);
+        if (hasOtherLiveElementIn(reloc.fallbackGridContents, false)) {
+          reloc.el.remove();
+        } else {
+          moveDomNode(reloc.fallbackGridContents, reloc.el, null);
+        }
       } else {
         reloc.el.remove();
       }
-      if (options?.preserveDeduped) {
+      if (options?.preserveDeduped && reloc.el.isConnected) {
         setDedupedState(reloc.el, true);
       }
     }
@@ -1444,7 +1470,14 @@ export class HighlightShelfController {
           if (cached) {
             cached.el.remove();
           }
-          reloc = this.relocateNativeCard(vid, nativeCandidate, entry.card);
+          const currentAtIndex = this.listEl.children[i] ?? null;
+          reloc = this.relocateNativeCard(
+            vid,
+            nativeCandidate,
+            entry.card,
+            this.listEl,
+            currentAtIndex
+          );
         }
         if (reloc.renderSig !== renderSig) {
           this.updateNativeSlotChrome(reloc, entry, layout);

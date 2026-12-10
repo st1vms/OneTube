@@ -7470,6 +7470,178 @@ describe('Feed Card Masking, Multi-Filter Support & Hover Isolation', () => {
     }
   });
 
+  it('uses atomic moveBefore across repeated Hide/Highlight rule toggles and prevents duplicate cards on restoration', () => {
+    document.body.innerHTML = `
+      <div id="mount"></div>
+      <div id="grid-contents">
+        <ytd-rich-item-renderer id="card-prev">
+          <a id="video-title-link" href="/watch?v=prevVid0001">Previous</a>
+        </ytd-rich-item-renderer>
+        <ytd-rich-item-renderer id="card-toggle">
+          <a id="video-title-link" href="/watch?v=togVid00002">Toggle Rule Video</a>
+        </ytd-rich-item-renderer>
+        <ytd-rich-item-renderer id="card-next">
+          <a id="video-title-link" href="/watch?v=nextVid0003">Next</a>
+        </ytd-rich-item-renderer>
+      </div>
+    `;
+    const gridContents = document.getElementById('grid-contents')!;
+    const cardPrev = document.getElementById('card-prev')!;
+    const cardToggle = document.getElementById('card-toggle')!;
+    const cardNext = document.getElementById('card-next')!;
+
+    const origMoveBeforeDesc = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'moveBefore');
+    const origInsertBefore = Node.prototype.insertBefore;
+    const moveBeforeCalls: Array<{ parentClass: string; parentId: string; nodeId: string }> = [];
+    const cardInsertBeforeFallbacks: Array<{ parentId: string; nodeId: string }> = [];
+
+    Object.defineProperty(HTMLElement.prototype, 'moveBefore', {
+      configurable: true,
+      writable: true,
+      value: function (this: HTMLElement, node: Node, ref: Node | null) {
+        if (node instanceof HTMLElement && node.tagName.toUpperCase() === 'YTD-RICH-ITEM-RENDERER') {
+          moveBeforeCalls.push({
+            parentClass: this.className || '',
+            parentId: this.id || '',
+            nodeId: node.id,
+          });
+        }
+        return origInsertBefore.call(this, node, ref);
+      },
+    });
+
+    Node.prototype.insertBefore = function <T extends Node>(
+      this: Node,
+      node: T,
+      ref: Node | null
+    ): T {
+      if (node instanceof HTMLElement && node.tagName.toUpperCase() === 'YTD-RICH-ITEM-RENDERER') {
+        cardInsertBeforeFallbacks.push({
+          parentId: this instanceof HTMLElement ? this.id || this.className : '',
+          nodeId: node.id,
+        });
+      }
+      return origInsertBefore.call(this, node, ref) as T;
+    };
+
+    const scanner = new CardSurfaceScanner({
+      surface: 'feed',
+      cardSelector: 'ytd-rich-item-renderer',
+      mountResolver: () => document.getElementById('mount'),
+      onRequestEvaluate: () => {},
+    });
+
+    try {
+      const makeHl = (hash: string): VideoEvaluationResult => ({
+        videoId: 'togVid00002',
+        surface: 'feed',
+        ruleSetHash: hash,
+        topFilter: null,
+        topHighlighter: {
+          ruleId: 'r-toggle',
+          ruleName: 'Topic',
+          ruleType: 'highlighter',
+          score: 0.94,
+          modality: 'exact_text',
+          glowColor: '#38bdf8',
+        },
+        allMatches: [],
+        inferenceMs: 1,
+        fromCache: false,
+      });
+      const makeHide = (hash: string): VideoEvaluationResult => ({
+        videoId: 'togVid00002',
+        surface: 'feed',
+        ruleSetHash: hash,
+        topFilter: {
+          ruleId: 'r-toggle',
+          ruleName: 'Topic',
+          ruleType: 'filter',
+          score: 0.94,
+          modality: 'exact_text',
+        },
+        topHighlighter: null,
+        allMatches: [],
+        inferenceMs: 1,
+        fromCache: false,
+      });
+
+      scanner.start('hash-hl-1', true);
+      scanner.applyEvaluationResult(makeHl('hash-hl-1'));
+
+      // Repeatedly switch the same rule between Hide and Highlight
+      scanner.onRulesOrSettingsUpdated('hash-hide-1', true);
+      scanner.applyEvaluationResult(makeHide('hash-hide-1'));
+      expect([...gridContents.children].map((el) => el.id)).toEqual([
+        'card-prev',
+        'card-toggle',
+        'card-next',
+      ]);
+      expect(document.getElementById('ytai-feed-highlight-shelf')).toBeNull();
+      expect(cardToggle.querySelector('[data-ytai-role="mask-overlay"]')).not.toBeNull();
+
+      scanner.onRulesOrSettingsUpdated('hash-hl-2', true);
+      scanner.applyEvaluationResult(makeHl('hash-hl-2'));
+      expect([...gridContents.children].map((el) => el.id)).toEqual(['card-prev', 'card-next']);
+      expect(document.querySelectorAll('#ytai-feed-highlight-shelf .ytai-shelf-card')).toHaveLength(1);
+      expect(cardToggle.querySelector('[data-ytai-role="mask-overlay"]')).toBeNull();
+
+      scanner.onRulesOrSettingsUpdated('hash-hide-2', true);
+      scanner.applyEvaluationResult(makeHide('hash-hide-2'));
+      expect([...gridContents.children].map((el) => el.id)).toEqual([
+        'card-prev',
+        'card-toggle',
+        'card-next',
+      ]);
+      expect(cardToggle.previousElementSibling).toBe(cardPrev);
+      expect(cardToggle.nextElementSibling).toBe(cardNext);
+
+      scanner.onRulesOrSettingsUpdated('hash-hl-3', true);
+      scanner.applyEvaluationResult(makeHl('hash-hl-3'));
+      expect([...gridContents.children].map((el) => el.id)).toEqual(['card-prev', 'card-next']);
+      expect(document.querySelectorAll('a[href*="/watch?v=togVid00002"]')).toHaveLength(1);
+
+      // Every single move into .ytai-shelf-native-host and back into #grid-contents used moveBefore, never insertBefore
+      expect(cardInsertBeforeFallbacks).toEqual([]);
+      expect(moveBeforeCalls).toEqual([
+        { parentClass: 'ytai-shelf-native-host', parentId: '', nodeId: 'card-toggle' },
+        { parentClass: '', parentId: 'grid-contents', nodeId: 'card-toggle' },
+        { parentClass: 'ytai-shelf-native-host', parentId: '', nodeId: 'card-toggle' },
+        { parentClass: '', parentId: 'grid-contents', nodeId: 'card-toggle' },
+        { parentClass: 'ytai-shelf-native-host', parentId: '', nodeId: 'card-toggle' },
+      ]);
+
+      // Fallback duplicate guard: if YouTube stamps a replacement card in #grid-contents while card-toggle is in the shelf,
+      // switching to Hide must not leave two duplicate cards in #grid-contents
+      const stamped = document.createElement('ytd-rich-item-renderer');
+      stamped.id = 'card-stamped';
+      stamped.innerHTML = '<a id="video-title-link" href="/watch?v=togVid00002">Toggle Rule Video</a>';
+      gridContents.insertBefore(stamped, cardNext);
+      scanner.scanNow();
+
+      scanner.onRulesOrSettingsUpdated('hash-hide-3', true);
+      scanner.applyEvaluationResult(makeHide('hash-hide-3'));
+
+      expect(document.getElementById('ytai-feed-highlight-shelf')).toBeNull();
+      expect([...gridContents.children].map((el) => el.id)).toEqual([
+        'card-prev',
+        'card-stamped',
+        'card-next',
+      ]);
+      expect(document.querySelectorAll('a[href*="/watch?v=togVid00002"]')).toHaveLength(1);
+      expect(stamped.hasAttribute('data-ytai-deduped')).toBe(false);
+      expect(stamped.querySelector('[data-ytai-role="mask-overlay"]')).not.toBeNull();
+    } finally {
+      scanner.stop();
+      Node.prototype.insertBefore = origInsertBefore;
+      if (origMoveBeforeDesc) {
+        Object.defineProperty(HTMLElement.prototype, 'moveBefore', origMoveBeforeDesc);
+      } else {
+        delete (HTMLElement.prototype as unknown as { moveBefore?: unknown }).moveBefore;
+      }
+    }
+  });
+
   it('keeps relocated native cards mounted when Collapse is toggled, restores on unselected filter chip clicks, and re-evaluates on Polymer recycling', () => {
     document.body.innerHTML = `
       <ytd-browse role="main">
