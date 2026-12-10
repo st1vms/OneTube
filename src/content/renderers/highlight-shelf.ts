@@ -1,6 +1,7 @@
 import { formatMatchReason } from '../../shared/match-reason';
 import type { RuleMatch, VideoCardInput, VideoEvaluationResult } from '../../shared/types';
 import {
+  extractVideoIdFromUrl,
   findNativeCardMenuButton,
   isInsideHiddenYouTubePage,
   isYouTubeShortCardElement,
@@ -262,13 +263,53 @@ export class HighlightShelfController {
   private observedPreviewEl: HTMLElement | null = null;
   private nativePreviewScrollAttached = false;
   private nativePreviewPollTimer: number | null = null;
-  private readonly handleNativePreviewSync = (): void => {
+  private suppressPreviewAfterScroll = false;
+  private dispatchingSyntheticPreviewLeave = false;
+  private nativePreviewRafId: number | null = null;
+  private readonly handleNativePreviewSync = (e?: Event): void => {
+    if (e && e.target === this.listEl) return;
     this.syncNativeHoverPreviewClip();
+    if (
+      this.nativePreviewRafId === null &&
+      typeof window !== 'undefined' &&
+      typeof window.requestAnimationFrame === 'function'
+    ) {
+      this.nativePreviewRafId = window.requestAnimationFrame(() => {
+        this.nativePreviewRafId = null;
+        this.syncNativeHoverPreviewClip();
+      });
+    }
+  };
+  private readonly handlePreviewWheel = (): void => {
+    if (this.relocatedByVideoId.size === 0) return;
+    let hasShelfPreview = this.clippedPreviewEls.size > 0 || Boolean(this.hoveredNativeCardEl);
+    if (!hasShelfPreview && typeof document !== 'undefined') {
+      for (const previewEl of document.querySelectorAll<HTMLElement>('ytd-video-preview')) {
+        const href = previewEl
+          .querySelector<HTMLAnchorElement>('a[href*="/watch"], a[href*="/shorts/"]')
+          ?.getAttribute('href');
+        const vid = extractVideoIdFromUrl(href);
+        if (vid && this.relocatedByVideoId.has(vid)) {
+          hasShelfPreview = true;
+          break;
+        }
+      }
+    }
+    if (hasShelfPreview) {
+      this.suppressPreviewAfterScroll = true;
+      this.dismissNativeHoverPreviewOnScroll();
+    }
   };
   private readonly handlePreviewMouseLeave = (e: MouseEvent): void => {
+    if (this.dispatchingSyntheticPreviewLeave) return;
+    this.suppressPreviewAfterScroll = false;
     const related = e.relatedTarget instanceof Node ? e.relatedTarget : null;
-    if (related && this.shelfEl?.contains(related)) return;
-    this.clearNativeHoverPreviewClip(true);
+    if (related && this.shelfEl?.contains(related)) {
+      this.syncNativeHoverPreviewClip();
+      return;
+    }
+    this.hoveredNativeCardEl = null;
+    this.syncNativeHoverPreviewClip();
   };
 
   // Off-screen "new highlighted results" toast state (feed/results shelf & Watch Up Next sidebar shelf)
@@ -435,8 +476,10 @@ export class HighlightShelfController {
     const nativeHostEl = document.createElement('div');
     nativeHostEl.className = 'ytai-shelf-native-host';
     nativeHostEl.addEventListener('mouseenter', () => {
+      this.suppressPreviewAfterScroll = false;
       this.hoveredNativeCardEl = nativeEl;
-      this.startNativeHoverPreviewClipWatch();
+      this.ensureNativePreviewWatch();
+      this.syncNativeHoverPreviewClip();
     });
     nativeHostEl.addEventListener('mouseleave', (e: MouseEvent) => {
       const related = e.relatedTarget instanceof Element ? e.relatedTarget : null;
@@ -445,8 +488,9 @@ export class HighlightShelfController {
         return;
       }
       if (this.hoveredNativeCardEl === nativeEl) {
-        this.clearNativeHoverPreviewClip(true);
+        this.hoveredNativeCardEl = null;
       }
+      this.syncNativeHoverPreviewClip();
     });
 
     const footerEl = document.createElement('div');
@@ -488,6 +532,7 @@ export class HighlightShelfController {
       set.add(videoId);
       this.syncParentShelfEmptyState(parentShelfWrap);
     }
+    this.ensureNativePreviewWatch();
 
     return reloc;
   }
@@ -498,10 +543,6 @@ export class HighlightShelfController {
   ): void {
     const reloc = this.relocatedByVideoId.get(videoId);
     if (!reloc) return;
-
-    if (this.hoveredNativeCardEl === reloc.el) {
-      this.clearNativeHoverPreviewClip(true);
-    }
 
     reloc.el.removeAttribute('data-ytai-relocated');
 
@@ -547,6 +588,15 @@ export class HighlightShelfController {
     reloc.slotEl.remove();
     this.relocatedByVideoId.delete(videoId);
     this.relocatedByElement.delete(reloc.el);
+
+    if (this.hoveredNativeCardEl === reloc.el) {
+      this.hoveredNativeCardEl = null;
+    }
+    if (this.relocatedByVideoId.size === 0) {
+      this.clearNativeHoverPreviewClip(true);
+    } else {
+      this.syncNativeHoverPreviewClip();
+    }
 
     if (reloc.parentShelfWrap) {
       const set = this.relocatedIdsByParentShelf.get(reloc.parentShelfWrap);
@@ -1029,9 +1079,11 @@ export class HighlightShelfController {
     this.nativePreviewObserver = null;
     if (this.observedPreviewEl) {
       this.observedPreviewEl.removeEventListener('mouseleave', this.handlePreviewMouseLeave);
+      this.observedPreviewEl.removeEventListener('wheel', this.handlePreviewWheel);
     }
     this.observedPreviewEl = previewEl;
     previewEl.addEventListener('mouseleave', this.handlePreviewMouseLeave);
+    previewEl.addEventListener('wheel', this.handlePreviewWheel, { passive: true });
     if (typeof MutationObserver !== 'undefined') {
       this.nativePreviewObserver = new MutationObserver(() => {
         this.syncNativeHoverPreviewClip();
@@ -1039,12 +1091,13 @@ export class HighlightShelfController {
       this.nativePreviewObserver.observe(previewEl, {
         attributes: true,
         subtree: true,
-        attributeFilter: ['active', 'style', 'hidden', 'class'],
+        childList: true,
+        attributeFilter: ['active', 'style', 'hidden', 'class', 'href'],
       });
     }
   }
 
-  private startNativeHoverPreviewClipWatch(): void {
+  private ensureNativePreviewWatch(): void {
     this.attachNativePreviewObserver();
     if (!this.nativePreviewScrollAttached && typeof window !== 'undefined') {
       window.addEventListener('scroll', this.handleNativePreviewSync, {
@@ -1054,11 +1107,15 @@ export class HighlightShelfController {
       window.addEventListener('resize', this.handleNativePreviewSync, { passive: true });
       this.nativePreviewScrollAttached = true;
     }
-    this.syncNativeHoverPreviewClip();
-    if (!this.observedPreviewEl && this.nativePreviewPollTimer === null && typeof window !== 'undefined') {
+    if (
+      !this.observedPreviewEl &&
+      this.relocatedByVideoId.size > 0 &&
+      this.nativePreviewPollTimer === null &&
+      typeof window !== 'undefined'
+    ) {
       this.nativePreviewPollTimer = window.setTimeout(() => {
         this.nativePreviewPollTimer = null;
-        if (!this.hoveredNativeCardEl) return;
+        if (this.relocatedByVideoId.size === 0) return;
         this.attachNativePreviewObserver();
         this.syncNativeHoverPreviewClip();
       }, 250);
@@ -1066,12 +1123,11 @@ export class HighlightShelfController {
   }
 
   private syncNativeHoverPreviewClip(): void {
-    if (!this.hoveredNativeCardEl?.isConnected || !this.listEl?.isConnected) {
+    if (!this.listEl?.isConnected || this.relocatedByVideoId.size === 0 || this.collapsed) {
       this.clearNativeHoverPreviewClip(true);
       return;
     }
     const listRect = this.listEl.getBoundingClientRect();
-    const cardRect = this.hoveredNativeCardEl.getBoundingClientRect();
     if (listRect.width <= 0 || listRect.height <= 0) {
       for (const el of this.clippedPreviewEls) {
         el.style.removeProperty('clip-path');
@@ -1080,33 +1136,73 @@ export class HighlightShelfController {
       return;
     }
 
+    const cardRect = this.hoveredNativeCardEl?.isConnected
+      ? this.hoveredNativeCardEl.getBoundingClientRect()
+      : null;
     const activeClipped = new Set<HTMLElement>();
+    let hasVisibleShelfPreview = false;
+
     if (typeof document !== 'undefined') {
       for (const previewEl of document.querySelectorAll<HTMLElement>('ytd-video-preview')) {
         if (previewEl.hasAttribute('hidden')) continue;
+        const containerEl = previewEl.querySelector<HTMLElement>('#video-preview-container');
         const previewRect = previewEl.getBoundingClientRect();
+        const containerRect = containerEl?.getBoundingClientRect();
+        const contentRect =
+          containerRect && containerRect.width > 0 && containerRect.height > 0
+            ? containerRect
+            : previewRect;
+        if (contentRect.width <= 0 || contentRect.height <= 0) continue;
+
         const targetEl =
-          previewRect.width > 0 && previewRect.height > 0
-            ? previewEl
-            : (previewEl.querySelector<HTMLElement>('#video-preview-container') ?? previewEl);
-        const rect = targetEl === previewEl ? previewRect : targetEl.getBoundingClientRect();
-        if (rect.width <= 0 || rect.height <= 0) continue;
+          containerEl &&
+          containerRect &&
+          containerRect.width > 0 &&
+          containerRect.height > 0 &&
+          (previewRect.width <= 0 ||
+            previewRect.height <= 0 ||
+            previewRect.width > containerRect.width + 80 ||
+            previewRect.height > containerRect.height + 80)
+            ? containerEl
+            : previewEl;
+        const targetRect = targetEl === previewEl ? previewRect : containerRect!;
 
-        const intersectsHoveredCard =
-          rect.right > cardRect.left - 24 &&
-          rect.left < cardRect.right + 24 &&
-          rect.bottom > cardRect.top - 24 &&
-          rect.top < cardRect.bottom + 24;
-        if (!intersectsHoveredCard) continue;
+        const previewHref = previewEl
+          .querySelector<HTMLAnchorElement>('a[href*="/watch"], a[href*="/shorts/"]')
+          ?.getAttribute('href');
+        const previewVid = extractVideoIdFromUrl(previewHref);
+        const relocForVid = previewVid ? this.relocatedByVideoId.get(previewVid) : undefined;
+        const intersectsCard = Boolean(
+          cardRect &&
+            contentRect.right > cardRect.left - 24 &&
+            contentRect.left < cardRect.right + 24 &&
+            contentRect.bottom > cardRect.top - 24 &&
+            contentRect.top < cardRect.bottom + 24
+        );
+        const wasAlreadyClipped =
+          this.clippedPreviewEls.has(targetEl) || this.clippedPreviewEls.has(previewEl);
+        const belongsToShelf = Boolean(
+          (relocForVid && relocForVid.el.isConnected) ||
+            (!previewVid &&
+              (intersectsCard || (this.suppressPreviewAfterScroll && wasAlreadyClipped)))
+        );
+        if (!belongsToShelf) continue;
 
-        const clipTop = Math.max(0, Math.ceil(listRect.top - rect.top));
-        const clipRight = Math.max(0, Math.ceil(rect.right - listRect.right));
-        const clipBottom = Math.max(0, Math.ceil(rect.bottom - listRect.bottom));
-        const clipLeft = Math.max(0, Math.ceil(listRect.left - rect.left));
-        if (clipTop > 0 || clipRight > 0 || clipBottom > 0 || clipLeft > 0) {
-          targetEl.style.clipPath = `inset(${clipTop}px ${clipRight}px ${clipBottom}px ${clipLeft}px)`;
+        hasVisibleShelfPreview = true;
+        if (this.suppressPreviewAfterScroll) {
+          targetEl.style.clipPath = 'inset(100%)';
           this.clippedPreviewEls.add(targetEl);
           activeClipped.add(targetEl);
+        } else {
+          const clipTop = Math.max(0, Math.ceil(listRect.top - targetRect.top));
+          const clipRight = Math.max(0, Math.ceil(targetRect.right - listRect.right));
+          const clipBottom = Math.max(0, Math.ceil(targetRect.bottom - listRect.bottom));
+          const clipLeft = Math.max(0, Math.ceil(listRect.left - targetRect.left));
+          if (clipTop > 0 || clipRight > 0 || clipBottom > 0 || clipLeft > 0) {
+            targetEl.style.clipPath = `inset(${clipTop}px ${clipRight}px ${clipBottom}px ${clipLeft}px)`;
+            this.clippedPreviewEls.add(targetEl);
+            activeClipped.add(targetEl);
+          }
         }
       }
     }
@@ -1117,15 +1213,24 @@ export class HighlightShelfController {
         this.clippedPreviewEls.delete(el);
       }
     }
+
+    if (activeClipped.size === 0 && !hasVisibleShelfPreview) {
+      this.suppressPreviewAfterScroll = false;
+    }
   }
 
   private clearNativeHoverPreviewClip(clearHoverCard = false): void {
+    this.suppressPreviewAfterScroll = false;
     if (clearHoverCard) {
       this.hoveredNativeCardEl = null;
     }
     if (this.nativePreviewPollTimer !== null) {
       window.clearTimeout(this.nativePreviewPollTimer);
       this.nativePreviewPollTimer = null;
+    }
+    if (this.nativePreviewRafId !== null && typeof window !== 'undefined') {
+      window.cancelAnimationFrame(this.nativePreviewRafId);
+      this.nativePreviewRafId = null;
     }
     for (const el of this.clippedPreviewEls) {
       el.style.removeProperty('clip-path');
@@ -1137,6 +1242,7 @@ export class HighlightShelfController {
     }
     if (this.observedPreviewEl) {
       this.observedPreviewEl.removeEventListener('mouseleave', this.handlePreviewMouseLeave);
+      this.observedPreviewEl.removeEventListener('wheel', this.handlePreviewWheel);
       this.observedPreviewEl = null;
     }
     if (this.nativePreviewScrollAttached && typeof window !== 'undefined') {
@@ -1147,18 +1253,51 @@ export class HighlightShelfController {
   }
 
   private dismissNativeHoverPreviewOnScroll(): void {
+    this.suppressPreviewAfterScroll = true;
     const hovered = this.hoveredNativeCardEl;
-    if (!hovered) return;
-    this.clearNativeHoverPreviewClip(true);
+    this.syncNativeHoverPreviewClip();
+    if (!hovered && this.clippedPreviewEls.size === 0) return;
+    this.dispatchingSyntheticPreviewLeave = true;
     try {
       for (const preview of document.querySelectorAll<HTMLElement>(
         'ytd-video-preview[active], ytd-video-preview'
       )) {
+        const href = preview
+          .querySelector<HTMLAnchorElement>('a[href*="/watch"], a[href*="/shorts/"]')
+          ?.getAttribute('href');
+        const vid = extractVideoIdFromUrl(href);
+        if (vid && !this.relocatedByVideoId.has(vid)) continue;
+        preview.dispatchEvent(new MouseEvent('mouseout', { bubbles: true }));
         preview.dispatchEvent(new MouseEvent('mouseleave', { bubbles: false }));
+        if (typeof PointerEvent !== 'undefined') {
+          preview.dispatchEvent(new PointerEvent('pointerout', { bubbles: true }));
+          preview.dispatchEvent(new PointerEvent('pointerleave', { bubbles: false }));
+        }
+        const inner = preview.querySelector<HTMLElement>('#video-preview-container');
+        if (inner) {
+          inner.dispatchEvent(new MouseEvent('mouseout', { bubbles: true }));
+          inner.dispatchEvent(new MouseEvent('mouseleave', { bubbles: false }));
+        }
       }
-      hovered.dispatchEvent(new MouseEvent('mouseleave', { bubbles: false }));
+      if (hovered) {
+        const targets: HTMLElement[] = [hovered];
+        const thumb = hovered.querySelector<HTMLElement>(
+          'ytd-thumbnail, yt-thumbnail-view-model, a#thumbnail'
+        );
+        if (thumb) targets.push(thumb);
+        for (const t of targets) {
+          t.dispatchEvent(new MouseEvent('mouseout', { bubbles: true }));
+          t.dispatchEvent(new MouseEvent('mouseleave', { bubbles: false }));
+          if (typeof PointerEvent !== 'undefined') {
+            t.dispatchEvent(new PointerEvent('pointerout', { bubbles: true }));
+            t.dispatchEvent(new PointerEvent('pointerleave', { bubbles: false }));
+          }
+        }
+      }
     } catch {
       // Ignore synthetic event errors
+    } finally {
+      this.dispatchingSyntheticPreviewLeave = false;
     }
   }
 
@@ -1209,6 +1348,19 @@ export class HighlightShelfController {
       const listEl = document.createElement('div');
       listEl.className =
         this.orientation === 'vertical' ? 'ytai-shelf-list' : 'ytai-shelf-grid';
+      const handleListPointer = (e: MouseEvent) => {
+        const host = (e.target instanceof Element ? e.target : null)?.closest(
+          '.ytai-shelf-native-host'
+        );
+        if (host && host.firstElementChild instanceof HTMLElement) {
+          this.hoveredNativeCardEl = host.firstElementChild;
+        }
+        this.suppressPreviewAfterScroll = false;
+        this.ensureNativePreviewWatch();
+        this.syncNativeHoverPreviewClip();
+      };
+      listEl.addEventListener('mouseover', handleListPointer, { passive: true });
+      listEl.addEventListener('mousemove', handleListPointer, { passive: true });
       listEl.addEventListener(
         'scroll',
         () => {

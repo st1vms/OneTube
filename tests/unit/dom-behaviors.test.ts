@@ -8024,11 +8024,39 @@ describe('Feed Card Masking, Multi-Filter Support & Hover Isolation', () => {
       currentPreviewRect = makeRect(700, 860, 30, 390);
       nativeHost.dispatchEvent(new MouseEvent('mouseenter', { bubbles: false }));
       expect(preview.style.clipPath).toBe('');
+
+      // 6. Shelf scroll suppresses a shelf-owned preview immediately with inset(100%)
+      const previewLink = document.createElement('a');
+      previewLink.id = 'media-container-link';
+      previewLink.href = '/watch?v=clipVid0001';
+      previewInner.appendChild(previewLink);
+      currentCardRect = makeRect(400, 560, 30, 390);
+      currentPreviewRect = makeRect(400, 560, 30, 390);
+      nativeHost.dispatchEvent(new MouseEvent('mouseenter', { bubbles: false }));
+      expect(preview.style.clipPath).toBe('inset(0px 0px 60px 0px)');
+
+      listEl.dispatchEvent(new Event('scroll'));
+      expect(preview.style.clipPath).toBe('inset(100%)');
+
+      // 7. Moving pointer over the shelf card again (even without mouseenter) clears scroll suppression & restores bounds clipping
+      nativeHost.dispatchEvent(new MouseEvent('mousemove', { bubbles: true }));
+      expect(preview.style.clipPath).toBe('inset(0px 0px 60px 0px)');
+
+      // 8. Wheeling directly over ytd-video-preview while previewing a shelf card suppresses it immediately
+      preview.dispatchEvent(new Event('wheel', { bubbles: true }));
+      expect(preview.style.clipPath).toBe('inset(100%)');
+
+      // 9. Switching ytd-video-preview to a video outside the shelf immediately clears clipPath
+      previewLink.setAttribute('href', '/watch?v=outside0009');
+      preview.setAttribute('style', `${preview.getAttribute('style') ?? ''} z-index: 9;`);
+      await Promise.resolve();
+      await new Promise((r) => setTimeout(r, 0));
+      expect(preview.style.clipPath).toBe('');
     } finally {
       scanner.stop();
     }
 
-    // 6. Watch Sidebar non-squishing CSS guard
+    // 10. Watch Sidebar non-squishing CSS guard
     const stylesCss = fs.readFileSync(
       path.resolve('src/content/renderers/styles.css'),
       'utf8'
