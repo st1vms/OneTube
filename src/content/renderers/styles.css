@@ -685,12 +685,28 @@ html:not([dark]) .ytai-mask-rule-pill:hover {
   width: 100%;
   box-sizing: border-box;
   margin: 0 0 20px 0;
-  padding: 14px 16px 16px;
+  padding: 16px;
   border-radius: 16px;
   background: var(--ytai-surface);
   border: 1px solid var(--ytai-border);
   color: var(--ytai-text);
   font-family: "Roboto", "Arial", system-ui, sans-serif;
+}
+
+ytd-rich-grid-renderer > .ytai-shelf--horizontal {
+  --ytai-shelf-gutter-x: 24px;
+  width: calc(100% - (var(--ytai-shelf-gutter-x) * 2));
+  max-width: calc(100% - (var(--ytai-shelf-gutter-x) * 2));
+  margin: 16px var(--ytai-shelf-gutter-x) 20px;
+  align-self: center;
+}
+
+ytd-search .ytai-shelf--horizontal {
+  margin: 12px 0 20px;
+}
+
+ytd-browse ytd-section-list-renderer > .ytai-shelf--horizontal {
+  margin: 16px 0 20px;
 }
 
 .ytai-shelf--vertical {
@@ -738,7 +754,7 @@ html:not([dark]) .ytai-mask-rule-pill:hover {
   overflow-y: auto;
   overflow-x: hidden;
   overscroll-behavior: contain;
-  padding: 6px 8px 10px 6px;
+  padding: 8px;
   scrollbar-width: thin;
   scrollbar-color: var(--ytai-border) transparent;
 }
@@ -759,7 +775,7 @@ html:not([dark]) .ytai-mask-rule-pill:hover {
 .ytai-shelf-list--search {
   gap: 12px;
   max-height: min(62vh, 580px);
-  padding: 6px 8px 10px 6px;
+  padding: 8px;
 }
 
 .ytai-shelf-grid::-webkit-scrollbar,
@@ -1971,6 +1987,9 @@ html[dark] .ytai-shorts-queue-drawer {
 }
 
 @media (max-width: 680px) {
+  ytd-rich-grid-renderer > .ytai-shelf--horizontal {
+    --ytai-shelf-gutter-x: 16px;
+  }
   .ytai-shorts-queue-root {
     right: 12px;
     bottom: 12px;
