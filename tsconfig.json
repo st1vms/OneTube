@@ -16,5 +16,5 @@
     "types": ["chrome", "vite/client", "node"]
   },
   "include": ["src", "tests", "scripts"],
-  "exclude": ["node_modules", "dist", "dist-cws", "dist-bundled"]
+  "exclude": ["node_modules", "dist", "dist-cws", "dist-cws-*", "dist-bundled", "dist-bundled-*"]
 }

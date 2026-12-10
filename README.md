@@ -31,7 +31,7 @@ npm install
 npm run icons
 ```
 
-### 2. Chrome Web Store Slim Build (`dist-cws/`) & Release Zip
+### 2. Chrome Web Store Slim Build (`dist-cws-v<version>/`) & Release Zip
 Creates a compact package bundling the local ONNX Runtime WASM binaries and instant multilingual keyword matcher. Opening the Dashboard downloads & caches the selected quantized multilingual model pack locally on first use.
 ```bash
 npm run build:cws
@@ -39,8 +39,8 @@ npm run build:cws
 npm run package:cws
 ```
 
-### 3. Fully Offline Bundled Local Build (`dist-bundled/`)
-Downloads the quantized multilingual ONNX model weights into `./models/` and embeds them directly into `dist-bundled/` so the extension runs 100% offline immediately upon installation with zero external model host permissions.
+### 3. Fully Offline Bundled Local Build (`dist-bundled-v<version>/`)
+Downloads the quantized multilingual ONNX model weights into `./models/` and embeds them directly into `dist-bundled-v<version>/` so the extension runs 100% offline immediately upon installation with zero external model host permissions.
 ```bash
 npm run fetch-models
 npm run build:bundled
@@ -49,7 +49,7 @@ npm run build:bundled
 ### 4. Load in Any Chromium Browser
 1. Open `chrome://extensions` (or `edge://extensions`, `brave://extensions`, `vivaldi://extensions`).
 2. Enable **Developer mode**.
-3. Click **Load unpacked** and select `dist-cws` (or `dist-bundled`).
+3. Click **Load unpacked** and select `dist-cws-v<version>` (or `dist-bundled-v<version>`).
 
 ## Testing & Verification
 ```bash
