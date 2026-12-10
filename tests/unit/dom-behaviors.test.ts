@@ -35,8 +35,10 @@ import {
   YT_SELECTORS,
 } from '../../src/content/selectors';
 import { extractCardInteractionMetaFromYouTubeData } from '../../src/shared/description-utils';
+import { createNewRule } from '../../src/shared/storage';
 import {
   DEFAULT_SETTINGS,
+  type Rule,
   type VideoCardInput,
   type VideoEvaluationResult,
 } from '../../src/shared/types';
@@ -2059,6 +2061,223 @@ describe('Watch Page Pause + Blur + Continue Dismissal', () => {
     expect(evaluated.tags).toEqual(['ending explained', 'spoiler']);
 
     monitor.stop();
+  });
+
+  it('gates Watch metadata, captions, and frame sampling by active Watch filter rules and avoids duplicate DOM re-evals', () => {
+    const onEvaluateMetadata = vi.fn();
+    const onRecheckCaptions = vi.fn();
+    const onSampleFrame = vi.fn();
+
+    const monitor = new WatchPageMonitor({
+      onWatchContext: vi.fn(),
+      onEvaluateMetadata,
+      onCaptionTracks: vi.fn(),
+      onCaptionPayload: vi.fn(),
+      onCaptionCues: vi.fn(),
+      onRecheckCaptions,
+      onLiveCaptionText: vi.fn(),
+      onSampleFrame,
+      onRecordWatchPause: vi.fn(),
+    });
+
+    // Highlighter-only or non-Watch rules must do zero Watch metadata/caption/frame work
+    const feedOnlyAndHighlighter: Rule[] = [
+      createNewRule({
+        name: 'Feed Highlight',
+        type: 'highlighter',
+        keywords: ['science'],
+        surfaces: { feed: true, sidebar: true, shorts: false, watch: true },
+      }),
+      createNewRule({
+        name: 'Feed Hide',
+        type: 'filter',
+        keywords: ['spoilers'],
+        surfaces: { feed: true, sidebar: true, shorts: true, watch: false },
+      }),
+    ];
+
+    monitor.start({ ...DEFAULT_SETTINGS, aiEnabled: true }, 'hash-no-watch', feedOnlyAndHighlighter);
+    expect(onEvaluateMetadata).not.toHaveBeenCalled();
+    expect(onRecheckCaptions).not.toHaveBeenCalled();
+    expect(onSampleFrame).not.toHaveBeenCalled();
+
+    // Switching to a Watch text-only filter evaluates metadata once and ignores unchanged refresh()
+    const watchTextOnly: Rule[] = [
+      createNewRule({
+        name: 'Spoilers Text',
+        type: 'filter',
+        keywords: ['spoilers'],
+        surfaces: { feed: true, sidebar: true, shorts: true, watch: true },
+        modalities: { text: true, category: true, description: true, visual: false, captions: false },
+      }),
+    ];
+    monitor.onRulesOrSettingsUpdated({ ...DEFAULT_SETTINGS, aiEnabled: true }, 'hash-text-only', watchTextOnly);
+    expect(onEvaluateMetadata).toHaveBeenCalledTimes(1);
+    expect(onRecheckCaptions).not.toHaveBeenCalled();
+    expect(onSampleFrame).not.toHaveBeenCalled();
+
+    monitor.refresh();
+    expect(onEvaluateMetadata).toHaveBeenCalledTimes(1);
+
+    // Clear DOM title temporarily -> bindVideoAndMetadata via playing/canplay must not churn metadata
+    document.querySelector('h1')!.textContent = '';
+    document.title = '';
+    const videoEl = document.querySelector<HTMLVideoElement>('video')!;
+    videoEl.dispatchEvent(new Event('canplay'));
+    expect(onEvaluateMetadata).toHaveBeenCalledTimes(1);
+
+    monitor.stop();
+  });
+
+  it('suppresses redundant live CC inference after full captions arrive and throttles tiny rolling prefixes', () => {
+    const onLiveCaptionText = vi.fn();
+    const monitor = new WatchPageMonitor({
+      onWatchContext: vi.fn(),
+      onEvaluateMetadata: vi.fn(),
+      onCaptionTracks: vi.fn(),
+      onCaptionPayload: vi.fn(),
+      onCaptionCues: vi.fn(),
+      onRecheckCaptions: vi.fn(),
+      onLiveCaptionText,
+      onSampleFrame: vi.fn(),
+      onRecordWatchPause: vi.fn(),
+    });
+
+    const captionRule: Rule[] = [
+      createNewRule({
+        name: 'Spoilers',
+        type: 'filter',
+        keywords: ['spoiler'],
+        surfaces: { feed: false, sidebar: false, shorts: false, watch: true },
+        modalities: { text: false, category: false, description: false, visual: false, captions: true },
+      }),
+    ];
+
+    const player = document.getElementById('movie_player')!;
+    const ccSpan = document.createElement('span');
+    ccSpan.className = 'ytp-caption-segment';
+    ccSpan.textContent = 'First full sentence about this topic';
+    player.appendChild(ccSpan);
+
+    monitor.start({ ...DEFAULT_SETTINGS }, 'hash-cap', captionRule);
+    expect(onLiveCaptionText).toHaveBeenCalledTimes(1);
+
+    // Tiny rolling suffix (<12 chars) right after the previous emit is throttled
+    ccSpan.textContent = 'First full sentence about this topic now';
+    monitor.emitVisibleLiveCaption();
+    expect(onLiveCaptionText).toHaveBeenCalledTimes(1);
+
+    // Once full video captions are received on non-live videos, live CC inference is suppressed
+    monitor.onCaptionMatchesReceived('watch123456', []);
+    ccSpan.textContent = 'Completely different next sentence spoken later';
+    monitor.emitVisibleLiveCaption();
+    expect(onLiveCaptionText).toHaveBeenCalledTimes(1);
+
+    monitor.stop();
+  });
+
+  it('skips identical static frames via luma diff, enforces in-flight backpressure, and pauses on noVisualVectors', () => {
+    const videoEl = document.querySelector<HTMLVideoElement>('video')!;
+    Object.defineProperty(videoEl, 'paused', { value: false, configurable: true });
+    Object.defineProperty(videoEl, 'ended', { value: false, configurable: true });
+    Object.defineProperty(videoEl, 'readyState', { value: 4, configurable: true });
+    Object.defineProperty(videoEl, 'videoWidth', { value: 1280, configurable: true });
+    Object.defineProperty(videoEl, 'videoHeight', { value: 720, configurable: true });
+    Object.defineProperty(videoEl, 'currentTime', { value: 1.0, configurable: true, writable: true });
+
+    let frameByte = 120;
+    const rgba = new Uint8ClampedArray(16 * 9 * 4);
+    const fillRgba = (val: number) => {
+      for (let i = 0; i < rgba.length; i += 4) {
+        rgba[i] = val;
+        rgba[i + 1] = val;
+        rgba[i + 2] = val;
+        rgba[i + 3] = 255;
+      }
+    };
+    fillRgba(frameByte);
+
+    let nowMs = 1000;
+    const nowSpy = vi.spyOn(performance, 'now').mockImplementation(() => nowMs);
+    const ctxSpy = vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(
+      (() => ({
+        drawImage: vi.fn(),
+        getImageData: () => ({ data: rgba }),
+      })) as unknown as HTMLCanvasElement['getContext']
+    );
+    const dataUrlSpy = vi
+      .spyOn(HTMLCanvasElement.prototype, 'toDataURL')
+      .mockReturnValue('data:image/jpeg;base64,ZmFrZQ==');
+
+    const onSampleFrame = vi.fn();
+    const monitor = new WatchPageMonitor({
+      onWatchContext: vi.fn(),
+      onEvaluateMetadata: vi.fn(),
+      onCaptionTracks: vi.fn(),
+      onCaptionPayload: vi.fn(),
+      onCaptionCues: vi.fn(),
+      onRecheckCaptions: vi.fn(),
+      onLiveCaptionText: vi.fn(),
+      onSampleFrame,
+      onRecordWatchPause: vi.fn(),
+    });
+
+    const visualRule: Rule[] = [
+      createNewRule({
+        name: 'Anime',
+        type: 'filter',
+        keywords: ['anime'],
+        surfaces: { feed: false, sidebar: false, shorts: false, watch: true },
+        modalities: { text: false, category: false, description: false, visual: true, captions: false },
+      }),
+    ];
+
+    try {
+      monitor.start({ ...DEFAULT_SETTINGS, aiEnabled: true }, 'hash-vis', visualRule);
+      expect(onSampleFrame).toHaveBeenCalledTimes(1);
+
+      // Even if pixel content changes, in-flight backpressure skips overlapping tick before result arrives
+      nowMs += 600;
+      frameByte = 200;
+      fillRgba(frameByte);
+      videoEl.dispatchEvent(new Event('playing'));
+      expect(onSampleFrame).toHaveBeenCalledTimes(1);
+
+      // Clear in-flight state, changed frame (200) -> dispatches frame 2 (updates luma baseline to 200)
+      monitor.onFrameMatchResult('watch123456', null, { source: 'frame' });
+      nowMs += 600;
+      videoEl.dispatchEvent(new Event('playing'));
+      expect(onSampleFrame).toHaveBeenCalledTimes(2);
+
+      // Clear in-flight state, near-identical frame (201 vs 200) -> luma diff skips encoding & IPC
+      monitor.onFrameMatchResult('watch123456', null, { source: 'frame' });
+      nowMs += 600;
+      frameByte = 201;
+      fillRgba(frameByte);
+      videoEl.dispatchEvent(new Event('playing'));
+      expect(onSampleFrame).toHaveBeenCalledTimes(2);
+
+      // Seeking always bypasses static-frame luma diff and dispatches immediately
+      videoEl.currentTime = 45.0;
+      videoEl.dispatchEvent(new Event('seeked'));
+      expect(onSampleFrame).toHaveBeenCalledTimes(3);
+
+      // Worker reporting noVisualVectors stops Watch frame sampling for the active ruleSetHash
+      monitor.onFrameMatchResult('watch123456', null, {
+        source: 'frame',
+        noVisualVectors: true,
+      });
+      nowMs += 6000;
+      frameByte = 250;
+      fillRgba(frameByte);
+      videoEl.dispatchEvent(new Event('seeked'));
+      expect(onSampleFrame).toHaveBeenCalledTimes(3);
+    } finally {
+      monitor.stop();
+      nowSpy.mockRestore();
+      ctxSpy.mockRestore();
+      dataUrlSpy.mockRestore();
+    }
   });
 });
 

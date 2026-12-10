@@ -76,6 +76,7 @@ import {
   fetchCaptionsPayload,
   fetchCardCaptionsForVideo,
   fetchCardStructuredAttribution,
+  fetchThumbnailAsBase64,
   fetchVideoMetadataForCard,
   fetchVideoThumbnailsAsBase64,
   fetchWatchCaptionsFallback,
@@ -132,6 +133,7 @@ const visualCompletedCardKeys = new Set<string>();
 const inFlightVisualJobs = new Map<string, number>();
 const captionCompletedCardKeys = new Set<string>();
 const inFlightCaptionJobs = new Map<string, number>();
+const dispatchedWatchCaptionSigByKey = new Map<string, string>();
 const MAX_SETTLED_CARD_TRACK = 2500;
 const MAX_IN_FLIGHT_VISUAL_JOBS = 4;
 const IN_FLIGHT_VISUAL_TIMEOUT_MS = 45000;
@@ -295,6 +297,9 @@ function clearSwCardProgressForTab(tabId: number): void {
   for (const key of inFlightCaptionJobs.keys()) {
     if (key.startsWith(prefix)) inFlightCaptionJobs.delete(key);
   }
+  for (const key of dispatchedWatchCaptionSigByKey.keys()) {
+    if (key.startsWith(prefix)) dispatchedWatchCaptionSigByKey.delete(key);
+  }
 }
 
 function clearAllSwCardProgress(): void {
@@ -307,10 +312,15 @@ function clearAllSwCardProgress(): void {
   inFlightVisualJobs.clear();
   captionCompletedCardKeys.clear();
   inFlightCaptionJobs.clear();
+  dispatchedWatchCaptionSigByKey.clear();
 }
 
 function getEffectiveActiveRules(): Rule[] {
   return getEffectiveRules(cachedRules, cachedSettings);
+}
+
+function ruleAppliesToSurface(r: Rule, surface: VideoCardInput['surface']): boolean {
+  return r.enabled && r.surfaces[surface] && (surface !== 'watch' || r.type === 'filter');
 }
 
 function isSwCardFullySatisfied(
@@ -323,7 +333,7 @@ function isSwCardFullySatisfied(
   const key = makeSwCardKey(tabId, navGen, ruleSetHash, videoId);
   const settled = settledCardRulesByKey.get(key);
   if (!settled || settled.size === 0) return false;
-  const surfaceRules = getEffectiveActiveRules().filter((r) => r.enabled && r.surfaces[surface]);
+  const surfaceRules = getEffectiveActiveRules().filter((r) => ruleAppliesToSurface(r, surface));
   return surfaceRules.length > 0 && surfaceRules.every((r) => settled.has(r.id));
 }
 
@@ -334,8 +344,9 @@ function hasUnsatisfiedCaptionRule(
   videoId: string,
   surface: VideoCardInput['surface']
 ): boolean {
+  if (surface === 'watch') return false;
   const captionRules = getEffectiveActiveRules().filter(
-    (r) => r.enabled && r.surfaces[surface] && r.modalities.captions
+    (r) => ruleAppliesToSurface(r, surface) && r.modalities.captions
   );
   if (captionRules.length === 0) return false;
   const key = makeSwCardKey(tabId, navGen, ruleSetHash, videoId);
@@ -1115,22 +1126,22 @@ function needsVisualForSurface(surface: VideoCardInput['surface']): boolean {
   const pack = getModelPack(cachedSettings.modelPack);
   if (!pack.supportsVision) return false;
   return getEffectiveActiveRules().some(
-    (r) => r.enabled && r.surfaces[surface] && r.modalities.visual
+    (r) => ruleAppliesToSurface(r, surface) && r.modalities.visual
   );
 }
 
 function needsDescriptionForSurface(surface: VideoCardInput['surface']): boolean {
   return getEffectiveActiveRules().some(
     (r) =>
-      r.enabled &&
-      r.surfaces[surface] &&
+      ruleAppliesToSurface(r, surface) &&
       (r.modalities.description !== false || r.modalities.category !== false)
   );
 }
 
 function needsCaptionsForSurface(surface: VideoCardInput['surface']): boolean {
+  if (surface === 'watch') return false;
   return getEffectiveActiveRules().some(
-    (r) => r.enabled && r.surfaces[surface] && Boolean(r.modalities.captions)
+    (r) => ruleAppliesToSurface(r, surface) && Boolean(r.modalities.captions)
   );
 }
 
@@ -1290,8 +1301,24 @@ async function dispatchCachedWatchCaptions(tabId: number, videoId: string): Prom
 
   if (!cached || (!cached.cues && !cached.rawPayload)) return;
 
+  const captionSig = cached.cues
+    ? `cues:${cached.cues.length}:${cached.cues[0]?.startSec ?? 0}:${cached.cues[cached.cues.length - 1]?.endSec ?? 0}`
+    : `${cached.format ?? 'none'}:${cached.rawPayload?.length ?? 0}:${cached.rawPayload?.slice(0, 64) ?? ''}`;
+  const dispatchKey = makeSwCardKey(tabId, navGen, currentRuleSetHash, videoId);
+  if (dispatchedWatchCaptionSigByKey.get(dispatchKey) === captionSig) return;
+
   await ensureOffscreenDocument();
   if (isStaleWatch()) return;
+  const activeDispatchKey = makeSwCardKey(tabId, navGen, currentRuleSetHash, videoId);
+  if (dispatchedWatchCaptionSigByKey.get(activeDispatchKey) === captionSig) return;
+  if (
+    dispatchedWatchCaptionSigByKey.size >= MAX_SETTLED_CARD_TRACK &&
+    !dispatchedWatchCaptionSigByKey.has(activeDispatchKey)
+  ) {
+    dispatchedWatchCaptionSigByKey.clear();
+  }
+  dispatchedWatchCaptionSigByKey.set(activeDispatchKey, captionSig);
+
   if (lastOffscreenRuleSetHash !== currentRuleSetHash) {
     lastOffscreenRuleSetHash = currentRuleSetHash;
     sendToOffscreen({
@@ -1305,6 +1332,7 @@ async function dispatchCachedWatchCaptions(tabId: number, videoId: string): Prom
     type: 'EVALUATE_CAPTIONS_JOB',
     tabId,
     videoId,
+    ruleSetHash: currentRuleSetHash,
     rawCaptionPayload: cached.rawPayload,
     format: cached.format,
     cues: cached.cues,
@@ -1400,12 +1428,86 @@ function mergeVideoCardInputs(prev: VideoCardInput, next: VideoCardInput): Video
   };
 }
 
+const pendingPass2EvalJobs: Array<{
+  tabId: number;
+  ruleSetHash: string;
+  video: VideoCardInput;
+  resetSettled?: boolean;
+}> = [];
+let pass2EvalFlushTimer: ReturnType<typeof setTimeout> | null = null;
+
+function flushPass2EvalJobs(): void {
+  if (pass2EvalFlushTimer !== null) {
+    clearTimeout(pass2EvalFlushTimer);
+    pass2EvalFlushTimer = null;
+  }
+  if (pendingPass2EvalJobs.length === 0) return;
+  const jobs = pendingPass2EvalJobs.splice(0, pendingPass2EvalJobs.length);
+  for (const job of jobs) {
+    if (currentRuleSetHash && job.ruleSetHash && job.ruleSetHash !== currentRuleSetHash) {
+      continue;
+    }
+    sendToOffscreen({
+      type: 'EVALUATE_VIDEO_JOB',
+      tabId: job.tabId,
+      ruleSetHash: job.ruleSetHash,
+      video: job.video,
+      resetSettled: job.resetSettled,
+    });
+  }
+}
+
+function queuePass2EvalVideoJob(job: {
+  tabId: number;
+  ruleSetHash: string;
+  video: VideoCardInput;
+  resetSettled?: boolean;
+}): void {
+  if (currentRuleSetHash && job.ruleSetHash && job.ruleSetHash !== currentRuleSetHash) {
+    return;
+  }
+  const existing = pendingPass2EvalJobs.find(
+    (entry) =>
+      entry.tabId === job.tabId &&
+      entry.ruleSetHash === job.ruleSetHash &&
+      entry.video.videoId === job.video.videoId
+  );
+  if (existing) {
+    existing.video = mergeVideoCardInputs(existing.video, job.video);
+    existing.resetSettled = Boolean(existing.resetSettled || job.resetSettled) || undefined;
+  } else {
+    pendingPass2EvalJobs.push(job);
+  }
+
+  if (
+    pendingPass2EvalJobs.length >= 4 ||
+    (activePass2MetaWorkers + activePass2AttrWorkers <= 1 &&
+      pass2MetaQueue.length === 0 &&
+      pass2AttrQueue.length === 0)
+  ) {
+    flushPass2EvalJobs();
+    return;
+  }
+
+  if (pass2EvalFlushTimer === null) {
+    pass2EvalFlushTimer = setTimeout(() => {
+      pass2EvalFlushTimer = null;
+      flushPass2EvalJobs();
+    }, 20);
+  }
+}
+
 function clearPass2QueueForTab(tabId: number): void {
   for (const queue of [pass2MetaQueue, pass2AttrQueue, pass2VisualQueue, pass2CaptionQueue]) {
     for (let i = queue.length - 1; i >= 0; i--) {
       if (queue[i].tabId === tabId) {
         queue.splice(i, 1);
       }
+    }
+  }
+  for (let i = pendingPass2EvalJobs.length - 1; i >= 0; i--) {
+    if (pendingPass2EvalJobs[i].tabId === tabId) {
+      pendingPass2EvalJobs.splice(i, 1);
     }
   }
 }
@@ -1415,6 +1517,11 @@ function clearAllPass2Queue(): void {
   pass2AttrQueue.length = 0;
   pass2VisualQueue.length = 0;
   pass2CaptionQueue.length = 0;
+  pendingPass2EvalJobs.length = 0;
+  if (pass2EvalFlushTimer !== null) {
+    clearTimeout(pass2EvalFlushTimer);
+    pass2EvalFlushTimer = null;
+  }
 }
 
 function isPass2ItemStale(item: QueuedPass2Item): boolean {
@@ -1636,8 +1743,7 @@ async function processPass2MetaItem(item: QueuedPass2Item): Promise<void> {
           ? 5
           : 7;
       // Fast Pass 2A: evaluate description/tags/category immediately without waiting for thumbnails or /next
-      sendToOffscreen({
-        type: 'EVALUATE_VIDEO_JOB',
+      queuePass2EvalVideoJob({
         tabId,
         ruleSetHash: jobHash,
         video: {
@@ -1847,8 +1953,7 @@ async function processPass2AttrItem(item: QueuedPass2Item): Promise<void> {
     : item.video.priority <= 2
       ? 5
       : 7;
-  sendToOffscreen({
-    type: 'EVALUATE_VIDEO_JOB',
+  queuePass2EvalVideoJob({
     tabId,
     ruleSetHash: jobHash,
     video: {
@@ -1870,10 +1975,12 @@ async function processPass2VisualItem(item: QueuedPass2Item): Promise<void> {
     return;
   }
 
-  const thumbFrames = await fetchVideoThumbnailsAsBase64(
-    item.video.thumbnailUrl,
-    item.fetchVid ?? undefined
-  );
+  const thumbFrames =
+    item.video.surface === 'watch'
+      ? await fetchThumbnailAsBase64(item.video.thumbnailUrl, item.fetchVid ?? undefined).then((f) =>
+          f ? [f] : []
+        )
+      : await fetchVideoThumbnailsAsBase64(item.video.thumbnailUrl, item.fetchVid ?? undefined);
   const thumb = thumbFrames[0];
   if (!thumb) {
     if (!isPass2ItemStale(item)) {
@@ -2227,14 +2334,19 @@ async function handleContentMessage(tabId: number, msg: ContentToSwMessage): Pro
       for (const video of msg.videos) {
         const fetchVid = resolveCardFetchVideoId(video);
         const hasAuthoritativeMeta =
-          (video.surface === 'watch' || video.surface === 'shorts') &&
-          Boolean(
-            video.category &&
-              video.tags &&
-              video.tags.length > 0 &&
-              video.description &&
-              video.description.length >= 120
-          );
+          video.surface === 'watch'
+            ? Boolean(
+                video.category ||
+                  (video.description && video.tags && video.tags.length > 0)
+              )
+            : video.surface === 'shorts' &&
+              Boolean(
+                video.category &&
+                  video.tags &&
+                  video.tags.length > 0 &&
+                  video.description &&
+                  video.description.length >= 120
+              );
         const isUnhydratedShort =
           video.surface === 'shorts' &&
           (!video.title.trim() || video.title.trim() === video.videoId);
@@ -2272,12 +2384,26 @@ async function handleContentMessage(tabId: number, msg: ContentToSwMessage): Pro
         }
         cardInputSigByKey.set(cardKey, inputSig);
         if (inputMetadataChanged) {
+          const prevTitle = prevInputSig?.split('\u0000', 1)[0] ?? '';
+          const nextTitle = pass1Video.title;
+          const preserveWatchVisual = Boolean(
+            video.surface === 'watch' &&
+              !(
+                prevTitle &&
+                prevTitle !== video.videoId &&
+                nextTitle &&
+                nextTitle !== video.videoId &&
+                prevTitle !== nextTitle
+              )
+          );
           settledCardRulesByKey.delete(cardKey);
           matchedCardRulesByKey.delete(cardKey);
           maskedCardKeys.delete(cardKey);
           pass1DispatchedCardKeys.delete(cardKey);
-          visualCompletedCardKeys.delete(cardKey);
-          inFlightVisualJobs.delete(cardKey);
+          if (!preserveWatchVisual) {
+            visualCompletedCardKeys.delete(cardKey);
+            inFlightVisualJobs.delete(cardKey);
+          }
           captionCompletedCardKeys.delete(cardKey);
           inFlightCaptionJobs.delete(cardKey);
         }
@@ -2949,13 +3075,17 @@ function handleOffscreenMessage(msg: OffscreenToSwMessage): void {
 
     case 'FRAME_RESULT': {
       noteWorkerActivity(true);
-      totalInferences++;
-      totalInferenceMs += msg.inferenceMs;
+      if (!msg.skipped) {
+        totalInferences++;
+        totalInferenceMs += msg.inferenceMs;
+      }
       sendToTab(msg.tabId, {
         type: 'WATCH_FRAME_MATCH',
         videoId: msg.videoId,
         timestampSec: msg.timestampSec,
         match: msg.match,
+        source: msg.source,
+        noVisualVectors: msg.noVisualVectors,
       });
       break;
     }

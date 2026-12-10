@@ -173,6 +173,63 @@ export function buildCaptionWindows(
 }
 
 /**
+ * Merges spoken caption cues into non-overlapping fixed-duration windows (~16s) for fast
+ * semantic AI Watch screening without encoding overlapping sliding windows multiple times.
+ */
+export function buildWatchSemanticCaptionWindows(
+  cues: CaptionCue[],
+  windowSec = 16,
+  maxChars = 360
+): CaptionWindow[] {
+  const sanitizedCues: CaptionCue[] = [];
+  for (const cue of cues) {
+    const cleanText = stripCaptionStageCues(cue.text);
+    if (cleanText) {
+      sanitizedCues.push(cleanText === cue.text ? cue : { ...cue, text: cleanText });
+    }
+  }
+  if (sanitizedCues.length === 0) return [];
+
+  const sorted = [...sanitizedCues].sort((a, b) => a.startSec - b.startSec);
+  const safeWindowSec = Math.max(4, windowSec);
+  const buckets = new Map<
+    number,
+    { startSec: number; endSec: number; parts: string[]; lastPart: string }
+  >();
+
+  for (const cue of sorted) {
+    const startSec = Math.max(0, Number.isFinite(cue.startSec) ? cue.startSec : 0);
+    const endSec = Math.max(startSec, Number.isFinite(cue.endSec) ? cue.endSec : startSec + 3);
+    const bucketIdx = Math.floor(startSec / safeWindowSec);
+    let bucket = buckets.get(bucketIdx);
+    if (!bucket) {
+      bucket = { startSec: cue.startSec, endSec, parts: [], lastPart: '' };
+      buckets.set(bucketIdx, bucket);
+    } else if (endSec > bucket.endSec) {
+      bucket.endSec = endSec;
+    }
+    if (cue.text !== bucket.lastPart) {
+      bucket.parts.push(cue.text);
+      bucket.lastPart = cue.text;
+    }
+  }
+
+  const orderedIndices = [...buckets.keys()].sort((a, b) => a - b);
+  const windows: CaptionWindow[] = [];
+  for (const idx of orderedIndices) {
+    const bucket = buckets.get(idx)!;
+    const joined = bucket.parts.join(' ').replace(/\s+/g, ' ').trim();
+    if (!joined) continue;
+    windows.push({
+      startSec: bucket.startSec,
+      endSec: bucket.endSec,
+      text: trimChunkText(joined, maxChars),
+    });
+  }
+  return windows;
+}
+
+/**
  * Groups spoken caption cues into non-overlapping fixed-duration segments (~25s)
  * for fast, accurate card-level Hide & Highlight scoring without double-counting
  * a single spoken sentence across overlapping sliding windows.

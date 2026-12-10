@@ -1,4 +1,4 @@
-import { computeEffectiveRuleSetHash } from '../shared/builtin-rules';
+import { computeEffectiveRuleSetHash, getEffectiveRules } from '../shared/builtin-rules';
 import { mergeStructuredVideoInfo } from '../shared/description-utils';
 import { classifyYouTubePageType, DiagnosticBuffer } from '../shared/diagnostics';
 import {
@@ -42,6 +42,7 @@ let currentRoute: PageRoute = 'other';
 let currentHref = '';
 let currentRuleSetHash = '';
 let currentUserRules: Rule[] = [];
+let currentEffectiveRules: Rule[] = [];
 let hasReceivedInitialRules = false;
 let currentSettings: ExtensionSettings = { ...DEFAULT_SETTINGS };
 let pageInferences = 0;
@@ -378,13 +379,18 @@ function applyRulesOrSettingsUpdate(
     currentSettings.masterEnabled,
     currentSettings.hideShortsAds
   );
-  watchMonitor.onRulesOrSettingsUpdated(currentSettings, currentRuleSetHash);
+  watchMonitor.onRulesOrSettingsUpdated(
+    currentSettings,
+    currentRuleSetHash,
+    hasReceivedInitialRules ? currentEffectiveRules : []
+  );
   publishLivePageStatsNow(true);
 }
 
 function handleSwMessage(msg: SwToContentMessage): void {
   switch (msg.type) {
     case 'RULES_OR_SETTINGS_UPDATED': {
+      currentEffectiveRules = msg.rules;
       currentUserRules = msg.rules.filter((r) => !r.id.startsWith('builtin:'));
       applyRulesOrSettingsUpdate(msg.ruleSetHash, msg.settings, msg.reason);
       break;
@@ -422,7 +428,10 @@ function handleSwMessage(msg: SwToContentMessage): void {
     }
 
     case 'WATCH_FRAME_MATCH': {
-      watchMonitor.onFrameMatchResult(msg.videoId, msg.match);
+      watchMonitor.onFrameMatchResult(msg.videoId, msg.match, {
+        source: msg.source,
+        noVisualVectors: msg.noVisualVectors,
+      });
       break;
     }
   }
@@ -511,7 +520,11 @@ function activateRoute(force = false): void {
       feedScanner.ingestCardInteractionMeta([...pendingCardInteractionMetaByVideo.values()]);
     }
   } else if (route === 'watch') {
-    watchMonitor.start(currentSettings, currentRuleSetHash);
+    watchMonitor.start(
+      currentSettings,
+      currentRuleSetHash,
+      hasReceivedInitialRules ? currentEffectiveRules : []
+    );
     sidebarScanner.start(currentRuleSetHash, currentSettings.masterEnabled);
     if (pendingCardInteractionMetaByVideo.size > 0) {
       sidebarScanner.ingestCardInteractionMeta([...pendingCardInteractionMetaByVideo.values()]);
@@ -795,6 +808,7 @@ if (typeof chrome !== 'undefined' && chrome.storage?.onChanged) {
         nextSettings.aiEnabled !== currentSettings.aiEnabled ||
         nextSettings.watchSampleFps !== currentSettings.watchSampleFps;
       if (hashDiffers || settingsDiffer) {
+        currentEffectiveRules = getEffectiveRules(nextUserRules, nextSettings);
         applyRulesOrSettingsUpdate(nextHash, nextSettings);
       }
     }, 150);

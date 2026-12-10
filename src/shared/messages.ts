@@ -93,7 +93,14 @@ export type SwToContentMessage =
     }
   | { type: 'VIDEO_VISUAL_DONE'; videoId: string; ruleSetHash: string }
   | { type: 'WATCH_CAPTION_MATCHES'; videoId: string; matches: WatchCaptionMatch[] }
-  | { type: 'WATCH_FRAME_MATCH'; videoId: string; timestampSec: number; match: RuleMatch | null }
+  | {
+      type: 'WATCH_FRAME_MATCH';
+      videoId: string;
+      timestampSec: number;
+      match: RuleMatch | null;
+      source?: 'frame' | 'live_caption';
+      noVisualVectors?: boolean;
+    }
   | {
       type: 'RULES_OR_SETTINGS_UPDATED';
       rules: Rule[];
@@ -143,6 +150,7 @@ export type SwToOffscreenMessage =
       type: 'EVALUATE_CAPTIONS_JOB';
       tabId: number;
       videoId: string;
+      ruleSetHash?: string;
       rawCaptionPayload?: string;
       format?: 'json3' | 'xml';
       cues?: CaptionCue[];
@@ -268,6 +276,9 @@ export type OffscreenToSwMessage =
       timestampSec: number;
       match: RuleMatch | null;
       inferenceMs: number;
+      source?: 'frame' | 'live_caption';
+      skipped?: boolean;
+      noVisualVectors?: boolean;
     }
   | {
       type: 'MODEL_CACHE_CLEARED';
