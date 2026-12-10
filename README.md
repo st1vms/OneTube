@@ -31,25 +31,27 @@ npm install
 npm run icons
 ```
 
-### 2. Chrome Web Store Slim Build (`dist-cws-v<version>/`) & Release Zip
+### 2. Chrome Web Store Slim Build (`dist/onetube-cws-v<version_slug>/`) & Release Zip
 Creates a compact package bundling the local ONNX Runtime WASM binaries and instant multilingual keyword matcher. Opening the Dashboard downloads & caches the selected quantized multilingual model pack locally on first use.
 ```bash
 npm run build:cws
-# Or build + create onetube-cws-v<version>.zip:
+# Or build + create dist/onetube-cws-v<version_slug>.zip (e.g. dist/onetube-cws-v0_4_0.zip):
 npm run package:cws
 ```
 
-### 3. Fully Offline Bundled Local Build (`dist-bundled-v<version>/`)
-Downloads the quantized multilingual ONNX model weights into `./models/` and embeds them directly into `dist-bundled-v<version>/` so the extension runs 100% offline immediately upon installation with zero external model host permissions.
+### 3. Fully Offline Bundled Local Build (`dist/onetube-bundled-v<version_slug>/`)
+Downloads the quantized multilingual ONNX model weights into `./models/` and embeds them directly into `dist/onetube-bundled-v<version_slug>/` (e.g. `dist/onetube-bundled-v0_4_0/`) so the extension runs 100% offline immediately upon installation with zero external model host permissions.
 ```bash
 npm run fetch-models
 npm run build:bundled
+# Or build + create dist/onetube-bundled-v<version_slug>.zip:
+npm run package:bundled
 ```
 
 ### 4. Load in Any Chromium Browser
 1. Open `chrome://extensions` (or `edge://extensions`, `brave://extensions`, `vivaldi://extensions`).
 2. Enable **Developer mode**.
-3. Click **Load unpacked** and select `dist-cws-v<version>` (or `dist-bundled-v<version>`).
+3. Click **Load unpacked** and select `dist/onetube-cws-v<version_slug>` (or `dist/onetube-bundled-v<version_slug>`).
 
 ## Testing & Verification
 ```bash

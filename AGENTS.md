@@ -19,7 +19,7 @@ Whenever you add, rename, remove, or change any of the following, review and upd
 - Keep UI labels in `src/ui/dashboard/guide-content.ts` matching the exact wording in the Dashboard and Popup.
 - Keep `DASHBOARD_TAB_GUIDES` keys aligned with `DashboardTabKey` if Dashboard tabs are added or renamed.
 - Update `tests/unit/dashboard-guide.test.ts` if guide tabs or visibility rules change.
-- Rebuild both `dist-cws-v<version>` and `dist-bundled-v<version>` (`npm run build:cws && npm run build:bundled`) after UI or extension edits.
+- Rebuild both `dist/onetube-cws-v<version_slug>` and `dist/onetube-bundled-v<version_slug>` (`npm run build:cws && npm run build:bundled`) after UI or extension edits.
 
 ## Keep Activity & Diagnostic Logs Privacy-Safe, Synchronized, and Actionable
 
@@ -43,8 +43,8 @@ Activity history (`ActivityLogEntry`) and diagnostic logs/exports (`src/shared/d
 OneTube's legal, licensing, privacy, and Chrome Web Store compliance documents live in:
 - `LICENSE.md` (PolyForm Noncommercial License 1.0.0 + copyright/commercial-rights notice)
 - `CONTRIBUTING.md` (contribution workflow & Contributor License Agreement)
-- `NOTICE` (mandatory Gemma Terms of Use §3.1 notice, SigLIP 2 notice, and YouTube non-affiliation disclaimer — packaged into `dist-cws-v<version>/` and `dist-bundled-v<version>/`)
-- `THIRD_PARTY_LICENSES.txt` (full license texts & attributions for bundled npm packages and AI models — packaged into `dist-cws-v<version>/` and `dist-bundled-v<version>/`)
+- `NOTICE` (mandatory Gemma Terms of Use §3.1 notice, SigLIP 2 notice, and YouTube non-affiliation disclaimer — packaged into `dist/onetube-cws-v<version_slug>/` and `dist/onetube-bundled-v<version_slug>/`)
+- `THIRD_PARTY_LICENSES.txt` (full license texts & attributions for bundled npm packages and AI models — packaged into `dist/onetube-cws-v<version_slug>/` and `dist/onetube-bundled-v<version_slug>/`)
 - `PRIVACY_POLICY.md` (Chrome Web Store Limited Use privacy policy)
 - `TERMS_OF_USE.md` (commercial end-user terms & Gemma Terms of Use §3.2 / Prohibited Use Policy flow-down)
 - `docs/CWS_SUBMISSION.md` (Chrome Web Store listing copy, permission justifications, and Remotely Hosted Code declaration)
@@ -53,7 +53,7 @@ OneTube's legal, licensing, privacy, and Chrome Web Store compliance documents l
 **Required whenever any of the following changes:**
 Review and update the affected legal, licensing, and CWS submission files (plus `src/ui/dashboard/guide-content.ts` if UI notices change) in the same task before finishing:
 
-1. **Manifest permissions, host permissions, content scripts, or minimum Chrome version** (`scripts/build.mjs`): keep `PRIVACY_POLICY.md`, `docs/CWS_SUBMISSION.md`, and the in-app **Privacy & Legal** modal aligned with the exact permissions and hosts in `dist-cws-v<version>/manifest.json`.
+1. **Manifest permissions, host permissions, content scripts, or minimum Chrome version** (`scripts/build.mjs`): keep `PRIVACY_POLICY.md`, `docs/CWS_SUBMISSION.md`, and the in-app **Privacy & Legal** modal aligned with the exact permissions and hosts in `dist/onetube-cws-v<version_slug>/manifest.json`.
 2. **AI models, download URLs/CDNs, or model licenses** (`src/shared/model-catalog.ts`, `scripts/fetch-models.mjs`): update `NOTICE`, `THIRD_PARTY_LICENSES.txt`, `PRIVACY_POLICY.md`, `TERMS_OF_USE.md`, `docs/CWS_SUBMISSION.md`, `src/ui/dashboard/ModelsView.tsx`, and `src/ui/dashboard/App.tsx`.
 3. **Bundled runtime dependencies or their licenses** (`package.json`): audit runtime dependency licenses and update `THIRD_PARTY_LICENSES.txt`, `NOTICE`, and the in-app **Privacy & Legal** modal.
 4. **Data handling, storage keys/stores, diagnostic export fields, or external requests** (`src/background/fetcher.ts`, `src/shared/diagnostics.ts`, `src/shared/storage.ts`, `src/shared/idb.ts`): update `PRIVACY_POLICY.md`, `docs/CWS_SUBMISSION.md`, and the in-app **Privacy & Legal** modal.
@@ -61,7 +61,7 @@ Review and update the affected legal, licensing, and CWS submission files (plus 
 6. **Branding, copyright ownership, monetization, or distribution terms**: update `LICENSE.md`, `CONTRIBUTING.md`, `NOTICE`, `PRIVACY_POLICY.md`, `TERMS_OF_USE.md`, and `docs/CWS_SUBMISSION.md`.
 
 ### Maintenance Checklist
-- Ensure `scripts/build.mjs` copies `NOTICE` and `THIRD_PARTY_LICENSES.txt` into both `dist-cws-v<version>/` and `dist-bundled-v<version>/`.
+- Ensure `scripts/build.mjs` copies `NOTICE` and `THIRD_PARTY_LICENSES.txt` into both `dist/onetube-cws-v<version_slug>/` and `dist/onetube-bundled-v<version_slug>/`.
 - Keep `manifest.description` in `scripts/build.mjs` at 132 characters or fewer and avoid YouTube/Google trademarks in the extension title or icon.
 - Preserve the mandatory verbatim Gemma §3.1 notice (`Gemma is provided under and subject to the Gemma Terms of Use found at ai.google.dev/gemma/terms`) and §3.2 Prohibited Use Policy flow-down in `NOTICE`, `THIRD_PARTY_LICENSES.txt`, `TERMS_OF_USE.md`, and the in-app **Privacy & Legal** modal.
 - Keep `tests/unit/dashboard-guide.test.ts` verifying the in-app **Privacy & Legal** modal and model attribution notices.
@@ -75,7 +75,7 @@ OneTube enforces a zero-vulnerability policy (`low` and above) and a clean verif
    - Run `npm audit --audit-level=low` whenever adding, updating, or removing dependencies, regenerating `package-lock.json`, or preparing changes for commit/PR.
 2. **Remediate all reported vulnerabilities (`low`, `moderate`, `high`, or `critical`):**
    - Resolve advisories using `npm audit fix`, targeted package updates, or `package.json` `overrides` (updating `package-lock.json` accordingly).
-   - If any bundled runtime dependency (`dependencies` in `package.json`) changes during remediation, audit its license and update `THIRD_PARTY_LICENSES.txt`, `NOTICE`, and the in-app **Privacy & Legal** modal (`src/ui/dashboard/App.tsx`), then rebuild `dist-cws-v<version>` and `dist-bundled-v<version>`.
+   - If any bundled runtime dependency (`dependencies` in `package.json`) changes during remediation, audit its license and update `THIRD_PARTY_LICENSES.txt`, `NOTICE`, and the in-app **Privacy & Legal** modal (`src/ui/dashboard/App.tsx`), then rebuild `dist/onetube-cws-v<version_slug>` and `dist/onetube-bundled-v<version_slug>`.
    - If an upstream advisory has no available fix, stop and report the unpatched advisory to the user rather than suppressing it.
 3. **Verify the full test suite passes after fixes:**
    - Run `npm run typecheck` and `npm test` after any code or dependency change and confirm all checks pass before committing.
