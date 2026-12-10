@@ -56,7 +56,10 @@ export const YT_SELECTORS = {
   ].join(', '),
 
   shortsContainer: '#shorts-container, ytd-shorts',
-  shortsRenderer: 'ytd-reel-video-renderer',
+  shortsRenderer: 'ytd-reel-video-renderer, ytd-reel-video-renderer-cow',
+  activeShortsRenderer: 'ytd-reel-video-renderer[is-active], ytd-reel-video-renderer-cow[is-active]',
+  highlightedShortsRenderer:
+    'ytd-reel-video-renderer[data-ytai-highlighted-short="true"], ytd-reel-video-renderer-cow[data-ytai-highlighted-short="true"]',
 
   watchPlayerContainer: '#movie_player',
   watchVideoElement: '#movie_player video.html5-main-video, ytd-watch-flexy video',
@@ -960,7 +963,10 @@ export function extractPreloadedShortVideoId(reelEl: HTMLElement): string | null
   }
 
   // 3. Last-resort fallback: active /shorts/<id> pathname ONLY when this reel has no own or stamped ID
-  if (reelEl.hasAttribute('is-active') && typeof window !== 'undefined') {
+  if (
+    (reelEl.hasAttribute('is-active') || Boolean(reelEl.querySelector('#shorts-player'))) &&
+    typeof window !== 'undefined'
+  ) {
     const urlMatch = /^\/shorts\/([a-zA-Z0-9_-]{11})/.exec(window.location.pathname);
     if (urlMatch) return urlMatch[1];
   }
@@ -969,7 +975,7 @@ export function extractPreloadedShortVideoId(reelEl: HTMLElement): string | null
 }
 
 const SHORTS_OWN_TEXT_EXCLUDED_ANCESTORS =
-  '[data-ytai-role="mask-overlay"], [data-ytai-role="revealed-shorts-frame"], [data-ytai-role="rehide-chip"], [data-ytai-role="revealed-filter-pills"], [data-ytai-role="highlighted-shorts-frame"], [data-ytai-role="highlighted-shorts-pills"], [data-ytai-role="shorts-highlight-queue"], #shorts-player';
+  '[data-ytai-role="mask-overlay"], [data-ytai-role="revealed-shorts-frame"], [data-ytai-role="rehide-chip"], [data-ytai-role="revealed-filter-pills"], [data-ytai-role="highlighted-shorts-frame"], [data-ytai-role="highlighted-shorts-pills"], [data-ytai-role="shorts-highlight-queue"], #shorts-player, #ads-overlay';
 
 const SHORTS_TITLE_SELECTORS = [
   'yt-shorts-video-title-view-model h2',
@@ -994,11 +1000,11 @@ const SHORTS_CHANNEL_SELECTORS = [
 ] as const;
 
 export function extractShortDomText(reelEl: HTMLElement): { title: string; channelName: string } {
-  const findFirstOwn = (selectors: readonly string[]): string => {
+  const findFirstOwn = (rootEl: HTMLElement, selectors: readonly string[]): string => {
     for (const sel of selectors) {
-      for (const node of reelEl.querySelectorAll(sel)) {
+      for (const node of rootEl.querySelectorAll(sel)) {
         if (node.closest(SHORTS_OWN_TEXT_EXCLUDED_ANCESTORS)) continue;
-        if (isHiddenWithinCard(node, reelEl)) continue;
+        if (isHiddenWithinCard(node, rootEl)) continue;
         const txt = getCleanText(node);
         if (txt) return txt;
       }
@@ -1006,9 +1012,24 @@ export function extractShortDomText(reelEl: HTMLElement): { title: string; chann
     return '';
   };
 
+  let title = findFirstOwn(reelEl, SHORTS_TITLE_SELECTORS);
+  let channelName = findFirstOwn(reelEl, SHORTS_CHANNEL_SELECTORS);
+  if (
+    (!title || !channelName) &&
+    reelEl.matches('ytd-reel-video-renderer-cow') &&
+    reelEl.parentElement?.id === 'reel-overlay-container'
+  ) {
+    if (!title) {
+      title = findFirstOwn(reelEl.parentElement, SHORTS_TITLE_SELECTORS);
+    }
+    if (!channelName) {
+      channelName = findFirstOwn(reelEl.parentElement, SHORTS_CHANNEL_SELECTORS);
+    }
+  }
+
   return {
-    title: findFirstOwn(SHORTS_TITLE_SELECTORS),
-    channelName: findFirstOwn(SHORTS_CHANNEL_SELECTORS),
+    title,
+    channelName,
   };
 }
 

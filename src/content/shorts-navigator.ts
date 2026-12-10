@@ -1,4 +1,5 @@
 const VALID_YT_VIDEO_ID_RE = /^[a-zA-Z0-9_-]{11}$/;
+const SHORTS_RENDERER_SELECTOR = 'ytd-reel-video-renderer, ytd-reel-video-renderer-cow';
 const THUMB_ID_RE = /\/(?:vi(?:_webp)?|an_webp)\/([a-zA-Z0-9_-]{11})\//;
 const SHORT_LINK_ID_RE = /\/shorts\/([a-zA-Z0-9_-]{11})/;
 const SHORTS_NON_OWNER_ANCESTOR_SELECTOR = [
@@ -106,7 +107,7 @@ export function resolveMountedReelVideoId(
 }
 
 export function getOrderedShortsReels(): HTMLElement[] {
-  const allReels = [...document.querySelectorAll<HTMLElement>('ytd-reel-video-renderer')];
+  const allReels = [...document.querySelectorAll<HTMLElement>(SHORTS_RENDERER_SELECTOR)];
   const visibleReels = allReels.filter(
     (r) => !r.hasAttribute('hidden') && r.getBoundingClientRect().height > 0
   );
@@ -367,7 +368,7 @@ export class ShortsFeedNavigator {
     session.cleanupListeners();
     for (const [video, prevMuted] of session.savedMuteStates) {
       try {
-        const hostReel = video.closest<HTMLElement>('ytd-reel-video-renderer');
+        const hostReel = video.closest<HTMLElement>(SHORTS_RENDERER_SELECTOR);
         if (hostReel?.getAttribute('data-ytai-masked') === 'true') continue;
         video.muted = prevMuted;
       } catch {

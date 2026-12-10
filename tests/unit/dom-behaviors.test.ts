@@ -17,6 +17,7 @@ import { CardSurfaceScanner } from '../../src/content/scanners/feed-scanner';
 import { PreloadedShortsScanner } from '../../src/content/scanners/shorts-scanner';
 import {
   advanceOneShortInFeed,
+  getOrderedShortsReels,
   ShortsFeedNavigator,
 } from '../../src/content/shorts-navigator';
 import { WatchPageMonitor } from '../../src/content/scanners/watch-monitor';
@@ -6637,6 +6638,174 @@ describe('Feed Card Masking, Multi-Filter Support & Hover Isolation', () => {
       scanner.scanNow();
       expect(reel1.getAttribute('data-ytai-masked')).toBe('true');
       expect(reel1.querySelector(':scope > [data-ytai-role="mask-overlay"]')).not.toBeNull();
+    } finally {
+      scanner.stop();
+      window.history.replaceState({}, '', '/');
+    }
+  });
+
+  it('supports YouTube COW Shorts DOM (<ytd-reel-video-renderer-cow> without [is-active] inside #reel-overlay-container) for S0 eval, Highlight->Hide switch, pause, reveal/rehide, sequence binding, and navigator discovery', () => {
+    window.history.replaceState({}, '', '/shorts/cowShort001');
+    document.body.innerHTML = `
+      <ytd-shorts id="shorts-container">
+        <div id="shorts-inner-container">
+          <div class="reel-video-in-sequence-new style-scope ytd-shorts" id="12">
+            <div id="reel-overlay-container" class="style-scope ytd-shorts">
+              <ytd-reel-video-renderer-cow class="ytdReelVideoRendererHost">
+                <div id="short-video-container">
+                  <div id="player-container">
+                    <ytd-player id="player">
+                      <div id="container">
+                        <div id="shorts-player">
+                          <video class="video-stream html5-main-video"></video>
+                        </div>
+                      </div>
+                    </ytd-player>
+                  </div>
+                </div>
+                <div id="experiment-overlay"></div>
+              </ytd-reel-video-renderer-cow>
+              <div id="ads-overlay"></div>
+              <yt-reel-channel-bar-view-model>
+                <a href="/@musiccreator">@musiccreator</a>
+              </yt-reel-channel-bar-view-model>
+            </div>
+          </div>
+        </div>
+      </ytd-shorts>
+    `;
+
+    const cowReel = document.querySelector<HTMLElement>('ytd-reel-video-renderer-cow')!;
+    const sharedVideo = cowReel.querySelector('video')!;
+    let isPaused = false;
+    Object.defineProperty(sharedVideo, 'paused', {
+      configurable: true,
+      get: () => isPaused,
+    });
+    const pauseSpy = vi.spyOn(sharedVideo, 'pause').mockImplementation(() => {
+      isPaused = true;
+    });
+
+    // Navigator discovers <ytd-reel-video-renderer-cow>
+    expect(getOrderedShortsReels()).toEqual([cowReel]);
+
+    const requested: VideoCardInput[] = [];
+    const diagEvents: Array<{ event: string; data?: Record<string, unknown> }> = [];
+    const scanner = new PreloadedShortsScanner(
+      (batch) => requested.push(...batch),
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      (_level, event, _message, data) => diagEvents.push({ event, data })
+    );
+
+    const makeHighlight = (videoId: string, ruleSetHash: string): VideoEvaluationResult => ({
+      videoId,
+      surface: 'shorts',
+      ruleSetHash,
+      topFilter: null,
+      topHighlighter: {
+        ruleId: 'r-cow-hl',
+        ruleName: 'music',
+        ruleType: 'highlighter',
+        score: 0.98,
+        modality: 'exact_text',
+        glowColor: '#38bdf8',
+      },
+      allMatches: [
+        {
+          ruleId: 'r-cow-hl',
+          ruleName: 'music',
+          ruleType: 'highlighter',
+          score: 0.98,
+          modality: 'exact_text',
+          glowColor: '#38bdf8',
+        },
+      ],
+      inferenceMs: 1,
+      fromCache: false,
+    });
+
+    const makeHide = (videoId: string, ruleSetHash: string): VideoEvaluationResult => ({
+      videoId,
+      surface: 'shorts',
+      ruleSetHash,
+      topFilter: {
+        ruleId: 'r-cow-hide',
+        ruleName: 'Music',
+        ruleType: 'filter',
+        score: 0.98,
+        modality: 'exact_text',
+      },
+      topHighlighter: null,
+      allMatches: [
+        {
+          ruleId: 'r-cow-hide',
+          ruleName: 'Music',
+          ruleType: 'filter',
+          score: 0.98,
+          modality: 'exact_text',
+        },
+      ],
+      inferenceMs: 1,
+      fromCache: false,
+    });
+
+    try {
+      // 1. S0 initial COW Short (no [is-active], no <h2>, no poster <img>, sibling #ads-overlay present)
+      //    still dispatches immediately via active URL fallback & logs privacy-safe numeric diagnostic
+      scanner.start('hash-cow-hl', true, false);
+      expect(requested.some((v) => v.videoId === 'cowShort001' && v.priority === 0)).toBe(true);
+      expect(
+        diagEvents.some(
+          (d) =>
+            d.event === 'shorts_reels_scanned' &&
+            d.data?.cowCount === 1 &&
+            d.data?.activeBound === true
+        )
+      ).toBe(true);
+
+      // Highlight renders directly on <ytd-reel-video-renderer-cow>
+      scanner.applyEvaluationResult(makeHighlight('cowShort001', 'hash-cow-hl'));
+      expect(cowReel.getAttribute('data-ytai-highlighted-short')).toBe('true');
+      expect(cowReel.querySelector('[data-ytai-role="highlighted-shorts-frame"]')).not.toBeNull();
+      expect(cowReel.getAttribute('data-ytai-masked')).toBeNull();
+
+      // 2. Turn OFF Highlight & turn ON Hide -> Highlight removed, Hide mask + pause + hidden player applied!
+      scanner.onRulesOrSettingsUpdated('hash-cow-hide', true, false);
+      scanner.applyEvaluationResult(makeHide('cowShort001', 'hash-cow-hide'));
+      expect(cowReel.getAttribute('data-ytai-highlighted-short')).toBeNull();
+      expect(cowReel.getAttribute('data-ytai-masked')).toBe('true');
+      expect(cowReel.querySelector(':scope > [data-ytai-role="mask-overlay"]')).not.toBeNull();
+      expect(
+        cowReel.querySelector('#shorts-player')?.classList.contains('ytai-shorts-player-hidden')
+      ).toBe(true);
+      expect(pauseSpy).toHaveBeenCalled();
+
+      // 3. Reveal / Continue & Re-hide work cleanly on COW reel
+      cowReel.querySelector<HTMLButtonElement>('.ytai-shorts-frame button')!.click();
+      expect(cowReel.getAttribute('data-ytai-masked')).toBeNull();
+      expect(cowReel.getAttribute('data-ytai-revealed-blocked')).toBe('true');
+      cowReel.querySelector<HTMLButtonElement>('[data-ytai-role="rehide-chip"]')!.click();
+      expect(cowReel.getAttribute('data-ytai-masked')).toBe('true');
+
+      // 4. Off-DOM sequence result binds directly to a newly mounted COW reel before scanNow tracks it
+      scanner.onRulesOrSettingsUpdated('hash-cow-seq', true, false);
+      window.history.replaceState({}, '', '/shorts/cowShort002');
+      const cowReel2 = document.createElement('ytd-reel-video-renderer-cow');
+      cowReel2.className = 'ytdReelVideoRendererHost';
+      cowReel.replaceWith(cowReel2);
+      scanner.ingestSequenceShorts([
+        {
+          videoId: 'cowShort002',
+          title: 'Official Music Video',
+          channelName: 'Artist',
+        },
+      ]);
+      scanner.applyEvaluationResult(makeHide('cowShort002', 'hash-cow-seq'));
+      expect(cowReel2.getAttribute('data-ytai-masked')).toBe('true');
+      expect(cowReel2.querySelector(':scope > [data-ytai-role="mask-overlay"]')).not.toBeNull();
     } finally {
       scanner.stop();
       window.history.replaceState({}, '', '/');

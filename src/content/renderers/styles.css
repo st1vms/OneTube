@@ -92,7 +92,7 @@ html[dark] {
 }
 
 /* Revealed-Blocked State — mirrors highlighted cards in rose/crimson with a top-right Hide chip */
-[data-ytai-revealed-blocked="true"]:not(ytd-reel-video-renderer) {
+[data-ytai-revealed-blocked="true"]:not(ytd-reel-video-renderer):not(ytd-reel-video-renderer-cow) {
   position: relative !important;
   border-radius: 12px !important;
   outline: 2px solid var(--ytai-hide-glow, #fb7185) !important;
@@ -100,7 +100,8 @@ html[dark] {
   box-shadow: 0 0 18px -2px color-mix(in srgb, var(--ytai-hide-glow, #fb7185) 54%, transparent) !important;
 }
 
-ytd-reel-video-renderer[data-ytai-revealed-blocked="true"] {
+ytd-reel-video-renderer[data-ytai-revealed-blocked="true"],
+ytd-reel-video-renderer-cow[data-ytai-revealed-blocked="true"] {
   position: relative !important;
 }
 
@@ -251,7 +252,8 @@ html:not([dark]) .ytai-rehide-chip:hover {
 }
 
 /* Highlighted Shorts 9:16 Glow Frame & Rule Pills */
-ytd-reel-video-renderer[data-ytai-highlighted-short="true"] {
+ytd-reel-video-renderer[data-ytai-highlighted-short="true"],
+ytd-reel-video-renderer-cow[data-ytai-highlighted-short="true"] {
   position: relative !important;
 }
 
@@ -360,7 +362,8 @@ ytd-reel-video-renderer[data-ytai-highlighted-short="true"] {
   pointer-events: none !important;
 }
 
-ytd-reel-video-renderer:not([data-ytai-masked="true"]) .ytai-shorts-player-hidden {
+ytd-reel-video-renderer:not([data-ytai-masked="true"]) .ytai-shorts-player-hidden,
+ytd-reel-video-renderer-cow:not([data-ytai-masked="true"]) .ytai-shorts-player-hidden {
   opacity: revert !important;
   visibility: revert !important;
   pointer-events: revert !important;

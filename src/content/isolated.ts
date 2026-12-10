@@ -281,7 +281,8 @@ const shortsScanner = new PreloadedShortsScanner(
     });
   },
   () => schedulePublishLivePageStats(),
-  requestMainWorldShortsNavigate
+  requestMainWorldShortsNavigate,
+  (level, event, message, data) => contentDiag.log('dom', level, event, message, data)
 );
 
 const watchMonitor = new WatchPageMonitor({

@@ -1610,6 +1610,9 @@ interface PolymerReelData {
 }
 
 const VALID_YT_VIDEO_ID_RE = /^[a-zA-Z0-9_-]{11}$/;
+const SHORTS_RENDERER_SELECTOR = 'ytd-reel-video-renderer, ytd-reel-video-renderer-cow';
+const ACTIVE_SHORTS_RENDERER_SELECTOR =
+  'ytd-reel-video-renderer[is-active], ytd-reel-video-renderer-cow[is-active]';
 const SKIP_POLYMER_REEL_KEY_RE =
   /watchEndpoint|pivot|sound|audio|remix|suggested|related|channel|avatar|comment|subscribe|share|playlist/i;
 
@@ -1682,11 +1685,18 @@ function readPolymerReelInfo(
       data?: PolymerReelData;
       __data?: PolymerReelData & { data?: PolymerReelData };
       __dataHost?: { data?: PolymerReelData };
+      __templatizeInstance?: {
+        __data?: PolymerReelData & {
+          data?: PolymerReelData;
+          currentEndpoint?: PolymerReelData['reelWatchEndpoint'];
+        };
+      };
       playerData?: PolymerReelData;
       inst?: { data?: PolymerReelData };
       controllerProxy?: { data?: PolymerReelData };
     };
 
+    const tempData = anyEl.__templatizeInstance?.__data;
     let videoId: string | undefined;
     if (typeof anyEl.reelWatchEndpoint?.videoId === 'string' && VALID_YT_VIDEO_ID_RE.test(anyEl.reelWatchEndpoint.videoId)) {
       videoId = anyEl.reelWatchEndpoint.videoId;
@@ -1700,6 +1710,8 @@ function readPolymerReelInfo(
       anyEl.data,
       anyEl.__data?.data,
       anyEl.__data,
+      tempData?.data,
+      tempData,
       anyEl.inst?.data,
       anyEl.controllerProxy?.data,
     ].filter((s): s is PolymerReelData => Boolean(s && typeof s === 'object'));
@@ -1804,6 +1816,14 @@ function readPolymerReelInfo(
       }
     }
 
+    if (
+      !videoId &&
+      typeof tempData?.currentEndpoint?.videoId === 'string' &&
+      VALID_YT_VIDEO_ID_RE.test(tempData.currentEndpoint.videoId)
+    ) {
+      videoId = tempData.currentEndpoint.videoId;
+    }
+
     if (!videoId && !isAd) return null;
     return { videoId, title, channelName, description, tags, isAd };
   } catch {
@@ -1813,7 +1833,7 @@ function readPolymerReelInfo(
 
 function syncShortsReelAttributes(): void {
   if (!window.location.pathname.startsWith('/shorts')) return;
-  const reels = [...document.querySelectorAll<HTMLElement>('ytd-reel-video-renderer')];
+  const reels = [...document.querySelectorAll<HTMLElement>(SHORTS_RENDERER_SELECTOR)];
   const infos = reels.map((reel) => ({ reel, info: readPolymerReelInfo(reel) }));
 
   // Count how many distinct reels reported each videoId so a shared/stale Polymer property
@@ -1875,14 +1895,15 @@ function controlShortsPlayer(action: 'pause' | 'play'): void {
   // already scrolled away from a blocked Short onto a clean unmasked Short!
   if (action === 'pause') {
     const sharedPlayer = document.getElementById('shorts-player');
-    const playerReel = sharedPlayer?.closest<HTMLElement>('ytd-reel-video-renderer');
+    const playerReel = sharedPlayer?.closest<HTMLElement>(SHORTS_RENDERER_SELECTOR);
     if (playerReel && playerReel.getAttribute('data-ytai-masked') !== 'true') {
       const prRect = playerReel.getBoundingClientRect();
       if (prRect.height === 0 || prRect.bottom > 0) {
         return;
       }
     }
-    const activeReel = document.querySelector<HTMLElement>('ytd-reel-video-renderer[is-active]');
+    const activeReel =
+      document.querySelector<HTMLElement>(ACTIVE_SHORTS_RENDERER_SELECTOR) ?? playerReel;
     if (activeReel) {
       if (activeReel.getAttribute('data-ytai-masked') !== 'true') {
         return;
@@ -1902,7 +1923,9 @@ function controlShortsPlayer(action: 'pause' | 'play'): void {
   const candidates = [
     document.getElementById('shorts-player'),
     document.querySelector('ytd-shorts #shorts-player'),
-    document.querySelector('ytd-reel-video-renderer[is-active] #shorts-player'),
+    document.querySelector(
+      'ytd-reel-video-renderer[is-active] #shorts-player, ytd-reel-video-renderer-cow[is-active] #shorts-player, ytd-reel-video-renderer-cow #shorts-player'
+    ),
   ];
   for (const el of candidates) {
     if (!el) continue;
@@ -1921,7 +1944,7 @@ function controlShortsPlayer(action: 'pause' | 'play'): void {
     }
   }
   const videos = document.querySelectorAll<HTMLVideoElement>(
-    '#shorts-player video, ytd-shorts video.html5-main-video, ytd-reel-video-renderer[is-active] video'
+    '#shorts-player video, ytd-shorts video.html5-main-video, ytd-reel-video-renderer[is-active] video, ytd-reel-video-renderer-cow video'
   );
   for (const v of videos) {
     try {
