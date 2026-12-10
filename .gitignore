@@ -1,7 +1,9 @@
 node_modules/
 dist/
 dist-cws/
+dist-cws-*/
 dist-bundled/
+dist-bundled-*/
 models/
 *.zip
 *.crx

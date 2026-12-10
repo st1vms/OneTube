@@ -295,24 +295,27 @@ function updateStatus(status: ModelStatus): void {
 }
 
 async function dataUrlToBlob(dataUrl: string): Promise<Blob> {
-  const match = /^data:([^;,]+)?(?:;base64)?,(.*)$/i.exec(dataUrl);
-  if (match && /;base64,/i.test(dataUrl.slice(0, 64))) {
-    const mime = match[1] || 'image/jpeg';
-    const binary = atob(match[2]);
+  if (!dataUrl.startsWith('data:')) {
+    throw new Error('Expected a data: URL');
+  }
+  const commaIdx = dataUrl.indexOf(',');
+  if (commaIdx === -1) {
+    throw new Error('Malformed data: URL');
+  }
+  const header = dataUrl.slice(5, commaIdx);
+  const payload = dataUrl.slice(commaIdx + 1);
+  const parts = header.split(';');
+  const mime = parts[0] || 'image/jpeg';
+  const isBase64 = parts.slice(1).some((p) => p.toLowerCase() === 'base64');
+  if (isBase64) {
+    const binary = atob(payload);
     const bytes = new Uint8Array(binary.length);
     for (let i = 0; i < binary.length; i++) {
       bytes[i] = binary.charCodeAt(i);
     }
     return new Blob([bytes], { type: mime });
   }
-  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
-  const timer = controller ? setTimeout(() => controller.abort(), 5000) : null;
-  try {
-    const res = await fetch(dataUrl, controller ? { signal: controller.signal } : undefined);
-    return await res.blob();
-  } finally {
-    if (timer !== null) clearTimeout(timer);
-  }
+  return new Blob([decodeURIComponent(payload)], { type: mime });
 }
 
 async function ensureRuleEmbeddings(): Promise<void> {
@@ -3584,6 +3587,11 @@ self.addEventListener('unhandledrejection', (event) => {
 });
 
 self.onmessage = (event: MessageEvent<WorkerInbound>) => {
+  // Dedicated Worker parent messages carry an empty origin ('') per HTML spec;
+  // reject any message explicitly originating from a foreign origin.
+  if (event.origin && event.origin !== self.location.origin) {
+    return;
+  }
   const msg = event.data;
 
   switch (msg.type) {

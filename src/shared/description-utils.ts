@@ -7,6 +7,50 @@
 
 import type { StructuredVideoInfoItem, StructuredVideoInfoKind } from './types';
 
+function isYouTubeMusicUrl(rawUrl: string): boolean {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return false;
+  const lower = trimmed.toLowerCase();
+  if (lower === '/music' || lower.startsWith('/music/') || lower.startsWith('/music?')) {
+    return true;
+  }
+  try {
+    const normalized = trimmed.startsWith('//') ? `https:${trimmed}` : trimmed;
+    const parsed = new URL(normalized, 'https://www.youtube.com');
+    const host = parsed.hostname.toLowerCase();
+    if (host === 'music.youtube.com') return true;
+    if (host === 'www.youtube.com' || host === 'youtube.com' || host === 'm.youtube.com') {
+      const pathname = parsed.pathname.toLowerCase();
+      return pathname === '/music' || pathname.startsWith('/music/');
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+function isGoogleMapsUrl(rawUrl: string): boolean {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return false;
+  const lower = trimmed.toLowerCase();
+  if (lower === '/maps' || lower.startsWith('/maps/') || lower.startsWith('/maps?')) {
+    return true;
+  }
+  try {
+    const normalized = trimmed.startsWith('//') ? `https:${trimmed}` : trimmed;
+    const parsed = new URL(normalized, 'https://www.youtube.com');
+    const host = parsed.hostname.toLowerCase();
+    const pathname = parsed.pathname.toLowerCase();
+    if (host === 'maps.google.com') return true;
+    if (host === 'google.com' || host === 'www.google.com') {
+      return pathname === '/maps' || pathname.startsWith('/maps/');
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
 const PLATFORM_SPAM_TAGS = new Set([
   'short',
   'shorts',
@@ -388,7 +432,7 @@ function inspectStructuredNodeSignals(
     }
     if (typeof obj.canonicalBaseUrl === 'string') {
       const u = obj.canonicalBaseUrl.toLowerCase();
-      if (u.startsWith('/music') || u.includes('music.youtube.com')) isMusic = true;
+      if (isYouTubeMusicUrl(obj.canonicalBaseUrl)) isMusic = true;
       if (u.startsWith('/gaming')) isGaming = true;
       if (
         u.startsWith('/movies') ||
@@ -404,7 +448,7 @@ function inspectStructuredNodeSignals(
     }
     if (typeof obj.url === 'string') {
       const u = obj.url.toLowerCase();
-      if (u === '/music' || u.startsWith('/music/') || u.includes('music.youtube.com')) {
+      if (isYouTubeMusicUrl(obj.url)) {
         isMusic = true;
       }
       if (u === '/gaming' || u.startsWith('/gaming/')) {
@@ -421,7 +465,7 @@ function inspectStructuredNodeSignals(
       ) {
         isEntity = true;
       }
-      if (u.includes('google.com/maps') || u.includes('/maps')) isLocation = true;
+      if (isGoogleMapsUrl(obj.url)) isLocation = true;
     }
     if (
       'productMetadata' in obj ||
@@ -1379,8 +1423,7 @@ export function extractVerifiedMusicCategoryFromInitialData(
       return true;
     }
     if (typeof obj.url === 'string') {
-      const u = obj.url.toLowerCase();
-      if (u === '/music' || u.startsWith('/music/') || u.includes('music.youtube.com')) {
+      if (isYouTubeMusicUrl(obj.url)) {
         return true;
       }
     }

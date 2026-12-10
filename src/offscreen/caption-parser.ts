@@ -3,17 +3,61 @@ import type { CaptionCue, CaptionWindow, CardCaptionSegment } from '../shared/ty
 
 export { stripCaptionStageCues };
 
+const XML_ENTITY_MAP: Record<string, string> = {
+  '&amp;': '&',
+  '&lt;': '<',
+  '&gt;': '>',
+  '&quot;': '"',
+  '&apos;': "'",
+};
+
 function decodeXmlEntities(text: string): string {
   return text
-    .replace(/&amp;/g, '&')
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/&quot;/g, '"')
-    .replace(/&#39;/g, "'")
-    .replace(/&#x([0-9a-fA-F]+);/g, (_, hex) => String.fromCodePoint(parseInt(hex, 16)))
-    .replace(/&#(\d+);/g, (_, dec) => String.fromCodePoint(parseInt(dec, 10)))
+    .replace(/&(?:amp|lt|gt|quot|apos|#x[0-9a-fA-F]+|#\d+);/g, (entity) => {
+      if (entity in XML_ENTITY_MAP) {
+        return XML_ENTITY_MAP[entity];
+      }
+      if (entity.startsWith('&#x') || entity.startsWith('&#X')) {
+        const codePoint = parseInt(entity.slice(3, -1), 16);
+        return Number.isFinite(codePoint) && codePoint >= 0 && codePoint <= 0x10ffff
+          ? String.fromCodePoint(codePoint)
+          : entity;
+      }
+      if (entity.startsWith('&#')) {
+        const codePoint = parseInt(entity.slice(2, -1), 10);
+        return Number.isFinite(codePoint) && codePoint >= 0 && codePoint <= 0x10ffff
+          ? String.fromCodePoint(codePoint)
+          : entity;
+      }
+      return entity;
+    })
     .replace(/\s+/g, ' ')
     .trim();
+}
+
+function stripXmlTags(input: string, collapseInlineSTag: boolean): string {
+  let out = '';
+  let i = 0;
+  while (i < input.length) {
+    if (input[i] === '<') {
+      const closeIdx = input.indexOf('>', i + 1);
+      if (closeIdx === -1) {
+        out += ' ';
+        break;
+      }
+      const tagInner = input.slice(i + 1, closeIdx).trim();
+      const isInlineSTag =
+        collapseInlineSTag && /^\/?s(?:\s|$)/i.test(tagInner);
+      if (!isInlineSTag) {
+        out += ' ';
+      }
+      i = closeIdx + 1;
+      continue;
+    }
+    out += input[i];
+    i++;
+  }
+  return out;
 }
 
 export function parseJson3Captions(rawJson: string): CaptionCue[] {
@@ -70,7 +114,7 @@ export function parseXmlCaptions(rawXml: string): CaptionCue[] {
 
     const startSec = parseFloat(startMatch[1]);
     const durSec = durMatch ? parseFloat(durMatch[1]) : 3.0;
-    const text = stripCaptionStageCues(decodeXmlEntities(rawBody.replace(/<[^>]+>/g, ' ')));
+    const text = stripCaptionStageCues(decodeXmlEntities(stripXmlTags(rawBody, false)));
     if (!text) continue;
 
     cues.push({
@@ -99,10 +143,7 @@ export function parseXmlCaptions(rawXml: string): CaptionCue[] {
     if (!Number.isFinite(startMs)) continue;
 
     // Preserve intra-word/contraction joins inside <s>...</s> segments while converting <br/>/other tags to spaces
-    const stripped = rawBody
-      .replace(/<br\s*\/?>/gi, ' ')
-      .replace(/<\/?s\b[^>]*>/gi, '')
-      .replace(/<[^>]+>/g, ' ');
+    const stripped = stripXmlTags(rawBody, true);
     const text = stripCaptionStageCues(decodeXmlEntities(stripped));
     if (!text) continue;
 

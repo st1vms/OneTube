@@ -14,7 +14,6 @@ if (modeArg !== 'cws' && modeArg !== 'bundled') {
 
 const ROOT = path.resolve('.');
 const SRC = path.resolve('src');
-const OUT_DIR = path.resolve(modeArg === 'bundled' ? 'dist-bundled' : 'dist-cws');
 const PACKAGE_JSON = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
 const APP_VERSION = String(PACKAGE_JSON.version ?? '').trim();
 if (!APP_VERSION) {
@@ -22,6 +21,9 @@ if (!APP_VERSION) {
   process.exit(1);
 }
 const MANIFEST_VERSION = APP_VERSION.split('-')[0].split('+')[0];
+const OUT_DIR = path.resolve(
+  modeArg === 'bundled' ? `dist-bundled-v${APP_VERSION}` : `dist-cws-v${APP_VERSION}`
+);
 
 function copyDirRecursive(src, dest) {
   if (!fs.existsSync(src)) return;
