@@ -7691,12 +7691,14 @@ describe('Feed Card Masking, Multi-Filter Support & Hover Isolation', () => {
 
       // 1. Collapse shelf -> subsequent scanNow() MUST NOT prune relocated card!
       shelf.querySelector<HTMLButtonElement>('.ytai-shelf-header .ytai-btn')!.click();
+      expect(shelf.classList.contains('ytai-shelf--collapsed')).toBe(true);
       expect(shelf.querySelector<HTMLElement>('.ytai-shelf-grid')?.style.display).toBe('none');
       scanner.scanNow();
       expect(document.getElementById('ytai-feed-highlight-shelf')).not.toBeNull();
       expect(shelf.contains(card)).toBe(true);
       // Expand back
       shelf.querySelector<HTMLButtonElement>('.ytai-shelf-header .ytai-btn')!.click();
+      expect(shelf.classList.contains('ytai-shelf--collapsed')).toBe(false);
 
       // 2. Polymer recycles the relocated card in place to another videoId -> restores to anchor & queues new ID
       batches.length = 0;

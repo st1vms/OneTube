@@ -1429,6 +1429,7 @@ export class HighlightShelfController {
 
     this.syncToggleButton();
 
+    container.classList.toggle('ytai-shelf--collapsed', this.collapsed);
     this.listEl.style.display = this.collapsed ? 'none' : '';
     if (this.collapsed) {
       this.stopActivePreview();

@@ -722,6 +722,15 @@ ytd-browse ytd-section-list-renderer > .ytai-shelf--horizontal {
   margin-bottom: 12px;
 }
 
+.ytai-shelf--collapsed {
+  padding-top: 12px;
+  padding-bottom: 12px;
+}
+
+.ytai-shelf--collapsed .ytai-shelf-header {
+  margin-bottom: 0;
+}
+
 .ytai-shelf-title {
   display: inline-flex;
   align-items: center;
