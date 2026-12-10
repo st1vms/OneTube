@@ -29,6 +29,8 @@
 
 ## Build & Installation
 
+> **Prebuilt Releases:** Prebuilt `onetube-cws-v<version_slug>` and `onetube-bundled-v<version_slug>` archives can also be downloaded directly in `.zip` or `.tar.gz` format from the [GitHub Releases](https://github.com/st1vms/OneTube/releases) page. Extract the downloaded archive and load the unpacked folder using [Step 4](#4-load-in-any-chromium-browser).
+
 ### 1. Install Dependencies
 ```bash
 npm install
@@ -55,7 +57,7 @@ npm run package:bundled
 ### 4. Load in Any Chromium Browser
 1. Open `chrome://extensions` (or `edge://extensions`, `brave://extensions`, `vivaldi://extensions`).
 2. Enable **Developer mode**.
-3. Click **Load unpacked** and select `dist/onetube-cws-v<version_slug>` (or `dist/onetube-bundled-v<version_slug>`).
+3. Click **Load unpacked** and select `dist/onetube-cws-v<version_slug>` (or `dist/onetube-bundled-v<version_slug>`, or the folder extracted from a [GitHub Releases](https://github.com/st1vms/OneTube/releases) `.zip` / `.tar.gz` archive).
 
 ## Testing & Verification
 ```bash
