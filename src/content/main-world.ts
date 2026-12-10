@@ -957,7 +957,6 @@ const SHORTS_AD_POLYMER_KEYS = new Set([
   'adDetailsLineViewModel',
   'adMetadataViewModel',
   'adPlayerOverlayViewModel',
-  'adClientParams',
   'adInfoRenderer',
   'sponsoredBadge',
   'sponsoredLabel',
@@ -979,6 +978,13 @@ const SKIP_AD_MARKER_SUBTREE_KEYS = new Set([
   'frameworkUpdates',
   'desktopTopbar',
   'topbar',
+  // Sequence containers hold OTHER upcoming Shorts (some of which may be ads); an ad later in
+  // the feed must never flag the Short currently being inspected.
+  'entries',
+  'contents',
+  'sequenceContinuation',
+  'replacementEndpoint',
+  'currentEndpoint',
 ]);
 
 function hasShortsAdMarker(root: unknown, maxDepth = 6): boolean {
