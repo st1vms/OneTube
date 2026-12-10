@@ -613,7 +613,7 @@ window.addEventListener('message', (event: MessageEvent) => {
       category: data.category || prev?.category,
       structuredInfo: mergedStructured.length > 0 ? mergedStructured : undefined,
       isLive: Boolean(data.isLive || prev?.isLive) || undefined,
-      isAd: Boolean(data.isAd || prev?.isAd),
+      isAd: data.isAd !== undefined ? Boolean(data.isAd) : Boolean(prev?.isAd),
       isAgeRestricted: Boolean(data.isAgeRestricted || prev?.isAgeRestricted) || undefined,
     };
     if (pendingVideoMetaByVideo.size >= 250 && !pendingVideoMetaByVideo.has(data.videoId)) {

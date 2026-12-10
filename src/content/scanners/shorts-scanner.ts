@@ -20,15 +20,16 @@ import {
   type ShortsHighlightNavHint,
 } from '../renderers/shorts-highlight';
 import {
+  detectShortsAdReason,
   extractOwnReelThumbnailUrl,
   extractPreloadedShortInput,
   extractReelOwnVideoId,
   extractShortDomText,
   extractShortsAdMeta,
   hasOwnReelPreloadSignal,
-  isShortsAdElement,
   type ShortDomStaleGuard,
   type ShortMetaFallback,
+  type ShortsAdDetectionReason,
   YT_SELECTORS,
 } from '../selectors';
 
@@ -783,7 +784,7 @@ export class PreloadedShortsScanner {
       category: meta.category || prev?.category,
       structuredInfo: mergedStructured.length > 0 ? mergedStructured : undefined,
       isLive: Boolean(meta.isLive || prev?.isLive) || undefined,
-      isAd: Boolean(meta.isAd || prev?.isAd),
+      isAd: meta.isAd !== undefined ? Boolean(meta.isAd) : Boolean(prev?.isAd),
       isAgeRestricted: Boolean(meta.isAgeRestricted || prev?.isAgeRestricted) || undefined,
     };
     if (this.metaByVideoId.size >= MAX_CACHED_META && !this.metaByVideoId.has(videoId)) {
@@ -792,17 +793,31 @@ export class PreloadedShortsScanner {
     }
     this.metaByVideoId.set(videoId, merged);
 
+    if (prev?.isAd && !merged.isAd) {
+      const trackedAd = this.trackedByVideoId.get(videoId);
+      if (trackedAd?.isAdBlock) {
+        removeMaskFromCard(trackedAd.element);
+        removeRevealedBlockedState(trackedAd.element);
+        this.trackedByVideoId.delete(videoId);
+        this.reportedAdKeys.delete(videoId);
+        this.enforcePausedOnBlockedActive();
+        if (this.active && this.masterEnabled) {
+          this.scheduleScan();
+        }
+      }
+    }
+
     if (merged.isAd) {
       this.blockedResultsByVideoId.delete(videoId);
       this.highlightQueue.remove(videoId);
       if (this.hideShortsAds && this.active && this.masterEnabled) {
         const tracked = this.trackedByVideoId.get(videoId);
-        if (tracked && tracked.element.isConnected) {
+        if (tracked && tracked.element.isConnected && this.isReelAd(tracked.element, videoId)) {
           removeHighlightedShortState(tracked.element);
           this.applyShortsAdBlock(tracked.element, videoId);
         } else {
           for (const reel of document.querySelectorAll<HTMLElement>(YT_SELECTORS.shortsRenderer)) {
-            if (this.resolveReelVideoId(reel) === videoId) {
+            if (this.resolveReelVideoId(reel) === videoId && this.isReelAd(reel, videoId)) {
               removeHighlightedShortState(reel);
               this.applyShortsAdBlock(reel, videoId);
               break;
@@ -947,6 +962,9 @@ export class PreloadedShortsScanner {
         removeRevealedBlockedState(rec.element);
         removeHighlightedShortState(rec.element);
       }
+      this.trackedByVideoId.clear();
+      this.reportedAdKeys.clear();
+      this.lastDiagSig = '';
       this.highlightQueue.clear();
       this.releasePlaybackLock();
       this.onPageStatsChanged?.();
@@ -1172,7 +1190,7 @@ export class PreloadedShortsScanner {
       // Reel already switched its own live ID to a different video -> `videoId` is the prior organic Short!
       return false;
     }
-    if (liveOwnId === videoId && isShortsAdElement(reel)) {
+    if (liveOwnId === videoId && detectShortsAdReason(reel) !== null) {
       return true;
     }
     // If `videoId` has no live own ID on this newly-ad reel, do NOT treat an already-confirmed
@@ -1180,7 +1198,7 @@ export class PreloadedShortsScanner {
     if (this.highlightQueue.has(videoId) || this.sequenceByVideoId.has(videoId)) {
       return false;
     }
-    return isShortsAdElement(reel);
+    return detectShortsAdReason(reel) !== null;
   }
 
   public applyEvaluationResult(
@@ -1512,9 +1530,27 @@ export class PreloadedShortsScanner {
     this.onPageStatsChanged?.();
   }
 
+  private getReelAdReason(
+    reel: HTMLElement,
+    videoId?: string | null
+  ): ShortsAdDetectionReason | 'meta_is_ad' | null {
+    const domReason = detectShortsAdReason(reel);
+    if (domReason) return domReason;
+    if (videoId && this.metaByVideoId.get(videoId)?.isAd) {
+      // COW Shorts reuse a single reel element: a stale ID from the previous Short (an ad) must
+      // never flag the Short the reel currently owns. Trust the metadata flag only when this
+      // reel's own live ID matches `videoId` (or the reel has no own ID yet).
+      const liveOwn = extractReelOwnVideoId(reel);
+      if (liveOwn && liveOwn !== videoId) {
+        return null;
+      }
+      return 'meta_is_ad';
+    }
+    return null;
+  }
+
   private isReelAd(reel: HTMLElement, videoId?: string | null): boolean {
-    if (isShortsAdElement(reel)) return true;
-    return Boolean(videoId && this.metaByVideoId.get(videoId)?.isAd);
+    return this.getReelAdReason(reel, videoId) !== null;
   }
 
   private getOrCreateAdKey(reel: HTMLElement, liveOwnId: string | null): string {
@@ -1698,6 +1734,17 @@ export class PreloadedShortsScanner {
 
     if (!this.reportedAdKeys.has(adId)) {
       this.reportedAdKeys.add(adId);
+      const reason =
+        this.getReelAdReason(reel, liveOwnId ?? this.resolveReelVideoId(reel)) ?? 'dom_selector';
+      this.onDiagnostic?.(
+        'debug',
+        'shorts_ad_detected',
+        'Detected Shorts ad via structural/metadata signal',
+        {
+          reason,
+          isCow: reel.tagName.toLowerCase() === 'ytd-reel-video-renderer-cow',
+        }
+      );
       this.onShortsAdBlocked?.({
         videoId: adId,
         title: title || 'Sponsored Short',
@@ -2521,7 +2568,7 @@ export class PreloadedShortsScanner {
         }
       }
 
-      if (candidateId && this.metaByVideoId.get(candidateId)?.isAd) {
+      if (candidateId && this.metaByVideoId.get(candidateId)?.isAd && this.isReelAd(reel, candidateId)) {
         if (this.hideShortsAds) {
           this.applyShortsAdBlock(reel, candidateId);
           continue;

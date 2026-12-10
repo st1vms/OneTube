@@ -645,15 +645,26 @@ const SHORTS_AD_ELEMENT_SELECTOR = [
   'reel-player-overlay-renderer[is-ad]',
   'yt-shorts-ad-overlay',
   'shorts-ad-overlay',
-  '[class*="shorts-ad"]',
-  '[class*="ShortsAd"]',
-  '[class*="reel-ad"]',
-  '[class*="ReelAd"]',
-  '[class*="ad-avatar"]',
+  '[class*="shorts-ad-"]',
+  '[class*="ShortsAdOverlay"]',
+  '[class*="ShortsAdRenderer"]',
+  '[class*="reel-ad-"]',
+  '[class*="ReelAdOverlay"]',
+  '[class*="ReelAdRenderer"]',
+  '[class^="ad-avatar"]',
+  '[class*=" ad-avatar"]',
+  '[class*="yt-ad-avatar"]',
+  '[class*="AdAvatarLockup"]',
   '[class*="AdAvatar"]',
-  '[class*="ad-button"]',
+  '[class^="ad-button"]',
+  '[class*=" ad-button"]',
+  '[class*="yt-ad-button"]',
+  '[class*="AdButtonViewModel"]',
   '[class*="AdButton"]',
-  '[class*="ad-details-line"]',
+  '[class^="ad-details-line"]',
+  '[class*=" ad-details-line"]',
+  '[class*="yt-ad-details-line"]',
+  '[class*="AdDetailsLineViewModel"]',
   '[class*="AdDetailsLine"]',
   'a[href*="googleadservices.com"]',
   'a[href*="doubleclick.net"]',
@@ -678,15 +689,20 @@ const SHORTS_AD_ELEMENT_SELECTOR = [
 const SPONSORED_BADGE_TEXT_REGEX =
   /^(?:sponsored|sponsorizzato|anzeige|gesponsert|gesponsord|sponsoris[eé]|patrocinado|anuncio|promoted|annuncio|sponsoreret|sponsrad|sponsorlu|sponsorowane|reklama|реклама|スポンサー|広告|광고|贊助|赞助|إعلان|ممول|प्रायोजित)(?:\s*[·•|—-].{0,24})?$/i;
 
-export function isShortsAdElement(reelEl: HTMLElement): boolean {
-  if (
-    reelEl.hasAttribute('is-ad') ||
-    reelEl.getAttribute('data-ytai-reel-ad') === 'true' ||
-    reelEl.matches(SHORTS_AD_ELEMENT_SELECTOR)
-  ) {
-    return true;
+export type ShortsAdDetectionReason =
+  | 'dom_attr'
+  | 'polymer_attr'
+  | 'dom_selector'
+  | 'dom_badge_text';
+
+export function detectShortsAdReason(reelEl: HTMLElement): ShortsAdDetectionReason | null {
+  if (reelEl.getAttribute('data-ytai-reel-ad') === 'true') {
+    return 'polymer_attr';
   }
-  // Ignore our own mask/revealed/highlight overlays and the shared #shorts-player so we never self-match or cross-match reels
+  if (reelEl.hasAttribute('is-ad') || reelEl.matches(SHORTS_AD_ELEMENT_SELECTOR)) {
+    return 'dom_attr';
+  }
+  // Ignore our own mask/revealed/highlight overlays, hidden placeholders, and the shared #shorts-player so we never self-match or cross-match reels
   const adNodes = reelEl.querySelectorAll(SHORTS_AD_ELEMENT_SELECTOR);
   for (const adNode of adNodes) {
     if (
@@ -696,7 +712,10 @@ export function isShortsAdElement(reelEl: HTMLElement): boolean {
     ) {
       continue;
     }
-    return true;
+    if (isHiddenWithinCard(adNode, reelEl)) {
+      continue;
+    }
+    return 'dom_selector';
   }
   // Check lightweight badge/subtitle/metapanel nodes inside the reel overlay for localized "Sponsored"/"Sponsorizzato"
   const badgeNodes = reelEl.querySelectorAll(
@@ -728,13 +747,20 @@ export function isShortsAdElement(reelEl: HTMLElement): boolean {
     ) {
       continue;
     }
+    if (isHiddenWithinCard(node, reelEl)) {
+      continue;
+    }
     if (node.children.length > 2) continue;
     const txt = getCleanText(node);
     if (txt && txt.length <= 36 && SPONSORED_BADGE_TEXT_REGEX.test(txt)) {
-      return true;
+      return 'dom_badge_text';
     }
   }
-  return false;
+  return null;
+}
+
+export function isShortsAdElement(reelEl: HTMLElement): boolean {
+  return detectShortsAdReason(reelEl) !== null;
 }
 
 /**

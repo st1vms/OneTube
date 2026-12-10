@@ -1765,6 +1765,109 @@ describe('Preloaded Shorts Scanner', () => {
     expect(isShortsAdElement(document.getElementById('organic-sponsored-title')!)).toBe(false);
   });
 
+  it('ignores hidden ad placeholder templates and substring class collisions while keeping visible Shorts ads blocked', () => {
+    document.body.innerHTML = `
+      <ytd-shorts id="shorts-container">
+        <ytd-reel-video-renderer-cow id="hidden-ad-template" data-ytai-reel-vid="orgHidden01">
+          <div hidden>
+            <ad-avatar-lockup-view-model><span>Placeholder</span></ad-avatar-lockup-view-model>
+          </div>
+          <div style="display: none;">
+            <span aria-label="Sponsored">Sponsored</span>
+          </div>
+        </ytd-reel-video-renderer-cow>
+        <ytd-reel-video-renderer-cow id="organic-class-collision" data-ytai-reel-vid="orgClass002">
+          <div class="shorts-adaptive-overlay reel-adaptive-controls">
+            <button class="download-button reload-button"></button>
+          </div>
+        </ytd-reel-video-renderer-cow>
+        <ytd-reel-video-renderer-cow id="visible-real-ad">
+          <ad-avatar-lockup-view-model><span>Brand</span></ad-avatar-lockup-view-model>
+        </ytd-reel-video-renderer-cow>
+      </ytd-shorts>
+    `;
+
+    expect(isShortsAdElement(document.getElementById('hidden-ad-template')!)).toBe(false);
+    expect(isShortsAdElement(document.getElementById('organic-class-collision')!)).toBe(false);
+    expect(isShortsAdElement(document.getElementById('visible-real-ad')!)).toBe(true);
+  });
+
+  it('never falsely blocks an organic COW Short as an ad when enabling Hide Ads in Shorts after disabled browsing, and clears prior isAd flags cleanly', () => {
+    window.history.replaceState({}, '', '/shorts/Z_3pyxx0_Dc');
+    document.body.innerHTML = `
+      <ytd-shorts id="shorts-container">
+        <div id="reel-overlay-container">
+          <ytd-reel-video-renderer-cow data-ytai-reel-vid="Z_3pyxx0_Dc">
+            <div id="short-video-container">
+              <div id="shorts-player">
+                <video class="video-stream html5-main-video"></video>
+              </div>
+            </div>
+          </ytd-reel-video-renderer-cow>
+          <div id="ads-overlay"></div>
+          <yt-shorts-video-title-view-model><h2>Organic Book Short</h2></yt-shorts-video-title-view-model>
+          <yt-reel-channel-bar-view-model><a href="/@AlfieCastley">Alfie Castley</a></yt-reel-channel-bar-view-model>
+        </div>
+      </ytd-shorts>
+    `;
+
+    const cowReel = document.querySelector<HTMLElement>('ytd-reel-video-renderer-cow')!;
+    const adBlockedEvents: string[] = [];
+    const requested: VideoCardInput[] = [];
+    const scanner = new PreloadedShortsScanner(
+      (batch) => requested.push(...batch),
+      undefined,
+      (info) => adBlockedEvents.push(info.videoId)
+    );
+
+    try {
+      // Loaded /shorts/Z_3pyxx0_Dc with master toggle OFF, then enabled with Hide Ads in Shorts ON:
+      // an organic COW reel (no ad markers anywhere) must NEVER be blocked as an ad
+      scanner.start('hash-off', false, false);
+      scanner.ingestVideoMeta('Z_3pyxx0_Dc', {
+        title: 'Organic Book Short',
+        channelName: 'Alfie Castley',
+      });
+
+      scanner.onRulesOrSettingsUpdated('hash-on', true, true);
+      expect(cowReel.hasAttribute('data-ytai-masked')).toBe(false);
+      expect(adBlockedEvents).toHaveLength(0);
+      expect(requested.some((v) => v.videoId === 'Z_3pyxx0_Dc')).toBe(true);
+
+      // A real ad flagged ONLY by authoritative metadata on a COW reel that already has a stamped
+      // own videoId (and no DOM ad badge) must still be blocked, and a later non-ad Polymer sync
+      // (which passes no isAd) must not clear it
+      const adReel = document.createElement('ytd-reel-video-renderer-cow');
+      adReel.setAttribute('data-ytai-reel-vid', 'realAdMeta1');
+      adReel.innerHTML = `<h2 class="title">Brand Promo</h2>`;
+      document.getElementById('shorts-container')!.appendChild(adReel);
+      scanner.ingestVideoMeta('realAdMeta1', { title: 'Brand Promo', isAd: true });
+      expect(adReel.getAttribute('data-ytai-masked')).toBe('true');
+      scanner.ingestVideoMeta('realAdMeta1', { title: 'Brand Promo', channelName: 'Brand' });
+      expect(adReel.getAttribute('data-ytai-masked')).toBe('true');
+
+      // Explicit authoritative isAd: false clears a stale ad block immediately
+      scanner.ingestVideoMeta('realAdMeta1', { title: 'Brand Promo', isAd: false });
+      expect(adReel.hasAttribute('data-ytai-masked')).toBe(false);
+
+      // Even if a non-COW reel lacked data-ytai-reel-vid during a stale isAd block,
+      // an explicit isAd: false metadata update clears the stale ad block immediately
+      const fallbackReel = document.createElement('ytd-reel-video-renderer');
+      fallbackReel.setAttribute('data-video-id', 'staleAdClr1');
+      fallbackReel.innerHTML = `<h2 class="title">Organic Short</h2>`;
+      document.getElementById('shorts-container')!.appendChild(fallbackReel);
+
+      scanner.ingestVideoMeta('staleAdClr1', { title: 'Organic Short', isAd: true });
+      expect(fallbackReel.getAttribute('data-ytai-masked')).toBe('true');
+
+      scanner.ingestVideoMeta('staleAdClr1', { title: 'Organic Short', isAd: false });
+      expect(fallbackReel.hasAttribute('data-ytai-masked')).toBe(false);
+    } finally {
+      scanner.stop();
+      window.history.replaceState({}, '', '/');
+    }
+  });
+
   it('hides, mutes, pauses, reveals, and live-toggles Shorts ads (including ads without 11-char IDs) under Hide Ads in Shorts', () => {
     window.history.pushState({}, '', '/shorts/orgInit0001');
     Object.defineProperty(window, 'innerHeight', { value: 900, configurable: true });
