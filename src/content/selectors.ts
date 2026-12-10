@@ -296,11 +296,29 @@ const CHANNEL_URL_TIER_SELECTORS = [
   CHANNEL_FALLBACK_LINK_SELECTOR,
 ] as const;
 
+function isInsideCustomShelfCard(el: Element): boolean {
+  return Boolean(el.closest('.ytai-shelf') && !el.closest('.ytai-shelf-native-host'));
+}
+
+export function isYouTubeShortCardElement(
+  el: HTMLElement | null | undefined,
+  videoUrl?: string
+): boolean {
+  if (videoUrl?.includes('/shorts/')) return true;
+  if (!el) return false;
+  if (el.matches('ytm-shorts-lockup-view-model, ytd-reel-item-renderer')) return true;
+  if (el.querySelector('ytm-shorts-lockup-view-model, ytd-reel-item-renderer')) return true;
+  if (el.closest('ytd-rich-shelf-renderer[is-shorts], ytd-reel-shelf-renderer')) return true;
+  return false;
+}
+
 export function extractCardChannelUrl(cardEl: HTMLElement): string | undefined {
   for (const selector of CHANNEL_URL_TIER_SELECTORS) {
     for (const el of cardEl.querySelectorAll<HTMLAnchorElement>(selector)) {
       if (el.closest(DESCRIPTION_SNIPPET_ANCESTOR_SELECTOR)) continue;
-      if (el.closest('.ytai-shelf')) continue;
+      if (isInsideCustomShelfCard(el) || el.closest('.ytai-shelf-native-footer, [data-ytai-role]')) {
+        continue;
+      }
       const normalized = normalizeYouTubeChannelUrl(el.getAttribute('href'));
       if (normalized) return normalized;
     }
@@ -310,7 +328,9 @@ export function extractCardChannelUrl(cardEl: HTMLElement): string | undefined {
 
 export function extractCardAnimatedPreviewUrl(cardEl: HTMLElement): string | undefined {
   for (const img of cardEl.querySelectorAll<HTMLImageElement>('img')) {
-    if (img.closest('.ytai-shelf')) continue;
+    if (isInsideCustomShelfCard(img) || img.closest('.ytai-shelf-native-footer, [data-ytai-role]')) {
+      continue;
+    }
     const candidate =
       normalizeYouTubeAnimatedPreviewUrl(img.currentSrc) ??
       normalizeYouTubeAnimatedPreviewUrl(img.getAttribute('src'));
@@ -330,8 +350,9 @@ export function extractCardInput(
   surface: SurfaceType,
   priority: number
 ): VideoCardInput | null {
-  // Ignore cards we ourselves rendered inside our Highlighted Shelf
-  if (cardEl.closest('.ytai-shelf')) return null;
+  // Ignore custom fallback cards we ourselves rendered inside our Highlighted Shelf,
+  // while still allowing relocated native YouTube cards inside `.ytai-shelf-native-host` to be re-scanned.
+  if (isInsideCustomShelfCard(cardEl)) return null;
 
   // Never scan, filter, or highlight YouTube promoted ads (Mixes, playlists, music, and live videos ARE scanned!)
   if (cardEl.matches(AD_ELEMENT_SELECTOR) || cardEl.querySelector(AD_ELEMENT_SELECTOR)) {
@@ -1066,8 +1087,12 @@ export function isInsideHiddenYouTubePage(el: Element): boolean {
   let cur: Element | null = el;
   while (cur) {
     if (cur.hasAttribute('hidden')) return true;
-    const styleAttr = cur.getAttribute('style');
-    if (styleAttr && /display\s*:\s*none/i.test(styleAttr)) return true;
+    const isCollapsedShelfList =
+      cur.classList?.contains('ytai-shelf-grid') || cur.classList?.contains('ytai-shelf-list');
+    if (!isCollapsedShelfList) {
+      const styleAttr = cur.getAttribute('style');
+      if (styleAttr && /display\s*:\s*none/i.test(styleAttr)) return true;
+    }
     cur = cur.parentElement;
   }
   return false;

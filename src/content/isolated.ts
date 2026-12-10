@@ -692,6 +692,30 @@ function handleSpaNavigation(triggerRescanIfUnchanged = false, delayMs = 30): vo
   }, delayMs);
 }
 
+window.addEventListener('yt-navigate-start', (event) => {
+  const detail = (
+    event as CustomEvent<{
+      url?: string;
+      endpoint?: { commandMetadata?: { webCommandMetadata?: { url?: string } } };
+    }>
+  ).detail;
+  const rawNextUrl =
+    detail?.url ?? detail?.endpoint?.commandMetadata?.webCommandMetadata?.url ?? '';
+  if (rawNextUrl) {
+    try {
+      const nextUrl = new URL(rawNextUrl, window.location.origin);
+      if (nextUrl.href !== currentHref && classifyYouTubeRoute(nextUrl.pathname) === currentRoute) {
+        if (currentRoute === 'feed') {
+          feedScanner.restoreRelocatedCards();
+        } else if (currentRoute === 'watch') {
+          sidebarScanner.restoreRelocatedCards();
+        }
+      }
+    } catch {
+      // Ignore malformed navigation URLs
+    }
+  }
+});
 window.addEventListener('yt-navigate-finish', () => handleSpaNavigation(true, 0));
 window.addEventListener('yt-page-data-updated', () => handleSpaNavigation(true, 0));
 window.addEventListener('popstate', () => handleSpaNavigation(true, 0));
