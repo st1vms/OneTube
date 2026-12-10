@@ -15,7 +15,7 @@
   * Vertical Highlighted Shelf at the top of the `/watch` **Up Next** sidebar.
 * **Non-Destructive Filtering & Conflict Handling:**
   * Blocked videos are masked in place with the rule name, modality, score, and a **Reveal anyway** button.
-  * Videos matching both a Filter and a Highlighter appear in the Highlighted Shelf **masked without glow** (clicking **Reveal anyway** reveals the glow).
+  * Videos matching both a Filter and a Highlighter are never placed in the Highlighted Shelf (or Highlighted Shorts queue) and stay masked in their original position; if a highlighted video later gets hidden, it returns to its original position masked in place.
 * **Preloaded Shorts Blocking & Optional Shorts Ad Masking:**
   * Evaluates preloaded, not-yet-visible Shorts so matched Shorts are paused behind a masked overlay with **Reveal / Continue** when scrolled into view.
   * Optional built-in **Hide Ads in Shorts** (off by default) does not block ad network requests; it detects Sponsored Shorts in the page and pauses, mutes, and covers them with a dismissible mask overlay.

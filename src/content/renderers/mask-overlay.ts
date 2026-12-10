@@ -272,9 +272,7 @@ export function createRehideChipButton(
   btn.setAttribute('data-ytai-role', 'rehide-chip');
   btn.setAttribute('aria-label', `Hide video again (${rulesText})`);
   btn.title = `Hide again (${rulesText})`;
-  const isCompact =
-    extraClass.includes('ytai-rehide-chip--compact') ||
-    extraClass.includes('ytai-rehide-chip--shelf');
+  const isCompact = extraClass.includes('ytai-rehide-chip--compact');
   const labelEl = document.createElement('span');
   labelEl.textContent = 'Hide';
   btn.append(createContentIcon('eye-off', isCompact ? 11 : 12), labelEl);

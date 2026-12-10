@@ -132,54 +132,81 @@ describe('Dedicated Highlighted Shelf (Feed & Sidebar)', () => {
     expect(origB.hasAttribute('data-ytai-deduped')).toBe(false);
   });
 
-  it('places Filter+Highlighter conflicts in shelf MASKED without glow until revealed', () => {
+  it('never places Filter+Highlighter conflicts in shelf and restores an already-highlighted native card when hidden', () => {
+    document.body.innerHTML = `
+      <div id="feed-mount"></div>
+      <div id="grid-contents">
+        <ytd-rich-item-renderer id="prev-card"></ytd-rich-item-renderer>
+        <ytd-rich-item-renderer id="orig-native"></ytd-rich-item-renderer>
+        <ytd-rich-item-renderer id="next-card"></ytd-rich-item-renderer>
+      </div>
+    `;
     const mount = document.getElementById('feed-mount')!;
-    const origA = document.getElementById('orig-a')!;
+    const grid = document.getElementById('grid-contents')!;
+    const prevCard = document.getElementById('prev-card')!;
+    const origNative = document.getElementById('orig-native')!;
+    const nextCard = document.getElementById('next-card')!;
 
     const shelf = new HighlightShelfController({
-      orientation: 'vertical',
+      orientation: 'horizontal',
       mountResolver: () => mount,
     });
 
+    const hlMatch = {
+      ruleId: 'h1',
+      ruleName: 'Rust',
+      ruleType: 'highlighter' as const,
+      score: 0.88,
+      modality: 'exact_text' as const,
+      glowColor: '#a855f7',
+    };
+    const filterMatch = {
+      ruleId: 'f1',
+      ruleName: 'Clickbait',
+      ruleType: 'filter' as const,
+      score: 0.91,
+      modality: 'exact_text' as const,
+    };
+
     const conflictResult: VideoEvaluationResult = {
       videoId: 'vidCONFLICT',
-      surface: 'sidebar',
+      surface: 'feed',
       ruleSetHash: 'h1',
-      topFilter: {
-        ruleId: 'f1',
-        ruleName: 'Clickbait',
-        ruleType: 'filter',
-        score: 0.91,
-        modality: 'exact_text',
-      },
-      topHighlighter: {
-        ruleId: 'h1',
-        ruleName: 'Rust',
-        ruleType: 'highlighter',
-        score: 0.88,
-        modality: 'exact_text',
-        glowColor: '#a855f7',
-      },
-      allMatches: [],
+      topFilter: filterMatch,
+      topHighlighter: hlMatch,
+      allMatches: [filterMatch, hlMatch],
       inferenceMs: 1,
       fromCache: false,
     };
 
-    shelf.upsertHighlighted(makeCard('vidCONFLICT', 'Rust Clickbait'), conflictResult, origA);
+    // 1. Direct conflict is never placed in the shelf and never dedupes/relocates the original card
+    shelf.upsertHighlighted(makeCard('vidCONFLICT', 'Rust Clickbait'), conflictResult, origNative);
+    expect(mount.querySelector('.ytai-shelf')).toBeNull();
+    expect(origNative.parentElement).toBe(grid);
+    expect(origNative.hasAttribute('data-ytai-relocated')).toBe(false);
+    expect(origNative.hasAttribute('data-ytai-deduped')).toBe(false);
 
-    const cardBefore = mount.querySelector('.ytai-shelf-card')!;
-    expect(cardBefore.classList.contains('ytai-shelf-card--masked')).toBe(true);
-    expect(cardBefore.classList.contains('ytai-shelf-card--glow')).toBe(false);
-    expect(cardBefore.querySelector('.ytai-mask-overlay')).not.toBeNull();
+    // 2. Card first highlighted (relocated into shelf), then hidden -> returns to exact original sibling spot
+    shelf.upsertHighlighted(
+      makeCard('vidCONFLICT', 'Rust Tutorial'),
+      {
+        ...conflictResult,
+        topFilter: null,
+        allMatches: [hlMatch],
+      },
+      origNative
+    );
+    const shelfEl = mount.querySelector('#ytai-feed-highlight-shelf')!;
+    expect(shelfEl).not.toBeNull();
+    expect(shelfEl.contains(origNative)).toBe(true);
+    expect(origNative.getAttribute('data-ytai-relocated')).toBe('true');
 
-    // Clicking "Reveal anyway" removes mask and restores highlight glow
-    const revealBtn = cardBefore.querySelector<HTMLButtonElement>('.ytai-mask-overlay button')!;
-    revealBtn.click();
-
-    const cardAfter = mount.querySelector('.ytai-shelf-card')!;
-    expect(cardAfter.classList.contains('ytai-shelf-card--masked')).toBe(false);
-    expect(cardAfter.classList.contains('ytai-shelf-card--glow')).toBe(true);
-    expect(cardAfter.querySelector('.ytai-mask-overlay')).toBeNull();
+    shelf.upsertHighlighted(makeCard('vidCONFLICT', 'Rust Clickbait'), conflictResult, origNative);
+    expect(mount.querySelector('#ytai-feed-highlight-shelf')).toBeNull();
+    expect(origNative.parentElement).toBe(grid);
+    expect(origNative.previousElementSibling).toBe(prevCard);
+    expect(origNative.nextElementSibling).toBe(nextCard);
+    expect(origNative.hasAttribute('data-ytai-relocated')).toBe(false);
   });
 
   it('orders multi-rule highlights by matched rule count first and renders a tag for every matched rule', () => {
@@ -3438,7 +3465,7 @@ describe('Feed Card Masking, Multi-Filter Support & Hover Isolation', () => {
       expect(hiddenCard.querySelector('.ytai-mask-overlay')).toBeNull();
       expect(document.getElementById('ytai-tag-tooltip')).toBeNull();
 
-      // Filter + Highlighter conflict card inside Highlighted Shelf also renders filter match tags + tooltips
+      // Filter + Highlighter conflict card stays in #feed-root (never enters Highlighted Shelf) and renders filter match tags + tooltips
       scanner.applyEvaluationResult({
         videoId: 'confVid0002',
         surface: 'feed',
@@ -3459,12 +3486,12 @@ describe('Feed Card Masking, Multi-Filter Support & Hover Isolation', () => {
         fromCache: false,
       });
 
-      const shelfConflictPills = [
-        ...document.querySelectorAll<HTMLElement>(
-          '#ytai-feed-highlight-shelf .ytai-mask-overlay .ytai-mask-rule-pill'
-        ),
+      expect(document.getElementById('ytai-feed-highlight-shelf')).toBeNull();
+      const conflictCard = document.getElementById('conflict-card-2')!;
+      const conflictPills = [
+        ...conflictCard.querySelectorAll<HTMLElement>('.ytai-mask-overlay .ytai-mask-rule-pill'),
       ];
-      expect(shelfConflictPills.map((p) => p.textContent)).toEqual([
+      expect(conflictPills.map((p) => p.textContent)).toEqual([
         '98% · Spoilers',
         '84% · Leaks',
       ]);
@@ -4639,31 +4666,32 @@ describe('Feed Card Masking, Multi-Filter Support & Hover Isolation', () => {
       expect(blockCard.querySelector('[data-ytai-role="rehide-chip"]')).toBeNull();
       expect(blockCard.querySelector('[data-ytai-role="mask-overlay"]')).not.toBeNull();
 
-      // 2. Conflict card inside Highlighted Shelf: Reveal shows glow + top-right Hide chip -> Hide re-masks it!
-      const shelfConflictCard = document.querySelector<HTMLElement>(
-        '.ytai-shelf-card[data-ytai-video-id="cnfCard0003"]'
-      )!;
-      expect(shelfConflictCard.classList.contains('ytai-shelf-card--masked')).toBe(true);
-      shelfConflictCard
+      // 2. Conflict card stays out of Highlighted Shelf and is masked/revealed/re-hidden in place!
+      const shelf = document.getElementById('ytai-feed-highlight-shelf')!;
+      expect(shelf).not.toBeNull();
+      expect(shelf.querySelector('.ytai-shelf-count')?.textContent).toBe('1');
+      expect(shelf.querySelector('.ytai-shelf-card[data-ytai-video-id="cnfCard0003"]')).toBeNull();
+
+      const conflictCard = document.getElementById('card-conflict')!;
+      expect(conflictCard.querySelector('[data-ytai-role="mask-overlay"]')).not.toBeNull();
+      conflictCard
         .querySelector<HTMLButtonElement>('[data-ytai-role="mask-overlay"] button')!
         .click();
 
-      const revealedShelfCard = document.querySelector<HTMLElement>(
-        '.ytai-shelf-card[data-ytai-video-id="cnfCard0003"]'
-      )!;
-      expect(revealedShelfCard.classList.contains('ytai-shelf-card--glow')).toBe(true);
-      const shelfRehideChip = revealedShelfCard.querySelector<HTMLButtonElement>(
+      expect(shelf.querySelector('.ytai-shelf-card[data-ytai-video-id="cnfCard0003"]')).toBeNull();
+      expect(conflictCard.getAttribute('data-ytai-revealed-blocked')).toBe('true');
+      expect(
+        conflictCard.querySelector('[data-ytai-role="revealed-filter-pills"]')?.textContent
+      ).toContain('Spoilers');
+      const conflictRehideChip = conflictCard.querySelector<HTMLButtonElement>(
         '[data-ytai-role="rehide-chip"]'
       )!;
-      expect(shelfRehideChip).not.toBeNull();
-      expect(revealedShelfCard.textContent).toContain('Spoilers');
+      expect(conflictRehideChip).not.toBeNull();
 
-      shelfRehideChip.click();
-      const reMaskedShelfCard = document.querySelector<HTMLElement>(
-        '.ytai-shelf-card[data-ytai-video-id="cnfCard0003"]'
-      )!;
-      expect(reMaskedShelfCard.classList.contains('ytai-shelf-card--masked')).toBe(true);
-      expect(reMaskedShelfCard.querySelector('[data-ytai-role="mask-overlay"]')).not.toBeNull();
+      conflictRehideChip.click();
+      expect(conflictCard.getAttribute('data-ytai-revealed-blocked')).toBeNull();
+      expect(conflictCard.querySelector('[data-ytai-role="rehide-chip"]')).toBeNull();
+      expect(conflictCard.querySelector('[data-ytai-role="mask-overlay"]')).not.toBeNull();
 
       // 3. Removing a card from the DOM (e.g. Home filter chip swap) immediately updates live page counts
       document.getElementById('card-hl')!.remove();
@@ -7286,18 +7314,36 @@ describe('Feed Card Masking, Multi-Filter Support & Hover Isolation', () => {
     }
   });
 
-  it('masks native Filter+Highlight conflict cards with hover isolation and reveals/rehides in place without detaching the native card', () => {
+  it('removes a previously highlighted native card from the shelf, returns it to its original position, and masks it in place when hidden', () => {
     document.body.innerHTML = `
       <div id="feed-outer">
         <div id="mount"></div>
-        <ytd-rich-item-renderer id="cnf-native">
-          <a id="video-title-link" href="/watch?v=cnfNative01">Spoiler Car Review</a>
-          <ytd-channel-name><a href="/@cars">Cars</a></ytd-channel-name>
-        </ytd-rich-item-renderer>
+        <div id="grid-contents">
+          <ytd-rich-item-renderer id="card-before">
+            <a id="video-title-link" href="/watch?v=befCard0001">Neutral Video</a>
+            <ytd-channel-name><a href="/@other">Other</a></ytd-channel-name>
+          </ytd-rich-item-renderer>
+          <ytd-rich-item-renderer id="cnf-native">
+            <a id="video-title-link" href="/watch?v=cnfNative01">Spoiler Car Review</a>
+            <ytd-channel-name><a href="/@cars">Cars</a></ytd-channel-name>
+          </ytd-rich-item-renderer>
+          <ytd-rich-item-renderer id="card-after">
+            <a id="video-title-link" href="/watch?v=aftCard0003">Another Neutral Video</a>
+            <ytd-channel-name><a href="/@other">Other</a></ytd-channel-name>
+          </ytd-rich-item-renderer>
+          <ytd-rich-item-renderer id="hl-other">
+            <a id="video-title-link" href="/watch?v=hlOther0002">Clean Car Build</a>
+            <ytd-channel-name><a href="/@cars">Cars</a></ytd-channel-name>
+          </ytd-rich-item-renderer>
+        </div>
       </div>
     `;
     const outer = document.getElementById('feed-outer')!;
+    const gridContents = document.getElementById('grid-contents')!;
+    const cardBefore = document.getElementById('card-before')!;
     const card = document.getElementById('cnf-native')!;
+    const cardAfter = document.getElementById('card-after')!;
+    const hlOtherCard = document.getElementById('hl-other')!;
     const outerHoverSpy = vi.fn();
     outer.addEventListener('mouseover', outerHoverSpy);
 
@@ -7315,7 +7361,7 @@ describe('Feed Card Masking, Multi-Filter Support & Hover Isolation', () => {
         ruleName: 'Spoilers',
         ruleType: 'filter' as const,
         score: 0.95,
-        modality: 'exact_text' as const,
+        modality: 'visual_thumbnail' as const,
       };
       const hlMatch = {
         ruleId: 'h1',
@@ -7325,6 +7371,36 @@ describe('Feed Card Masking, Multi-Filter Support & Hover Isolation', () => {
         modality: 'exact_text' as const,
         glowColor: '#38bdf8',
       };
+
+      // 1. Both cards initially highlight and relocate into the shelf
+      scanner.applyEvaluationResult({
+        videoId: 'cnfNative01',
+        surface: 'feed',
+        ruleSetHash: 'hash-native-cnf',
+        topFilter: null,
+        topHighlighter: hlMatch,
+        allMatches: [hlMatch],
+        inferenceMs: 1,
+        fromCache: false,
+      });
+      scanner.applyEvaluationResult({
+        videoId: 'hlOther0002',
+        surface: 'feed',
+        ruleSetHash: 'hash-native-cnf',
+        topFilter: null,
+        topHighlighter: hlMatch,
+        allMatches: [hlMatch],
+        inferenceMs: 1,
+        fromCache: false,
+      });
+
+      const shelf = document.getElementById('ytai-feed-highlight-shelf')!;
+      expect(shelf.querySelector('.ytai-shelf-count')?.textContent).toBe('2');
+      expect(shelf.contains(card)).toBe(true);
+      expect(shelf.contains(hlOtherCard)).toBe(true);
+      expect(card.getAttribute('data-ytai-relocated')).toBe('true');
+
+      // 2. Pass 2 hides cnfNative01 -> removed from shelf, restored to exact original position, and masked in place
       scanner.applyEvaluationResult({
         videoId: 'cnfNative01',
         surface: 'feed',
@@ -7336,29 +7412,59 @@ describe('Feed Card Masking, Multi-Filter Support & Hover Isolation', () => {
         fromCache: false,
       });
 
-      const slot = document.querySelector<HTMLElement>('.ytai-shelf-card--native[data-ytai-video-id="cnfNative01"]')!;
-      expect(slot.classList.contains('ytai-shelf-card--masked')).toBe(true);
-      const maskEl = slot.querySelector<HTMLElement>('[data-ytai-role="mask-overlay"]')!;
+      expect(shelf.querySelector('.ytai-shelf-count')?.textContent).toBe('1');
+      expect(shelf.contains(card)).toBe(false);
+      expect(shelf.contains(hlOtherCard)).toBe(true);
+      expect(card.parentElement).toBe(gridContents);
+      expect(card.previousElementSibling).toBe(cardBefore);
+      expect(card.nextElementSibling).toBe(cardAfter);
+      expect(card.hasAttribute('data-ytai-relocated')).toBe(false);
+
+      const maskEl = card.querySelector<HTMLElement>('[data-ytai-role="mask-overlay"]')!;
       expect(maskEl).not.toBeNull();
       // Hover over the mask overlay is isolated and never bubbles to YouTube's preview controller
       maskEl.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
       expect(outerHoverSpy).not.toHaveBeenCalled();
 
-      // Reveal anyway -> native card remains the exact same DOM node, glow activates, and footer shows inline Hide chip
+      // 3. Reveal anyway unmasks in place (stays between cardBefore and cardAfter, NOT in shelf)
       maskEl.querySelector<HTMLButtonElement>('button')!.click();
-      expect(slot.classList.contains('ytai-shelf-card--glow')).toBe(true);
-      expect(slot.querySelector('.ytai-shelf-native-host')?.firstElementChild).toBe(card);
-      const rehideChip = slot.querySelector<HTMLButtonElement>('.ytai-shelf-native-footer [data-ytai-role="rehide-chip"]')!;
+      expect(shelf.contains(card)).toBe(false);
+      expect(card.parentElement).toBe(gridContents);
+      expect(card.previousElementSibling).toBe(cardBefore);
+      expect(card.nextElementSibling).toBe(cardAfter);
+      expect(card.getAttribute('data-ytai-revealed-blocked')).toBe('true');
+      const rehideChip = card.querySelector<HTMLButtonElement>('[data-ytai-role="rehide-chip"]')!;
       expect(rehideChip).not.toBeNull();
 
       // Unmasked native card bubbles hover events normally
       card.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
       expect(outerHoverSpy).toHaveBeenCalledTimes(1);
 
-      // Click Hide chip -> re-masks without detaching native card
+      // Click Hide chip -> re-masks in place
       rehideChip.click();
-      expect(slot.classList.contains('ytai-shelf-card--masked')).toBe(true);
-      expect(slot.querySelector('.ytai-shelf-native-host')?.firstElementChild).toBe(card);
+      expect(card.querySelector('[data-ytai-role="mask-overlay"]')).not.toBeNull();
+      expect(card.getAttribute('data-ytai-revealed-blocked')).toBeNull();
+
+      // 4. Collapse shelf, then hide hlOther0002 -> returns to original position masked & empty shelf removed
+      shelf.querySelector<HTMLButtonElement>('.ytai-shelf-header .ytai-btn')!.click();
+      expect(shelf.querySelector<HTMLElement>('.ytai-shelf-list, .ytai-shelf-grid')?.style.display).toBe('none');
+
+      scanner.applyEvaluationResult({
+        videoId: 'hlOther0002',
+        surface: 'feed',
+        ruleSetHash: 'hash-native-cnf',
+        topFilter: filterMatch,
+        topHighlighter: hlMatch,
+        allMatches: [filterMatch, hlMatch],
+        inferenceMs: 1,
+        fromCache: false,
+      });
+
+      expect(document.getElementById('ytai-feed-highlight-shelf')).toBeNull();
+      expect(hlOtherCard.parentElement).toBe(gridContents);
+      expect(hlOtherCard.previousElementSibling).toBe(cardAfter);
+      expect(hlOtherCard.hasAttribute('data-ytai-relocated')).toBe(false);
+      expect(hlOtherCard.querySelector('[data-ytai-role="mask-overlay"]')).not.toBeNull();
     } finally {
       scanner.stop();
     }

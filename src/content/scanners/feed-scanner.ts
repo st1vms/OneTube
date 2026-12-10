@@ -342,24 +342,6 @@ export class CardSurfaceScanner {
       mountResolver: options.mountResolver,
       deduplicateOriginal: this.deduplicateOriginal,
       maxDisplayedItems: options.maxShelfItems,
-      onRevealConflict: (videoId) => {
-        const rec = this.trackedByVideoId.get(videoId);
-        if (!rec?.lastResult) return;
-        const allFilters = rec.lastResult.allMatches.filter((m) => m.ruleType === 'filter');
-        const activeFilters =
-          allFilters.length > 0
-            ? allFilters
-            : rec.lastResult.topFilter
-              ? [rec.lastResult.topFilter]
-              : [];
-        for (const f of activeFilters) {
-          this.revealedFeedMasks.add(`${videoId}:${f.ruleId}`);
-        }
-        this.applyEvaluationResult(rec.lastResult, true);
-      },
-      onRehideConflict: (videoId) => {
-        this.rehideVideo(videoId);
-      },
       onOpenNativeMenu: options.onOpenNativeMenu,
     });
   }
@@ -531,7 +513,6 @@ export class CardSurfaceScanner {
 
   private rehideVideo(videoId: string): void {
     this.clearRevealedForVideo(videoId);
-    this.shelf.unmarkRevealed(videoId);
     const rec = this.trackedByVideoId.get(videoId);
     if (!rec) return;
     for (const targetEl of rec.elements) {
@@ -931,11 +912,9 @@ export class CardSurfaceScanner {
 
   private resetAllRevealedMasks(): void {
     if (this.revealedFeedMasks.size === 0) {
-      this.shelf.clearRevealed();
       return;
     }
     this.revealedFeedMasks.clear();
-    this.shelf.clearRevealed();
     for (const rec of this.trackedByVideoId.values()) {
       if (rec.lastResult && rec.lastEvaluatedHash === this.ruleSetHash) {
         this.applyEvaluationResult(rec.lastResult, true);
@@ -1050,7 +1029,7 @@ export class CardSurfaceScanner {
 
     const prevResult = rec.lastResult;
     const isPass2Modality = (mod?: string) =>
-      mod === 'visual_thumbnail' || mod === 'description_tags';
+      mod === 'visual_thumbnail' || mod === 'description_tags' || mod === 'caption';
     const prevHadPass2Filter = Boolean(
       prevResult &&
         prevResult.ruleSetHash === result.ruleSetHash &&
@@ -1152,9 +1131,54 @@ export class CardSurfaceScanner {
       }
     };
 
-    // 1. Highlighted video -> moves original native card into dedicated Highlighted Shelf (excluding Shorts).
-    //    On Home/Subs/Sidebar, duplicate copies & Shorts fallback originals are deduplicated via attribute.
-    //    On Search Results (/results), Shorts shelves & duplicate copies stay intact with zero-layout-shift inline glow.
+    // 1. Hide (Filter) ALWAYS wins over Highlight: remove from Highlighted Shelf (returning any
+    //    relocated card to its original position) and mask/reveal in place.
+    if (effectiveResult.topFilter) {
+      this.shelf.removeVideo(effectiveResult.videoId);
+      this.syncSearchContinuationGuard(this.scanRootResolver() ?? document, 0);
+      const liveConnectedEls = connectedEls.filter((el) => el.isConnected);
+      for (const el of liveConnectedEls) {
+        removeInlineHighlight(el);
+      }
+
+      if (unrevealedFilters.length > 0) {
+        const primaryFilter = unrevealedFilters[0];
+        for (const el of liveConnectedEls) {
+          mountMaskOnCard(el, {
+            match: primaryFilter,
+            allFilterMatches: unrevealedFilters,
+            variant: this.resolveMaskVariant(el),
+            buttonLabel: 'Reveal anyway',
+            onReveal: () => {
+              for (const f of activeFilters) {
+                this.revealedFeedMasks.add(`${effectiveResult.videoId}:${f.ruleId}`);
+              }
+              const liveEls = [...rec.elements].filter((targetEl) => targetEl.isConnected);
+              for (const targetEl of liveEls) {
+                removeMaskFromCard(targetEl);
+              }
+              applyFilterRevealedOnElements(liveEls);
+            },
+          });
+        }
+        this.onPageStatsChanged?.();
+        return;
+      }
+
+      if (activeFilters.length > 0) {
+        for (const el of liveConnectedEls) {
+          removeMaskFromCard(el);
+        }
+        applyFilterRevealedOnElements(liveConnectedEls);
+        this.onPageStatsChanged?.();
+        return;
+      }
+    }
+
+    // 2. Highlighted video (without any Filter match) -> moves original native card into dedicated
+    //    Highlighted Shelf (excluding Shorts). On Home/Subs/Sidebar, duplicate copies & Shorts fallback
+    //    originals are deduplicated via attribute. On Search Results (/results), Shorts shelves &
+    //    duplicate copies stay intact with zero-layout-shift inline glow.
     if (effectiveResult.topHighlighter) {
       const matchedHighlighters = getMatchedHighlighters(effectiveResult);
       this.shelf.upsertHighlighted(rec.input, effectiveResult, rec.element, connectedEls);
@@ -1166,42 +1190,6 @@ export class CardSurfaceScanner {
           removeRevealedBlockedState(el);
           removeInlineHighlight(el);
         }
-      } else if (effectiveResult.topFilter && unrevealedFilters.length > 0) {
-        const primaryFilter = unrevealedFilters[0];
-        for (const el of connectedEls) {
-          if (el === relocatedEl) {
-            removeMaskFromCard(el);
-            removeRevealedBlockedState(el);
-            removeInlineHighlight(el);
-            continue;
-          }
-          removeInlineHighlight(el);
-          mountMaskOnCard(el, {
-            match: primaryFilter,
-            allFilterMatches: unrevealedFilters,
-            variant: this.resolveMaskVariant(el),
-            buttonLabel: 'Reveal anyway',
-            onReveal: () => {
-              for (const f of activeFilters) {
-                this.revealedFeedMasks.add(`${effectiveResult.videoId}:${f.ruleId}`);
-              }
-              this.shelf.markRevealed(effectiveResult.videoId);
-              const liveEls = [...rec.elements].filter((targetEl) => targetEl.isConnected);
-              for (const targetEl of liveEls) {
-                if (targetEl === relocatedEl) continue;
-                removeMaskFromCard(targetEl);
-                if (matchedHighlighters.length > 0) {
-                  applyInlineHighlight(targetEl, matchedHighlighters);
-                }
-              }
-              const nonRelocated = liveEls.filter((targetEl) => targetEl !== relocatedEl);
-              applyFilterRevealedOnElements(nonRelocated, {
-                skipOutline: matchedHighlighters.length > 0,
-                skipFilterPills: matchedHighlighters.length > 0,
-              });
-            },
-          });
-        }
       } else {
         for (const el of connectedEls) {
           if (el === relocatedEl) {
@@ -1211,18 +1199,8 @@ export class CardSurfaceScanner {
             continue;
           }
           removeMaskFromCard(el);
+          removeRevealedBlockedState(el);
           applyInlineHighlight(el, matchedHighlighters);
-        }
-        if (effectiveResult.topFilter && activeFilters.length > 0) {
-          const nonRelocated = connectedEls.filter((el) => el !== relocatedEl);
-          applyFilterRevealedOnElements(nonRelocated, {
-            skipOutline: matchedHighlighters.length > 0,
-            skipFilterPills: matchedHighlighters.length > 0,
-          });
-        } else {
-          for (const el of connectedEls) {
-            removeRevealedBlockedState(el);
-          }
         }
       }
       this.syncSearchContinuationGuard(this.scanRootResolver() ?? document, 0);
@@ -1230,49 +1208,12 @@ export class CardSurfaceScanner {
       return;
     }
 
-    // Not highlighted -> ensure it is removed from shelf & inline highlight cleared
+    // 3. Clean video -> remove from shelf & remove any stale overlay, inline highlight, or revealed-blocked state
     this.shelf.removeVideo(effectiveResult.videoId);
+    this.syncSearchContinuationGuard(this.scanRootResolver() ?? document, 0);
     for (const el of connectedEls) {
+      if (!el.isConnected) continue;
       removeInlineHighlight(el);
-    }
-
-    // 2. Filter only -> mask in place unless every matching filter rule was already revealed
-    if (effectiveResult.topFilter && unrevealedFilters.length > 0) {
-      const primaryFilter = unrevealedFilters[0];
-      for (const el of connectedEls) {
-        mountMaskOnCard(el, {
-          match: primaryFilter,
-          allFilterMatches: unrevealedFilters,
-          variant: this.resolveMaskVariant(el),
-          buttonLabel: 'Reveal anyway',
-          onReveal: () => {
-            for (const f of activeFilters) {
-              this.revealedFeedMasks.add(`${effectiveResult.videoId}:${f.ruleId}`);
-            }
-            const liveEls = [...rec.elements].filter((targetEl) => targetEl.isConnected);
-            for (const targetEl of liveEls) {
-              removeMaskFromCard(targetEl);
-            }
-            applyFilterRevealedOnElements(liveEls);
-          },
-        });
-      }
-      this.onPageStatsChanged?.();
-      return;
-    }
-
-    // 2B. Filter matched but already revealed by user -> keep rose highlight + top-right Hide chip
-    if (effectiveResult.topFilter && activeFilters.length > 0) {
-      for (const el of connectedEls) {
-        removeMaskFromCard(el);
-      }
-      applyFilterRevealedOnElements(connectedEls);
-      this.onPageStatsChanged?.();
-      return;
-    }
-
-    // 3. Clean video -> remove any stale overlay or revealed-blocked highlight
-    for (const el of connectedEls) {
       removeMaskFromCard(el);
       removeRevealedBlockedState(el);
     }
