@@ -23,6 +23,7 @@ import {
 } from '../shared/idb';
 import type { OffscreenToSwMessage, SwToOffscreenMessage } from '../shared/messages';
 import { getModelPack } from '../shared/model-catalog';
+import { isEvaluationPausedForModelState } from '../shared/model-lifecycle';
 import { computeKeywordsHash, computeRuleSetHash } from '../shared/storage';
 import { meetsThreshold } from '../shared/text-matcher';
 import {
@@ -146,6 +147,7 @@ function safeIdb<T>(promise: Promise<T>, fallback: T, timeoutMs = 4000): Promise
 let loaderPaths: LoaderPaths | null = null;
 let engine: LoadedEngine | null = null;
 let loadGeneration = 0;
+let isEngineInitializing = false;
 let activeDownloader: ModelPackDownloader | null = null;
 let previousReadyPackId: ModelPackId | null = null;
 
@@ -186,6 +188,33 @@ let globalJobGeneration = 0;
 // Tracks ruleIds already decisively matched for (tabId, tabGen, ruleSetHash, videoId) so
 // redundant Pass 2A/2B work (including heavy CLIP vision) is skipped on already-matched cards!
 const settledRuleIdsByCard = new Map<string, Set<string>>();
+
+function isVideoEvalBlockedByModelLoad(): boolean {
+  return isEvaluationPausedForModelState({
+    state: currentStatus.state,
+    aiEnabled: currentSettings.aiEnabled,
+    initSyncPending: isEngineInitializing,
+  });
+}
+
+function purgeVideoEvaluationJobs(): void {
+  globalJobGeneration++;
+  settledRuleIdsByCard.clear();
+  for (let i = jobQueue.length - 1; i >= 0; i--) {
+    const t = jobQueue[i].message.type;
+    if (
+      t === 'EVALUATE_VIDEO_JOB' ||
+      t === 'EVALUATE_VIDEO_VISUAL_JOB' ||
+      t === 'EVALUATE_VIDEO_CAPTIONS_JOB' ||
+      t === 'EVALUATE_FRAME_JOB' ||
+      t === 'EVALUATE_CAPTIONS_JOB' ||
+      t === 'WATCH_CAPTION_SEMANTIC_CHUNK' ||
+      t === 'EVALUATE_LIVE_CAPTION_JOB'
+    ) {
+      jobQueue.splice(i, 1);
+    }
+  }
+}
 
 function makeCardMatchKey(
   tabId: number,
@@ -553,206 +582,223 @@ async function disposeEngineSafely(
 async function initEngine(downloadIfMissing: boolean): Promise<void> {
   if (!loaderPaths) return;
   const myGen = ++loadGeneration;
-
-  if (activeDownloader) {
-    const staleDownloader = activeDownloader;
-    activeDownloader = null;
-    try {
-      await staleDownloader.cancel();
-    } catch {
-      // Ignore abort errors
-    }
-    if (myGen !== loadGeneration) return;
+  if (currentSettings.aiEnabled) {
+    isEngineInitializing = true;
+    purgeVideoEvaluationJobs();
   }
 
-  if (!currentSettings.aiEnabled) {
+  try {
+    if (activeDownloader) {
+      const staleDownloader = activeDownloader;
+      activeDownloader = null;
+      try {
+        await staleDownloader.cancel();
+      } catch {
+        // Ignore abort errors
+      }
+      if (myGen !== loadGeneration) return;
+    }
+
+    if (!currentSettings.aiEnabled) {
+      isEngineInitializing = false;
+      if (engine) {
+        const prevEngine = engine;
+        engine = null;
+        await disposeEngineSafely(prevEngine);
+      }
+      const inventory = await inspectCachedModelPacks({
+        preferWebGpuFp16: currentSettings.backendPreference !== 'wasm' && currentStatus.webgpuAvailable,
+      });
+      if (myGen !== loadGeneration) return;
+      updateStatus({
+        ...currentStatus,
+        state: 'ready',
+        modelPack: currentSettings.modelPack,
+        modelId: getModelPack(currentSettings.modelPack).repoId,
+        activeBackend: 'keyword-only',
+        textBackend: 'keyword-only',
+        visionReady: false,
+        downloadProgress: 100,
+        downloadFile: undefined,
+        loadPhase: undefined,
+        downloadDetails: undefined,
+        warning: undefined,
+        error: undefined,
+        cachedPacks: inventory.cachedPacks,
+        cacheFileCount: inventory.fileCount,
+        cacheTotalBytes: inventory.totalBytes,
+      });
+      return;
+    }
+
     if (engine) {
       const prevEngine = engine;
       engine = null;
       await disposeEngineSafely(prevEngine);
     }
-    const inventory = await inspectCachedModelPacks({
-      preferWebGpuFp16: currentSettings.backendPreference !== 'wasm' && currentStatus.webgpuAvailable,
-    });
+    ruleEmbeddingsMemory.clear();
+
+    const pack = getModelPack(currentSettings.modelPack);
+    const webgpuCaps = await detectWebGpuCapabilities();
+    const preferWebGpuFp16 =
+      currentSettings.backendPreference !== 'wasm' && webgpuCaps.available && webgpuCaps.hasF16;
+    const [buildMeta, preInventory] = await Promise.all([
+      readBuildMeta(loaderPaths.buildMetaUrl),
+      inspectCachedModelPacks({ preferWebGpuFp16 }),
+    ]);
     if (myGen !== loadGeneration) return;
-    updateStatus({
-      ...currentStatus,
-      state: 'ready',
-      modelPack: currentSettings.modelPack,
-      modelId: getModelPack(currentSettings.modelPack).repoId,
-      activeBackend: 'keyword-only',
-      textBackend: 'keyword-only',
-      visionReady: false,
-      downloadProgress: 100,
-      downloadFile: undefined,
-      loadPhase: undefined,
-      downloadDetails: undefined,
-      warning: undefined,
-      error: undefined,
-      cachedPacks: inventory.cachedPacks,
-      cacheFileCount: inventory.fileCount,
-      cacheTotalBytes: inventory.totalBytes,
-    });
-    return;
-  }
 
-  if (engine) {
-    const prevEngine = engine;
-    engine = null;
-    await disposeEngineSafely(prevEngine);
-  }
-  ruleEmbeddingsMemory.clear();
+    const isPackAlreadyLocal =
+      isPackBundled(pack, buildMeta.bundledModels) || preInventory.cachedPacks.includes(pack.id);
 
-  const pack = getModelPack(currentSettings.modelPack);
-  const webgpuCaps = await detectWebGpuCapabilities();
-  const preferWebGpuFp16 =
-    currentSettings.backendPreference !== 'wasm' && webgpuCaps.available && webgpuCaps.hasF16;
-  const [buildMeta, preInventory] = await Promise.all([
-    readBuildMeta(loaderPaths.buildMetaUrl),
-    inspectCachedModelPacks({ preferWebGpuFp16 }),
-  ]);
-  if (myGen !== loadGeneration) return;
+    let completedDownloadDetails: ModelStatus['downloadDetails'];
 
-  const isPackAlreadyLocal =
-    isPackBundled(pack, buildMeta.bundledModels) || preInventory.cachedPacks.includes(pack.id);
-
-  let completedDownloadDetails: ModelStatus['downloadDetails'];
-
-  if (downloadIfMissing && !isPackAlreadyLocal) {
-    const downloader = new ModelPackDownloader({
-      pack,
-      preferWebGpuFp16,
-      concurrency: 3,
-      onProgress: (details, overallPct, summary) => {
+    if (downloadIfMissing && !isPackAlreadyLocal) {
+      const downloader = new ModelPackDownloader({
+        pack,
+        preferWebGpuFp16,
+        concurrency: 3,
+        onProgress: (details, overallPct, summary) => {
+          if (myGen !== loadGeneration) return;
+          updateStatus({
+            ...currentStatus,
+            state: details.phase === 'paused' ? 'paused' : 'downloading',
+            buildMode: buildMeta.mode,
+            modelPack: pack.id,
+            modelId: pack.repoId,
+            activeBackend: 'keyword-only',
+            webgpuAvailable: webgpuCaps.available,
+            visionReady: false,
+            downloadProgress: overallPct,
+            downloadFile: summary,
+            loadPhase: details.phase,
+            downloadDetails: details,
+            warning: undefined,
+            error: undefined,
+            bundledModels: buildMeta.bundledModels,
+            cachedPacks: preInventory.cachedPacks,
+            cacheFileCount: preInventory.fileCount,
+            cacheTotalBytes: preInventory.totalBytes,
+          });
+        },
+        onDiagnostic: (level, event, message, data) => {
+          workerDiag.log('model', level, event, message, data);
+        },
+      });
+      activeDownloader = downloader;
+      try {
+        const outcome = await downloader.start();
+        if (activeDownloader === downloader) {
+          activeDownloader = null;
+        }
+        if (myGen !== loadGeneration || outcome === 'cancelled') {
+          return;
+        }
+        if (outcome === 'paused') {
+          const pausedSnap = downloader.getSnapshot();
+          const pct =
+            pausedSnap.totalBytes > 0
+              ? Math.max(1, Math.min(99, Math.round((pausedSnap.loadedBytes / pausedSnap.totalBytes) * 100)))
+              : currentStatus.downloadProgress;
+          isEngineInitializing = false;
+          updateStatus({
+            ...currentStatus,
+            state: 'paused',
+            buildMode: buildMeta.mode,
+            modelPack: pack.id,
+            modelId: pack.repoId,
+            activeBackend: 'keyword-only',
+            webgpuAvailable: webgpuCaps.available,
+            visionReady: false,
+            downloadProgress: pct,
+            downloadFile: `Download paused (${pausedSnap.completedFiles}/${pausedSnap.totalFiles} files)`,
+            loadPhase: 'paused',
+            downloadDetails: pausedSnap,
+            warning: undefined,
+            error: undefined,
+            bundledModels: buildMeta.bundledModels,
+          });
+          return;
+        }
+        completedDownloadDetails = downloader.getSnapshot();
+      } catch (dlErr) {
+        if (activeDownloader === downloader) {
+          activeDownloader = null;
+        }
         if (myGen !== loadGeneration) return;
+        const errMsg = dlErr instanceof Error ? dlErr.message : String(dlErr);
+        isEngineInitializing = false;
         updateStatus({
           ...currentStatus,
-          state: details.phase === 'paused' ? 'paused' : 'downloading',
+          state: 'error',
           buildMode: buildMeta.mode,
           modelPack: pack.id,
           modelId: pack.repoId,
           activeBackend: 'keyword-only',
           webgpuAvailable: webgpuCaps.available,
           visionReady: false,
-          downloadProgress: overallPct,
-          downloadFile: summary,
-          loadPhase: details.phase,
-          downloadDetails: details,
-          warning: undefined,
-          error: undefined,
+          downloadProgress: currentStatus.downloadProgress,
+          downloadFile: currentStatus.downloadFile,
+          loadPhase: undefined,
+          downloadDetails: downloader.getSnapshot(),
+          error: errMsg,
           bundledModels: buildMeta.bundledModels,
-          cachedPacks: preInventory.cachedPacks,
-          cacheFileCount: preInventory.fileCount,
-          cacheTotalBytes: preInventory.totalBytes,
         });
+        return;
+      }
+    }
+
+    const activeKeywords = currentRules
+      .filter((r) => r.enabled)
+      .flatMap((r) => r.keywords);
+
+    const { engine: loaded, status } = await loadInferenceEngine({
+      packId: currentSettings.modelPack,
+      backendPreference: currentSettings.backendPreference,
+      paths: loaderPaths,
+      downloadIfMissing,
+      completedDownloadDetails,
+      initialVisualKeywords: activeKeywords,
+      deferReadyStatus: true,
+      isCancelled: () => myGen !== loadGeneration,
+      onStatus: (st) => {
+        if (myGen !== loadGeneration) return;
+        if (
+          st.state !== 'loading' &&
+          st.state !== 'downloading' &&
+          st.state !== 'uninitialized' &&
+          st.state !== 'deleting'
+        ) {
+          isEngineInitializing = false;
+        }
+        updateStatus(st);
       },
       onDiagnostic: (level, event, message, data) => {
         workerDiag.log('model', level, event, message, data);
       },
     });
-    activeDownloader = downloader;
-    try {
-      const outcome = await downloader.start();
-      if (activeDownloader === downloader) {
-        activeDownloader = null;
-      }
-      if (myGen !== loadGeneration || outcome === 'cancelled') {
-        return;
-      }
-      if (outcome === 'paused') {
-        const pausedSnap = downloader.getSnapshot();
-        const pct =
-          pausedSnap.totalBytes > 0
-            ? Math.max(1, Math.min(99, Math.round((pausedSnap.loadedBytes / pausedSnap.totalBytes) * 100)))
-            : currentStatus.downloadProgress;
-        updateStatus({
-          ...currentStatus,
-          state: 'paused',
-          buildMode: buildMeta.mode,
-          modelPack: pack.id,
-          modelId: pack.repoId,
-          activeBackend: 'keyword-only',
-          webgpuAvailable: webgpuCaps.available,
-          visionReady: false,
-          downloadProgress: pct,
-          downloadFile: `Download paused (${pausedSnap.completedFiles}/${pausedSnap.totalFiles} files)`,
-          loadPhase: 'paused',
-          downloadDetails: pausedSnap,
-          warning: undefined,
-          error: undefined,
-          bundledModels: buildMeta.bundledModels,
-        });
-        return;
-      }
-      completedDownloadDetails = downloader.getSnapshot();
-    } catch (dlErr) {
-      if (activeDownloader === downloader) {
-        activeDownloader = null;
-      }
-      if (myGen !== loadGeneration) return;
-      const errMsg = dlErr instanceof Error ? dlErr.message : String(dlErr);
-      updateStatus({
-        ...currentStatus,
-        state: 'error',
-        buildMode: buildMeta.mode,
-        modelPack: pack.id,
-        modelId: pack.repoId,
-        activeBackend: 'keyword-only',
-        webgpuAvailable: webgpuCaps.available,
-        visionReady: false,
-        downloadProgress: currentStatus.downloadProgress,
-        downloadFile: currentStatus.downloadFile,
-        loadPhase: undefined,
-        downloadDetails: downloader.getSnapshot(),
-        error: errMsg,
-        bundledModels: buildMeta.bundledModels,
-      });
+
+    if (myGen !== loadGeneration) {
+      await loaded?.dispose();
       return;
     }
-  }
 
-  const activeKeywords = currentRules
-    .filter((r) => r.enabled)
-    .flatMap((r) => r.keywords);
-
-  const { engine: loaded, status } = await loadInferenceEngine({
-    packId: currentSettings.modelPack,
-    backendPreference: currentSettings.backendPreference,
-    paths: loaderPaths,
-    downloadIfMissing,
-    completedDownloadDetails,
-    initialVisualKeywords: activeKeywords,
-    deferReadyStatus: true,
-    isCancelled: () => myGen !== loadGeneration,
-    onTextEngineReady: (partialEngine) => {
-      if (myGen !== loadGeneration) return;
-      engine = partialEngine;
-      // Pre-encode EmbeddingGemma rule vectors immediately while visual encoder loads
-      void ensureRuleEmbeddings();
-    },
-    onStatus: (st) => {
-      if (myGen !== loadGeneration) return;
-      updateStatus(st);
-    },
-    onDiagnostic: (level, event, message, data) => {
-      workerDiag.log('model', level, event, message, data);
-    },
-  });
-
-  if (myGen !== loadGeneration) {
-    await loaded?.dispose();
-    return;
-  }
-
-  engine = loaded;
-  if (engine) {
-    // Populate rule embeddings (using Step 2 pre-encoded visual vectors with zero reload!)
-    // BEFORE emitting MODEL_STATUS: ready so Pass 2 thumbnail jobs never race empty visualVectors!
-    await ensureRuleEmbeddings();
-  }
-  if (myGen === loadGeneration && status.state === 'ready') {
-    previousReadyPackId = status.modelPack;
-    updateStatus(status);
+    engine = loaded;
+    if (engine) {
+      // Populate rule embeddings (including pre-encoded visual vectors) BEFORE emitting ready!
+      await ensureRuleEmbeddings();
+    }
+    if (myGen === loadGeneration) {
+      isEngineInitializing = false;
+      if (status.state === 'ready') {
+        previousReadyPackId = status.modelPack;
+        updateStatus(status);
+      }
+    }
+  } finally {
+    if (myGen === loadGeneration) {
+      isEngineInitializing = false;
+    }
   }
 }
 
@@ -960,6 +1006,9 @@ async function drainQueue(): Promise<void> {
   try {
     while (jobQueue.length > 0) {
       const next = jobQueue.shift()!;
+      if (next.message.type !== 'TEST_RULE_PREVIEW' && isVideoEvalBlockedByModelLoad()) {
+        continue;
+      }
       if (next.message.type === 'EVALUATE_VIDEO_JOB') {
         const batch: Array<
           QueuedJob & { message: Extract<SwToOffscreenMessage, { type: 'EVALUATE_VIDEO_JOB' }> }
@@ -1130,6 +1179,7 @@ async function processVideoJobBatch(
     needTagsEncode: boolean;
   }
 
+  if (isVideoEvalBlockedByModelLoad()) return 0;
   const aiQueue: PreparedItem[] = [];
   const activeEngineStart = engine;
   const aiEnabled = Boolean(activeEngineStart && currentSettings.aiEnabled);
@@ -1700,6 +1750,10 @@ async function processJob(job: QueuedJob): Promise<void> {
 
   if (message.type === 'TEST_RULE_PREVIEW') {
     await handleRuleTest(message);
+    return;
+  }
+
+  if (isVideoEvalBlockedByModelLoad()) {
     return;
   }
 
@@ -3572,6 +3626,10 @@ self.onmessage = (event: MessageEvent<WorkerInbound>) => {
         emit({ type: 'MODEL_STATUS', status: currentStatus, reconnected: true });
         break;
       }
+      if (msg.settings.aiEnabled) {
+        isEngineInitializing = true;
+        purgeVideoEvaluationJobs();
+      }
       void initEngine(msg.downloadIfMissing);
       break;
     }
@@ -3608,6 +3666,10 @@ self.onmessage = (event: MessageEvent<WorkerInbound>) => {
       currentSettings = msg.settings;
       workerDiag.setEnabled(currentSettings.diagnosticLoggingEnabled ?? true);
       if (packChanged || backendChanged || aiToggled) {
+        if (currentSettings.aiEnabled) {
+          isEngineInitializing = true;
+          purgeVideoEvaluationJobs();
+        }
         void initEngine(false);
       }
       break;
@@ -3619,6 +3681,8 @@ self.onmessage = (event: MessageEvent<WorkerInbound>) => {
         modelPack: msg.modelPack as ModelPackId,
         aiEnabled: true,
       };
+      isEngineInitializing = true;
+      purgeVideoEvaluationJobs();
       void initEngine(true);
       break;
     }
@@ -3637,6 +3701,8 @@ self.onmessage = (event: MessageEvent<WorkerInbound>) => {
         modelPack: targetPack,
         aiEnabled: true,
       };
+      isEngineInitializing = true;
+      purgeVideoEvaluationJobs();
       workerDiag.log('model', 'info', 'model_download_resumed', `Resuming download for "${targetPack}"`, {
         packId: targetPack,
       });
@@ -3895,6 +3961,7 @@ self.onmessage = (event: MessageEvent<WorkerInbound>) => {
     }
 
     case 'EVALUATE_VIDEO_JOB': {
+      if (isVideoEvalBlockedByModelLoad()) break;
       enqueueJob({
         priority: msg.video.priority,
         tabId: msg.tabId,
@@ -3905,6 +3972,7 @@ self.onmessage = (event: MessageEvent<WorkerInbound>) => {
     }
 
     case 'EVALUATE_VIDEO_VISUAL_JOB': {
+      if (isVideoEvalBlockedByModelLoad()) break;
       // Unmasked viewport cards (priority <= 2) run at priority 6 so visible thumbnails evaluate
       // right after Pass 1 text (2/3) & viewport Pass 2A metadata (5), instead of waiting behind
       // dozens of off-screen Pass 2A metadata jobs (7). Off-screen visual stays at priority + 10.
@@ -3919,6 +3987,7 @@ self.onmessage = (event: MessageEvent<WorkerInbound>) => {
     }
 
     case 'EVALUATE_VIDEO_CAPTIONS_JOB': {
+      if (isVideoEvalBlockedByModelLoad()) break;
       // Viewport cards evaluate captions at priority 6 (alongside Pass 2B visual); off-screen at priority + 10
       const captionPriority = msg.video.priority <= 2 ? 6 : msg.video.priority + 10;
       enqueueJob({
@@ -3931,6 +4000,7 @@ self.onmessage = (event: MessageEvent<WorkerInbound>) => {
     }
 
     case 'EVALUATE_CAPTIONS_JOB': {
+      if (isVideoEvalBlockedByModelLoad()) break;
       enqueueJob({
         priority: 1,
         tabId: msg.tabId,
@@ -3941,6 +4011,7 @@ self.onmessage = (event: MessageEvent<WorkerInbound>) => {
     }
 
     case 'EVALUATE_LIVE_CAPTION_JOB': {
+      if (isVideoEvalBlockedByModelLoad()) break;
       enqueueJob({
         priority: 1,
         tabId: msg.tabId,
@@ -3951,6 +4022,7 @@ self.onmessage = (event: MessageEvent<WorkerInbound>) => {
     }
 
     case 'EVALUATE_FRAME_JOB': {
+      if (isVideoEvalBlockedByModelLoad()) break;
       enqueueJob({
         priority: 1,
         tabId: msg.tabId,

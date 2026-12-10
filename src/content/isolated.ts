@@ -44,7 +44,12 @@ let currentRuleSetHash = '';
 let currentUserRules: Rule[] = [];
 let currentEffectiveRules: Rule[] = [];
 let hasReceivedInitialRules = false;
+let modelLoading = false;
 let currentSettings: ExtensionSettings = { ...DEFAULT_SETTINGS };
+
+function isScannerExecutionEnabled(): boolean {
+  return hasReceivedInitialRules && currentSettings.masterEnabled && !modelLoading;
+}
 let pageInferences = 0;
 let pageInferenceMsTotal = 0;
 let pageStatsPublishTimer: number | null = null;
@@ -189,7 +194,7 @@ function collectLivePageStats(): PageStats {
     for (const id of counts.highlightedIds) highlightedIds.add(id);
   };
 
-  if (currentSettings.masterEnabled) {
+  if (isScannerExecutionEnabled()) {
     if (currentRoute === 'feed') {
       mergeCounts(feedScanner.getLivePageCounts());
     } else if (currentRoute === 'watch') {
@@ -340,14 +345,18 @@ function clearStorageFallbackTimer(): void {
 function applyRulesOrSettingsUpdate(
   nextRuleSetHash: string,
   nextSettings: ExtensionSettings,
-  reason?: RulesUpdateReason
+  reason?: RulesUpdateReason,
+  nextModelLoading?: boolean
 ): void {
   clearStorageFallbackTimer();
   const prevRuleSetHash = currentRuleSetHash;
   const prevSettings = currentSettings;
+  const prevModelLoading = modelLoading;
+  const resolvedModelLoading = nextModelLoading ?? modelLoading;
   const isReconnectNoop =
     hasReceivedInitialRules &&
     reason === 'init' &&
+    resolvedModelLoading === prevModelLoading &&
     nextRuleSetHash === prevRuleSetHash &&
     nextSettings.masterEnabled === prevSettings.masterEnabled &&
     nextSettings.hideShortsAds === prevSettings.hideShortsAds &&
@@ -358,6 +367,7 @@ function applyRulesOrSettingsUpdate(
     nextSettings.watchSampleFps === prevSettings.watchSampleFps;
 
   hasReceivedInitialRules = true;
+  modelLoading = resolvedModelLoading;
   currentSettings = nextSettings;
   currentRuleSetHash = nextRuleSetHash;
   contentDiag.setEnabled(currentSettings.diagnosticLoggingEnabled ?? true);
@@ -371,16 +381,17 @@ function applyRulesOrSettingsUpdate(
     return;
   }
 
+  const effectiveEnabled = currentSettings.masterEnabled && !modelLoading;
   resetPageInferenceStats();
-  feedScanner.onRulesOrSettingsUpdated(currentRuleSetHash, currentSettings.masterEnabled);
-  sidebarScanner.onRulesOrSettingsUpdated(currentRuleSetHash, currentSettings.masterEnabled);
+  feedScanner.onRulesOrSettingsUpdated(currentRuleSetHash, effectiveEnabled);
+  sidebarScanner.onRulesOrSettingsUpdated(currentRuleSetHash, effectiveEnabled);
   shortsScanner.onRulesOrSettingsUpdated(
     currentRuleSetHash,
-    currentSettings.masterEnabled,
-    currentSettings.hideShortsAds
+    effectiveEnabled,
+    effectiveEnabled && currentSettings.hideShortsAds
   );
   watchMonitor.onRulesOrSettingsUpdated(
-    currentSettings,
+    { ...currentSettings, masterEnabled: effectiveEnabled },
     currentRuleSetHash,
     hasReceivedInitialRules ? currentEffectiveRules : []
   );
@@ -392,11 +403,12 @@ function handleSwMessage(msg: SwToContentMessage): void {
     case 'RULES_OR_SETTINGS_UPDATED': {
       currentEffectiveRules = msg.rules;
       currentUserRules = msg.rules.filter((r) => !r.id.startsWith('builtin:'));
-      applyRulesOrSettingsUpdate(msg.ruleSetHash, msg.settings, msg.reason);
+      applyRulesOrSettingsUpdate(msg.ruleSetHash, msg.settings, msg.reason, msg.modelLoading);
       break;
     }
 
     case 'VIDEO_EVALUATED': {
+      if (modelLoading) break;
       const { result } = msg;
       if (!currentRuleSetHash || !result.ruleSetHash || result.ruleSetHash === currentRuleSetHash) {
         if (result.inferenceMs >= 0) {
@@ -417,17 +429,20 @@ function handleSwMessage(msg: SwToContentMessage): void {
     }
 
     case 'VIDEO_VISUAL_DONE': {
+      if (modelLoading) break;
       feedScanner.markVisualEvaluated(msg.videoId, msg.ruleSetHash);
       sidebarScanner.markVisualEvaluated(msg.videoId, msg.ruleSetHash);
       break;
     }
 
     case 'WATCH_CAPTION_MATCHES': {
+      if (modelLoading) break;
       watchMonitor.onCaptionMatchesReceived(msg.videoId, msg.matches);
       break;
     }
 
     case 'WATCH_FRAME_MATCH': {
+      if (modelLoading) break;
       watchMonitor.onFrameMatchResult(msg.videoId, msg.match, {
         source: msg.source,
         noVisualVectors: msg.noVisualVectors,
@@ -470,7 +485,7 @@ function connectPort(): void {
 }
 
 function rescanActiveRoute(): void {
-  if (!currentSettings.masterEnabled) return;
+  if (!isScannerExecutionEnabled()) return;
   if (currentRoute === 'feed') {
     feedScanner.refresh();
   } else if (currentRoute === 'watch') {
@@ -514,18 +529,19 @@ function activateRoute(force = false): void {
     pendingShortsSequenceItems = [];
   }
 
+  const scannerEnabled = isScannerExecutionEnabled();
   if (route === 'feed') {
-    feedScanner.start(currentRuleSetHash, currentSettings.masterEnabled);
+    feedScanner.start(currentRuleSetHash, scannerEnabled);
     if (pendingCardInteractionMetaByVideo.size > 0) {
       feedScanner.ingestCardInteractionMeta([...pendingCardInteractionMetaByVideo.values()]);
     }
   } else if (route === 'watch') {
     watchMonitor.start(
-      currentSettings,
+      { ...currentSettings, masterEnabled: scannerEnabled },
       currentRuleSetHash,
       hasReceivedInitialRules ? currentEffectiveRules : []
     );
-    sidebarScanner.start(currentRuleSetHash, currentSettings.masterEnabled);
+    sidebarScanner.start(currentRuleSetHash, scannerEnabled);
     if (pendingCardInteractionMetaByVideo.size > 0) {
       sidebarScanner.ingestCardInteractionMeta([...pendingCardInteractionMetaByVideo.values()]);
     }
@@ -545,8 +561,8 @@ function activateRoute(force = false): void {
   } else if (route === 'shorts') {
     shortsScanner.start(
       currentRuleSetHash,
-      currentSettings.masterEnabled,
-      currentSettings.hideShortsAds
+      scannerEnabled,
+      scannerEnabled && currentSettings.hideShortsAds
     );
     if (pendingShortsSequenceItems.length > 0) {
       shortsScanner.ingestSequenceShorts(pendingShortsSequenceItems);
@@ -806,10 +822,22 @@ if (typeof chrome !== 'undefined' && chrome.storage?.onChanged) {
         nextSettings.hideShortsAds !== currentSettings.hideShortsAds ||
         nextSettings.hideNsfwContent !== currentSettings.hideNsfwContent ||
         nextSettings.aiEnabled !== currentSettings.aiEnabled ||
+        nextSettings.modelPack !== currentSettings.modelPack ||
+        nextSettings.backendPreference !== currentSettings.backendPreference ||
         nextSettings.watchSampleFps !== currentSettings.watchSampleFps;
       if (hashDiffers || settingsDiffer) {
         currentEffectiveRules = getEffectiveRules(nextUserRules, nextSettings);
-        applyRulesOrSettingsUpdate(nextHash, nextSettings);
+        const triggersModelLoad =
+          nextSettings.aiEnabled &&
+          (!currentSettings.aiEnabled ||
+            nextSettings.modelPack !== currentSettings.modelPack ||
+            nextSettings.backendPreference !== currentSettings.backendPreference);
+        const nextModelLoading = !nextSettings.aiEnabled
+          ? false
+          : triggersModelLoad
+            ? true
+            : modelLoading;
+        applyRulesOrSettingsUpdate(nextHash, nextSettings, undefined, nextModelLoading);
       }
     }, 150);
   });

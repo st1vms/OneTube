@@ -81,6 +81,7 @@ export type RulesUpdateReason =
   | 'init'
   | 'rules_changed'
   | 'settings_changed'
+  | 'model_loading'
   | 'ai_ready'
   | 'recovery';
 
@@ -107,6 +108,7 @@ export type SwToContentMessage =
       settings: ExtensionSettings;
       ruleSetHash: string;
       reason?: RulesUpdateReason;
+      modelLoading?: boolean;
     };
 
 // Messages from Service Worker -> Offscreen Document (over Port)

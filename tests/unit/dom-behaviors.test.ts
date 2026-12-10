@@ -2279,6 +2279,76 @@ describe('Watch Page Pause + Blur + Continue Dismissal', () => {
       dataUrlSpy.mockRestore();
     }
   });
+
+  it('stays completely paused during model loading (masterEnabled: false) and runs checks once resumed', () => {
+    vi.useFakeTimers();
+    const videoEl = document.querySelector<HTMLVideoElement>('video')!;
+    Object.defineProperty(videoEl, 'paused', { value: false, configurable: true });
+    Object.defineProperty(videoEl, 'ended', { value: false, configurable: true });
+    Object.defineProperty(videoEl, 'readyState', { value: 4, configurable: true });
+    Object.defineProperty(videoEl, 'videoWidth', { value: 1280, configurable: true });
+    Object.defineProperty(videoEl, 'videoHeight', { value: 720, configurable: true });
+
+    const rgba = new Uint8ClampedArray(16 * 9 * 4);
+    rgba.fill(180);
+    const ctxSpy = vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(
+      (() => ({
+        drawImage: vi.fn(),
+        getImageData: () => ({ data: rgba }),
+      })) as unknown as HTMLCanvasElement['getContext']
+    );
+    const dataUrlSpy = vi
+      .spyOn(HTMLCanvasElement.prototype, 'toDataURL')
+      .mockReturnValue('data:image/jpeg;base64,ZmFrZQ==');
+
+    const onEvaluateMetadata = vi.fn();
+    const onRecheckCaptions = vi.fn();
+    const onSampleFrame = vi.fn();
+    const monitor = new WatchPageMonitor({
+      onWatchContext: vi.fn(),
+      onEvaluateMetadata,
+      onCaptionTracks: vi.fn(),
+      onCaptionPayload: vi.fn(),
+      onCaptionCues: vi.fn(),
+      onRecheckCaptions,
+      onLiveCaptionText: vi.fn(),
+      onSampleFrame,
+      onRecordWatchPause: vi.fn(),
+    });
+
+    const watchRule: Rule[] = [
+      createNewRule({
+        name: 'Spoilers',
+        type: 'filter',
+        keywords: ['spoilers'],
+        surfaces: { feed: false, sidebar: false, shorts: false, watch: true },
+        modalities: { text: true, category: true, description: true, visual: true, captions: true },
+      }),
+    ];
+
+    try {
+      monitor.start({ ...DEFAULT_SETTINGS, masterEnabled: false, aiEnabled: true }, 'hash-wait', watchRule);
+      vi.advanceTimersByTime(2500);
+      expect(onEvaluateMetadata).not.toHaveBeenCalled();
+      expect(onRecheckCaptions).not.toHaveBeenCalled();
+      expect(onSampleFrame).not.toHaveBeenCalled();
+
+      // Model finishes loading -> resumes with same ruleSetHash and evaluates immediately
+      monitor.onRulesOrSettingsUpdated(
+        { ...DEFAULT_SETTINGS, masterEnabled: true, aiEnabled: true },
+        'hash-wait',
+        watchRule
+      );
+      expect(onEvaluateMetadata).toHaveBeenCalledTimes(1);
+      expect(onRecheckCaptions).toHaveBeenCalledTimes(1);
+      expect(onSampleFrame).toHaveBeenCalledTimes(1);
+    } finally {
+      monitor.stop();
+      vi.useRealTimers();
+      ctxSpy.mockRestore();
+      dataUrlSpy.mockRestore();
+    }
+  });
 });
 
 describe('Feed Card Masking, Multi-Filter Support & Hover Isolation', () => {
@@ -6333,6 +6403,44 @@ describe('Feed Card Masking, Multi-Filter Support & Hover Isolation', () => {
         category: 'Gaming',
       });
       expect(staleChanReel.getAttribute('data-ytai-highlighted-short')).toBe('true');
+    } finally {
+      scanner.stop();
+      window.history.replaceState({}, '', '/');
+    }
+  });
+
+  it('pauses mounted and sequence Shorts evaluation while gated and re-evaluates cleanly when resumed with same ruleSetHash', () => {
+    window.history.replaceState({}, '', '/shorts/pauseSh0001');
+    document.body.innerHTML = `
+      <ytd-shorts>
+        <div id="shorts-container">
+          <ytd-reel-video-renderer is-active data-video-id="pauseSh0001">
+            <h2 class="title">Mounted Short While Paused</h2>
+            <ytd-channel-name><a href="/@creator">Creator</a></ytd-channel-name>
+          </ytd-reel-video-renderer>
+        </div>
+      </ytd-shorts>
+    `;
+
+    const requested: VideoCardInput[] = [];
+    const scanner = new PreloadedShortsScanner((batch) => requested.push(...batch));
+    try {
+      scanner.start('hash-same', false, true);
+      scanner.ingestSequenceShorts([
+        {
+          videoId: 'pauseSh0002',
+          title: 'Upcoming Short While Paused',
+          channelName: 'Next Creator',
+          thumbnailUrl: 'https://i.ytimg.com/vi/pauseSh0002/hqdefault.jpg',
+        },
+      ]);
+      expect(requested).toHaveLength(0);
+
+      // Model becomes ready -> resumes with unchanged ruleSetHash and evaluates both mounted & sequence Shorts
+      scanner.onRulesOrSettingsUpdated('hash-same', true, true);
+      const ids = requested.map((v) => v.videoId);
+      expect(ids).toContain('pauseSh0001');
+      expect(ids).toContain('pauseSh0002');
     } finally {
       scanner.stop();
       window.history.replaceState({}, '', '/');

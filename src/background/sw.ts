@@ -40,6 +40,11 @@ import {
 } from '../shared/messages';
 import { detectCachedPacksFromUrls, getModelPack } from '../shared/model-catalog';
 import {
+  getActionIconDescriptor,
+  isEvaluationPausedForModelState,
+  resolveActionIconMode,
+} from '../shared/model-lifecycle';
+import {
   getPersistedTotals,
   getRules,
   getSettings,
@@ -442,6 +447,181 @@ let currentModelStatus: ModelStatus = {
   bundledModels: [],
 };
 
+let lastAppliedActionIconKey = '';
+let modelInitSyncPending = false;
+let tabsPausedForModelBusy = false;
+const initialModelStatusWaiters: Array<() => void> = [];
+
+function syncActionIcon(): void {
+  if (typeof chrome === 'undefined' || !chrome.action) return;
+  const mode = resolveActionIconMode({
+    masterEnabled: cachedSettings.masterEnabled,
+    aiEnabled: cachedSettings.aiEnabled,
+    modelState: currentModelStatus.state,
+  });
+  const descriptor = getActionIconDescriptor(mode, currentModelStatus.state);
+  const key = `${mode}:${descriptor.title}`;
+  if (key === lastAppliedActionIconKey) return;
+  lastAppliedActionIconKey = key;
+  try {
+    void chrome.action.setIcon?.({ path: descriptor.path })?.catch?.((err) => {
+      if (lastAppliedActionIconKey === key) {
+        lastAppliedActionIconKey = '';
+      }
+      swDiag.log('lifecycle', 'warn', 'action_icon_update_failed', 'Failed to update toolbar icon', {
+        mode,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    });
+    void chrome.action.setTitle?.({ title: descriptor.title })?.catch?.(() => {});
+  } catch {
+    // Ignore action API availability issues in restricted/test contexts
+  }
+}
+
+function isEvaluationPausedForModelLoad(): boolean {
+  return isEvaluationPausedForModelState({
+    state: currentModelStatus.state,
+    aiEnabled: cachedSettings.aiEnabled,
+    initSyncPending: modelInitSyncPending,
+  });
+}
+
+function resolveInitialModelStatusWaiters(): void {
+  if (initialModelStatusWaiters.length === 0) return;
+  const waiters = initialModelStatusWaiters.splice(0, initialModelStatusWaiters.length);
+  for (const resolve of waiters) {
+    resolve();
+  }
+}
+
+function waitForInitialModelStatus(timeoutMs = 250): Promise<void> {
+  if (!cachedSettings.aiEnabled || currentModelStatus.state !== 'uninitialized') {
+    return Promise.resolve();
+  }
+  void bootOffscreen(false);
+  return new Promise<void>((resolve) => {
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      const idx = initialModelStatusWaiters.indexOf(finish);
+      if (idx !== -1) initialModelStatusWaiters.splice(idx, 1);
+      resolve();
+    };
+    const timer = setTimeout(finish, timeoutMs);
+    initialModelStatusWaiters.push(finish);
+  });
+}
+
+function applyModelStatusUpdate(
+  nextStatus: ModelStatus,
+  opts?: {
+    reconnected?: boolean;
+    fromWorker?: boolean;
+    suppressBroadcast?: boolean;
+  }
+): void {
+  const prevState = currentModelStatus.state;
+  const prevVisionReady = Boolean(currentModelStatus.visionReady);
+  const prevBackend = currentModelStatus.activeBackend;
+  const prevError = currentModelStatus.error;
+  const prevWarning = currentModelStatus.warning;
+  const prevPausedForModel = isEvaluationPausedForModelLoad();
+
+  if (opts?.fromWorker) {
+    modelInitSyncPending = false;
+    resolveInitialModelStatusWaiters();
+  }
+
+  currentModelStatus = nextStatus;
+  syncActionIcon();
+  const nextPausedForModel = isEvaluationPausedForModelLoad();
+
+  if (
+    nextStatus.state === 'ready' &&
+    nextStatus.modelPack !== cachedSettings.modelPack &&
+    cachedSettings.aiEnabled
+  ) {
+    cachedSettings = { ...cachedSettings, modelPack: nextStatus.modelPack };
+    void saveSettings({ modelPack: nextStatus.modelPack });
+  }
+
+  if (
+    prevState !== nextStatus.state ||
+    prevVisionReady !== Boolean(nextStatus.visionReady) ||
+    prevBackend !== nextStatus.activeBackend ||
+    prevError !== nextStatus.error ||
+    prevWarning !== nextStatus.warning
+  ) {
+    swDiag.log(
+      'model',
+      nextStatus.state === 'error' ? 'error' : nextStatus.warning ? 'warn' : 'info',
+      'model_status_changed',
+      `Model status: ${nextStatus.state} (backend=${nextStatus.activeBackend}, vision=${Boolean(nextStatus.visionReady)})`,
+      {
+        modelPack: nextStatus.modelPack,
+        state: nextStatus.state,
+        activeBackend: nextStatus.activeBackend,
+        webgpuAvailable: nextStatus.webgpuAvailable,
+        visionReady: Boolean(nextStatus.visionReady),
+        downloadProgress: nextStatus.downloadProgress,
+        warning: nextStatus.warning ?? null,
+        error: nextStatus.error ?? null,
+      }
+    );
+  }
+
+  if (nextPausedForModel) {
+    const enteringBusy = !prevPausedForModel || !tabsPausedForModelBusy;
+    if (enteringBusy) {
+      tabsPausedForModelBusy = true;
+      clearAllSwCardProgress();
+      clearAllPass2Queue();
+      sendToOffscreen({ type: 'CANCEL_ALL_VIDEO_JOBS' });
+      if (pendingRuleTests.size === 0) {
+        awaitingWorkerResponseSince = null;
+        clearWorkerLivenessTimers();
+      }
+      if (cachedSettings.masterEnabled && !opts?.suppressBroadcast) {
+        broadcastToAllTabs({
+          type: 'RULES_OR_SETTINGS_UPDATED',
+          rules: getEffectiveActiveRules(),
+          settings: cachedSettings,
+          ruleSetHash: currentRuleSetHash,
+          reason: 'model_loading',
+          modelLoading: true,
+        });
+      }
+    }
+    return;
+  }
+
+  const exitedBusyGate = tabsPausedForModelBusy || (prevPausedForModel && !opts?.reconnected);
+  const becameReady =
+    !opts?.reconnected &&
+    nextStatus.state === 'ready' &&
+    (prevState !== 'ready' || (!prevVisionReady && Boolean(nextStatus.visionReady)));
+
+  if (exitedBusyGate || becameReady) {
+    tabsPausedForModelBusy = false;
+    if (cachedSettings.masterEnabled && !opts?.suppressBroadcast) {
+      resetAllTabStats();
+      clearAllSwCardProgress();
+      clearAllPass2Queue();
+      broadcastToAllTabs({
+        type: 'RULES_OR_SETTINGS_UPDATED',
+        rules: getEffectiveActiveRules(),
+        settings: cachedSettings,
+        ruleSetHash: currentRuleSetHash,
+        reason: nextStatus.state === 'ready' ? 'ai_ready' : 'settings_changed',
+        modelLoading: false,
+      });
+    }
+  }
+}
+
 // Rolling session telemetry
 let totalInferences = 0;
 let totalInferenceMs = 0;
@@ -663,6 +843,7 @@ async function loadInitialState(): Promise<void> {
       cachedSettings = settings;
       swDiag.setEnabled(cachedSettings.diagnosticLoggingEnabled ?? true);
       currentRuleSetHash = computeEffectiveRuleSetHash(rules, settings);
+      syncActionIcon();
       sessionCounters.videosScanned = totals.videosScanned;
       sessionCounters.videosBlocked = totals.videosBlocked;
       sessionCounters.videosHighlighted = totals.videosHighlighted;
@@ -1250,7 +1431,7 @@ function mergeCardMetadata(video: VideoCardInput, meta: CardVideoMetadata): Vide
 }
 
 async function dispatchCachedWatchCaptions(tabId: number, videoId: string): Promise<void> {
-  if (!cachedSettings.masterEnabled) return;
+  if (!cachedSettings.masterEnabled || isEvaluationPausedForModelLoad()) return;
   const hasWatchCaptionRule = getEffectiveActiveRules().some(
     (r) => r.enabled && r.type === 'filter' && r.surfaces.watch && r.modalities.captions
   );
@@ -1442,6 +1623,10 @@ function flushPass2EvalJobs(): void {
     pass2EvalFlushTimer = null;
   }
   if (pendingPass2EvalJobs.length === 0) return;
+  if (isEvaluationPausedForModelLoad()) {
+    pendingPass2EvalJobs.length = 0;
+    return;
+  }
   const jobs = pendingPass2EvalJobs.splice(0, pendingPass2EvalJobs.length);
   for (const job of jobs) {
     if (currentRuleSetHash && job.ruleSetHash && job.ruleSetHash !== currentRuleSetHash) {
@@ -2034,6 +2219,7 @@ async function processPass2VisualItem(item: QueuedPass2Item): Promise<void> {
 }
 
 function drainPass2MetaQueue(): void {
+  if (isEvaluationPausedForModelLoad()) return;
   while (activePass2MetaWorkers < PASS2_META_CONCURRENCY && pass2MetaQueue.length > 0) {
     const next = popBestPass2Item(pass2MetaQueue);
     if (!next) break;
@@ -2048,6 +2234,7 @@ function drainPass2MetaQueue(): void {
 }
 
 function drainPass2AttrQueue(): void {
+  if (isEvaluationPausedForModelLoad()) return;
   while (activePass2AttrWorkers < PASS2_ATTR_CONCURRENCY && pass2AttrQueue.length > 0) {
     const next = popBestPass2Item(pass2AttrQueue);
     if (!next) break;
@@ -2132,6 +2319,7 @@ async function processPass2CaptionItem(item: QueuedPass2Item): Promise<void> {
 }
 
 function drainPass2VisualQueue(): void {
+  if (isEvaluationPausedForModelLoad()) return;
   pruneStaleInFlightVisualJobs();
   while (
     activePass2VisualWorkers < PASS2_VISUAL_CONCURRENCY &&
@@ -2151,6 +2339,7 @@ function drainPass2VisualQueue(): void {
 }
 
 function drainPass2CaptionQueue(): void {
+  if (isEvaluationPausedForModelLoad()) return;
   pruneStaleInFlightCaptionJobs();
   if (isCardTimedtextCooldownActive()) return;
   while (
@@ -2278,7 +2467,7 @@ async function handleContentMessage(tabId: number, msg: ContentToSwMessage): Pro
     }
 
     case 'EVALUATE_VIDEOS': {
-      if (!cachedSettings.masterEnabled) return;
+      if (!cachedSettings.masterEnabled || isEvaluationPausedForModelLoad()) return;
       const effectiveRules = getEffectiveActiveRules();
       const activeRules = effectiveRules.filter((r) => r.enabled);
       if (activeRules.length === 0) {
@@ -2311,6 +2500,7 @@ async function handleContentMessage(tabId: number, msg: ContentToSwMessage): Pro
       const jobHash = currentRuleSetHash;
       await ensureOffscreenDocument();
       if (
+        isEvaluationPausedForModelLoad() ||
         currentRuleSetHash !== jobHash ||
         (tabNavGeneration.get(tabId) ?? 0) !== navGen ||
         !hasLiveContentPort(tabId)
@@ -2526,7 +2716,7 @@ async function handleContentMessage(tabId: number, msg: ContentToSwMessage): Pro
     }
 
     case 'WATCH_LIVE_CAPTION': {
-      if (!cachedSettings.masterEnabled) return;
+      if (!cachedSettings.masterEnabled || isEvaluationPausedForModelLoad()) return;
       const hasWatchCaptionRule = getEffectiveActiveRules().some(
         (r) => r.enabled && r.type === 'filter' && r.surfaces.watch && r.modalities.captions
       );
@@ -2534,7 +2724,13 @@ async function handleContentMessage(tabId: number, msg: ContentToSwMessage): Pro
 
       const navGen = tabNavGeneration.get(tabId) ?? 0;
       await ensureOffscreenDocument();
-      if ((tabNavGeneration.get(tabId) ?? 0) !== navGen || !hasLiveContentPort(tabId)) return;
+      if (
+        isEvaluationPausedForModelLoad() ||
+        (tabNavGeneration.get(tabId) ?? 0) !== navGen ||
+        !hasLiveContentPort(tabId)
+      ) {
+        return;
+      }
       if (lastOffscreenRuleSetHash !== currentRuleSetHash) {
         lastOffscreenRuleSetHash = currentRuleSetHash;
         sendToOffscreen({
@@ -2554,7 +2750,7 @@ async function handleContentMessage(tabId: number, msg: ContentToSwMessage): Pro
     }
 
     case 'WATCH_FRAME': {
-      if (!cachedSettings.masterEnabled || !cachedSettings.aiEnabled) return;
+      if (!cachedSettings.masterEnabled || !cachedSettings.aiEnabled || isEvaluationPausedForModelLoad()) return;
       const hasWatchVisualRule = getEffectiveActiveRules().some(
         (r) => r.enabled && r.type === 'filter' && r.surfaces.watch && r.modalities.visual
       );
@@ -2570,7 +2766,13 @@ async function handleContentMessage(tabId: number, msg: ContentToSwMessage): Pro
 
       const navGen = tabNavGeneration.get(tabId) ?? 0;
       await ensureOffscreenDocument();
-      if ((tabNavGeneration.get(tabId) ?? 0) !== navGen || !hasLiveContentPort(tabId)) return;
+      if (
+        isEvaluationPausedForModelLoad() ||
+        (tabNavGeneration.get(tabId) ?? 0) !== navGen ||
+        !hasLiveContentPort(tabId)
+      ) {
+        return;
+      }
       if (lastOffscreenRuleSetHash !== currentRuleSetHash) {
         lastOffscreenRuleSetHash = currentRuleSetHash;
         sendToOffscreen({
@@ -2623,7 +2825,13 @@ async function handleContentMessage(tabId: number, msg: ContentToSwMessage): Pro
     }
 
     case 'RECORD_SHORTS_AD_BLOCKED': {
-      if (!cachedSettings.masterEnabled || !cachedSettings.hideShortsAds) break;
+      if (
+        !cachedSettings.masterEnabled ||
+        !cachedSettings.hideShortsAds ||
+        isEvaluationPausedForModelLoad()
+      ) {
+        break;
+      }
       const adKey = `${tabId}:${msg.videoId}:${SHORTS_AD_RULE_ID}`;
       if (loggedSessionEvents.has(adKey)) break;
       loggedSessionEvents.add(adKey);
@@ -2740,12 +2948,15 @@ function handleOffscreenMessage(msg: OffscreenToSwMessage): void {
             resetAllTabStats();
             clearAllSwCardProgress();
             clearAllPass2Queue();
+            const pausedForModel = isEvaluationPausedForModelLoad();
+            tabsPausedForModelBusy = pausedForModel;
             broadcastToAllTabs({
               type: 'RULES_OR_SETTINGS_UPDATED',
               rules: getEffectiveActiveRules(),
               settings: cachedSettings,
               ruleSetHash: currentRuleSetHash,
-              reason: 'recovery',
+              reason: pausedForModel ? 'model_loading' : 'recovery',
+              modelLoading: pausedForModel,
             });
           }
         }
@@ -2812,66 +3023,10 @@ function handleOffscreenMessage(msg: OffscreenToSwMessage): void {
 
     case 'MODEL_STATUS': {
       noteWorkerActivity(false);
-      const prevState = currentModelStatus.state;
-      const prevVisionReady = Boolean(currentModelStatus.visionReady);
-      const prevBackend = currentModelStatus.activeBackend;
-      const prevError = currentModelStatus.error;
-      const prevWarning = currentModelStatus.warning;
-      currentModelStatus = msg.status;
-
-      if (
-        msg.status.state === 'ready' &&
-        msg.status.modelPack !== cachedSettings.modelPack &&
-        cachedSettings.aiEnabled
-      ) {
-        cachedSettings = { ...cachedSettings, modelPack: msg.status.modelPack };
-        void saveSettings({ modelPack: msg.status.modelPack });
-      }
-
-      if (
-        prevState !== msg.status.state ||
-        prevVisionReady !== Boolean(msg.status.visionReady) ||
-        prevBackend !== msg.status.activeBackend ||
-        prevError !== msg.status.error ||
-        prevWarning !== msg.status.warning
-      ) {
-        swDiag.log(
-          'model',
-          msg.status.state === 'error' ? 'error' : msg.status.warning ? 'warn' : 'info',
-          'model_status_changed',
-          `Model status: ${msg.status.state} (backend=${msg.status.activeBackend}, vision=${Boolean(msg.status.visionReady)})`,
-          {
-            modelPack: msg.status.modelPack,
-            state: msg.status.state,
-            activeBackend: msg.status.activeBackend,
-            webgpuAvailable: msg.status.webgpuAvailable,
-            visionReady: Boolean(msg.status.visionReady),
-            downloadProgress: msg.status.downloadProgress,
-            warning: msg.status.warning ?? null,
-            error: msg.status.error ?? null,
-          }
-        );
-      }
-      // When Smart AI (or Vision AI) genuinely finishes loading/downloading (NOT merely syncing state
-      // after an MV3 service worker 30s idle wake), re-evaluate open YouTube tabs so previously
-      // keyword-only or text-only cards get full semantic + visual matching without periodic mask flicker!
-      if (
-        !msg.reconnected &&
-        msg.status.state === 'ready' &&
-        (prevState !== 'ready' || (!prevVisionReady && Boolean(msg.status.visionReady))) &&
-        cachedSettings.masterEnabled
-      ) {
-        resetAllTabStats();
-        clearAllSwCardProgress();
-        clearAllPass2Queue();
-        broadcastToAllTabs({
-          type: 'RULES_OR_SETTINGS_UPDATED',
-          rules: getEffectiveActiveRules(),
-          settings: cachedSettings,
-          ruleSetHash: currentRuleSetHash,
-          reason: 'ai_ready',
-        });
-      }
+      applyModelStatusUpdate(msg.status, {
+        reconnected: msg.reconnected,
+        fromWorker: true,
+      });
       break;
     }
 
@@ -3184,14 +3339,28 @@ chrome.runtime.onConnect.addListener((port) => {
       portCountForTab: contentPorts.get(tabId)?.size ?? 0,
     });
 
-    void loadInitialState().then(() => {
+    void loadInitialState().then(async () => {
+      syncActionIcon();
+      if (
+        cachedSettings.masterEnabled &&
+        cachedSettings.aiEnabled &&
+        currentModelStatus.state === 'uninitialized'
+      ) {
+        await waitForInitialModelStatus(250);
+      }
+      if (!contentPorts.get(tabId)?.has(port)) return;
+      const pausedForModel = isEvaluationPausedForModelLoad();
+      if (pausedForModel) {
+        tabsPausedForModelBusy = true;
+      }
       try {
         port.postMessage({
           type: 'RULES_OR_SETTINGS_UPDATED',
           rules: getEffectiveActiveRules(),
           settings: cachedSettings,
           ruleSetHash: currentRuleSetHash,
-          reason: 'init',
+          reason: pausedForModel ? 'model_loading' : 'init',
+          modelLoading: pausedForModel,
         } satisfies SwToContentMessage);
       } catch {
         removeContentPort(tabId, port);
@@ -3242,6 +3411,7 @@ chrome.storage.onChanged.addListener((changes, areaName) => {
     let rulesChanged = false;
     let anySettingsChanged = false;
     let modelSettingsChanged = false;
+    let engineConfigChanged = false;
     let masterToggled = false;
 
     if (changes[STORAGE_KEYS.RULES]) {
@@ -3279,10 +3449,12 @@ chrome.storage.onChanged.addListener((changes, areaName) => {
         cachedSettings.masterEnabled !== prevMaster ||
         cachedSettings.hideShortsAds !== prevHideShortsAds ||
         builtInEngineToggled;
-      modelSettingsChanged =
+      engineConfigChanged =
         cachedSettings.modelPack !== prevPack ||
         cachedSettings.backendPreference !== prevBackend ||
-        cachedSettings.aiEnabled !== prevAi ||
+        cachedSettings.aiEnabled !== prevAi;
+      modelSettingsChanged =
+        engineConfigChanged ||
         cachedSettings.diagnosticLoggingEnabled !== prevDiag;
       swDiag.log('settings', 'info', 'settings_updated', 'Extension settings updated', {
         masterEnabled: cachedSettings.masterEnabled,
@@ -3298,6 +3470,48 @@ chrome.storage.onChanged.addListener((changes, areaName) => {
     }
 
     if (rulesChanged || anySettingsChanged) {
+      if (anySettingsChanged) {
+        if (!cachedSettings.aiEnabled) {
+          modelInitSyncPending = false;
+        }
+        if (engineConfigChanged && cachedSettings.aiEnabled) {
+          modelInitSyncPending = true;
+          tabsPausedForModelBusy = true;
+          const targetPack = getModelPack(cachedSettings.modelPack);
+          const isBundledPack =
+            currentModelStatus.bundledModels.includes(targetPack.textRepoId) &&
+            (!targetPack.visionRepoId ||
+              currentModelStatus.bundledModels.includes(targetPack.visionRepoId));
+          const isAlreadyCached =
+            isBundledPack ||
+            Boolean(currentModelStatus.cachedPacks?.includes(cachedSettings.modelPack));
+          if (isAlreadyCached) {
+            applyModelStatusUpdate(
+              {
+                ...currentModelStatus,
+                state: 'loading',
+                modelPack: cachedSettings.modelPack,
+                modelId: targetPack.repoId,
+                activeBackend: 'keyword-only',
+                visionReady: false,
+                downloadProgress: 2,
+                downloadFile: `Loading ${targetPack.label}...`,
+                loadPhase: 'initializing_text',
+                warning: undefined,
+                error: undefined,
+              },
+              { suppressBroadcast: true }
+            );
+          } else {
+            syncActionIcon();
+            clearAllSwCardProgress();
+            clearAllPass2Queue();
+            sendToOffscreen({ type: 'CANCEL_ALL_VIDEO_JOBS' });
+          }
+        } else {
+          syncActionIcon();
+        }
+      }
       const effectiveRules = getEffectiveActiveRules();
       // Reset per-tab counters when rules or masterEnabled change so counts recount cleanly
       if (rulesChanged || masterToggled) {
@@ -3341,12 +3555,17 @@ chrome.storage.onChanged.addListener((changes, areaName) => {
           settings: cachedSettings,
         });
       }
+      const pausedForModel = isEvaluationPausedForModelLoad();
+      if (!pausedForModel) {
+        tabsPausedForModelBusy = false;
+      }
       broadcastToAllTabs({
         type: 'RULES_OR_SETTINGS_UPDATED',
         rules: effectiveRules,
         settings: cachedSettings,
         ruleSetHash: currentRuleSetHash,
-        reason: rulesChanged ? 'rules_changed' : 'settings_changed',
+        reason: pausedForModel ? 'model_loading' : rulesChanged ? 'rules_changed' : 'settings_changed',
+        modelLoading: pausedForModel,
       });
     }
   })();
@@ -3689,11 +3908,13 @@ chrome.runtime.onMessage.addListener(
             aiEnabled: true,
           });
           cachedSettings = nextSettings;
-          currentModelStatus = {
+          modelInitSyncPending = true;
+          applyModelStatusUpdate({
             ...currentModelStatus,
             state: isAlreadyCached ? 'loading' : 'downloading',
             modelPack: msg.modelPack,
             modelId: targetPack.repoId,
+            activeBackend: 'keyword-only',
             visionReady: false,
             downloadProgress: isAlreadyCached ? 2 : 1,
             downloadFile: isAlreadyCached
@@ -3703,7 +3924,7 @@ chrome.runtime.onMessage.addListener(
             downloadDetails: undefined,
             warning: undefined,
             error: undefined,
-          };
+          });
           await ensureOffscreenDocument();
           sendToOffscreen({ type: 'DOWNLOAD_MODEL_PACK', modelPack: msg.modelPack });
           sendResponse({ ok: true });
@@ -3711,8 +3932,9 @@ chrome.runtime.onMessage.addListener(
         }
 
         case 'UI_PAUSE_MODEL_DOWNLOAD': {
+          modelInitSyncPending = false;
           if (currentModelStatus.state === 'downloading') {
-            currentModelStatus = {
+            applyModelStatusUpdate({
               ...currentModelStatus,
               state: 'paused',
               loadPhase: 'paused',
@@ -3728,7 +3950,7 @@ chrome.runtime.onMessage.addListener(
                     canCancel: true,
                   }
                 : undefined,
-            };
+            });
           }
           await ensureOffscreenDocument();
           sendToOffscreen({ type: 'PAUSE_MODEL_DOWNLOAD' });
@@ -3749,11 +3971,13 @@ chrome.runtime.onMessage.addListener(
             aiEnabled: true,
           });
           cachedSettings = nextSettings;
-          currentModelStatus = {
+          modelInitSyncPending = true;
+          applyModelStatusUpdate({
             ...currentModelStatus,
             state: 'downloading',
             modelPack: packId,
             modelId: targetPack.repoId,
+            activeBackend: 'keyword-only',
             visionReady: false,
             downloadFile: 'Resuming Smart AI download...',
             loadPhase: 'downloading',
@@ -3768,7 +3992,7 @@ chrome.runtime.onMessage.addListener(
               : undefined,
             warning: undefined,
             error: undefined,
-          };
+          });
           await ensureOffscreenDocument();
           sendToOffscreen({ type: 'RESUME_MODEL_DOWNLOAD', modelPack: packId });
           sendResponse({ ok: true });
@@ -3776,6 +4000,7 @@ chrome.runtime.onMessage.addListener(
         }
 
         case 'UI_CANCEL_MODEL_DOWNLOAD': {
+          modelInitSyncPending = false;
           await ensureOffscreenDocument();
           sendToOffscreen({ type: 'CANCEL_MODEL_DOWNLOAD' });
           sendResponse({ ok: true });
@@ -3784,7 +4009,8 @@ chrome.runtime.onMessage.addListener(
 
         case 'UI_CLEAR_MODEL_CACHE': {
           const requestId = crypto.randomUUID();
-          currentModelStatus = {
+          modelInitSyncPending = false;
+          applyModelStatusUpdate({
             ...currentModelStatus,
             state: 'deleting',
             activeBackend: 'keyword-only',
@@ -3795,7 +4021,7 @@ chrome.runtime.onMessage.addListener(
             downloadDetails: undefined,
             warning: undefined,
             error: undefined,
-          };
+          });
 
           const clearPromise = new Promise<UiClearModelCacheResponse>((resolve) => {
             const fallbackTimer = setTimeout(async () => {
@@ -3814,7 +4040,7 @@ chrome.runtime.onMessage.addListener(
               } catch {
                 // Ignore fallback error
               }
-              currentModelStatus = {
+              applyModelStatusUpdate({
                 ...currentModelStatus,
                 state: 'not_downloaded',
                 activeBackend: 'keyword-only',
@@ -3828,7 +4054,7 @@ chrome.runtime.onMessage.addListener(
                 cachedPacks: [],
                 cacheFileCount: 0,
                 cacheTotalBytes: 0,
-              };
+              });
               resolve({ ok: true, deletedFiles, freedBytes });
             }, 15000);
 

@@ -195,8 +195,14 @@ export class WatchPageMonitor {
 
     if (this.active && this.videoId === newVideoId) {
       this.bindVideoAndMetadata();
-      this.attachLiveCaptionObserver();
-      this.restartFrameSampler();
+      if (this.settings?.masterEnabled) {
+        this.attachLiveCaptionObserver();
+        this.lastSampledVideoTime = -1;
+    this.restartFrameSampler();
+      } else {
+        this.stopFrameSampling();
+        this.disconnectLiveCaptionObserver();
+      }
       return;
     }
 
@@ -233,11 +239,12 @@ export class WatchPageMonitor {
     this.frameInFlightAt = 0;
 
     this.bindVideoAndMetadata();
-    if (this.hasActiveWatchCaptionRules()) {
+    if (this.settings?.masterEnabled && this.hasActiveWatchCaptionRules()) {
       this.attachLiveCaptionObserver();
       this.callbacks.onRecheckCaptions(newVideoId);
       this.emitVisibleLiveCaption();
     }
+    this.lastSampledVideoTime = -1;
     this.restartFrameSampler();
 
     // Fast progressive retries while YouTube SPA hydrates player, video frame, and caption tracks
@@ -245,6 +252,7 @@ export class WatchPageMonitor {
       const timerId = window.setTimeout(() => {
         if (!this.active || this.videoId !== newVideoId) return;
         this.bindVideoAndMetadata();
+        if (!this.settings?.masterEnabled) return;
         if (this.hasActiveWatchCaptionRules()) {
           this.attachLiveCaptionObserver();
           this.emitVisibleLiveCaption();
@@ -363,6 +371,7 @@ export class WatchPageMonitor {
     } else {
       this.disconnectLiveCaptionObserver();
     }
+    this.lastSampledVideoTime = -1;
     this.restartFrameSampler();
     if (this.hasWatchFilterRules()) {
       this.evaluateCurrentMetadata();
@@ -381,8 +390,6 @@ export class WatchPageMonitor {
       this.callbacks.onRecheckCaptions(this.videoId);
       this.emitVisibleLiveCaption();
     }
-    this.lastSampledVideoTime = -1;
-    this.sampleCurrentFrame(true, true);
   }
 
   public refresh(): void {
@@ -561,7 +568,7 @@ export class WatchPageMonitor {
   }
 
   private attachLiveCaptionObserver(): void {
-    if (!this.active || !this.hasActiveWatchCaptionRules()) return;
+    if (!this.active || !this.settings?.masterEnabled || !this.hasActiveWatchCaptionRules()) return;
     if (this.captionsReceivedForVideo && !this.isLive) return;
     const player = document.querySelector<HTMLElement>(YT_SELECTORS.watchPlayerContainer);
     if (!player) return;
@@ -798,6 +805,7 @@ export class WatchPageMonitor {
     if (
       !this.active ||
       !this.videoId ||
+      !this.settings?.masterEnabled ||
       this.drmBlockedFrames ||
       this.overlay.isVisible() ||
       !this.hasActiveWatchVisualRules()

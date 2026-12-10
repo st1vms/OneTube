@@ -288,8 +288,8 @@ export const DASHBOARD_TAB_GUIDES: Record<DashboardTabKey, TabGuideSpec> = {
             text: 'Model files download up to 3 streams in parallel with live MB/s throughput, ETA, setup stage stepper, and per-file progress. You can Pause anytime (even close Chrome and pick up later via HTTP Range resume), Resume where you left off, or Cancel cleanly from either Smart AI or the toolbar popup.',
           },
           {
-            label: 'Works offline after download',
-            text: 'Weights stay cached locally in browser Cache Storage. You can switch packs or delete cached models here at any time.',
+            label: 'Works offline after download & waits cleanly on startup',
+            text: 'Weights stay cached locally in browser Cache Storage. While Smart AI is downloading, initializing, or clearing its cache, OneTube shows the yellow-dot busy toolbar icon and pauses video, Shorts, and Watch checks so every evaluation waits until full Smart AI is ready (with no partial keyword-only checks).',
           },
           {
             label: 'Embedding cache',
@@ -380,8 +380,8 @@ export const DASHBOARD_TAB_GUIDES: Record<DashboardTabKey, TabGuideSpec> = {
 
 export const GLOBAL_QUICK_TIPS: GuideItem[] = [
   {
-    label: 'Popup quick controls',
-    text: 'Click the OneTube toolbar icon while on YouTube to see live "This page" rule-matched stats (or click "Open YouTube" from other tabs), pause filtering, expand the Built-in Rules selector (Hide Ads in Shorts, Hide NSFW Content), add a topic, click the pencil icon on any saved topic to edit it in place (label, keywords, Hide/Highlight mode, sensitivity, sources, glow color, and Advanced surfaces), or adjust sensitivity and sources on the fly.',
+    label: 'Popup quick controls & toolbar icon states',
+    text: 'The OneTube toolbar icon reflects live status at a glance: blue when active, yellow-dot busy while Smart AI is downloading, loading, or clearing cache (checks pause cleanly until ready), and grey when OneTube is turned off. Click it on YouTube to see live "This page" rule-matched stats (or click "Open YouTube" from other tabs), toggle OneTube on/off, expand Built-in Rules (Hide Ads in Shorts, Hide NSFW Content), add or edit topics, or adjust sensitivity and sources.',
   },
   {
     label: 'Advanced mode',
