@@ -681,6 +681,7 @@ html:not([dark]) .ytai-mask-rule-pill:hover {
   display: block;
   flex-shrink: 0;
   scroll-margin-top: 72px;
+  overscroll-behavior: contain;
   position: relative;
   width: 100%;
   box-sizing: border-box;

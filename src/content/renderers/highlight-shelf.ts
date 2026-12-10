@@ -261,6 +261,7 @@ export class HighlightShelfController {
   private activePreview: ActiveHoverPreview | null = null;
   private hoveredNativeCardEl: HTMLElement | null = null;
   private readonly clippedPreviewEls = new Set<HTMLElement>();
+  private readonly pointerDisabledPreviewEls = new Set<HTMLElement>();
   private nativePreviewObserver: MutationObserver | null = null;
   private observedPreviewEl: HTMLElement | null = null;
   private nativePreviewScrollAttached = false;
@@ -268,6 +269,59 @@ export class HighlightShelfController {
   private suppressPreviewAfterScroll = false;
   private dispatchingSyntheticPreviewLeave = false;
   private nativePreviewRafId: number | null = null;
+  private normalizeWheelDeltaY(e: Event): number {
+    if (!('deltaY' in e)) return 0;
+    const raw = Number((e as WheelEvent).deltaY);
+    if (!Number.isFinite(raw) || raw === 0) return 0;
+    const mode = 'deltaMode' in e ? Number((e as WheelEvent).deltaMode) : 0;
+    if (mode === 1) return raw * 16;
+    if (mode === 2) return raw * (this.listEl?.clientHeight || 400);
+    return raw;
+  }
+  private scrollShelfListByWheel(e: Event): void {
+    if (!this.listEl || this.collapsed) return;
+    const deltaY = this.normalizeWheelDeltaY(e);
+    if (deltaY === 0) return;
+    const maxScrollTop = Math.max(0, this.listEl.scrollHeight - this.listEl.clientHeight);
+    if (maxScrollTop <= 0) return;
+    const nextTop = Math.min(maxScrollTop, Math.max(0, this.listEl.scrollTop + deltaY));
+    if (nextTop !== this.listEl.scrollTop) {
+      this.listEl.scrollTop = nextTop;
+    }
+  }
+  private isPointInsideExpandedShelf(clientX: number, clientY: number): boolean {
+    if (this.collapsed || !this.shelfEl?.isConnected || !this.listEl?.isConnected) return false;
+    if (!Number.isFinite(clientX) || !Number.isFinite(clientY) || (clientX === 0 && clientY === 0)) {
+      return false;
+    }
+    const rect = this.shelfEl.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return false;
+    return (
+      clientX >= rect.left &&
+      clientX <= rect.right &&
+      clientY >= rect.top &&
+      clientY <= rect.bottom
+    );
+  }
+  private readonly handleShelfWheel = (e: WheelEvent): void => {
+    if (this.collapsed || !this.listEl?.isConnected || e.ctrlKey) return;
+    const deltaY = this.normalizeWheelDeltaY(e);
+    const deltaX = 'deltaX' in e ? Number(e.deltaX) || 0 : 0;
+    if (deltaY === 0 && deltaX === 0) return;
+    if (deltaY === 0) return;
+    const insideList = e.target instanceof Node && this.listEl.contains(e.target);
+    const maxScrollTop = Math.max(0, this.listEl.scrollHeight - this.listEl.clientHeight);
+    if (!insideList) {
+      e.preventDefault();
+      this.scrollShelfListByWheel(e);
+      return;
+    }
+    const canScrollDown = deltaY > 0 && this.listEl.scrollTop < maxScrollTop - 1;
+    const canScrollUp = deltaY < 0 && this.listEl.scrollTop > 0;
+    if (maxScrollTop <= 0 || (!canScrollDown && !canScrollUp)) {
+      e.preventDefault();
+    }
+  };
   private readonly handleNativePreviewSync = (e?: Event): void => {
     if (e && e.target === this.listEl) return;
     this.syncNativeHoverPreviewClip();
@@ -282,15 +336,30 @@ export class HighlightShelfController {
       });
     }
   };
-  private readonly handlePreviewWheel = (): void => {
-    if (this.relocatedByVideoId.size === 0) return;
-    let hasShelfPreview = this.clippedPreviewEls.size > 0 || Boolean(this.hoveredNativeCardEl);
-    if (!hasShelfPreview && typeof document !== 'undefined') {
-      for (const previewEl of document.querySelectorAll<HTMLElement>('ytd-video-preview')) {
-        if (this.findRelocatedCardForPreviewEl(previewEl).reloc) {
-          hasShelfPreview = true;
-          break;
-        }
+  private readonly handlePreviewWheel = (e: Event): void => {
+    if (this.relocatedByVideoId.size === 0 || this.collapsed || !this.listEl?.isConnected) return;
+    const targetPreview =
+      e.currentTarget instanceof HTMLElement ? e.currentTarget : this.observedPreviewEl;
+    let hasShelfPreview = false;
+    if (targetPreview && !targetPreview.hasAttribute('hidden')) {
+      const { reloc, hasExplicitIdentifier } = this.findRelocatedCardForPreviewEl(targetPreview);
+      if (reloc) {
+        hasShelfPreview = true;
+      } else if (!hasExplicitIdentifier) {
+        hasShelfPreview = this.clippedPreviewEls.size > 0 || Boolean(this.hoveredNativeCardEl);
+      }
+    } else if (!targetPreview) {
+      hasShelfPreview = this.clippedPreviewEls.size > 0 || Boolean(this.hoveredNativeCardEl);
+    }
+    const clientX = 'clientX' in e ? Number((e as WheelEvent).clientX) : NaN;
+    const clientY = 'clientY' in e ? Number((e as WheelEvent).clientY) : NaN;
+    const overShelf = this.isPointInsideExpandedShelf(clientX, clientY);
+    if (!hasShelfPreview && !overShelf) return;
+    if (!('ctrlKey' in e && (e as WheelEvent).ctrlKey)) {
+      const deltaY = this.normalizeWheelDeltaY(e);
+      if (deltaY !== 0 || hasShelfPreview) {
+        e.preventDefault();
+        this.scrollShelfListByWheel(e);
       }
     }
     if (hasShelfPreview) {
@@ -1081,7 +1150,7 @@ export class HighlightShelfController {
     }
     this.observedPreviewEl = previewEl;
     previewEl.addEventListener('mouseleave', this.handlePreviewMouseLeave);
-    previewEl.addEventListener('wheel', this.handlePreviewWheel, { passive: true });
+    previewEl.addEventListener('wheel', this.handlePreviewWheel, { passive: false });
     if (typeof MutationObserver !== 'undefined') {
       this.nativePreviewObserver = new MutationObserver(() => {
         this.syncNativeHoverPreviewClip();
@@ -1195,6 +1264,10 @@ export class HighlightShelfController {
         el.style.removeProperty('clip-path');
       }
       this.clippedPreviewEls.clear();
+      for (const el of this.pointerDisabledPreviewEls) {
+        el.style.removeProperty('pointer-events');
+      }
+      this.pointerDisabledPreviewEls.clear();
       return;
     }
 
@@ -1208,6 +1281,7 @@ export class HighlightShelfController {
       hoveredRelocId && (hoveredRelocId.startsWith('mix:') || hoveredRelocId.startsWith('pl:'))
     );
     const activeClipped = new Set<HTMLElement>();
+    const activePointerDisabled = new Set<HTMLElement>();
     let hasVisibleShelfPreview = false;
 
     if (typeof document !== 'undefined') {
@@ -1271,6 +1345,14 @@ export class HighlightShelfController {
           targetEl.style.clipPath = 'inset(100%)';
           this.clippedPreviewEls.add(targetEl);
           activeClipped.add(targetEl);
+          targetEl.style.pointerEvents = 'none';
+          this.pointerDisabledPreviewEls.add(targetEl);
+          activePointerDisabled.add(targetEl);
+          if (previewEl !== targetEl) {
+            previewEl.style.pointerEvents = 'none';
+            this.pointerDisabledPreviewEls.add(previewEl);
+            activePointerDisabled.add(previewEl);
+          }
         } else {
           const clipTop = Math.max(0, Math.ceil(listRect.top - targetRect.top));
           const clipRight = Math.max(0, Math.ceil(targetRect.right - listRect.right));
@@ -1289,6 +1371,12 @@ export class HighlightShelfController {
       if (!activeClipped.has(el)) {
         el.style.removeProperty('clip-path');
         this.clippedPreviewEls.delete(el);
+      }
+    }
+    for (const el of this.pointerDisabledPreviewEls) {
+      if (!activePointerDisabled.has(el)) {
+        el.style.removeProperty('pointer-events');
+        this.pointerDisabledPreviewEls.delete(el);
       }
     }
 
@@ -1314,6 +1402,10 @@ export class HighlightShelfController {
       el.style.removeProperty('clip-path');
     }
     this.clippedPreviewEls.clear();
+    for (const el of this.pointerDisabledPreviewEls) {
+      el.style.removeProperty('pointer-events');
+    }
+    this.pointerDisabledPreviewEls.clear();
     if (this.nativePreviewObserver) {
       this.nativePreviewObserver.disconnect();
       this.nativePreviewObserver = null;
@@ -1403,6 +1495,7 @@ export class HighlightShelfController {
       el.className = `ytai-shelf ${
         this.orientation === 'vertical' ? 'ytai-shelf--vertical' : 'ytai-shelf--horizontal'
       }`;
+      el.addEventListener('wheel', this.handleShelfWheel, { passive: false });
 
       const header = document.createElement('div');
       header.className = 'ytai-shelf-header';

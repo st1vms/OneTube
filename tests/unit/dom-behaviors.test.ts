@@ -8392,4 +8392,151 @@ describe('Feed Card Masking, Multi-Filter Support & Hover Isolation', () => {
       scanner.stop();
     }
   });
+
+  it('confines wheel scrolling to Highlighted Shelf even over header, boundaries, non-overflowing list, and hover previews', () => {
+    document.body.innerHTML = `
+      <div id="mount"></div>
+      <div id="grid">
+        <ytd-rich-item-renderer id="wh-card-1">
+          <a id="video-title-link" href="/watch?v=wheelVid001">Wheel Video 1</a>
+        </ytd-rich-item-renderer>
+        <ytd-rich-item-renderer id="wh-card-2">
+          <a id="video-title-link" href="/watch?v=wheelVid002">Wheel Video 2</a>
+        </ytd-rich-item-renderer>
+      </div>
+      <ytd-video-preview id="wh-preview" active>
+        <div id="video-preview-container">
+          <a id="media-container-link" href="/watch?v=wheelVid001"></a>
+        </div>
+      </ytd-video-preview>
+    `;
+
+    const scanner = new CardSurfaceScanner({
+      surface: 'feed',
+      cardSelector: 'ytd-rich-item-renderer',
+      mountResolver: () => document.getElementById('mount'),
+      onRequestEvaluate: () => {},
+    });
+
+    try {
+      scanner.start('hash-wheel-lock', true);
+      const makeHl = (videoId: string): VideoEvaluationResult => ({
+        videoId,
+        surface: 'feed',
+        ruleSetHash: 'hash-wheel-lock',
+        topFilter: null,
+        topHighlighter: {
+          ruleId: 'r-wheel',
+          ruleName: 'Music',
+          ruleType: 'highlighter',
+          score: 0.95,
+          modality: 'exact_text',
+          glowColor: '#38bdf8',
+        },
+        allMatches: [],
+        inferenceMs: 1,
+        fromCache: false,
+      });
+
+      scanner.applyEvaluationResult(makeHl('wheelVid001'));
+      scanner.applyEvaluationResult(makeHl('wheelVid002'));
+
+      const shelf = document.getElementById('ytai-feed-highlight-shelf')!;
+      const header = shelf.querySelector<HTMLElement>('.ytai-shelf-header')!;
+      const listEl = shelf.querySelector<HTMLElement>('.ytai-shelf-grid')!;
+      const toggleBtn = shelf.querySelector<HTMLButtonElement>('.ytai-shelf-header .ytai-btn')!;
+      const host1 = shelf.querySelector<HTMLElement>('.ytai-shelf-native-host')!;
+      const card1 = document.getElementById('wh-card-1')!;
+      const preview = document.getElementById('wh-preview')!;
+      const previewLink = preview.querySelector<HTMLAnchorElement>('#media-container-link')!;
+
+      let mockScrollHeight = 1000;
+      const mockClientHeight = 400;
+      Object.defineProperty(listEl, 'scrollHeight', {
+        configurable: true,
+        get: () => mockScrollHeight,
+      });
+      Object.defineProperty(listEl, 'clientHeight', {
+        configurable: true,
+        get: () => mockClientHeight,
+      });
+      listEl.scrollTop = 0;
+
+      shelf.getBoundingClientRect = () => new DOMRect(20, 60, 880, 460);
+      listEl.getBoundingClientRect = () => new DOMRect(20, 100, 880, 400);
+      card1.getBoundingClientRect = () => new DOMRect(30, 350, 360, 160);
+      preview.getBoundingClientRect = () => new DOMRect(30, 350, 360, 160);
+
+      // 1. Wheeling over shelf header calls preventDefault() and scrolls listEl
+      const headerWheel = new WheelEvent('wheel', { deltaY: 120, bubbles: true, cancelable: true });
+      header.dispatchEvent(headerWheel);
+      expect(headerWheel.defaultPrevented).toBe(true);
+      expect(listEl.scrollTop).toBe(120);
+
+      // 2. Wheeling inside listEl at top/bottom boundary calls preventDefault(); mid-scroll does not
+      const midDown = new WheelEvent('wheel', { deltaY: 80, bubbles: true, cancelable: true });
+      listEl.dispatchEvent(midDown);
+      expect(midDown.defaultPrevented).toBe(false);
+
+      listEl.scrollTop = 0;
+      const atTopUp = new WheelEvent('wheel', { deltaY: -80, bubbles: true, cancelable: true });
+      listEl.dispatchEvent(atTopUp);
+      expect(atTopUp.defaultPrevented).toBe(true);
+
+      listEl.scrollTop = 600;
+      const atBottomDown = new WheelEvent('wheel', { deltaY: 80, bubbles: true, cancelable: true });
+      listEl.dispatchEvent(atBottomDown);
+      expect(atBottomDown.defaultPrevented).toBe(true);
+
+      // Non-overflowing list also prevents window scroll while cursor is over the shelf
+      mockScrollHeight = 400;
+      listEl.scrollTop = 0;
+      const nonOverflowDown = new WheelEvent('wheel', { deltaY: 80, bubbles: true, cancelable: true });
+      listEl.dispatchEvent(nonOverflowDown);
+      expect(nonOverflowDown.defaultPrevented).toBe(true);
+      mockScrollHeight = 1000;
+
+      // 3. Wheeling directly over ytd-video-preview while previewing a shelf card prevents window scroll,
+      //    scrolls listEl, suppresses preview (clipPath = inset(100%)), and sets pointerEvents = 'none'
+      host1.dispatchEvent(new MouseEvent('mouseenter', { bubbles: false }));
+      const previewWheel = new WheelEvent('wheel', {
+        deltaY: 150,
+        clientX: 120,
+        clientY: 400,
+        bubbles: true,
+        cancelable: true,
+      });
+      preview.dispatchEvent(previewWheel);
+      expect(previewWheel.defaultPrevented).toBe(true);
+      expect(listEl.scrollTop).toBe(150);
+      expect(preview.style.clipPath).toBe('inset(100%)');
+      expect(preview.style.pointerEvents).toBe('none');
+
+      // Moving pointer over shelf card again clears suppression and removes pointerEvents: none
+      host1.dispatchEvent(new MouseEvent('mousemove', { bubbles: true }));
+      expect(preview.style.pointerEvents).toBe('');
+
+      // 4. Wheeling over ytd-video-preview for an unrelated outside card does NOT call preventDefault()
+      host1.dispatchEvent(new MouseEvent('mouseleave', { bubbles: false, relatedTarget: document.body }));
+      previewLink.setAttribute('href', '/watch?v=outsideVid9');
+      const outsideWheel = new WheelEvent('wheel', {
+        deltaY: 120,
+        clientX: 120,
+        clientY: 750,
+        bubbles: true,
+        cancelable: true,
+      });
+      preview.dispatchEvent(outsideWheel);
+      expect(outsideWheel.defaultPrevented).toBe(false);
+      expect(listEl.scrollTop).toBe(150);
+
+      // 5. Collapsed shelf does NOT prevent window scroll
+      toggleBtn.click();
+      const collapsedWheel = new WheelEvent('wheel', { deltaY: 120, bubbles: true, cancelable: true });
+      header.dispatchEvent(collapsedWheel);
+      expect(collapsedWheel.defaultPrevented).toBe(false);
+    } finally {
+      scanner.stop();
+    }
+  });
 });
