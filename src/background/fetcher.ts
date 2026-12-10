@@ -526,13 +526,19 @@ export interface ParsedWatchHtml {
   innertubeContext: unknown | null;
 }
 
+const HTML_ATTR_ENTITY_MAP: Record<string, string> = {
+  '&amp;': '&',
+  '&quot;': '"',
+  '&#39;': "'",
+  '&lt;': '<',
+  '&gt;': '>',
+};
+
 function decodeHtmlAttrEntities(raw: string): string {
-  return raw
-    .replace(/&amp;/g, '&')
-    .replace(/&quot;/g, '"')
-    .replace(/&#39;/g, "'")
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>');
+  return raw.replace(
+    /&(?:amp|quot|#39|lt|gt);/g,
+    (entity) => HTML_ATTR_ENTITY_MAP[entity] ?? entity
+  );
 }
 
 function extractAttrFromTag(tag: string, attrName: string): string {

@@ -68,6 +68,14 @@ import { isClipCompatibleKeyword } from '../../src/offscreen/model-loader';
 import { createNewRule } from '../../src/shared/storage';
 import { NSFW_RULE_ID, NSFW_RULE_NAME, type Rule } from '../../src/shared/types';
 
+function isYtImgUrl(rawUrl: string): boolean {
+  try {
+    return new URL(rawUrl).hostname === 'i.ytimg.com';
+  } catch {
+    return false;
+  }
+}
+
 describe('Caption Parser & Windowing', () => {
   it('parses YouTube json3 timedtext payloads', () => {
     const payload = JSON.stringify({
@@ -1284,7 +1292,7 @@ describe('Descriptions & Tags Sanitization and Scoring', () => {
   it('fetchYouTubeVideoBundle (Live Rule Sandbox) retrieves description, tags, and category via WEB Innertube even when /watch redirects or fails', async () => {
     const mockFetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
       const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
-      if (url.includes('i.ytimg.com')) {
+      if (isYtImgUrl(url)) {
         return new Response(new Uint8Array([137, 80, 78, 71]), {
           status: 200,
           headers: { 'content-type': 'image/jpeg' },
@@ -1387,7 +1395,7 @@ describe('Descriptions & Tags Sanitization and Scoring', () => {
           { status: 200, headers: { 'content-type': 'application/json' } }
         );
       }
-      if (url.includes('i.ytimg.com')) {
+      if (isYtImgUrl(url)) {
         return new Response(new Uint8Array([255, 216, 255]), {
           status: 200,
           headers: { 'content-type': 'image/jpeg' },
@@ -1699,7 +1707,7 @@ describe('Descriptions & Tags Sanitization and Scoring', () => {
           { status: 200, headers: { 'content-type': 'application/json' } }
         );
       }
-      if (url.includes('i.ytimg.com')) {
+      if (isYtImgUrl(url)) {
         return new Response(new Uint8Array([255, 216, 255]), {
           status: 200,
           headers: { 'content-type': 'image/jpeg' },
@@ -2215,7 +2223,7 @@ describe('Descriptions & Tags Sanitization and Scoring', () => {
     const mockFetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       const url = String(input);
       const body = String(init?.body ?? '');
-      if (url.includes('i.ytimg.com')) {
+      if (isYtImgUrl(url)) {
         return new Response(new Uint8Array([255, 216, 255]), {
           status: 200,
           headers: { 'content-type': 'image/jpeg' },
@@ -2307,7 +2315,7 @@ describe('Descriptions & Tags Sanitization and Scoring', () => {
     const mockBlocked = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       const url = String(input);
       const body = String(init?.body ?? '');
-      if (url.includes('i.ytimg.com')) {
+      if (isYtImgUrl(url)) {
         return new Response(new Uint8Array([255, 216, 255]), {
           status: 200,
           headers: { 'content-type': 'image/jpeg' },

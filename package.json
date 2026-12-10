@@ -14,7 +14,8 @@
     "build": "node scripts/build.mjs --mode=cws",
     "build:cws": "node scripts/build.mjs --mode=cws",
     "build:bundled": "node scripts/build.mjs --mode=bundled",
-    "package:cws": "node scripts/build.mjs --mode=cws --zip"
+    "package:cws": "node scripts/build.mjs --mode=cws --zip",
+    "security:alerts": "node scripts/fetch-code-scanning-alerts.mjs"
   },
   "dependencies": {
     "@huggingface/transformers": "^3.4.0",

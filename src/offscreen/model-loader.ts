@@ -372,7 +372,13 @@ export async function detectWebGpuAvailable(): Promise<boolean> {
 
 export async function readBuildMeta(buildMetaUrl: string): Promise<BuildMeta> {
   try {
-    const res = await fetch(buildMetaUrl);
+    const expectedOrigin = typeof self !== 'undefined' && self.location ? self.location.origin : '';
+    const parsed = new URL(buildMetaUrl, expectedOrigin || undefined);
+    if (!expectedOrigin || parsed.origin !== expectedOrigin || parsed.pathname !== '/build-meta.json') {
+      return { mode: __BUILD_MODE__, bundledModels: [] };
+    }
+    const safeUrl = new URL('/build-meta.json', expectedOrigin);
+    const res = await fetch(safeUrl);
     if (res.ok) {
       const data = (await res.json()) as Partial<BuildMeta>;
       return {
