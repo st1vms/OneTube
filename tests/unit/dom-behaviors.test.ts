@@ -8535,6 +8535,52 @@ describe('Feed Card Masking, Multi-Filter Support & Hover Isolation', () => {
       const collapsedWheel = new WheelEvent('wheel', { deltaY: 120, bubbles: true, cancelable: true });
       header.dispatchEvent(collapsedWheel);
       expect(collapsedWheel.defaultPrevented).toBe(false);
+
+      // 6. Discrete mouse wheel notches over preview use native smooth scrollTo with cumulative target tracking,
+      //    while fine trackpad deltas update scrollTop directly 1:1
+      toggleBtn.click();
+      listEl.scrollTop = 100;
+      const scrollToSpy = vi.fn();
+      listEl.scrollTo = scrollToSpy;
+      host1.dispatchEvent(new MouseEvent('mouseenter', { bubbles: false }));
+
+      preview.dispatchEvent(
+        new WheelEvent('wheel', {
+          deltaY: 120,
+          clientX: 120,
+          clientY: 400,
+          bubbles: true,
+          cancelable: true,
+        })
+      );
+      expect(scrollToSpy).toHaveBeenNthCalledWith(1, { top: 220, behavior: 'smooth' });
+
+      // Second rapid notch while scrollTop is still 100 accumulates from previous target (220 + 120 = 340)
+      preview.dispatchEvent(
+        new WheelEvent('wheel', {
+          deltaY: 120,
+          clientX: 120,
+          clientY: 400,
+          bubbles: true,
+          cancelable: true,
+        })
+      );
+      expect(scrollToSpy).toHaveBeenNthCalledWith(2, { top: 340, behavior: 'smooth' });
+
+      // Fine trackpad wheel delta updates scrollTop directly without invoking smooth scrollTo
+      scrollToSpy.mockClear();
+      preview.dispatchEvent(
+        new WheelEvent('wheel', {
+          deltaY: 12,
+          deltaMode: 0,
+          clientX: 120,
+          clientY: 400,
+          bubbles: true,
+          cancelable: true,
+        })
+      );
+      expect(scrollToSpy).not.toHaveBeenCalled();
+      expect(listEl.scrollTop).toBe(112);
     } finally {
       scanner.stop();
     }

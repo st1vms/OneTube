@@ -269,6 +269,8 @@ export class HighlightShelfController {
   private suppressPreviewAfterScroll = false;
   private dispatchingSyntheticPreviewLeave = false;
   private nativePreviewRafId: number | null = null;
+  private wheelScrollTargetTop: number | null = null;
+  private lastSyntheticWheelAt = 0;
   private normalizeWheelDeltaY(e: Event): number {
     if (!('deltaY' in e)) return 0;
     const raw = Number((e as WheelEvent).deltaY);
@@ -284,6 +286,25 @@ export class HighlightShelfController {
     if (deltaY === 0) return;
     const maxScrollTop = Math.max(0, this.listEl.scrollHeight - this.listEl.clientHeight);
     if (maxScrollTop <= 0) return;
+    const deltaMode = 'deltaMode' in e ? Number((e as WheelEvent).deltaMode) : 0;
+    const isDiscreteWheel = deltaMode !== 0 || Math.abs(deltaY) >= 40;
+    if (isDiscreteWheel && typeof this.listEl.scrollTo === 'function') {
+      const now = Date.now();
+      const baseTop =
+        this.wheelScrollTargetTop !== null && now - this.lastSyntheticWheelAt < 300
+          ? this.wheelScrollTargetTop
+          : this.listEl.scrollTop;
+      const nextTop = Math.min(maxScrollTop, Math.max(0, baseTop + deltaY));
+      this.wheelScrollTargetTop = nextTop;
+      this.lastSyntheticWheelAt = now;
+      try {
+        this.listEl.scrollTo({ top: nextTop, behavior: 'smooth' });
+        return;
+      } catch {
+        // Fall back to direct scrollTop assignment if smooth scrollTo is unsupported
+      }
+    }
+    this.wheelScrollTargetTop = null;
     const nextTop = Math.min(maxScrollTop, Math.max(0, this.listEl.scrollTop + deltaY));
     if (nextTop !== this.listEl.scrollTop) {
       this.listEl.scrollTop = nextTop;
@@ -320,6 +341,8 @@ export class HighlightShelfController {
     const canScrollUp = deltaY < 0 && this.listEl.scrollTop > 0;
     if (maxScrollTop <= 0 || (!canScrollDown && !canScrollUp)) {
       e.preventDefault();
+    } else {
+      this.wheelScrollTargetTop = null;
     }
   };
   private readonly handleNativePreviewSync = (e?: Event): void => {
@@ -1387,6 +1410,7 @@ export class HighlightShelfController {
 
   private clearNativeHoverPreviewClip(clearHoverCard = false): void {
     this.suppressPreviewAfterScroll = false;
+    this.wheelScrollTargetTop = null;
     if (clearHoverCard) {
       this.hoveredNativeCardEl = null;
     }
@@ -1871,6 +1895,7 @@ export class HighlightShelfController {
     this.shelfEl.classList.toggle('ytai-shelf--collapsed', this.collapsed);
     this.listEl.style.display = this.collapsed ? 'none' : '';
     if (this.collapsed) {
+      this.wheelScrollTargetTop = null;
       this.stopActivePreview();
       this.clearNativeHoverPreviewClip(true);
       return;
