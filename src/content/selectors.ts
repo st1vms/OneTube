@@ -105,7 +105,7 @@ export function extractVideoIdFromUrl(href: string | null | undefined): string |
   return null;
 }
 
-function extractPlaylistIdFromUrl(href: string | null | undefined): string | null {
+export function extractPlaylistIdFromUrl(href: string | null | undefined): string | null {
   if (!href) return null;
   try {
     const url = new URL(href, 'https://www.youtube.com');

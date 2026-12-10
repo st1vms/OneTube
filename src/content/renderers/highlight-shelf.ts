@@ -1,6 +1,7 @@
 import { formatMatchReason } from '../../shared/match-reason';
 import type { RuleMatch, VideoCardInput, VideoEvaluationResult } from '../../shared/types';
 import {
+  extractPlaylistIdFromUrl,
   extractVideoIdFromUrl,
   findNativeCardMenuButton,
   isInsideHiddenYouTubePage,
@@ -286,11 +287,7 @@ export class HighlightShelfController {
     let hasShelfPreview = this.clippedPreviewEls.size > 0 || Boolean(this.hoveredNativeCardEl);
     if (!hasShelfPreview && typeof document !== 'undefined') {
       for (const previewEl of document.querySelectorAll<HTMLElement>('ytd-video-preview')) {
-        const href = previewEl
-          .querySelector<HTMLAnchorElement>('a[href*="/watch"], a[href*="/shorts/"]')
-          ?.getAttribute('href');
-        const vid = extractVideoIdFromUrl(href);
-        if (vid && this.relocatedByVideoId.has(vid)) {
+        if (this.findRelocatedCardForPreviewEl(previewEl).reloc) {
           hasShelfPreview = true;
           break;
         }
@@ -1123,6 +1120,70 @@ export class HighlightShelfController {
     }
   }
 
+  private findRelocatedCardForPreviewEl(previewEl: HTMLElement): {
+    reloc: NativeCardRelocation | undefined;
+    hasExplicitIdentifier: boolean;
+    listIds: Set<string>;
+  } {
+    const videoIds = new Set<string>();
+    const listIds = new Set<string>();
+    const anchors = previewEl.querySelectorAll<HTMLAnchorElement>(
+      'a#media-container-link[href], a#thumbnail[href], a[href*="/watch"], a[href*="/shorts/"], a[href*="/live/"], a[href*="/playlist"]'
+    );
+    for (const anchor of anchors) {
+      const href = anchor.getAttribute('href');
+      if (!href) continue;
+      const vid = extractVideoIdFromUrl(href);
+      if (vid) videoIds.add(vid);
+      const listId = extractPlaylistIdFromUrl(href);
+      if (listId) listIds.add(listId);
+    }
+
+    const hasExplicitIdentifier = videoIds.size > 0 || listIds.size > 0;
+    for (const vid of videoIds) {
+      const reloc = this.relocatedByVideoId.get(vid);
+      if (reloc && reloc.el.isConnected) {
+        return { reloc, hasExplicitIdentifier, listIds };
+      }
+    }
+    for (const listId of listIds) {
+      const mixReloc = this.relocatedByVideoId.get(`mix:${listId}`);
+      if (mixReloc && mixReloc.el.isConnected) {
+        return { reloc: mixReloc, hasExplicitIdentifier, listIds };
+      }
+      const plReloc = this.relocatedByVideoId.get(`pl:${listId}`);
+      if (plReloc && plReloc.el.isConnected) {
+        return { reloc: plReloc, hasExplicitIdentifier, listIds };
+      }
+    }
+    if (hasExplicitIdentifier) {
+      for (const reloc of this.relocatedByVideoId.values()) {
+        if (!reloc.el.isConnected) continue;
+        if (!reloc.videoId.startsWith('mix:') && !reloc.videoId.startsWith('pl:')) continue;
+        const seedId = this.items.get(reloc.videoId)?.card.seedVideoId;
+        if (seedId && videoIds.has(seedId)) {
+          return { reloc, hasExplicitIdentifier, listIds };
+        }
+        const cardAnchors = reloc.el.querySelectorAll<HTMLAnchorElement>(
+          'a[href*="/watch"], a[href*="/playlist"]'
+        );
+        for (const a of cardAnchors) {
+          const href = a.getAttribute('href');
+          if (!href) continue;
+          const cardVid = extractVideoIdFromUrl(href);
+          if (cardVid && videoIds.has(cardVid)) {
+            return { reloc, hasExplicitIdentifier, listIds };
+          }
+          const cardListId = extractPlaylistIdFromUrl(href);
+          if (cardListId && listIds.has(cardListId)) {
+            return { reloc, hasExplicitIdentifier, listIds };
+          }
+        }
+      }
+    }
+    return { reloc: undefined, hasExplicitIdentifier, listIds };
+  }
+
   private syncNativeHoverPreviewClip(): void {
     if (!this.listEl?.isConnected || this.relocatedByVideoId.size === 0 || this.collapsed) {
       this.clearNativeHoverPreviewClip(true);
@@ -1140,6 +1201,12 @@ export class HighlightShelfController {
     const cardRect = this.hoveredNativeCardEl?.isConnected
       ? this.hoveredNativeCardEl.getBoundingClientRect()
       : null;
+    const hoveredRelocId = this.hoveredNativeCardEl
+      ? this.relocatedByElement.get(this.hoveredNativeCardEl)
+      : undefined;
+    const isHoveredCollection = Boolean(
+      hoveredRelocId && (hoveredRelocId.startsWith('mix:') || hoveredRelocId.startsWith('pl:'))
+    );
     const activeClipped = new Set<HTMLElement>();
     let hasVisibleShelfPreview = false;
 
@@ -1155,6 +1222,15 @@ export class HighlightShelfController {
             : previewRect;
         if (contentRect.width <= 0 || contentRect.height <= 0) continue;
 
+        const containerOverflowsPreview = Boolean(
+          containerRect &&
+            containerRect.width > 0 &&
+            containerRect.height > 0 &&
+            (containerRect.top < previewRect.top - 1 ||
+              containerRect.left < previewRect.left - 1 ||
+              containerRect.right > previewRect.right + 1 ||
+              containerRect.bottom > previewRect.bottom + 1)
+        );
         const targetEl =
           containerEl &&
           containerRect &&
@@ -1163,16 +1239,17 @@ export class HighlightShelfController {
           (previewRect.width <= 0 ||
             previewRect.height <= 0 ||
             previewRect.width > containerRect.width + 80 ||
-            previewRect.height > containerRect.height + 80)
+            previewRect.height > containerRect.height + 80 ||
+            containerOverflowsPreview)
             ? containerEl
             : previewEl;
         const targetRect = targetEl === previewEl ? previewRect : containerRect!;
 
-        const previewHref = previewEl
-          .querySelector<HTMLAnchorElement>('a[href*="/watch"], a[href*="/shorts/"]')
-          ?.getAttribute('href');
-        const previewVid = extractVideoIdFromUrl(previewHref);
-        const relocForVid = previewVid ? this.relocatedByVideoId.get(previewVid) : undefined;
+        const {
+          reloc: relocForPreview,
+          hasExplicitIdentifier,
+          listIds,
+        } = this.findRelocatedCardForPreviewEl(previewEl);
         const intersectsCard = Boolean(
           cardRect &&
             contentRect.right > cardRect.left - 24 &&
@@ -1183,8 +1260,8 @@ export class HighlightShelfController {
         const wasAlreadyClipped =
           this.clippedPreviewEls.has(targetEl) || this.clippedPreviewEls.has(previewEl);
         const belongsToShelf = Boolean(
-          (relocForVid && relocForVid.el.isConnected) ||
-            (!previewVid &&
+          (relocForPreview && relocForPreview.el.isConnected) ||
+            ((!hasExplicitIdentifier || (isHoveredCollection && listIds.size === 0)) &&
               (intersectsCard || (this.suppressPreviewAfterScroll && wasAlreadyClipped)))
         );
         if (!belongsToShelf) continue;
@@ -1264,11 +1341,15 @@ export class HighlightShelfController {
       for (const preview of document.querySelectorAll<HTMLElement>(
         'ytd-video-preview[active], ytd-video-preview'
       )) {
-        const href = preview
-          .querySelector<HTMLAnchorElement>('a[href*="/watch"], a[href*="/shorts/"]')
-          ?.getAttribute('href');
-        const vid = extractVideoIdFromUrl(href);
-        if (vid && !this.relocatedByVideoId.has(vid)) continue;
+        const { reloc: relocForPreview, hasExplicitIdentifier } =
+          this.findRelocatedCardForPreviewEl(preview);
+        if (hasExplicitIdentifier && !relocForPreview) {
+          const hoveredId = hovered ? this.relocatedByElement.get(hovered) : undefined;
+          const isHoveredCollection = Boolean(
+            hoveredId && (hoveredId.startsWith('mix:') || hoveredId.startsWith('pl:'))
+          );
+          if (!isHoveredCollection) continue;
+        }
         preview.dispatchEvent(new MouseEvent('mouseout', { bubbles: true }));
         preview.dispatchEvent(new MouseEvent('mouseleave', { bubbles: false }));
         if (typeof PointerEvent !== 'undefined') {

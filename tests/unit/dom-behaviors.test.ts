@@ -8278,4 +8278,118 @@ describe('Feed Card Masking, Multi-Filter Support & Hover Isolation', () => {
       vi.useRealTimers();
     }
   });
+
+  it('clips and dismisses Mix, Playlist, and expanded hover previews inside the Highlighted Shelf', async () => {
+    document.body.innerHTML = `
+      <div id="mount"></div>
+      <div id="grid">
+        <yt-lockup-view-model id="mix-card">
+          <yt-collection-thumbnail-view-model></yt-collection-thumbnail-view-model>
+          <a href="/watch?v=mixSeed0001&amp;list=RDAMVMmixSeed0001"><h3>My Mix</h3></a>
+          <a href="/watch?v=mixTrack002&amp;list=RDAMVMmixSeed0001">Secondary Track</a>
+        </yt-lockup-view-model>
+        <ytd-playlist-renderer id="pl-card">
+          <a href="/playlist?list=PLtest123456"><h3>Saved Playlist</h3></a>
+        </ytd-playlist-renderer>
+      </div>
+      <ytd-video-preview id="coll-preview" active>
+        <div id="video-preview-container">
+          <a id="media-container-link" href="/watch?v=mixSeed0001&amp;list=RDAMVMmixSeed0001"></a>
+        </div>
+      </ytd-video-preview>
+    `;
+
+    const scanner = new CardSurfaceScanner({
+      surface: 'feed',
+      cardSelector: 'yt-lockup-view-model, ytd-playlist-renderer',
+      mountResolver: () => document.getElementById('mount'),
+      onRequestEvaluate: () => {},
+    });
+
+    try {
+      scanner.start('hash-coll-preview', true);
+      const makeHl = (videoId: string): VideoEvaluationResult => ({
+        videoId,
+        surface: 'feed',
+        ruleSetHash: 'hash-coll-preview',
+        topFilter: null,
+        topHighlighter: {
+          ruleId: 'r-mix',
+          ruleName: 'Music',
+          ruleType: 'highlighter',
+          score: 0.96,
+          modality: 'exact_text',
+          glowColor: '#38bdf8',
+        },
+        allMatches: [],
+        inferenceMs: 1,
+        fromCache: false,
+      });
+
+      scanner.applyEvaluationResult(makeHl('mix:RDAMVMmixSeed0001'));
+      scanner.applyEvaluationResult(makeHl('pl:PLtest123456'));
+
+      const shelf = document.getElementById('ytai-feed-highlight-shelf')!;
+      const listEl = shelf.querySelector<HTMLElement>('.ytai-shelf-grid')!;
+      const mixCard = document.getElementById('mix-card')!;
+      const plCard = document.getElementById('pl-card')!;
+      const mixHost = mixCard.closest<HTMLElement>('.ytai-shelf-native-host')!;
+      const plHost = plCard.closest<HTMLElement>('.ytai-shelf-native-host')!;
+      const preview = document.getElementById('coll-preview')!;
+      const previewContainer = document.getElementById('video-preview-container')!;
+      const previewLink = preview.querySelector<HTMLAnchorElement>('#media-container-link')!;
+
+      listEl.getBoundingClientRect = () => new DOMRect(20, 100, 880, 400);
+      mixCard.getBoundingClientRect = () => new DOMRect(30, 400, 360, 160);
+      plCard.getBoundingClientRect = () => new DOMRect(410, 400, 360, 160);
+      let currentPreviewRect = new DOMRect(30, 400, 360, 160);
+      let currentContainerRect = new DOMRect(30, 400, 360, 160);
+      preview.getBoundingClientRect = () => currentPreviewRect;
+      previewContainer.getBoundingClientRect = () => currentContainerRect;
+
+      // 1. Mix card preview with list=RD... clips cleanly to shelf bottom
+      mixHost.dispatchEvent(new MouseEvent('mouseenter', { bubbles: false }));
+      expect(preview.style.clipPath).toBe('inset(0px 0px 60px 0px)');
+
+      // 2. Mix preview playing seed track WITHOUT list= parameter still clips
+      previewLink.setAttribute('href', '/watch?v=mixSeed0001');
+      await Promise.resolve();
+      await new Promise((r) => setTimeout(r, 0));
+      expect(preview.style.clipPath).toBe('inset(0px 0px 60px 0px)');
+
+      // 3. Mix preview playing a secondary track from inside the Mix card still clips
+      previewLink.setAttribute('href', '/watch?v=mixTrack002');
+      await Promise.resolve();
+      await new Promise((r) => setTimeout(r, 0));
+      expect(preview.style.clipPath).toBe('inset(0px 0px 60px 0px)');
+
+      // 4. Shelf scroll suppresses Mix preview immediately with inset(100%), and wheeling preview also suppresses
+      listEl.dispatchEvent(new Event('scroll'));
+      expect(preview.style.clipPath).toBe('inset(100%)');
+      mixHost.dispatchEvent(new MouseEvent('mousemove', { bubbles: true }));
+      expect(preview.style.clipPath).toBe('inset(0px 0px 60px 0px)');
+      preview.dispatchEvent(new Event('wheel', { bubbles: true }));
+      expect(preview.style.clipPath).toBe('inset(100%)');
+
+      // 5. Playlist card (/playlist?list=PLtest123456) with expanded #video-preview-container overflows preview box and clips container
+      plHost.dispatchEvent(new MouseEvent('mouseenter', { bubbles: false }));
+      previewLink.setAttribute('href', '/playlist?list=PLtest123456');
+      currentPreviewRect = new DOMRect(410, 390, 360, 110);
+      currentContainerRect = new DOMRect(400, 380, 400, 190);
+      await Promise.resolve();
+      await new Promise((r) => setTimeout(r, 0));
+      expect(previewContainer.style.clipPath).toBe('inset(0px 0px 70px 0px)');
+
+      // 6. Switching to an unrelated video outside the shelf clears clipPath
+      previewLink.setAttribute('href', '/watch?v=outside9999');
+      currentPreviewRect = new DOMRect(410, 390, 360, 110);
+      currentContainerRect = new DOMRect(410, 390, 360, 110);
+      await Promise.resolve();
+      await new Promise((r) => setTimeout(r, 0));
+      expect(previewContainer.style.clipPath).toBe('');
+      expect(preview.style.clipPath).toBe('');
+    } finally {
+      scanner.stop();
+    }
+  });
 });
