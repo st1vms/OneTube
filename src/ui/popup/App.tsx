@@ -893,6 +893,12 @@ export function PopupApp(): React.JSX.Element {
               }}
             />
           </div>
+          {masterEnabled &&
+            (modelStatus.state === 'loading' || modelStatus.state === 'downloading') && (
+              <div className="muted" style={{ fontSize: 11 }}>
+                Video &amp; Shorts checks will start automatically once Smart AI is ready.
+              </div>
+            )}
           {modelStatus.state !== 'deleting' && (
             <div className="popup-download-actions">
               {modelStatus.state === 'downloading' &&

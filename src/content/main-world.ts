@@ -20,8 +20,10 @@ import {
 } from '../shared/messages';
 import type { CaptionCue, CaptionTrackInfo, StructuredVideoInfoItem } from '../shared/types';
 import {
+  findNativeMenuButtonInCard,
   notifyYouTubeFeedbackRequest,
   openNativeCardMenuForElements,
+  watchNativeMenuDismissal,
 } from './native-menu-anchor';
 import { ShortsFeedNavigator } from './shorts-navigator';
 
@@ -2334,6 +2336,41 @@ if (typeof MutationObserver !== 'undefined') {
 }
 
 if (typeof document !== 'undefined') {
+  document.addEventListener(
+    'click',
+    (event: Event) => {
+      const target = event.target instanceof Element ? event.target : null;
+      if (!target) return;
+      const nativeHost = target.closest<HTMLElement>('.ytai-shelf-native-host');
+      if (!nativeHost) return;
+      const slotEl = nativeHost.closest<HTMLElement>('.ytai-shelf-card--native');
+      const videoId = slotEl?.getAttribute('data-ytai-video-id');
+      if (!slotEl || !videoId) return;
+      const sourceCard = nativeHost.firstElementChild instanceof HTMLElement ? nativeHost.firstElementChild : null;
+      if (!sourceCard) return;
+      const menuBtn = findNativeMenuButtonInCard(sourceCard);
+      if (!menuBtn || (target !== menuBtn && !menuBtn.contains(target))) return;
+
+      watchNativeMenuDismissal(sourceCard, {
+        cardMeta: {
+          videoId,
+          channelName: slotEl.getAttribute('data-ytai-channel-name') || undefined,
+          channelUrl: slotEl.getAttribute('data-ytai-channel-url') || undefined,
+        },
+        onDismissed: (dismissEvent) => {
+          postToIsolated({
+            channel: MAIN_WORLD_CHANNEL,
+            type: 'CARD_DISMISSED',
+            videoId: dismissEvent.videoId,
+            scope: dismissEvent.scope,
+            channelName: dismissEvent.channelName,
+            channelUrl: dismissEvent.channelUrl,
+          });
+        },
+      });
+    },
+    { capture: true }
+  );
   document.addEventListener(
     'scroll',
     () => {

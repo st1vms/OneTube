@@ -23,11 +23,13 @@ import {
 } from '../shared/idb';
 import type { OffscreenToSwMessage, SwToOffscreenMessage } from '../shared/messages';
 import { getModelPack } from '../shared/model-catalog';
+import { isEvaluationPausedForModelState } from '../shared/model-lifecycle';
 import { computeKeywordsHash, computeRuleSetHash } from '../shared/storage';
 import { meetsThreshold } from '../shared/text-matcher';
 import {
   DEFAULT_SETTINGS,
   NSFW_RULE_ID,
+  type CaptionWindow,
   type ExtensionSettings,
   type ModelPackId,
   type ModelStatus,
@@ -42,6 +44,7 @@ import {
 import {
   buildCaptionWindows,
   buildCardCaptionSegments,
+  buildWatchSemanticCaptionWindows,
   computeCaptionSegmentsHash,
   parseCaptions,
   selectCaptionSemanticChunks,
@@ -81,6 +84,23 @@ type WorkerBootMessage = {
 
 type WorkerInbound = WorkerBootMessage | SwToOffscreenMessage;
 
+interface WatchCaptionSemanticChunkMessage {
+  type: 'WATCH_CAPTION_SEMANTIC_CHUNK';
+  tabId: number;
+  videoId: string;
+  ruleSetHash: string;
+  cacheKey: string;
+  formatLabel: string;
+  cueCount: number;
+  detWindowCount: number;
+  totalSemanticWindows: number;
+  windows: CaptionWindow[];
+  offset: number;
+  matches: WatchCaptionMatch[];
+  tabGen: number;
+  globalGen: number;
+}
+
 interface QueuedJob {
   priority: number;
   tabId: number;
@@ -92,7 +112,8 @@ interface QueuedJob {
     | Extract<SwToOffscreenMessage, { type: 'EVALUATE_CAPTIONS_JOB' }>
     | Extract<SwToOffscreenMessage, { type: 'EVALUATE_LIVE_CAPTION_JOB' }>
     | Extract<SwToOffscreenMessage, { type: 'EVALUATE_FRAME_JOB' }>
-    | Extract<SwToOffscreenMessage, { type: 'TEST_RULE_PREVIEW' }>;
+    | Extract<SwToOffscreenMessage, { type: 'TEST_RULE_PREVIEW' }>
+    | WatchCaptionSemanticChunkMessage;
 }
 
 function safeIdb<T>(promise: Promise<T>, fallback: T, timeoutMs = 4000): Promise<T> {
@@ -126,6 +147,7 @@ function safeIdb<T>(promise: Promise<T>, fallback: T, timeoutMs = 4000): Promise
 let loaderPaths: LoaderPaths | null = null;
 let engine: LoadedEngine | null = null;
 let loadGeneration = 0;
+let isEngineInitializing = false;
 let activeDownloader: ModelPackDownloader | null = null;
 let previousReadyPackId: ModelPackId | null = null;
 
@@ -150,6 +172,10 @@ const ruleEmbeddingsByCacheKey = new Map<string, RuleEmbeddingBundle>();
 const ruleEmbeddingsMemory = new Map<string, RuleEmbeddingBundle>();
 const channelEmbeddingsMemory = new Map<string, Float32Array>();
 const MAX_CHANNEL_EMBEDDINGS = 500;
+const watchCaptionResultsCache = new Map<string, WatchCaptionMatch[]>();
+const MAX_WATCH_CAPTION_RESULTS_CACHE = 24;
+const liveCaptionVecCache = new Map<string, Float32Array>();
+const MAX_LIVE_CAPTION_VEC_CACHE = 32;
 const MAX_TRACKED_CARD_MATCHES = 2000;
 const MICRO_BATCH_MAX_JOBS = 4;
 let ruleEmbeddingMutex: Promise<void> | null = null;
@@ -162,6 +188,33 @@ let globalJobGeneration = 0;
 // Tracks ruleIds already decisively matched for (tabId, tabGen, ruleSetHash, videoId) so
 // redundant Pass 2A/2B work (including heavy CLIP vision) is skipped on already-matched cards!
 const settledRuleIdsByCard = new Map<string, Set<string>>();
+
+function isVideoEvalBlockedByModelLoad(): boolean {
+  return isEvaluationPausedForModelState({
+    state: currentStatus.state,
+    aiEnabled: currentSettings.aiEnabled,
+    initSyncPending: isEngineInitializing,
+  });
+}
+
+function purgeVideoEvaluationJobs(): void {
+  globalJobGeneration++;
+  settledRuleIdsByCard.clear();
+  for (let i = jobQueue.length - 1; i >= 0; i--) {
+    const t = jobQueue[i].message.type;
+    if (
+      t === 'EVALUATE_VIDEO_JOB' ||
+      t === 'EVALUATE_VIDEO_VISUAL_JOB' ||
+      t === 'EVALUATE_VIDEO_CAPTIONS_JOB' ||
+      t === 'EVALUATE_FRAME_JOB' ||
+      t === 'EVALUATE_CAPTIONS_JOB' ||
+      t === 'WATCH_CAPTION_SEMANTIC_CHUNK' ||
+      t === 'EVALUATE_LIVE_CAPTION_JOB'
+    ) {
+      jobQueue.splice(i, 1);
+    }
+  }
+}
 
 function makeCardMatchKey(
   tabId: number,
@@ -529,206 +582,223 @@ async function disposeEngineSafely(
 async function initEngine(downloadIfMissing: boolean): Promise<void> {
   if (!loaderPaths) return;
   const myGen = ++loadGeneration;
-
-  if (activeDownloader) {
-    const staleDownloader = activeDownloader;
-    activeDownloader = null;
-    try {
-      await staleDownloader.cancel();
-    } catch {
-      // Ignore abort errors
-    }
-    if (myGen !== loadGeneration) return;
+  if (currentSettings.aiEnabled) {
+    isEngineInitializing = true;
+    purgeVideoEvaluationJobs();
   }
 
-  if (!currentSettings.aiEnabled) {
+  try {
+    if (activeDownloader) {
+      const staleDownloader = activeDownloader;
+      activeDownloader = null;
+      try {
+        await staleDownloader.cancel();
+      } catch {
+        // Ignore abort errors
+      }
+      if (myGen !== loadGeneration) return;
+    }
+
+    if (!currentSettings.aiEnabled) {
+      isEngineInitializing = false;
+      if (engine) {
+        const prevEngine = engine;
+        engine = null;
+        await disposeEngineSafely(prevEngine);
+      }
+      const inventory = await inspectCachedModelPacks({
+        preferWebGpuFp16: currentSettings.backendPreference !== 'wasm' && currentStatus.webgpuAvailable,
+      });
+      if (myGen !== loadGeneration) return;
+      updateStatus({
+        ...currentStatus,
+        state: 'ready',
+        modelPack: currentSettings.modelPack,
+        modelId: getModelPack(currentSettings.modelPack).repoId,
+        activeBackend: 'keyword-only',
+        textBackend: 'keyword-only',
+        visionReady: false,
+        downloadProgress: 100,
+        downloadFile: undefined,
+        loadPhase: undefined,
+        downloadDetails: undefined,
+        warning: undefined,
+        error: undefined,
+        cachedPacks: inventory.cachedPacks,
+        cacheFileCount: inventory.fileCount,
+        cacheTotalBytes: inventory.totalBytes,
+      });
+      return;
+    }
+
     if (engine) {
       const prevEngine = engine;
       engine = null;
       await disposeEngineSafely(prevEngine);
     }
-    const inventory = await inspectCachedModelPacks({
-      preferWebGpuFp16: currentSettings.backendPreference !== 'wasm' && currentStatus.webgpuAvailable,
-    });
+    ruleEmbeddingsMemory.clear();
+
+    const pack = getModelPack(currentSettings.modelPack);
+    const webgpuCaps = await detectWebGpuCapabilities();
+    const preferWebGpuFp16 =
+      currentSettings.backendPreference !== 'wasm' && webgpuCaps.available && webgpuCaps.hasF16;
+    const [buildMeta, preInventory] = await Promise.all([
+      readBuildMeta(loaderPaths.buildMetaUrl),
+      inspectCachedModelPacks({ preferWebGpuFp16 }),
+    ]);
     if (myGen !== loadGeneration) return;
-    updateStatus({
-      ...currentStatus,
-      state: 'ready',
-      modelPack: currentSettings.modelPack,
-      modelId: getModelPack(currentSettings.modelPack).repoId,
-      activeBackend: 'keyword-only',
-      textBackend: 'keyword-only',
-      visionReady: false,
-      downloadProgress: 100,
-      downloadFile: undefined,
-      loadPhase: undefined,
-      downloadDetails: undefined,
-      warning: undefined,
-      error: undefined,
-      cachedPacks: inventory.cachedPacks,
-      cacheFileCount: inventory.fileCount,
-      cacheTotalBytes: inventory.totalBytes,
-    });
-    return;
-  }
 
-  if (engine) {
-    const prevEngine = engine;
-    engine = null;
-    await disposeEngineSafely(prevEngine);
-  }
-  ruleEmbeddingsMemory.clear();
+    const isPackAlreadyLocal =
+      isPackBundled(pack, buildMeta.bundledModels) || preInventory.cachedPacks.includes(pack.id);
 
-  const pack = getModelPack(currentSettings.modelPack);
-  const webgpuCaps = await detectWebGpuCapabilities();
-  const preferWebGpuFp16 =
-    currentSettings.backendPreference !== 'wasm' && webgpuCaps.available && webgpuCaps.hasF16;
-  const [buildMeta, preInventory] = await Promise.all([
-    readBuildMeta(loaderPaths.buildMetaUrl),
-    inspectCachedModelPacks({ preferWebGpuFp16 }),
-  ]);
-  if (myGen !== loadGeneration) return;
+    let completedDownloadDetails: ModelStatus['downloadDetails'];
 
-  const isPackAlreadyLocal =
-    isPackBundled(pack, buildMeta.bundledModels) || preInventory.cachedPacks.includes(pack.id);
-
-  let completedDownloadDetails: ModelStatus['downloadDetails'];
-
-  if (downloadIfMissing && !isPackAlreadyLocal) {
-    const downloader = new ModelPackDownloader({
-      pack,
-      preferWebGpuFp16,
-      concurrency: 3,
-      onProgress: (details, overallPct, summary) => {
+    if (downloadIfMissing && !isPackAlreadyLocal) {
+      const downloader = new ModelPackDownloader({
+        pack,
+        preferWebGpuFp16,
+        concurrency: 3,
+        onProgress: (details, overallPct, summary) => {
+          if (myGen !== loadGeneration) return;
+          updateStatus({
+            ...currentStatus,
+            state: details.phase === 'paused' ? 'paused' : 'downloading',
+            buildMode: buildMeta.mode,
+            modelPack: pack.id,
+            modelId: pack.repoId,
+            activeBackend: 'keyword-only',
+            webgpuAvailable: webgpuCaps.available,
+            visionReady: false,
+            downloadProgress: overallPct,
+            downloadFile: summary,
+            loadPhase: details.phase,
+            downloadDetails: details,
+            warning: undefined,
+            error: undefined,
+            bundledModels: buildMeta.bundledModels,
+            cachedPacks: preInventory.cachedPacks,
+            cacheFileCount: preInventory.fileCount,
+            cacheTotalBytes: preInventory.totalBytes,
+          });
+        },
+        onDiagnostic: (level, event, message, data) => {
+          workerDiag.log('model', level, event, message, data);
+        },
+      });
+      activeDownloader = downloader;
+      try {
+        const outcome = await downloader.start();
+        if (activeDownloader === downloader) {
+          activeDownloader = null;
+        }
+        if (myGen !== loadGeneration || outcome === 'cancelled') {
+          return;
+        }
+        if (outcome === 'paused') {
+          const pausedSnap = downloader.getSnapshot();
+          const pct =
+            pausedSnap.totalBytes > 0
+              ? Math.max(1, Math.min(99, Math.round((pausedSnap.loadedBytes / pausedSnap.totalBytes) * 100)))
+              : currentStatus.downloadProgress;
+          isEngineInitializing = false;
+          updateStatus({
+            ...currentStatus,
+            state: 'paused',
+            buildMode: buildMeta.mode,
+            modelPack: pack.id,
+            modelId: pack.repoId,
+            activeBackend: 'keyword-only',
+            webgpuAvailable: webgpuCaps.available,
+            visionReady: false,
+            downloadProgress: pct,
+            downloadFile: `Download paused (${pausedSnap.completedFiles}/${pausedSnap.totalFiles} files)`,
+            loadPhase: 'paused',
+            downloadDetails: pausedSnap,
+            warning: undefined,
+            error: undefined,
+            bundledModels: buildMeta.bundledModels,
+          });
+          return;
+        }
+        completedDownloadDetails = downloader.getSnapshot();
+      } catch (dlErr) {
+        if (activeDownloader === downloader) {
+          activeDownloader = null;
+        }
         if (myGen !== loadGeneration) return;
+        const errMsg = dlErr instanceof Error ? dlErr.message : String(dlErr);
+        isEngineInitializing = false;
         updateStatus({
           ...currentStatus,
-          state: details.phase === 'paused' ? 'paused' : 'downloading',
+          state: 'error',
           buildMode: buildMeta.mode,
           modelPack: pack.id,
           modelId: pack.repoId,
           activeBackend: 'keyword-only',
           webgpuAvailable: webgpuCaps.available,
           visionReady: false,
-          downloadProgress: overallPct,
-          downloadFile: summary,
-          loadPhase: details.phase,
-          downloadDetails: details,
-          warning: undefined,
-          error: undefined,
+          downloadProgress: currentStatus.downloadProgress,
+          downloadFile: currentStatus.downloadFile,
+          loadPhase: undefined,
+          downloadDetails: downloader.getSnapshot(),
+          error: errMsg,
           bundledModels: buildMeta.bundledModels,
-          cachedPacks: preInventory.cachedPacks,
-          cacheFileCount: preInventory.fileCount,
-          cacheTotalBytes: preInventory.totalBytes,
         });
+        return;
+      }
+    }
+
+    const activeKeywords = currentRules
+      .filter((r) => r.enabled)
+      .flatMap((r) => r.keywords);
+
+    const { engine: loaded, status } = await loadInferenceEngine({
+      packId: currentSettings.modelPack,
+      backendPreference: currentSettings.backendPreference,
+      paths: loaderPaths,
+      downloadIfMissing,
+      completedDownloadDetails,
+      initialVisualKeywords: activeKeywords,
+      deferReadyStatus: true,
+      isCancelled: () => myGen !== loadGeneration,
+      onStatus: (st) => {
+        if (myGen !== loadGeneration) return;
+        if (
+          st.state !== 'loading' &&
+          st.state !== 'downloading' &&
+          st.state !== 'uninitialized' &&
+          st.state !== 'deleting'
+        ) {
+          isEngineInitializing = false;
+        }
+        updateStatus(st);
       },
       onDiagnostic: (level, event, message, data) => {
         workerDiag.log('model', level, event, message, data);
       },
     });
-    activeDownloader = downloader;
-    try {
-      const outcome = await downloader.start();
-      if (activeDownloader === downloader) {
-        activeDownloader = null;
-      }
-      if (myGen !== loadGeneration || outcome === 'cancelled') {
-        return;
-      }
-      if (outcome === 'paused') {
-        const pausedSnap = downloader.getSnapshot();
-        const pct =
-          pausedSnap.totalBytes > 0
-            ? Math.max(1, Math.min(99, Math.round((pausedSnap.loadedBytes / pausedSnap.totalBytes) * 100)))
-            : currentStatus.downloadProgress;
-        updateStatus({
-          ...currentStatus,
-          state: 'paused',
-          buildMode: buildMeta.mode,
-          modelPack: pack.id,
-          modelId: pack.repoId,
-          activeBackend: 'keyword-only',
-          webgpuAvailable: webgpuCaps.available,
-          visionReady: false,
-          downloadProgress: pct,
-          downloadFile: `Download paused (${pausedSnap.completedFiles}/${pausedSnap.totalFiles} files)`,
-          loadPhase: 'paused',
-          downloadDetails: pausedSnap,
-          warning: undefined,
-          error: undefined,
-          bundledModels: buildMeta.bundledModels,
-        });
-        return;
-      }
-      completedDownloadDetails = downloader.getSnapshot();
-    } catch (dlErr) {
-      if (activeDownloader === downloader) {
-        activeDownloader = null;
-      }
-      if (myGen !== loadGeneration) return;
-      const errMsg = dlErr instanceof Error ? dlErr.message : String(dlErr);
-      updateStatus({
-        ...currentStatus,
-        state: 'error',
-        buildMode: buildMeta.mode,
-        modelPack: pack.id,
-        modelId: pack.repoId,
-        activeBackend: 'keyword-only',
-        webgpuAvailable: webgpuCaps.available,
-        visionReady: false,
-        downloadProgress: currentStatus.downloadProgress,
-        downloadFile: currentStatus.downloadFile,
-        loadPhase: undefined,
-        downloadDetails: downloader.getSnapshot(),
-        error: errMsg,
-        bundledModels: buildMeta.bundledModels,
-      });
+
+    if (myGen !== loadGeneration) {
+      await loaded?.dispose();
       return;
     }
-  }
 
-  const activeKeywords = currentRules
-    .filter((r) => r.enabled)
-    .flatMap((r) => r.keywords);
-
-  const { engine: loaded, status } = await loadInferenceEngine({
-    packId: currentSettings.modelPack,
-    backendPreference: currentSettings.backendPreference,
-    paths: loaderPaths,
-    downloadIfMissing,
-    completedDownloadDetails,
-    initialVisualKeywords: activeKeywords,
-    deferReadyStatus: true,
-    isCancelled: () => myGen !== loadGeneration,
-    onTextEngineReady: (partialEngine) => {
-      if (myGen !== loadGeneration) return;
-      engine = partialEngine;
-      // Pre-encode EmbeddingGemma rule vectors immediately while visual encoder loads
-      void ensureRuleEmbeddings();
-    },
-    onStatus: (st) => {
-      if (myGen !== loadGeneration) return;
-      updateStatus(st);
-    },
-    onDiagnostic: (level, event, message, data) => {
-      workerDiag.log('model', level, event, message, data);
-    },
-  });
-
-  if (myGen !== loadGeneration) {
-    await loaded?.dispose();
-    return;
-  }
-
-  engine = loaded;
-  if (engine) {
-    // Populate rule embeddings (using Step 2 pre-encoded visual vectors with zero reload!)
-    // BEFORE emitting MODEL_STATUS: ready so Pass 2 thumbnail jobs never race empty visualVectors!
-    await ensureRuleEmbeddings();
-  }
-  if (myGen === loadGeneration && status.state === 'ready') {
-    previousReadyPackId = status.modelPack;
-    updateStatus(status);
+    engine = loaded;
+    if (engine) {
+      // Populate rule embeddings (including pre-encoded visual vectors) BEFORE emitting ready!
+      await ensureRuleEmbeddings();
+    }
+    if (myGen === loadGeneration) {
+      isEngineInitializing = false;
+      if (status.state === 'ready') {
+        previousReadyPackId = status.modelPack;
+        updateStatus(status);
+      }
+    }
+  } finally {
+    if (myGen === loadGeneration) {
+      isEngineInitializing = false;
+    }
   }
 }
 
@@ -797,6 +867,29 @@ function enqueueJob(job: QueuedJob): void {
       const existing = jobQueue[i].message;
       if (
         existing.type === 'EVALUATE_FRAME_JOB' &&
+        existing.tabId === job.tabId &&
+        existing.videoId === job.message.videoId
+      ) {
+        jobQueue.splice(i, 1);
+      }
+    }
+  } else if (job.message.type === 'EVALUATE_CAPTIONS_JOB') {
+    for (let i = jobQueue.length - 1; i >= 0; i--) {
+      const existing = jobQueue[i].message;
+      if (
+        (existing.type === 'EVALUATE_CAPTIONS_JOB' ||
+          existing.type === 'WATCH_CAPTION_SEMANTIC_CHUNK') &&
+        existing.tabId === job.tabId &&
+        existing.videoId === job.message.videoId
+      ) {
+        jobQueue.splice(i, 1);
+      }
+    }
+  } else if (job.message.type === 'EVALUATE_LIVE_CAPTION_JOB') {
+    for (let i = jobQueue.length - 1; i >= 0; i--) {
+      const existing = jobQueue[i].message;
+      if (
+        existing.type === 'EVALUATE_LIVE_CAPTION_JOB' &&
         existing.tabId === job.tabId &&
         existing.videoId === job.message.videoId
       ) {
@@ -913,6 +1006,9 @@ async function drainQueue(): Promise<void> {
   try {
     while (jobQueue.length > 0) {
       const next = jobQueue.shift()!;
+      if (next.message.type !== 'TEST_RULE_PREVIEW' && isVideoEvalBlockedByModelLoad()) {
+        continue;
+      }
       if (next.message.type === 'EVALUATE_VIDEO_JOB') {
         const batch: Array<
           QueuedJob & { message: Extract<SwToOffscreenMessage, { type: 'EVALUATE_VIDEO_JOB' }> }
@@ -933,7 +1029,10 @@ async function drainQueue(): Promise<void> {
           const head = jobQueue[0];
           if (
             head.message.type === 'EVALUATE_VIDEO_JOB' &&
-            head.priority <= next.priority + 1 &&
+            (head.priority <= next.priority + 1 ||
+              (engine?.textBackend === 'webgpu' &&
+                next.priority >= 5 &&
+                head.priority <= next.priority + 2)) &&
             head.message.ruleSetHash === next.message.ruleSetHash
           ) {
             batch.push(
@@ -1080,6 +1179,7 @@ async function processVideoJobBatch(
     needTagsEncode: boolean;
   }
 
+  if (isVideoEvalBlockedByModelLoad()) return 0;
   const aiQueue: PreparedItem[] = [];
   const activeEngineStart = engine;
   const aiEnabled = Boolean(activeEngineStart && currentSettings.aiEnabled);
@@ -1095,7 +1195,9 @@ async function processVideoJobBatch(
     const { video, thumbnailBase64, tabId } = message;
     const startTabGen = tabJobGeneration.get(tabId) ?? 0;
     const cardKey = makeCardMatchKey(tabId, startTabGen, effectiveHash, video.videoId);
-    const surfaceRules = currentRules.filter((r) => r.enabled && r.surfaces[video.surface]);
+    const surfaceRules = currentRules.filter(
+      (r) => r.enabled && r.surfaces[video.surface] && (video.surface !== 'watch' || r.type === 'filter')
+    );
     if (surfaceRules.length === 0) {
       const emptyResult: import('../shared/types').VideoEvaluationResult = {
         videoId: video.videoId,
@@ -1651,6 +1753,10 @@ async function processJob(job: QueuedJob): Promise<void> {
     return;
   }
 
+  if (isVideoEvalBlockedByModelLoad()) {
+    return;
+  }
+
   if (message.type === 'EVALUATE_VIDEO_JOB') {
     await processVideoJobBatch([
       job as QueuedJob & {
@@ -2091,8 +2197,215 @@ async function processJob(job: QueuedJob): Promise<void> {
     return;
   }
 
-  if (message.type === 'EVALUATE_CAPTIONS_JOB') {
-    const { tabId, videoId, rawCaptionPayload, format, cues: preParsedCues } = message;
+  if (
+    message.type === 'EVALUATE_CAPTIONS_JOB' ||
+    message.type === 'WATCH_CAPTION_SEMANTIC_CHUNK'
+  ) {
+    const cacheWatchCaptionResult = (cacheKey: string, matches: WatchCaptionMatch[]): void => {
+      if (watchCaptionResultsCache.size >= MAX_WATCH_CAPTION_RESULTS_CACHE) {
+        const oldest = watchCaptionResultsCache.keys().next().value;
+        if (oldest) watchCaptionResultsCache.delete(oldest);
+      }
+      watchCaptionResultsCache.set(cacheKey, matches);
+    };
+
+    const logWatchCaptionsSummary = (opts: {
+      videoId: string;
+      formatLabel: string;
+      cueCount: number;
+      detWindowCount: number;
+      semanticWindowCount: number;
+      matches: WatchCaptionMatch[];
+    }): void => {
+      const firstCaptionHit = opts.matches[0];
+      workerDiag.log(
+        'eval',
+        'info',
+        'watch_captions_evaluated',
+        `Evaluated ${opts.detWindowCount} caption window(s) (${opts.semanticWindowCount} semantic), ${opts.matches.length} match(es)`,
+        {
+          videoId: opts.videoId,
+          format: opts.formatLabel,
+          cueCount: opts.cueCount,
+          windowCount: opts.detWindowCount,
+          semanticWindowCount: opts.semanticWindowCount,
+          matchCount: opts.matches.length,
+          firstMatch: firstCaptionHit
+            ? {
+                startSec: Math.round(firstCaptionHit.startSec),
+                endSec: Math.round(firstCaptionHit.endSec),
+                ...formatDiagnosticRuleMatch(firstCaptionHit.match),
+              }
+            : null,
+        }
+      );
+    };
+
+    const evaluateWatchSemanticSlice = async (opts: {
+      tabId: number;
+      videoId: string;
+      ruleSetHash: string;
+      cacheKey: string;
+      formatLabel: string;
+      cueCount: number;
+      detWindowCount: number;
+      totalSemanticWindows: number;
+      windows: CaptionWindow[];
+      offset: number;
+      matches: WatchCaptionMatch[];
+      tabGen: number;
+      globalGen: number;
+      emitEvenIfNoNewMatches: boolean;
+    }): Promise<void> => {
+      if (
+        currentRuleSetHash !== opts.ruleSetHash ||
+        (tabJobGeneration.get(opts.tabId) ?? 0) !== opts.tabGen ||
+        globalJobGeneration !== opts.globalGen
+      ) {
+        return;
+      }
+
+      const activeEngine = engine;
+      const sliceSize = activeEngine?.textBackend === 'wasm' ? 4 : 8;
+      const slice = opts.windows.slice(opts.offset, opts.offset + sliceSize);
+      let vectors: Array<Float32Array | undefined> = new Array(slice.length);
+
+      if (activeEngine && currentSettings.aiEnabled && slice.length > 0) {
+        const textToIdx = new Map<string, number>();
+        const uniqueTexts: string[] = [];
+        const sliceUniqueIdx = new Array<number>(slice.length).fill(-1);
+        for (let j = 0; j < slice.length; j++) {
+          const clean = slice[j].text.trim();
+          if (!clean) continue;
+          const normKey = clean.toLocaleLowerCase();
+          let uIdx = textToIdx.get(normKey);
+          if (uIdx === undefined) {
+            uIdx = uniqueTexts.length;
+            textToIdx.set(normKey, uIdx);
+            uniqueTexts.push(clean);
+          }
+          sliceUniqueIdx[j] = uIdx;
+        }
+        if (uniqueTexts.length > 0) {
+          try {
+            const encoded = await activeEngine.encodeText(uniqueTexts, 'passage');
+            inferenceProgressCounter++;
+            if (
+              currentRuleSetHash !== opts.ruleSetHash ||
+              (tabJobGeneration.get(opts.tabId) ?? 0) !== opts.tabGen ||
+              globalJobGeneration !== opts.globalGen
+            ) {
+              return;
+            }
+            vectors = sliceUniqueIdx.map((uIdx) => (uIdx >= 0 ? encoded[uIdx] : undefined));
+          } catch (err) {
+            workerDiag.log('eval', 'warn', 'watch_caption_encode_error', 'Caption batch encode error', {
+              videoId: opts.videoId,
+              windowSliceCount: slice.length,
+              error: err instanceof Error ? err : String(err),
+            });
+            console.warn('[ytai-worker] Caption batch encode error:', err);
+          }
+        }
+      }
+
+      const textCalCtx = getTextCalibrationContext();
+      let addedNewMatch = false;
+      for (let j = 0; j < slice.length; j++) {
+        const win = slice[j];
+        const vec = vectors[j];
+        if (!vec || vec.length === 0) continue;
+        const match = evaluateSingleModality(
+          currentRules,
+          'watch',
+          'caption',
+          vec,
+          win.text,
+          ruleEmbeddingsMemory,
+          true,
+          undefined,
+          activeEngine?.textAnchorVectors,
+          undefined,
+          textCalCtx
+        );
+        if (match) {
+          opts.matches.push({
+            startSec: win.startSec,
+            endSec: win.endSec,
+            match: {
+              ...match,
+              matchedExcerpt: match.matchedExcerpt
+                ? `${match.matchedExcerpt} ("${win.text.slice(0, 60)}")`
+                : win.text.slice(0, 60),
+            },
+          });
+          addedNewMatch = true;
+        }
+      }
+
+      if (addedNewMatch) {
+        opts.matches.sort((a, b) => a.startSec - b.startSec);
+      }
+
+      if (opts.emitEvenIfNoNewMatches || addedNewMatch) {
+        emit({
+          type: 'CAPTIONS_RESULT',
+          tabId: opts.tabId,
+          videoId: opts.videoId,
+          matches: [...opts.matches],
+        });
+      }
+
+      const nextOffset = opts.offset + slice.length;
+      if (nextOffset < opts.windows.length) {
+        enqueueJob({
+          priority: 4,
+          tabId: opts.tabId,
+          enqueuedAt: Date.now(),
+          message: {
+            type: 'WATCH_CAPTION_SEMANTIC_CHUNK',
+            tabId: opts.tabId,
+            videoId: opts.videoId,
+            ruleSetHash: opts.ruleSetHash,
+            cacheKey: opts.cacheKey,
+            formatLabel: opts.formatLabel,
+            cueCount: opts.cueCount,
+            detWindowCount: opts.detWindowCount,
+            totalSemanticWindows: opts.totalSemanticWindows,
+            windows: opts.windows,
+            offset: nextOffset,
+            matches: opts.matches,
+            tabGen: opts.tabGen,
+            globalGen: opts.globalGen,
+          },
+        });
+      } else {
+        const finalMatches = [...opts.matches];
+        cacheWatchCaptionResult(opts.cacheKey, finalMatches);
+        logWatchCaptionsSummary({
+          videoId: opts.videoId,
+          formatLabel: opts.formatLabel,
+          cueCount: opts.cueCount,
+          detWindowCount: opts.detWindowCount,
+          semanticWindowCount: opts.totalSemanticWindows,
+          matches: finalMatches,
+        });
+      }
+    };
+
+    if (message.type === 'WATCH_CAPTION_SEMANTIC_CHUNK') {
+      await evaluateWatchSemanticSlice({
+        ...message,
+        emitEvenIfNoNewMatches: false,
+      });
+      return;
+    }
+
+    const { tabId, videoId, rawCaptionPayload, format, cues: preParsedCues, ruleSetHash } =
+      message;
+    if (ruleSetHash && currentRuleSetHash && ruleSetHash !== currentRuleSetHash) {
+      return;
+    }
     const watchCaptionRules = currentRules.filter(
       (r) => r.enabled && r.type === 'filter' && r.surfaces.watch && r.modalities.captions
     );
@@ -2104,104 +2417,118 @@ async function processJob(job: QueuedJob): Promise<void> {
         : rawCaptionPayload && format
           ? parseCaptions(rawCaptionPayload, format)
           : [];
-    const windows = buildCaptionWindows(cues, 8, 4);
-    const matches: WatchCaptionMatch[] = [];
+    const formatLabel = format ?? (preParsedCues ? 'cues' : 'none');
+    const detWindows = buildCaptionWindows(cues, 8, 4);
+    const captionSig =
+      cues.length > 0
+        ? `c:${cues.length}:${Math.round(cues[0].startSec)}:${Math.round(cues[cues.length - 1].endSec)}:${detWindows.length}:${cues[0].text.slice(0, 24)}`
+        : `${formatLabel}:0`;
+    const cacheKey = `${videoId}:${currentRuleSetHash}:${captionSig}`;
+    const cachedMatches = watchCaptionResultsCache.get(cacheKey);
+    if (cachedMatches) {
+      emit({ type: 'CAPTIONS_RESULT', tabId, videoId, matches: cachedMatches });
+      return;
+    }
 
-    const needSemantic = Boolean(
-      engine && currentSettings.aiEnabled && watchCaptionRules.some((r) => r.threshold < 0.96)
-    );
-    if (needSemantic) {
-      await ensureRuleEmbeddings();
+    // Fast Stage 0 deterministic scan across all cues (<2ms) before running semantic embeddings
+    const matches: WatchCaptionMatch[] = [];
+    for (let j = 0; j < detWindows.length; j++) {
+      const win = detWindows[j];
+      const match = evaluateSingleModality(
+        currentRules,
+        'watch',
+        'caption',
+        undefined,
+        win.text,
+        ruleEmbeddingsMemory,
+        true
+      );
+      if (match) {
+        matches.push({
+          startSec: win.startSec,
+          endSec: win.endSec,
+          match: {
+            ...match,
+            matchedExcerpt: match.matchedExcerpt
+              ? `${match.matchedExcerpt} ("${win.text.slice(0, 60)}")`
+              : win.text.slice(0, 60),
+          },
+        });
+      }
+    }
+
+    const semanticRules = watchCaptionRules.filter((r) => r.threshold < 0.96);
+    const needSemantic = Boolean(engine && currentSettings.aiEnabled && semanticRules.length > 0);
+    if (!needSemantic || !engine) {
+      cacheWatchCaptionResult(cacheKey, matches);
+      emit({ type: 'CAPTIONS_RESULT', tabId, videoId, matches });
+      logWatchCaptionsSummary({
+        videoId,
+        formatLabel,
+        cueCount: cues.length,
+        detWindowCount: detWindows.length,
+        semanticWindowCount: 0,
+        matches,
+      });
+      return;
     }
 
     const startRuleHash = currentRuleSetHash;
     const startTabGen = tabJobGeneration.get(tabId) ?? 0;
     const startGlobalGen = globalJobGeneration;
-    const textCalCtx = getTextCalibrationContext();
-
-    // Batch-encode caption windows if semantic AI is needed, checking for cancellation between batches
-    const batchSize = 16;
-    let aborted = false;
-    for (let i = 0; i < windows.length; i += batchSize) {
-      if (
-        currentRuleSetHash !== startRuleHash ||
-        (tabJobGeneration.get(tabId) ?? 0) !== startTabGen ||
-        globalJobGeneration !== startGlobalGen
-      ) {
-        aborted = true;
-        break;
-      }
-      const slice = windows.slice(i, i + batchSize);
-      let vectors: Float32Array[] = [];
-      if (needSemantic && engine) {
-        try {
-          vectors = await engine.encodeText(
-            slice.map((w) => w.text),
-            'passage'
-          );
-        } catch (err) {
-          workerDiag.log('eval', 'warn', 'watch_caption_encode_error', 'Caption batch encode error', {
-            videoId,
-            windowSliceCount: slice.length,
-            error: err instanceof Error ? err : String(err),
-          });
-          console.warn('[ytai-worker] Caption batch encode error:', err);
-        }
-      }
-      for (let j = 0; j < slice.length; j++) {
-        const win = slice[j];
-        const match = evaluateSingleModality(
-          currentRules,
-          'watch',
-          'caption',
-          vectors[j],
-          win.text,
-          ruleEmbeddingsMemory,
-          true,
-          undefined,
-          engine?.textAnchorVectors,
-          undefined,
-          textCalCtx
-        );
-        if (match) {
-          matches.push({
-            startSec: win.startSec,
-            endSec: win.endSec,
-            match: {
-              ...match,
-              matchedExcerpt: match.matchedExcerpt
-                ? `${match.matchedExcerpt} ("${win.text.slice(0, 60)}")`
-                : win.text.slice(0, 60),
-            },
-          });
-        }
-      }
+    await ensureRuleEmbeddings();
+    if (
+      currentRuleSetHash !== startRuleHash ||
+      (tabJobGeneration.get(tabId) ?? 0) !== startTabGen ||
+      globalJobGeneration !== startGlobalGen
+    ) {
+      return;
     }
 
-    if (aborted) return;
-
-    emit({ type: 'CAPTIONS_RESULT', tabId, videoId, matches });
-    const firstCaptionHit = matches[0];
-    workerDiag.log(
-      'eval',
-      'info',
-      'watch_captions_evaluated',
-      `Evaluated ${windows.length} caption window(s), ${matches.length} match(es)`,
-      {
-        videoId,
-        format: format ?? (preParsedCues ? 'cues' : 'none'),
-        cueCount: cues.length,
-        windowCount: windows.length,
-        matchCount: matches.length,
-        firstMatch: firstCaptionHit
-          ? {
-              startSec: Math.round(firstCaptionHit.startSec),
-              endSec: Math.round(firstCaptionHit.endSec),
-              ...formatDiagnosticRuleMatch(firstCaptionHit.match),
-            }
-          : null,
-      }
+    // Use non-overlapping 16s semantic windows and skip intervals already covered deterministically
+    const allSemanticWindows = buildWatchSemanticCaptionWindows(cues, 16, 360);
+    const pendingSemanticWindows = allSemanticWindows.filter(
+      (semWin) =>
+        !semanticRules.every((r) =>
+          matches.some(
+            (m) =>
+              m.match.ruleId === r.id &&
+              m.endSec >= semWin.startSec - 1 &&
+              m.startSec <= semWin.endSec + 1
+          )
+        )
     );
+
+    if (pendingSemanticWindows.length === 0) {
+      cacheWatchCaptionResult(cacheKey, matches);
+      emit({ type: 'CAPTIONS_RESULT', tabId, videoId, matches });
+      logWatchCaptionsSummary({
+        videoId,
+        formatLabel,
+        cueCount: cues.length,
+        detWindowCount: detWindows.length,
+        semanticWindowCount: allSemanticWindows.length,
+        matches,
+      });
+      return;
+    }
+
+    await evaluateWatchSemanticSlice({
+      tabId,
+      videoId,
+      ruleSetHash: startRuleHash,
+      cacheKey,
+      formatLabel,
+      cueCount: cues.length,
+      detWindowCount: detWindows.length,
+      totalSemanticWindows: allSemanticWindows.length,
+      windows: pendingSemanticWindows,
+      offset: 0,
+      matches,
+      tabGen: startTabGen,
+      globalGen: startGlobalGen,
+      emitEvenIfNoNewMatches: true,
+    });
     return;
   }
 
@@ -2217,11 +2544,49 @@ async function processJob(job: QueuedJob): Promise<void> {
         timestampSec,
         match: null,
         inferenceMs: 0,
+        source: 'live_caption',
+        skipped: true,
       });
       return;
     }
-    let vec: Float32Array | undefined;
 
+    // Fast Stage 0 deterministic match BEFORE invoking EmbeddingGemma
+    const detRawMatch = evaluateSingleModality(
+      currentRules,
+      'watch',
+      'caption',
+      undefined,
+      text,
+      ruleEmbeddingsMemory,
+      true
+    );
+    if (detRawMatch) {
+      const detMatch = {
+        ...detRawMatch,
+        matchedExcerpt: detRawMatch.matchedExcerpt
+          ? `${detRawMatch.matchedExcerpt} ("${text.slice(0, 60)}")`
+          : text.slice(0, 60),
+      };
+      const liveCaptionMs = Math.max(0, Math.round(performance.now() - start));
+      workerDiag.log('eval', 'info', 'watch_live_caption_matched', `Live caption matched (${liveCaptionMs}ms)`, {
+        videoId,
+        timestampSec: Math.round(timestampSec),
+        inferenceMs: liveCaptionMs,
+        match: formatDiagnosticRuleMatch(detMatch),
+      });
+      emit({
+        type: 'FRAME_RESULT',
+        tabId,
+        videoId,
+        timestampSec,
+        match: detMatch,
+        inferenceMs: liveCaptionMs,
+        source: 'live_caption',
+      });
+      return;
+    }
+
+    let vec: Float32Array | undefined;
     const needSemantic = currentRules.some(
       (r) =>
         r.enabled &&
@@ -2232,14 +2597,27 @@ async function processJob(job: QueuedJob): Promise<void> {
     );
     if (engine && currentSettings.aiEnabled && needSemantic && text.trim()) {
       await ensureRuleEmbeddings();
-      try {
-        [vec] = await engine.encodeText([text], 'passage');
-      } catch (err) {
-        workerDiag.log('eval', 'warn', 'watch_live_caption_encode_error', 'Live caption encode error', {
-          videoId,
-          error: err instanceof Error ? err : String(err),
-        });
-        console.warn('[ytai-worker] Live caption encode error:', err);
+      const cacheKey = `${engine.cacheModelId}:${text.trim().toLocaleLowerCase()}`;
+      const cachedVec = liveCaptionVecCache.get(cacheKey);
+      if (cachedVec && cachedVec.length > 0) {
+        vec = cachedVec;
+      } else {
+        try {
+          [vec] = await engine.encodeText([text], 'passage');
+          if (vec && vec.length > 0) {
+            if (liveCaptionVecCache.size >= MAX_LIVE_CAPTION_VEC_CACHE) {
+              const oldest = liveCaptionVecCache.keys().next().value;
+              if (oldest) liveCaptionVecCache.delete(oldest);
+            }
+            liveCaptionVecCache.set(cacheKey, vec);
+          }
+        } catch (err) {
+          workerDiag.log('eval', 'warn', 'watch_live_caption_encode_error', 'Live caption encode error', {
+            videoId,
+            error: err instanceof Error ? err : String(err),
+          });
+          console.warn('[ytai-worker] Live caption encode error:', err);
+        }
       }
     }
 
@@ -2283,6 +2661,7 @@ async function processJob(job: QueuedJob): Promise<void> {
       timestampSec,
       match,
       inferenceMs: liveCaptionMs,
+      source: 'live_caption',
     });
     return;
   }
@@ -2291,6 +2670,7 @@ async function processJob(job: QueuedJob): Promise<void> {
     const start = performance.now();
     const { tabId, videoId, timestampSec, frameBase64 } = message;
     let frameVec: Float32Array | undefined;
+    let ranVisualEncode = false;
 
     const needSemanticFrame = currentRules.some(
       (r) =>
@@ -2314,18 +2694,31 @@ async function processJob(job: QueuedJob): Promise<void> {
         }
         return Boolean(ruleEmbeddingsMemory.get(r.id)?.visualVectors.some((v) => v.length > 0));
       });
-      if (hasAnyWatchVisualVector) {
-        try {
-          const blob = await dataUrlToBlob(frameBase64);
-          frameVec = await engine.encodeImage(blob);
-        } catch (err) {
-          workerDiag.log('eval', 'warn', 'watch_frame_encode_error', 'Watch video frame encode error', {
-            videoId,
-            timestampSec: Math.round(timestampSec),
-            error: err instanceof Error ? err : String(err),
-          });
-          console.warn('[ytai-worker] Frame encode error:', err);
-        }
+      if (!hasAnyWatchVisualVector) {
+        emit({
+          type: 'FRAME_RESULT',
+          tabId,
+          videoId,
+          timestampSec,
+          match: null,
+          inferenceMs: 0,
+          source: 'frame',
+          skipped: true,
+          noVisualVectors: true,
+        });
+        return;
+      }
+      ranVisualEncode = true;
+      try {
+        const blob = await dataUrlToBlob(frameBase64);
+        frameVec = await engine.encodeImage(blob);
+      } catch (err) {
+        workerDiag.log('eval', 'warn', 'watch_frame_encode_error', 'Watch video frame encode error', {
+          videoId,
+          timestampSec: Math.round(timestampSec),
+          error: err instanceof Error ? err : String(err),
+        });
+        console.warn('[ytai-worker] Frame encode error:', err);
       }
     }
 
@@ -2398,6 +2791,8 @@ async function processJob(job: QueuedJob): Promise<void> {
       timestampSec,
       match,
       inferenceMs: frameMs,
+      source: 'frame',
+      skipped: !ranVisualEncode || undefined,
     });
   }
 }
@@ -3231,6 +3626,10 @@ self.onmessage = (event: MessageEvent<WorkerInbound>) => {
         emit({ type: 'MODEL_STATUS', status: currentStatus, reconnected: true });
         break;
       }
+      if (msg.settings.aiEnabled) {
+        isEngineInitializing = true;
+        purgeVideoEvaluationJobs();
+      }
       void initEngine(msg.downloadIfMissing);
       break;
     }
@@ -3249,6 +3648,7 @@ self.onmessage = (event: MessageEvent<WorkerInbound>) => {
             queued.ruleSetHash !== currentRuleSetHash) ||
           queued.type === 'EVALUATE_FRAME_JOB' ||
           queued.type === 'EVALUATE_CAPTIONS_JOB' ||
+          queued.type === 'WATCH_CAPTION_SEMANTIC_CHUNK' ||
           queued.type === 'EVALUATE_LIVE_CAPTION_JOB'
         ) {
           jobQueue.splice(i, 1);
@@ -3266,6 +3666,10 @@ self.onmessage = (event: MessageEvent<WorkerInbound>) => {
       currentSettings = msg.settings;
       workerDiag.setEnabled(currentSettings.diagnosticLoggingEnabled ?? true);
       if (packChanged || backendChanged || aiToggled) {
+        if (currentSettings.aiEnabled) {
+          isEngineInitializing = true;
+          purgeVideoEvaluationJobs();
+        }
         void initEngine(false);
       }
       break;
@@ -3277,6 +3681,8 @@ self.onmessage = (event: MessageEvent<WorkerInbound>) => {
         modelPack: msg.modelPack as ModelPackId,
         aiEnabled: true,
       };
+      isEngineInitializing = true;
+      purgeVideoEvaluationJobs();
       void initEngine(true);
       break;
     }
@@ -3295,6 +3701,8 @@ self.onmessage = (event: MessageEvent<WorkerInbound>) => {
         modelPack: targetPack,
         aiEnabled: true,
       };
+      isEngineInitializing = true;
+      purgeVideoEvaluationJobs();
       workerDiag.log('model', 'info', 'model_download_resumed', `Resuming download for "${targetPack}"`, {
         packId: targetPack,
       });
@@ -3402,6 +3810,8 @@ self.onmessage = (event: MessageEvent<WorkerInbound>) => {
           ruleEmbeddingsByCacheKey.clear();
           ruleEmbeddingsMemory.clear();
           channelEmbeddingsMemory.clear();
+          watchCaptionResultsCache.clear();
+          liveCaptionVecCache.clear();
 
           updateStatus({
             ...currentStatus,
@@ -3495,6 +3905,8 @@ self.onmessage = (event: MessageEvent<WorkerInbound>) => {
       ruleEmbeddingsByCacheKey.clear();
       ruleEmbeddingsMemory.clear();
       channelEmbeddingsMemory.clear();
+      watchCaptionResultsCache.clear();
+      liveCaptionVecCache.clear();
       void clearEmbeddingCache();
       break;
     }
@@ -3528,6 +3940,7 @@ self.onmessage = (event: MessageEvent<WorkerInbound>) => {
           t === 'EVALUATE_VIDEO_CAPTIONS_JOB' ||
           t === 'EVALUATE_FRAME_JOB' ||
           t === 'EVALUATE_CAPTIONS_JOB' ||
+          t === 'WATCH_CAPTION_SEMANTIC_CHUNK' ||
           t === 'EVALUATE_LIVE_CAPTION_JOB'
         ) {
           jobQueue.splice(i, 1);
@@ -3548,6 +3961,7 @@ self.onmessage = (event: MessageEvent<WorkerInbound>) => {
     }
 
     case 'EVALUATE_VIDEO_JOB': {
+      if (isVideoEvalBlockedByModelLoad()) break;
       enqueueJob({
         priority: msg.video.priority,
         tabId: msg.tabId,
@@ -3558,6 +3972,7 @@ self.onmessage = (event: MessageEvent<WorkerInbound>) => {
     }
 
     case 'EVALUATE_VIDEO_VISUAL_JOB': {
+      if (isVideoEvalBlockedByModelLoad()) break;
       // Unmasked viewport cards (priority <= 2) run at priority 6 so visible thumbnails evaluate
       // right after Pass 1 text (2/3) & viewport Pass 2A metadata (5), instead of waiting behind
       // dozens of off-screen Pass 2A metadata jobs (7). Off-screen visual stays at priority + 10.
@@ -3572,6 +3987,7 @@ self.onmessage = (event: MessageEvent<WorkerInbound>) => {
     }
 
     case 'EVALUATE_VIDEO_CAPTIONS_JOB': {
+      if (isVideoEvalBlockedByModelLoad()) break;
       // Viewport cards evaluate captions at priority 6 (alongside Pass 2B visual); off-screen at priority + 10
       const captionPriority = msg.video.priority <= 2 ? 6 : msg.video.priority + 10;
       enqueueJob({
@@ -3584,8 +4000,9 @@ self.onmessage = (event: MessageEvent<WorkerInbound>) => {
     }
 
     case 'EVALUATE_CAPTIONS_JOB': {
+      if (isVideoEvalBlockedByModelLoad()) break;
       enqueueJob({
-        priority: 0,
+        priority: 1,
         tabId: msg.tabId,
         enqueuedAt: Date.now(),
         message: msg,
@@ -3594,8 +4011,9 @@ self.onmessage = (event: MessageEvent<WorkerInbound>) => {
     }
 
     case 'EVALUATE_LIVE_CAPTION_JOB': {
+      if (isVideoEvalBlockedByModelLoad()) break;
       enqueueJob({
-        priority: 0,
+        priority: 1,
         tabId: msg.tabId,
         enqueuedAt: Date.now(),
         message: msg,
@@ -3604,8 +4022,9 @@ self.onmessage = (event: MessageEvent<WorkerInbound>) => {
     }
 
     case 'EVALUATE_FRAME_JOB': {
+      if (isVideoEvalBlockedByModelLoad()) break;
       enqueueJob({
-        priority: 0,
+        priority: 1,
         tabId: msg.tabId,
         enqueuedAt: Date.now(),
         message: msg,

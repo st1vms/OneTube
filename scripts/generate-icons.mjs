@@ -13,6 +13,8 @@ const DERIVED_SPECS = [
 ];
 
 const sourceArg = process.argv.find((a) => a.startsWith('--source='))?.slice('--source='.length);
+const prefixArg = process.argv.find((a) => a.startsWith('--prefix='))?.slice('--prefix='.length)?.trim();
+const ICON_PREFIX = prefixArg || 'icon';
 
 /**
  * Finds the tight bounding box of the primary icon artwork (alpha > 128),
@@ -87,10 +89,11 @@ async function main() {
   const bounds = findPrimaryArtBounds(rawRgba, info.width, info.height);
   const cleaned128 = cleanStrayBorderPixels(rawRgba, info.width, info.height, bounds);
 
+  const masterOutPath = path.join(OUT_DIR, `${ICON_PREFIX}128.png`);
   // Save canonical 128x128 master icon (cleaned of stray border artifacts)
   await sharp(cleaned128, { raw: { width: 128, height: 128, channels: 4 } })
     .png({ compressionLevel: 9 })
-    .toFile(MASTER_ICON_PATH);
+    .toFile(masterOutPath);
 
   // Extract tight artwork region for sharp downscaling to 48, 32, and 16px icons
   const croppedArtBuf = await sharp(cleaned128, { raw: { width: 128, height: 128, channels: 4 } })
@@ -118,10 +121,10 @@ async function main() {
     })
       .composite([{ input: resizedArt, left: offset, top: offset }])
       .png({ compressionLevel: 9 })
-      .toFile(path.join(OUT_DIR, `icon${size}.png`));
+      .toFile(path.join(OUT_DIR, `${ICON_PREFIX}${size}.png`));
   }
 
-  console.log(`Generated 4 PNG icons (16, 32, 48, 128) in ${OUT_DIR}`);
+  console.log(`Generated 4 "${ICON_PREFIX}" PNG icons (16, 32, 48, 128) in ${OUT_DIR}`);
 }
 
 main().catch((err) => {

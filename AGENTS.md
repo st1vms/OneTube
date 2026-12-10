@@ -66,6 +66,22 @@ Review and update the affected legal, licensing, and CWS submission files (plus 
 - Preserve the mandatory verbatim Gemma §3.1 notice (`Gemma is provided under and subject to the Gemma Terms of Use found at ai.google.dev/gemma/terms`) and §3.2 Prohibited Use Policy flow-down in `NOTICE`, `THIRD_PARTY_LICENSES.txt`, `TERMS_OF_USE.md`, and the in-app **Privacy & Legal** modal.
 - Keep `tests/unit/dashboard-guide.test.ts` verifying the in-app **Privacy & Legal** modal and model attribution notices.
 
+## Enforce Zero Dependency Vulnerabilities and Passing Verification Before Committing
+
+OneTube enforces a zero-vulnerability policy (`low` and above) and a clean verification suite on every pull request and merge to `main` via `.github/workflows/pr-checks.yml` and `.github/workflows/main-checks.yml`.
+
+**Required before committing or opening a pull request:**
+1. **Audit all dependencies at the lowest severity threshold:**
+   - Run `npm audit --audit-level=low` whenever adding, updating, or removing dependencies, regenerating `package-lock.json`, or preparing changes for commit/PR.
+2. **Remediate all reported vulnerabilities (`low`, `moderate`, `high`, or `critical`):**
+   - Resolve advisories using `npm audit fix`, targeted package updates, or `package.json` `overrides` (updating `package-lock.json` accordingly).
+   - If any bundled runtime dependency (`dependencies` in `package.json`) changes during remediation, audit its license and update `THIRD_PARTY_LICENSES.txt`, `NOTICE`, and the in-app **Privacy & Legal** modal (`src/ui/dashboard/App.tsx`), then rebuild `dist-cws` and `dist-bundled`.
+   - If an upstream advisory has no available fix, stop and report the unpatched advisory to the user rather than suppressing it.
+3. **Verify the full test suite passes after fixes:**
+   - Run `npm run typecheck` and `npm test` after any code or dependency change and confirm all checks pass before committing.
+4. **Preserve strict CI security gates:**
+   - Keep `--audit-level=low` and `fail-on-severity: low` intact in `.github/workflows/pr-checks.yml` and `.github/workflows/main-checks.yml`; do not weaken severity thresholds or bypass workflow checks.
+
 ## Include a Short Commit Message and Update `CHANGELOG.md` on Completion
 
 Whenever you finish making code or workspace changes:

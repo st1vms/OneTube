@@ -34,8 +34,20 @@ html[dark] {
 
 /* Deduplicate highlighted original cards without mutating Polymer DOM tree */
 [data-ytai-deduped="true"],
-[data-ytai-empty-shelf="true"] {
+[data-ytai-empty-shelf="true"],
+[data-ytai-continuation-paused="true"] {
   display: none !important;
+}
+
+.ytai-search-load-more-wrap {
+  display: flex;
+  justify-content: center;
+  padding: 16px 0 24px;
+}
+
+.ytai-search-load-more {
+  padding: 9px 18px;
+  font-size: 13px;
 }
 
 /* Zero-layout-shift inline highlight for YouTube Search Results (/results) so search shelves
@@ -670,16 +682,31 @@ html:not([dark]) .ytai-mask-rule-pill:hover {
   flex-shrink: 0;
   scroll-margin-top: 72px;
   position: relative;
-  isolation: isolate;
   width: 100%;
   box-sizing: border-box;
   margin: 0 0 20px 0;
-  padding: 14px 16px 16px;
+  padding: 16px;
   border-radius: 16px;
   background: var(--ytai-surface);
   border: 1px solid var(--ytai-border);
   color: var(--ytai-text);
   font-family: "Roboto", "Arial", system-ui, sans-serif;
+}
+
+ytd-rich-grid-renderer > .ytai-shelf--horizontal {
+  --ytai-shelf-gutter-x: 24px;
+  width: calc(100% - (var(--ytai-shelf-gutter-x) * 2));
+  max-width: calc(100% - (var(--ytai-shelf-gutter-x) * 2));
+  margin: 16px var(--ytai-shelf-gutter-x) 20px;
+  align-self: center;
+}
+
+ytd-search .ytai-shelf--horizontal {
+  margin: 12px 0 20px;
+}
+
+ytd-browse ytd-section-list-renderer > .ytai-shelf--horizontal {
+  margin: 16px 0 20px;
 }
 
 .ytai-shelf--vertical {
@@ -720,14 +747,14 @@ html:not([dark]) .ytai-mask-rule-pill:hover {
 
 .ytai-shelf-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
   align-content: start;
   gap: 16px;
   max-height: min(58vh, 540px);
   overflow-y: auto;
   overflow-x: hidden;
   overscroll-behavior: contain;
-  padding: 6px 8px 10px 6px;
+  padding: 8px;
   scrollbar-width: thin;
   scrollbar-color: var(--ytai-border) transparent;
 }
@@ -743,6 +770,12 @@ html:not([dark]) .ytai-mask-rule-pill:hover {
   padding: 4px 6px 6px 4px;
   scrollbar-width: thin;
   scrollbar-color: var(--ytai-border) transparent;
+}
+
+.ytai-shelf-list--search {
+  gap: 12px;
+  max-height: min(62vh, 580px);
+  padding: 8px;
 }
 
 .ytai-shelf-grid::-webkit-scrollbar,
@@ -780,7 +813,22 @@ html:not([dark]) .ytai-mask-rule-pill:hover {
   transition: box-shadow 0.18s ease, border-color 0.18s ease;
 }
 
-.ytai-shelf-card--compact {
+.ytai-shelf-card--native {
+  overflow: visible;
+  padding: 8px;
+  box-sizing: border-box;
+}
+
+.ytai-shelf--vertical .ytai-shelf-card--native {
+  padding: 6px;
+  min-height: 0;
+}
+
+.ytai-shelf-list--search .ytai-shelf-card--native {
+  padding: 10px;
+}
+
+.ytai-shelf-card--compact:not(.ytai-shelf-card--native) {
   flex-direction: row;
   align-items: stretch;
   min-height: 94px;
@@ -807,10 +855,121 @@ html:not([dark]) .ytai-mask-rule-pill:hover {
   overflow: visible;
 }
 
+.ytai-shelf-card--native.ytai-shelf-card--masked {
+  min-height: 220px;
+}
+
+.ytai-shelf--vertical .ytai-shelf-card--native.ytai-shelf-card--masked {
+  min-height: 112px;
+}
+
+.ytai-shelf-list--search .ytai-shelf-card--native.ytai-shelf-card--masked {
+  min-height: 168px;
+}
+
 .ytai-shelf-card--masked > .ytai-shelf-card-inner,
-.ytai-shelf-card--masked > .ytai-shelf-link {
+.ytai-shelf-card--masked > .ytai-shelf-link,
+.ytai-shelf-card--native.ytai-shelf-card--masked > .ytai-shelf-native-host,
+.ytai-shelf-card--native.ytai-shelf-card--masked > .ytai-shelf-native-footer {
+  opacity: 0 !important;
   visibility: hidden !important;
   pointer-events: none !important;
+}
+
+.ytai-shelf-native-host {
+  width: 100%;
+  min-width: 0;
+  --ytd-rich-grid-items-per-row: 1;
+  --ytd-rich-grid-posts-per-row: 1;
+  --ytd-rich-grid-item-margin: 0px;
+  --ytd-rich-grid-row-margin: 0px;
+  --ytd-rich-grid-item-max-width: 100%;
+  --ytd-rich-grid-item-min-width: 0px;
+  --ytd-grid-video-renderer-width: 100%;
+}
+
+.ytai-shelf-native-host > ytd-rich-item-renderer,
+.ytai-shelf-native-host > ytd-video-renderer,
+.ytai-shelf-native-host > ytd-radio-renderer,
+.ytai-shelf-native-host > ytd-playlist-renderer,
+.ytai-shelf-native-host > ytd-grid-video-renderer,
+.ytai-shelf-native-host > ytd-grid-radio-renderer,
+.ytai-shelf-native-host > ytd-grid-playlist-renderer,
+.ytai-shelf-native-host > ytd-playlist-video-renderer,
+.ytai-shelf-native-host > ytd-compact-video-renderer,
+.ytai-shelf-native-host > ytd-compact-radio-renderer,
+.ytai-shelf-native-host > ytd-compact-playlist-renderer,
+.ytai-shelf-native-host > yt-lockup-view-model {
+  width: 100% !important;
+  max-width: 100% !important;
+  min-width: 0 !important;
+  margin: 0 !important;
+  padding: 0 !important;
+}
+
+.ytai-shelf-native-host > ytd-rich-item-renderer > #content {
+  width: 100% !important;
+  max-width: 100% !important;
+  margin: 0 !important;
+}
+
+.ytai-shelf-native-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  margin-top: 8px;
+  padding-top: 7px;
+  border-top: 1px solid var(--ytai-border);
+  min-width: 0;
+}
+
+.ytai-shelf--vertical .ytai-shelf-native-footer {
+  gap: 4px;
+  margin-top: 6px;
+  padding-top: 5px;
+}
+
+.ytai-shelf-native-footer .ytai-shelf-match-count {
+  position: static;
+  left: auto;
+  top: auto;
+  box-shadow: none;
+  backdrop-filter: none;
+}
+
+.ytai-shelf--vertical .ytai-shelf-native-footer .ytai-shelf-rule-pill {
+  font-size: 10px;
+  padding: 1px 6px;
+}
+
+.ytai-rehide-chip--inline {
+  position: static;
+  top: auto;
+  right: auto;
+  margin-left: auto;
+  padding: 2px 8px;
+  font-size: 10.5px;
+}
+
+.ytai-shelf-short-badge {
+  position: absolute;
+  left: 6px;
+  bottom: 6px;
+  z-index: 4;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 6px;
+  border-radius: 5px;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  background: rgba(15, 23, 42, 0.88);
+  color: #f8fafc;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.42);
+  pointer-events: none;
 }
 
 .ytai-shelf-card-inner {
@@ -876,10 +1035,6 @@ html:not([dark]) .ytai-mask-rule-pill:hover {
   opacity: 0.28;
 }
 
-.ytai-shelf-card--glow .ytai-shelf-thumb-wrap--live-preview::after {
-  opacity: 0.1;
-}
-
 .ytai-shelf-preview-img {
   position: absolute;
   inset: 0;
@@ -895,91 +1050,6 @@ html:not([dark]) .ytai-mask-rule-pill:hover {
 
 .ytai-shelf-thumb-wrap--previewing .ytai-shelf-preview-img {
   opacity: 1;
-}
-
-.ytai-shelf-preview-iframe {
-  position: absolute;
-  inset: 0;
-  z-index: 2;
-  width: 100%;
-  height: 100%;
-  border: 0;
-  background: #000000;
-  opacity: 0;
-  transition: opacity 0.2s ease;
-  pointer-events: none;
-}
-
-.ytai-shelf-thumb-wrap--live-preview .ytai-shelf-preview-iframe {
-  opacity: 1;
-}
-
-.ytai-shelf-preview-click-cover {
-  position: absolute;
-  inset: 0;
-  z-index: 3;
-  display: block;
-  background: transparent;
-}
-
-.ytai-shelf-preview-controls {
-  position: absolute;
-  top: 6px;
-  right: 6px;
-  z-index: 6;
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  padding: 2px;
-  border-radius: 8px;
-  background: rgba(15, 23, 42, 0.84);
-  border: 1px solid rgba(255, 255, 255, 0.16);
-  backdrop-filter: blur(6px);
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.45);
-}
-
-.ytai-shelf-thumb-wrap--has-rehide .ytai-shelf-preview-controls {
-  top: 32px;
-}
-
-.ytai-shelf-preview-btn {
-  all: unset;
-  box-sizing: border-box;
-  width: 26px;
-  height: 26px;
-  border-radius: 6px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  color: #f8fafc;
-  cursor: pointer;
-  position: relative;
-  transition: background-color 0.14s ease, color 0.14s ease;
-}
-
-.ytai-shelf-preview-btn:hover {
-  background: rgba(255, 255, 255, 0.18);
-}
-
-.ytai-shelf-preview-btn:focus-visible {
-  outline: 2px solid var(--ytai-accent);
-  outline-offset: 1px;
-}
-
-.ytai-shelf-preview-btn--active {
-  color: #ffffff;
-  background: rgba(255, 255, 255, 0.14);
-}
-
-.ytai-shelf-preview-btn[data-ytai-preview-control="captions"].ytai-shelf-preview-btn--active::after {
-  content: "";
-  position: absolute;
-  left: 5px;
-  right: 5px;
-  bottom: 3px;
-  height: 2px;
-  border-radius: 999px;
-  background: #ef4444;
 }
 
 .ytai-shelf-preview-progress {
@@ -1012,10 +1082,6 @@ html:not([dark]) .ytai-mask-rule-pill:hover {
   background: rgba(0, 0, 0, 0.82);
   color: #ffffff;
   transition: opacity 0.18s ease;
-}
-
-.ytai-shelf-thumb-wrap--live-preview .ytai-shelf-duration {
-  bottom: 8px;
 }
 
 .ytai-shelf-match-count {
@@ -1921,6 +1987,9 @@ html[dark] .ytai-shorts-queue-drawer {
 }
 
 @media (max-width: 680px) {
+  ytd-rich-grid-renderer > .ytai-shelf--horizontal {
+    --ytai-shelf-gutter-x: 16px;
+  }
   .ytai-shorts-queue-root {
     right: 12px;
     bottom: 12px;

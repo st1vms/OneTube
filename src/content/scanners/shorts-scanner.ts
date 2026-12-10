@@ -897,6 +897,7 @@ export class PreloadedShortsScanner {
     hideShortsAds = this.hideShortsAds
   ): void {
     const hashChanged = Boolean(this.ruleSetHash) && ruleSetHash !== this.ruleSetHash;
+    const resumedFromDisabled = !this.masterEnabled && masterEnabled;
     const prevHideShortsAds = this.hideShortsAds;
     this.ruleSetHash = ruleSetHash;
     this.masterEnabled = masterEnabled;
@@ -920,8 +921,10 @@ export class PreloadedShortsScanner {
       return;
     }
 
-    if (hashChanged) {
-      this.highlightQueue.clearHighlightsOnly();
+    if (hashChanged || resumedFromDisabled) {
+      if (hashChanged) {
+        this.highlightQueue.clearHighlightsOnly();
+      }
       for (const seq of this.sequenceByVideoId.values()) {
         seq.lastEvaluatedHash = '';
         seq.lastResult = undefined;
@@ -966,10 +969,12 @@ export class PreloadedShortsScanner {
         }
         continue;
       }
-      if (hashChanged) {
+      if (hashChanged || resumedFromDisabled) {
         rec.lastResult = undefined;
-        removeRevealedBlockedState(rec.element);
-        removeHighlightedShortState(rec.element);
+        if (hashChanged) {
+          removeRevealedBlockedState(rec.element);
+          removeHighlightedShortState(rec.element);
+        }
       }
       rec.lastEvaluatedHash = '';
     }

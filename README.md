@@ -6,8 +6,8 @@
 
 ## Features
 * **Hybrid Multilingual Rules:** Instant Unicode-normalized exact/fuzzy keyword matching combined with on-device multilingual semantic text embeddings (`EmbeddingGemma-300M`) and visual matching (`SigLIP 2 Base` on thumbnails & sampled `<video>` frames).
-* **Dedicated Highlighted Shelves (Deduplicated):**
-  * Horizontal Highlighted Shelf at the top of `Home`, `Subscriptions`, and `Search`, sorted descending by highest confidence score with customizable colorized overlay + outer glow.
+* **Dedicated Highlighted Shelves (Native Cards, Excluding Shorts):**
+  * Horizontal Highlighted Shelf at the top of `Home`, `Subscriptions`, and `Search` (single-column native list on `/results`), relocating the original YouTube video cards into glowing slots so native hover previews, timeline scrubbing, Watch Later / Queue buttons, and three-dot menus work identically; Shorts cards in feeds stay compact with a **Short** indicator badge.
   * Vertical Highlighted Shelf at the top of the `/watch` **Up Next** sidebar.
 * **Non-Destructive Filtering & Conflict Handling:**
   * Blocked videos are masked in place with the rule name, modality, score, and a **Reveal anyway** button.

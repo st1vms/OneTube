@@ -30,7 +30,12 @@
  */
 
 const EXCLUDED_MENU_BUTTON_ANCESTOR_SELECTOR =
-  '.ytai-shelf, [data-ytai-role], #top-level-buttons-computed, #flexible-item-buttons, ytd-thumbnail, #thumbnail';
+  '[data-ytai-role], #top-level-buttons-computed, #flexible-item-buttons, ytd-thumbnail, #thumbnail';
+
+function isExcludedMenuAncestor(node: Element): boolean {
+  if (node.closest(EXCLUDED_MENU_BUTTON_ANCESTOR_SELECTOR)) return true;
+  return Boolean(node.closest('.ytai-shelf') && !node.closest('.ytai-shelf-native-host'));
+}
 
 export const NATIVE_CARD_MENU_SELECTORS = [
   // Modern lockup view model (Home, Watch Sidebar, newer Search)
@@ -404,14 +409,14 @@ export function findNativeMenuButtonInCard(
   if (!sourceCard || !sourceCard.isConnected) return null;
   for (const sel of NATIVE_CARD_MENU_SELECTORS) {
     for (const btn of sourceCard.querySelectorAll<HTMLButtonElement>(sel)) {
-      if (btn.closest(EXCLUDED_MENU_BUTTON_ANCESTOR_SELECTOR)) continue;
+      if (isExcludedMenuAncestor(btn)) continue;
       if (isHiddenStrictlyInsideCard(btn, sourceCard)) continue;
       return btn;
     }
   }
   for (const sel of NATIVE_CARD_MENU_HOST_FALLBACK_SELECTORS) {
     for (const host of sourceCard.querySelectorAll<HTMLElement>(sel)) {
-      if (host.closest(EXCLUDED_MENU_BUTTON_ANCESTOR_SELECTOR)) continue;
+      if (isExcludedMenuAncestor(host)) continue;
       if (isHiddenStrictlyInsideCard(host, sourceCard)) continue;
       const shadowBtn = host.shadowRoot?.querySelector<HTMLButtonElement>('button');
       if (shadowBtn && !shadowBtn.hasAttribute('hidden')) return shadowBtn;
@@ -618,6 +623,244 @@ function dispatchAnchoredClick(nativeMenuBtn: HTMLElement, anchorBtn: HTMLElemen
   nativeMenuBtn.dispatchEvent(new MouseEvent('click', init));
 }
 
+function attachMenuDismissalWatcher(
+  dropdown: IronDropdownElement,
+  sourceCard: HTMLElement,
+  cardMeta: NativeMenuCardMeta | undefined,
+  onDismissed: ((event: NativeMenuDismissEvent) => void) | undefined,
+  state: {
+    menuClickHost: HTMLElement | null;
+    menuClickListener: ((e: Event) => void) | null;
+    menuCloseListener: (() => void) | null;
+    menuCloseObserver: MutationObserver | null;
+    isDisposed: () => boolean;
+    onClosed?: () => void;
+  }
+): () => void {
+  const detachMenuClickWatcher = () => {
+    if (state.menuClickHost && state.menuClickListener) {
+      state.menuClickHost.removeEventListener('click', state.menuClickListener, true);
+    }
+    if (state.menuClickHost && state.menuCloseListener) {
+      state.menuClickHost.removeEventListener('iron-overlay-closed', state.menuCloseListener);
+    }
+    state.menuCloseObserver?.disconnect();
+    state.menuCloseObserver = null;
+    state.menuClickHost = null;
+    state.menuClickListener = null;
+    state.menuCloseListener = null;
+  };
+
+  if (!cardMeta?.videoId || !onDismissed) return detachMenuClickWatcher;
+  if (state.menuClickHost === dropdown && state.menuClickListener) return detachMenuClickWatcher;
+  detachMenuClickWatcher();
+
+  const handleMenuClick = (ev: Event) => {
+    if (state.isDisposed()) return;
+    const target = ev.target instanceof HTMLElement ? ev.target : null;
+    if (!target || !dropdown.contains(target)) return;
+    const itemEl = target.closest<HTMLElement>(MENU_ITEM_SELECTOR);
+    if (!itemEl || !dropdown.contains(itemEl)) return;
+
+    const action = classifyMenuItemAction(itemEl);
+    if (action === 'non_dismiss') {
+      clearPendingFeedbackAction();
+      return;
+    }
+
+    clearPendingFeedbackAction();
+    const pending: PendingFeedbackMenuAction = {
+      cardMeta,
+      sourceCard,
+      clickedAt: Date.now(),
+      emittedScope: null,
+      onDismissed,
+      domCheckTimers: [],
+    };
+    pendingFeedbackAction = pending;
+
+    if (action === 'video' || action === 'channel') {
+      pending.emittedScope = action;
+      onDismissed({
+        videoId: cardMeta.videoId,
+        scope: action,
+        channelName: cardMeta.channelName,
+        channelUrl: cardMeta.channelUrl,
+      });
+    }
+
+    // Backup DOM check in case YouTube dismisses the card purely client-side
+    // or via an unrecognized localized WebWiz menu label without an intercepted fetch.
+    const checkSourceCardDismissed = () => {
+      if (pendingFeedbackAction !== pending || pending.emittedScope) return;
+      if (
+        !sourceCard.isConnected ||
+        isYouTubeCardElementDismissed(sourceCard) ||
+        hasCardLostVideoLinkToNotice(sourceCard)
+      ) {
+        pending.emittedScope = 'video';
+        onDismissed({
+          videoId: cardMeta.videoId,
+          scope: 'video',
+          channelName: cardMeta.channelName,
+          channelUrl: cardMeta.channelUrl,
+        });
+      }
+    };
+    pending.domCheckTimers.push(
+      window.setTimeout(checkSourceCardDismissed, 200),
+      window.setTimeout(checkSourceCardDismissed, 650)
+    );
+  };
+
+  const handleDropdownClosed = () => {
+    if (!isDropdownVisible(dropdown)) {
+      detachMenuClickWatcher();
+      state.onClosed?.();
+    }
+  };
+
+  state.menuClickHost = dropdown;
+  state.menuClickListener = handleMenuClick;
+  state.menuCloseListener = handleDropdownClosed;
+  dropdown.addEventListener('click', handleMenuClick, true);
+  dropdown.addEventListener('iron-overlay-closed', handleDropdownClosed);
+  if (typeof MutationObserver !== 'undefined') {
+    state.menuCloseObserver = new MutationObserver(handleDropdownClosed);
+    state.menuCloseObserver.observe(dropdown, {
+      attributes: true,
+      attributeFilter: ['style', 'aria-hidden', 'opened', 'hidden'],
+    });
+  }
+  return detachMenuClickWatcher;
+}
+
+const NATIVE_MENU_WATCH_TIMEOUT_MS = 800;
+
+/**
+ * Watches for YouTube's native options dropdown after a user clicks a relocated
+ * native card's three-dot (`⋮`) button directly — without installing geometry proxies
+ * or dispatching synthetic clicks.
+ */
+export function watchNativeMenuDismissal(
+  sourceCard: HTMLElement,
+  options: {
+    cardMeta: NativeMenuCardMeta;
+    onDismissed: (event: NativeMenuDismissEvent) => void;
+  }
+): () => void {
+  activeMenuSessionCleanup?.();
+  if (!sourceCard.isConnected || !options.cardMeta.videoId) {
+    return () => {};
+  }
+
+  let disposed = false;
+  let openObserver: MutationObserver | null = null;
+  let openRafId: number | null = null;
+  let openTimeoutId: number | null = null;
+  const watcherState: {
+    menuClickHost: HTMLElement | null;
+    menuClickListener: ((e: Event) => void) | null;
+    menuCloseListener: (() => void) | null;
+    menuCloseObserver: MutationObserver | null;
+    isDisposed: () => boolean;
+    onClosed: () => void;
+  } = {
+    menuClickHost: null,
+    menuClickListener: null,
+    menuCloseListener: null,
+    menuCloseObserver: null,
+    isDisposed: () => disposed,
+    onClosed: () => cleanup(),
+  };
+
+  const stopOpenWatcher = () => {
+    if (openRafId !== null) {
+      window.cancelAnimationFrame(openRafId);
+      openRafId = null;
+    }
+    if (openTimeoutId !== null) {
+      window.clearTimeout(openTimeoutId);
+      openTimeoutId = null;
+    }
+    openObserver?.disconnect();
+    openObserver = null;
+  };
+
+  const cleanup = () => {
+    if (disposed) return;
+    disposed = true;
+    if (activeMenuSessionCleanup === cleanup) {
+      activeMenuSessionCleanup = null;
+    }
+    stopOpenWatcher();
+    if (watcherState.menuClickHost && watcherState.menuClickListener) {
+      watcherState.menuClickHost.removeEventListener('click', watcherState.menuClickListener, true);
+    }
+    if (watcherState.menuClickHost && watcherState.menuCloseListener) {
+      watcherState.menuClickHost.removeEventListener(
+        'iron-overlay-closed',
+        watcherState.menuCloseListener
+      );
+    }
+    watcherState.menuCloseObserver?.disconnect();
+    watcherState.menuCloseObserver = null;
+    watcherState.menuClickHost = null;
+    watcherState.menuClickListener = null;
+    watcherState.menuCloseListener = null;
+  };
+
+  activeMenuSessionCleanup = cleanup;
+
+  const checkForOpenDropdown = () => {
+    if (disposed) return;
+    const dropdown = findOpenMenuDropdown();
+    if (!dropdown) return;
+    attachMenuDismissalWatcher(
+      dropdown,
+      sourceCard,
+      options.cardMeta,
+      options.onDismissed,
+      watcherState
+    );
+    stopOpenWatcher();
+  };
+
+  if (typeof MutationObserver !== 'undefined') {
+    const observeRoot =
+      document.querySelector<HTMLElement>('ytd-popup-container') ?? document.body;
+    if (observeRoot) {
+      openObserver = new MutationObserver(() => {
+        checkForOpenDropdown();
+      });
+      openObserver.observe(observeRoot, {
+        childList: true,
+        subtree: true,
+        attributes: true,
+        attributeFilter: ['style', 'aria-hidden', 'opened', 'hidden'],
+      });
+    }
+  }
+
+  checkForOpenDropdown();
+  if (!disposed && !watcherState.menuClickHost) {
+    openRafId = window.requestAnimationFrame(() => {
+      openRafId = null;
+      checkForOpenDropdown();
+    });
+    openTimeoutId = window.setTimeout(() => {
+      openTimeoutId = null;
+      if (!watcherState.menuClickHost) {
+        cleanup();
+      } else {
+        stopOpenWatcher();
+      }
+    }, NATIVE_MENU_WATCH_TIMEOUT_MS);
+  }
+
+  return cleanup;
+}
+
 export function openNativeCardMenuForElements(
   sourceCard: HTMLElement,
   anchorBtn: HTMLElement,
@@ -649,10 +892,20 @@ export function openNativeCardMenuForElements(
   let trackedDropdown: IronDropdownElement | null = null;
   let seenOpenDropdown = false;
   let isSyncing = false;
-  let menuClickHost: HTMLElement | null = null;
-  let menuClickListener: ((e: Event) => void) | null = null;
-  let menuCloseListener: (() => void) | null = null;
-  let menuCloseObserver: MutationObserver | null = null;
+  let detachMenuWatcher: (() => void) | null = null;
+  const watcherState: {
+    menuClickHost: HTMLElement | null;
+    menuClickListener: ((e: Event) => void) | null;
+    menuCloseListener: (() => void) | null;
+    menuCloseObserver: MutationObserver | null;
+    isDisposed: () => boolean;
+  } = {
+    menuClickHost: null,
+    menuClickListener: null,
+    menuCloseListener: null,
+    menuCloseObserver: null,
+    isDisposed: () => allCleaned,
+  };
 
   const revealHiddenDropdown = () => {
     if (visibilityFailsafeTimer !== null) {
@@ -666,17 +919,8 @@ export function openNativeCardMenuForElements(
   };
 
   const detachMenuClickWatcher = () => {
-    if (menuClickHost && menuClickListener) {
-      menuClickHost.removeEventListener('click', menuClickListener, true);
-    }
-    if (menuClickHost && menuCloseListener) {
-      menuClickHost.removeEventListener('iron-overlay-closed', menuCloseListener);
-    }
-    menuCloseObserver?.disconnect();
-    menuCloseObserver = null;
-    menuClickHost = null;
-    menuClickListener = null;
-    menuCloseListener = null;
+    detachMenuWatcher?.();
+    detachMenuWatcher = null;
   };
 
   const cleanupAnchorProxy = () => {
@@ -714,89 +958,13 @@ export function openNativeCardMenuForElements(
   activeMenuSessionCleanup = cleanup;
 
   const attachMenuClickWatcher = (dropdown: IronDropdownElement) => {
-    if (!options?.cardMeta?.videoId || !options.onDismissed) return;
-    if (menuClickHost === dropdown && menuClickListener) return;
-    detachMenuClickWatcher();
-
-    const cardMeta = options.cardMeta;
-    const onDismissed = options.onDismissed;
-
-    const handleMenuClick = (ev: Event) => {
-      if (allCleaned) return;
-      const target = ev.target instanceof HTMLElement ? ev.target : null;
-      if (!target || !dropdown.contains(target)) return;
-      const itemEl = target.closest<HTMLElement>(MENU_ITEM_SELECTOR);
-      if (!itemEl || !dropdown.contains(itemEl)) return;
-
-      const action = classifyMenuItemAction(itemEl);
-      if (action === 'non_dismiss') {
-        clearPendingFeedbackAction();
-        return;
-      }
-
-      clearPendingFeedbackAction();
-      const pending: PendingFeedbackMenuAction = {
-        cardMeta,
-        sourceCard,
-        clickedAt: Date.now(),
-        emittedScope: null,
-        onDismissed,
-        domCheckTimers: [],
-      };
-      pendingFeedbackAction = pending;
-
-      if (action === 'video' || action === 'channel') {
-        pending.emittedScope = action;
-        onDismissed({
-          videoId: cardMeta.videoId,
-          scope: action,
-          channelName: cardMeta.channelName,
-          channelUrl: cardMeta.channelUrl,
-        });
-      }
-
-      // Backup DOM check in case YouTube dismisses the card purely client-side
-      // or via an unrecognized localized WebWiz menu label without an intercepted fetch.
-      const checkSourceCardDismissed = () => {
-        if (pendingFeedbackAction !== pending || pending.emittedScope) return;
-        if (
-          !sourceCard.isConnected ||
-          isYouTubeCardElementDismissed(sourceCard) ||
-          hasCardLostVideoLinkToNotice(sourceCard)
-        ) {
-          pending.emittedScope = 'video';
-          onDismissed({
-            videoId: cardMeta.videoId,
-            scope: 'video',
-            channelName: cardMeta.channelName,
-            channelUrl: cardMeta.channelUrl,
-          });
-        }
-      };
-      pending.domCheckTimers.push(
-        window.setTimeout(checkSourceCardDismissed, 200),
-        window.setTimeout(checkSourceCardDismissed, 650)
-      );
-    };
-
-    const handleDropdownClosed = () => {
-      if (!isDropdownVisible(dropdown)) {
-        detachMenuClickWatcher();
-      }
-    };
-
-    menuClickHost = dropdown;
-    menuClickListener = handleMenuClick;
-    menuCloseListener = handleDropdownClosed;
-    dropdown.addEventListener('click', handleMenuClick, true);
-    dropdown.addEventListener('iron-overlay-closed', handleDropdownClosed);
-    if (typeof MutationObserver !== 'undefined') {
-      menuCloseObserver = new MutationObserver(handleDropdownClosed);
-      menuCloseObserver.observe(dropdown, {
-        attributes: true,
-        attributeFilter: ['style', 'aria-hidden', 'opened', 'hidden'],
-      });
-    }
+    detachMenuWatcher = attachMenuDismissalWatcher(
+      dropdown,
+      sourceCard,
+      options?.cardMeta,
+      options?.onDismissed,
+      watcherState
+    );
   };
 
   const syncOpenDropdown = (allowDeferIfUnmeasured: boolean) => {

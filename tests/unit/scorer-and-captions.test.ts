@@ -43,6 +43,7 @@ import {
 import {
   buildCaptionWindows,
   buildCardCaptionSegments,
+  buildWatchSemanticCaptionWindows,
   computeCaptionSegmentsHash,
   parseCaptions,
   parseJson3Captions,
@@ -116,6 +117,32 @@ describe('Caption Parser & Windowing', () => {
     const windows = buildCaptionWindows(cues, 8, 4);
     expect(windows.length).toBeGreaterThanOrEqual(2);
     expect(windows[0].text).toContain('First part Second part');
+  });
+
+  it('builds compact non-overlapping 16s semantic Watch caption windows with dedup and word-boundary trim', () => {
+    const cues = Array.from({ length: 40 }, (_, i) => ({
+      startSec: i * 2,
+      endSec: i * 2 + 2,
+      text:
+        i === 1
+          ? '[Music]'
+          : i === 2 || i === 3
+            ? 'repeated spoken phrase'
+            : `segment ${i} talking about artificial intelligence research and workflows`,
+    }));
+
+    const detWindows = buildCaptionWindows(cues, 8, 4);
+    const semWindows = buildWatchSemanticCaptionWindows(cues, 16, 120);
+
+    expect(semWindows.length).toBeLessThanOrEqual(Math.ceil(detWindows.length / 3));
+    expect(semWindows.length).toBe(5);
+    expect(semWindows[0].text).not.toContain('[Music]');
+    // Consecutive identical cues inside the same 16s bucket are collapsed once
+    expect(semWindows[0].text.match(/repeated spoken phrase/g)?.length).toBe(1);
+    for (const w of semWindows) {
+      expect(w.text.length).toBeLessThanOrEqual(120);
+      expect(w.endSec).toBeGreaterThan(w.startSec);
+    }
   });
 });
 
