@@ -2065,15 +2065,17 @@ function controlShortsPlayer(action: 'pause' | 'play'): void {
       }
     }
   }
-  const candidates = [
+  const candidates = new Set<HTMLElement>();
+  for (const cand of [
     document.getElementById('shorts-player'),
-    document.querySelector('ytd-shorts #shorts-player'),
-    document.querySelector(
+    document.querySelector<HTMLElement>('ytd-shorts #shorts-player'),
+    document.querySelector<HTMLElement>(
       'ytd-reel-video-renderer[is-active] #shorts-player, ytd-reel-video-renderer-cow[is-active] #shorts-player, ytd-reel-video-renderer-cow #shorts-player'
     ),
-  ];
+  ]) {
+    if (cand) candidates.add(cand);
+  }
   for (const el of candidates) {
-    if (!el) continue;
     const player = el as HTMLElement & {
       pauseVideo?: () => void;
       playVideo?: () => void;
@@ -2478,6 +2480,38 @@ window.addEventListener('yt-page-data-updated', (event) => {
 });
 
 if (typeof MutationObserver !== 'undefined') {
+  const SHORTS_MOUNT_MUTATION_SELECTOR =
+    '#shorts-container, ytd-shorts, ytd-reel-video-renderer, ytd-reel-video-renderer-cow, ytd-reel-video-ad-renderer';
+  const MAX_SYNC_SHORTS_ATTR_PER_FRAME = 3;
+  let shortsAttrBurstCount = 0;
+  let shortsAttrTrailingPending = false;
+  let shortsAttrFlushId: number | null = null;
+
+  const triggerShortsReelSync = (): void => {
+    if (shortsAttrBurstCount < MAX_SYNC_SHORTS_ATTR_PER_FRAME) {
+      shortsAttrBurstCount++;
+      syncShortsReelAttributes();
+    } else {
+      shortsAttrTrailingPending = true;
+    }
+    if (shortsAttrFlushId === null) {
+      const flush = () => {
+        shortsAttrFlushId = null;
+        shortsAttrBurstCount = 0;
+        const hadTrailing = shortsAttrTrailingPending;
+        shortsAttrTrailingPending = false;
+        if (hadTrailing && window.location.pathname.startsWith('/shorts')) {
+          syncShortsReelAttributes();
+        }
+      };
+      if (typeof window.requestAnimationFrame === 'function') {
+        shortsAttrFlushId = window.requestAnimationFrame(flush);
+      } else {
+        shortsAttrFlushId = window.setTimeout(flush, 16);
+      }
+    }
+  };
+
   const shortsAttrObserver = new MutationObserver((mutations) => {
     if (window.location.pathname.startsWith('/shorts')) {
       const hasRelevantMutation = mutations.some((m) => {
@@ -2499,22 +2533,42 @@ if (typeof MutationObserver !== 'undefined') {
           ) {
             return false;
           }
+          if (targetEl.closest('#shorts-player')) {
+            return false;
+          }
+          if (!targetEl.closest('#shorts-container, ytd-shorts')) {
+            return touched.some(
+              (n) =>
+                n instanceof Element &&
+                (n.matches(SHORTS_MOUNT_MUTATION_SELECTOR) ||
+                  Boolean(n.querySelector(SHORTS_MOUNT_MUTATION_SELECTOR)))
+            );
+          }
           return true;
         }
-        if (m.type === 'attributes' && m.attributeName === 'hidden') {
+        if (m.type === 'attributes') {
           if (targetEl.closest('#shorts-player')) return false;
+          if (m.attributeName === 'hidden') {
+            return Boolean(
+              targetEl.id === 'ads-overlay' ||
+                targetEl.closest(
+                  '#ads-overlay, #reel-overlay-container, .reel-video-in-sequence-new, .reel-video-in-sequence, ytd-reel-video-renderer, ytd-reel-video-renderer-cow, ytd-reel-video-ad-renderer, ytd-ad-slot-renderer'
+                )
+            );
+          }
+          if (m.attributeName === 'href') {
+            return Boolean(targetEl.closest('#shorts-container, ytd-shorts'));
+          }
           return Boolean(
-            targetEl.id === 'ads-overlay' ||
-              targetEl.closest(
-                '#ads-overlay, #reel-overlay-container, .reel-video-in-sequence-new, .reel-video-in-sequence, ytd-reel-video-renderer, ytd-reel-video-renderer-cow, ytd-reel-video-ad-renderer, ytd-ad-slot-renderer'
-              )
+            targetEl.closest('#shorts-container, ytd-shorts') ||
+              targetEl.matches(SHORTS_RENDERER_SELECTOR)
           );
         }
         return true;
       });
       if (!hasRelevantMutation) return;
-      // Sync synchronously (0ms) on DOM/is-active mutations so recycled reels never keep a stale ID for a frame
-      syncShortsReelAttributes();
+      // Sync synchronously (0ms) on leading edge and coalesce burst mutations to rAF
+      triggerShortsReelSync();
     } else {
       scheduleCardMusicSync();
     }

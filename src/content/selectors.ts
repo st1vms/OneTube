@@ -834,7 +834,34 @@ export function isStandaloneShortsReelElement(el: HTMLElement): boolean {
  * exclusively this one reel, preventing any cross-reel leakage.
  */
 export function getSingleOwnerShortsOverlayScope(reelEl: HTMLElement): HTMLElement | null {
+  const parent = reelEl.parentElement;
   const slot = reelEl.closest<HTMLElement>('.reel-video-in-sequence-new, .reel-video-in-sequence');
+
+  // Prefer the tighter #reel-overlay-container over the full .reel-video-in-sequence-new slot
+  // (which also wraps #shorts-player's large DOM subtree) whenever no direct sibling ad container
+  // sits outside #reel-overlay-container inside the slot.
+  if (parent && parent.id === 'reel-overlay-container') {
+    const primaryCount = parent.querySelectorAll(SHORTS_PRIMARY_REEL_SELECTOR).length;
+    if (
+      primaryCount === 1 ||
+      (primaryCount === 0 && parent.querySelectorAll(YT_SELECTORS.shortsRenderer).length === 1)
+    ) {
+      const slotHasExternalAdSibling = Boolean(
+        slot &&
+          slot !== parent &&
+          Array.from(slot.children).some(
+            (child) =>
+              child !== parent &&
+              (child.id === 'ads-overlay' ||
+                child.matches('ytd-ad-slot-renderer, ytw-ad-slot-renderer, ytd-reel-video-ad-renderer'))
+          )
+      );
+      if (!slotHasExternalAdSibling) {
+        return parent;
+      }
+    }
+  }
+
   if (slot) {
     const primaryCount = slot.querySelectorAll(SHORTS_PRIMARY_REEL_SELECTOR).length;
     if (
@@ -842,16 +869,6 @@ export function getSingleOwnerShortsOverlayScope(reelEl: HTMLElement): HTMLEleme
       (primaryCount === 0 && slot.querySelectorAll(YT_SELECTORS.shortsRenderer).length === 1)
     ) {
       return slot;
-    }
-  }
-  const parent = reelEl.parentElement;
-  if (parent && parent.id === 'reel-overlay-container') {
-    const primaryCount = parent.querySelectorAll(SHORTS_PRIMARY_REEL_SELECTOR).length;
-    if (
-      primaryCount === 1 ||
-      (primaryCount === 0 && parent.querySelectorAll(YT_SELECTORS.shortsRenderer).length === 1)
-    ) {
-      return parent;
     }
   }
   return null;

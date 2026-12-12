@@ -59,7 +59,15 @@ const MAX_STORED_SEQUENCE = 150;
 const MAX_SEQUENCE_LOOKAHEAD = 15;
 const VALID_SHORT_ID_RE = /^[a-zA-Z0-9_-]{11}$/;
 const YTAI_OWN_ROLES_SELECTOR =
-  '[data-ytai-role="mask-overlay"], [data-ytai-role="revealed-shorts-frame"], [data-ytai-role="rehide-chip"], [data-ytai-role="revealed-filter-pills"], [data-ytai-role="highlighted-shorts-frame"], [data-ytai-role="highlighted-shorts-pills"], [data-ytai-role="shorts-highlight-queue"]';
+  '[data-ytai-role="mask-overlay"], [data-ytai-role="revealed-shorts-frame"], [data-ytai-role="rehide-chip"], [data-ytai-role="revealed-filter-pills"], [data-ytai-role="highlighted-shorts-frame"], [data-ytai-role="highlighted-shorts-pills"], [data-ytai-role="shorts-highlight-queue"], [data-ytai-role="tag-tooltip"]';
+const PLAYER_AD_OVERLAY_MUTATION_SELECTOR =
+  '.ytp-ad-player-overlay, .ytp-ad-player-overlay-layout, .ytp-ad-badge, .ytp-ad-simple-ad-badge, .ytp-ad-visit-advertiser-button';
+const SHORTS_MOUNT_MUTATION_SELECTOR =
+  '#shorts-container, ytd-shorts, ytd-reel-video-renderer, ytd-reel-video-renderer-cow, ytd-reel-video-ad-renderer, #shorts-player';
+const MAX_SYNC_MUTATIONS_PER_FRAME = 3;
+const PAUSE_CONTROL_COOLDOWN_MS = 150;
+const MEDIA_PAUSE_BURST_WINDOW_MS = 200;
+const MAX_SYNC_MEDIA_PAUSES_PER_WINDOW = 3;
 const SHORTS_FRAME_SELECTORS = [
   '#shorts-player',
   'ytd-player#player',
@@ -136,6 +144,12 @@ export class PreloadedShortsScanner {
   private scanTimer: number | null = null;
   private pauseGuardTimer: number | null = null;
   private scrollSyncRaf: number | null = null;
+  private mutationSyncRaf: number | null = null;
+  private mutationSyncBurstCount = 0;
+  private mutationSyncTrailingPending = false;
+  private lastPauseControlAt = 0;
+  private mediaPauseBurstCount = 0;
+  private mediaPauseBurstWindowStart = 0;
   private lockedBlockedReel: HTMLElement | null = null;
   private active = false;
   private ruleSetHash = '';
@@ -150,11 +164,32 @@ export class PreloadedShortsScanner {
       this.releasePlaybackLock(true);
       return;
     }
+    const now = Date.now();
+    if (now - this.mediaPauseBurstWindowStart >= MEDIA_PAUSE_BURST_WINDOW_MS) {
+      this.mediaPauseBurstWindowStart = now;
+      this.mediaPauseBurstCount = 0;
+    }
     const target = event.target;
     if (target instanceof HTMLVideoElement) {
       const targetReel = target.closest<HTMLElement>(YT_SELECTORS.shortsRenderer);
       if (!targetReel || targetReel === blocked.element) {
+        if (!this.mutedVideos.has(target)) {
+          this.mutedVideos.set(target, target.muted);
+        }
+        if (!target.muted) {
+          target.muted = true;
+        }
+        // Circuit-breaker: if YouTube's ad player synchronously re-fires play/playing in a tight
+        // tug-of-war on pause(), keep the video muted & hidden and defer the next pause to the
+        // 150ms pauseGuardTimer so we can never lock up the tab in a synchronous event loop.
+        if (this.mediaPauseBurstCount >= MAX_SYNC_MEDIA_PAUSES_PER_WINDOW) {
+          this.ensurePauseGuardTimer();
+          return;
+        }
+        this.mediaPauseBurstCount++;
         this.muteAndPauseVideo(target);
+        this.enforcePausedOnBlockedActive(target);
+        return;
       }
     }
     this.enforcePausedOnBlockedActive();
@@ -690,15 +725,33 @@ export class PreloadedShortsScanner {
           ) {
             return false;
           }
+          // Ignore noisy non-ad childList churn inside #shorts-player (progress bars, timers,
+          // spinners, captions); only react if an ad overlay element was added/removed.
+          if (targetEl.closest('#shorts-player')) {
+            return touched.some(
+              (n) =>
+                n instanceof Element &&
+                (n.matches(PLAYER_AD_OVERLAY_MUTATION_SELECTOR) ||
+                  Boolean(n.querySelector(PLAYER_AD_OVERLAY_MUTATION_SELECTOR)))
+            );
+          }
+          // Ignore unrelated SPA childList mutations outside #shorts-container / ytd-shorts
+          // unless Shorts itself or a reel/player element is being mounted or removed.
+          if (!targetEl.closest(YT_SELECTORS.shortsContainer)) {
+            return touched.some(
+              (n) =>
+                n instanceof Element &&
+                (n.matches(SHORTS_MOUNT_MUTATION_SELECTOR) ||
+                  Boolean(n.querySelector(SHORTS_MOUNT_MUTATION_SELECTOR)))
+            );
+          }
           return true;
         }
         if (m.type === 'attributes' && m.attributeName === 'hidden') {
           // Ignore noisy `hidden` toggles outside Shorts or on unrelated #shorts-player UI chrome;
           // only react to #ads-overlay, Shorts reel overlays, or player ad overlays.
           if (targetEl.closest('#shorts-player')) {
-            return targetEl.matches(
-              '.ytp-ad-player-overlay, .ytp-ad-player-overlay-layout, .ytp-ad-badge, .ytp-ad-simple-ad-badge, .ytp-ad-visit-advertiser-button'
-            );
+            return targetEl.matches(PLAYER_AD_OVERLAY_MUTATION_SELECTOR);
           }
           return Boolean(
             targetEl.id === 'ads-overlay' ||
@@ -710,13 +763,7 @@ export class PreloadedShortsScanner {
         return true;
       });
       if (!hasRelevantMutation) return;
-      // Synchronously strip stale masks on recycled reels (0ms latency) and hide newly appeared ads before evaluating playback lock!
-      this.cleanRecycledReelsNow();
-      this.syncActiveAdNow();
-      this.enforcePausedOnBlockedActive();
-      this.syncActiveHighlightQueueState();
-      this.syncAllBlockedMaskSizes();
-      this.scheduleScan();
+      this.handleRelevantShortsMutation();
     });
     this.mutationObserver.observe(document.body, {
       childList: true,
@@ -736,6 +783,44 @@ export class PreloadedShortsScanner {
     this.scanNow();
     this.syncActiveHighlightQueueState();
     this.dispatchUpcomingSequenceShorts();
+  }
+
+  private runMutationSyncPass(): void {
+    if (!this.active) return;
+    // Synchronously strip stale masks on recycled reels (0ms latency) and hide newly appeared ads before evaluating playback lock!
+    this.cleanRecycledReelsNow();
+    this.syncActiveAdNow();
+    this.enforcePausedOnBlockedActive();
+    this.syncActiveHighlightQueueState();
+    this.syncAllBlockedMaskSizes();
+    this.scheduleScan();
+  }
+
+  private handleRelevantShortsMutation(): void {
+    // Leading-edge 0ms pass for normal state changes, capped per animation frame so a heavy
+    // YouTube DOM mutation storm coalesces into a single rAF pass and can never freeze the tab.
+    if (this.mutationSyncBurstCount < MAX_SYNC_MUTATIONS_PER_FRAME) {
+      this.mutationSyncBurstCount++;
+      this.runMutationSyncPass();
+    } else {
+      this.mutationSyncTrailingPending = true;
+    }
+    if (this.mutationSyncRaf === null) {
+      const flush = () => {
+        this.mutationSyncRaf = null;
+        this.mutationSyncBurstCount = 0;
+        const hadTrailing = this.mutationSyncTrailingPending;
+        this.mutationSyncTrailingPending = false;
+        if (hadTrailing && this.active) {
+          this.runMutationSyncPass();
+        }
+      };
+      if (typeof window.requestAnimationFrame === 'function') {
+        this.mutationSyncRaf = window.requestAnimationFrame(flush);
+      } else {
+        this.mutationSyncRaf = window.setTimeout(flush, 16);
+      }
+    }
   }
 
   private syncObservedShortsPlayer(): void {
@@ -783,6 +868,16 @@ export class PreloadedShortsScanner {
       window.cancelAnimationFrame(this.scrollSyncRaf);
       this.scrollSyncRaf = null;
     }
+    if (this.mutationSyncRaf !== null) {
+      if (typeof window.cancelAnimationFrame === 'function') {
+        window.cancelAnimationFrame(this.mutationSyncRaf);
+      } else {
+        window.clearTimeout(this.mutationSyncRaf);
+      }
+      this.mutationSyncRaf = null;
+    }
+    this.mutationSyncBurstCount = 0;
+    this.mutationSyncTrailingPending = false;
     this.releasePlaybackLock();
 
     for (const ev of CAPTURE_MEDIA_EVENTS) {
@@ -2168,6 +2263,9 @@ export class PreloadedShortsScanner {
       this.mutedVideos.size > 0 ||
       this.hiddenPlayerEls.size > 0;
     this.lockedBlockedReel = null;
+    this.lastPauseControlAt = 0;
+    this.mediaPauseBurstCount = 0;
+    this.mediaPauseBurstWindowStart = 0;
     this.stopPauseGuardTimer();
     this.restoreMutedVideos();
     this.setSharedPlayerHidden(false);
@@ -2196,7 +2294,7 @@ export class PreloadedShortsScanner {
     }
   }
 
-  private enforcePausedOnBlockedActive(): void {
+  private enforcePausedOnBlockedActive(alreadyPausedVideo?: HTMLVideoElement): void {
     if (document.documentElement.getAttribute('data-ytai-shorts-stepping') === 'true') {
       return;
     }
@@ -2218,8 +2316,11 @@ export class PreloadedShortsScanner {
       this.syncBlockedMaskSize(activeBlocked.element);
     }
     const videos = this.findShortsVideos(activeBlocked.element);
-    let pausedAnyVideo = false;
+    let pausedAnyVideo = Boolean(alreadyPausedVideo);
     for (const video of videos) {
+      if (video === alreadyPausedVideo) {
+        continue;
+      }
       const videoReel = video.closest<HTMLElement>(YT_SELECTORS.shortsRenderer);
       if (
         videoReel &&
@@ -2236,7 +2337,13 @@ export class PreloadedShortsScanner {
     }
     const sharedPlayer = document.querySelector<HTMLElement>('#shorts-player');
     const playerStillPlaying = Boolean(sharedPlayer?.classList.contains('playing-mode'));
-    if (isNewBlockedReel || pausedAnyVideo || videos.length === 0 || playerStillPlaying) {
+    const now = Date.now();
+    if (
+      isNewBlockedReel ||
+      ((pausedAnyVideo || videos.length === 0 || playerStillPlaying) &&
+        now - this.lastPauseControlAt >= PAUSE_CONTROL_COOLDOWN_MS)
+    ) {
+      this.lastPauseControlAt = now;
       this.onPlayerControl?.('pause');
     }
     this.ensurePauseGuardTimer();

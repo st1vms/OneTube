@@ -1365,14 +1365,20 @@ export class HighlightShelfController {
 
         hasVisibleShelfPreview = true;
         if (this.suppressPreviewAfterScroll) {
-          targetEl.style.clipPath = 'inset(100%)';
+          if (targetEl.style.clipPath !== 'inset(100%)') {
+            targetEl.style.clipPath = 'inset(100%)';
+          }
           this.clippedPreviewEls.add(targetEl);
           activeClipped.add(targetEl);
-          targetEl.style.pointerEvents = 'none';
+          if (targetEl.style.pointerEvents !== 'none') {
+            targetEl.style.pointerEvents = 'none';
+          }
           this.pointerDisabledPreviewEls.add(targetEl);
           activePointerDisabled.add(targetEl);
           if (previewEl !== targetEl) {
-            previewEl.style.pointerEvents = 'none';
+            if (previewEl.style.pointerEvents !== 'none') {
+              previewEl.style.pointerEvents = 'none';
+            }
             this.pointerDisabledPreviewEls.add(previewEl);
             activePointerDisabled.add(previewEl);
           }
@@ -1382,7 +1388,10 @@ export class HighlightShelfController {
           const clipBottom = Math.max(0, Math.ceil(targetRect.bottom - listRect.bottom));
           const clipLeft = Math.max(0, Math.ceil(listRect.left - targetRect.left));
           if (clipTop > 0 || clipRight > 0 || clipBottom > 0 || clipLeft > 0) {
-            targetEl.style.clipPath = `inset(${clipTop}px ${clipRight}px ${clipBottom}px ${clipLeft}px)`;
+            const nextClip = `inset(${clipTop}px ${clipRight}px ${clipBottom}px ${clipLeft}px)`;
+            if (targetEl.style.clipPath !== nextClip) {
+              targetEl.style.clipPath = nextClip;
+            }
             this.clippedPreviewEls.add(targetEl);
             activeClipped.add(targetEl);
           }

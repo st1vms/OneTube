@@ -2055,6 +2055,36 @@ describe('Preloaded Shorts Scanner', () => {
       expect(adReel.querySelector(':scope > [data-ytai-role="mask-overlay"]')).toBe(initialOverlay);
       // Only our 10 deliberate ytp-autohide toggles should have fired class mutations on #shorts-player
       expect(playerClassMutations).toBe(classMutationsAfterSettle + 10);
+
+      // Simulate a stubborn ad player firing 25 rapid `play` events + 40 noisy childList mutations
+      // inside #shorts-player and outside ytd-shorts: circuit-breaker must keep the video muted,
+      // cap pause calls & main-world pause controls, and never hang or remount overlays.
+      const pauseSpy = vi.spyOn(video, 'pause').mockImplementation(() => {
+        isPaused = false; // stubborn player immediately resets back to playing
+      });
+      pauseSpy.mockClear();
+      for (let i = 0; i < 25; i++) {
+        isPaused = false;
+        video.muted = false;
+        video.dispatchEvent(new Event('play', { bubbles: true }));
+      }
+      expect(video.muted).toBe(true);
+      expect(pauseSpy.mock.calls.length).toBeLessThanOrEqual(3);
+      expect(playerControls.filter((c) => c === 'pause').length).toBeLessThanOrEqual(
+        pauseCountAfterSettle + 2
+      );
+
+      for (let i = 0; i < 40; i++) {
+        const chromeNode = document.createElement('span');
+        chromeNode.textContent = `0:${i}`;
+        shortsPlayer.appendChild(chromeNode);
+        chromeNode.remove();
+        const outsideNode = document.createElement('div');
+        unrelatedTooltip.appendChild(outsideNode);
+        outsideNode.remove();
+      }
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      expect(adReel.querySelector(':scope > [data-ytai-role="mask-overlay"]')).toBe(initialOverlay);
     } finally {
       externalClassWatcher.disconnect();
       scanner.stop();
