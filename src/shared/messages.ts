@@ -62,6 +62,8 @@ export type ContentToSwMessage =
       videoId: string;
       title: string;
       channelName: string;
+      reason?: string;
+      isCow?: boolean;
     }
   | {
       type: 'YT_INNERTUBE_CONFIG';

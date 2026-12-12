@@ -278,6 +278,8 @@ const shortsScanner = new PreloadedShortsScanner(
       videoId: adInfo.videoId,
       title: adInfo.title,
       channelName: adInfo.channelName,
+      reason: adInfo.reason,
+      isCow: adInfo.isCow,
     });
   },
   () => schedulePublishLivePageStats(),

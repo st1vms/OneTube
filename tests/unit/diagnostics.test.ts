@@ -925,6 +925,23 @@ describe('Diagnostic Logging, Sanitization & Privacy-Safe Export', () => {
     const eventsNewestFirst: DiagnosticLogEntry[] = [
       {
         ...createDiagnosticEntry(
+          'sw',
+          'dom',
+          'info',
+          'shorts_ad_blocked',
+          'Blocked sponsored Short via Hide Ads in Shorts',
+          {
+            tabId: 42,
+            videoId: 'adVideo1234',
+            reason: 'cow_sibling_selector',
+            isCow: true,
+          }
+        ),
+        id: 3,
+        timestamp: 3000,
+      },
+      {
+        ...createDiagnosticEntry(
           'content',
           'dom',
           'debug',
@@ -988,5 +1005,10 @@ describe('Diagnostic Logging, Sanitization & Privacy-Safe Export', () => {
       reason: 'cow_sibling_selector',
       isCow: true,
     });
+    expect(redacted.events[2].event).toBe('shorts_ad_blocked');
+    expect(redacted.events[2].data?.reason).toBe('cow_sibling_selector');
+    expect(redacted.events[2].data?.isCow).toBe(true);
+    expect(redacted.events[2].data?.videoId).toMatch(/^vid_/);
+    expect(JSON.stringify(redacted)).not.toContain('adVideo1234');
   });
 });

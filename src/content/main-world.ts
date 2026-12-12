@@ -2096,7 +2096,9 @@ function controlShortsPlayer(action: 'pause' | 'play'): void {
   for (const v of videos) {
     try {
       if (action === 'pause') {
-        v.pause();
+        if (!v.paused) {
+          v.pause();
+        }
       } else {
         void v.play().catch(() => {});
       }
