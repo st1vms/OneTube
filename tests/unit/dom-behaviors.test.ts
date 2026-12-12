@@ -23,10 +23,12 @@ import {
 import { WatchPageMonitor } from '../../src/content/scanners/watch-monitor';
 import {
   classifyYouTubeRoute,
+  detectShortsAdReason,
   extractCardInput,
   extractPreloadedShortInput,
   extractPreloadedShortVideoId,
   extractReelOwnVideoId,
+  extractShortsAdMeta,
   extractVideoIdFromUrl,
   findFeedScanRoot,
   findFeedShelfMountPoint,
@@ -1790,6 +1792,174 @@ describe('Preloaded Shorts Scanner', () => {
     expect(isShortsAdElement(document.getElementById('hidden-ad-template')!)).toBe(false);
     expect(isShortsAdElement(document.getElementById('organic-class-collision')!)).toBe(false);
     expect(isShortsAdElement(document.getElementById('visible-real-ad')!)).toBe(true);
+  });
+
+  it('detects COW Shorts sibling #ads-overlay ads, multilingual/English Ad badges, standalone ad renderers, hidden-toggle unhides, and ephemeral #shorts-player.ad-showing without organic false positives', async () => {
+    window.history.replaceState({}, '', '/shorts/cowAdTest01');
+    document.body.innerHTML = `
+      <ytd-shorts id="shorts-container">
+        <div id="shorts-inner-container">
+          <div class="reel-video-in-sequence-new" id="slot-cow-sibling">
+            <div id="reel-overlay-container">
+              <ytd-reel-video-renderer-cow id="cow-sibling-ad">
+                <div id="short-video-container">
+                  <div id="shorts-player"><video class="video-stream html5-main-video"></video></div>
+                </div>
+              </ytd-reel-video-renderer-cow>
+              <div id="ads-overlay" hidden>
+                <ytw-ad-future-promo-view-model>
+                  <ad-avatar-lockup-view-model><span>Acme Brand</span></ad-avatar-lockup-view-model>
+                  <span class="ytAttributedStringHost">Sponsored · VeryLongAdvertiserDomainNameExample.com</span>
+                </ytw-ad-future-promo-view-model>
+              </div>
+            </div>
+          </div>
+
+          <div class="reel-video-in-sequence-new" id="slot-cow-text-ad">
+            <div id="reel-overlay-container">
+              <ytd-reel-video-renderer-cow id="cow-text-ad"></ytd-reel-video-renderer-cow>
+              <div id="ads-overlay">
+                <span class="yt-core-attributed-string">Ad · 0:15</span>
+                <h2>Spring Collection</h2>
+              </div>
+            </div>
+          </div>
+
+          <div class="reel-video-in-sequence-new" id="slot-organic-ad-channel">
+            <div id="reel-overlay-container">
+              <ytd-reel-video-renderer-cow id="cow-organic-ad-channel" data-ytai-reel-vid="orgChanAd01"></ytd-reel-video-renderer-cow>
+              <div id="ads-overlay"></div>
+              <yt-shorts-video-title-view-model><h2>Sponsored video review</h2></yt-shorts-video-title-view-model>
+              <yt-reel-channel-bar-view-model><span>Ad</span></yt-reel-channel-bar-view-model>
+            </div>
+          </div>
+
+          <div class="reel-video-in-sequence-new" id="slot-standalone-ad">
+            <ytd-reel-video-ad-renderer id="standalone-reel-ad">
+              <h2 class="title">Standalone Shorts Ad</h2>
+            </ytd-reel-video-ad-renderer>
+          </div>
+
+          <div class="reel-video-in-sequence-new" id="slot-slot-ad">
+            <ytd-ad-slot-renderer id="slot-level-ad">
+              <span class="yt-core-attributed-string">Sponsored</span>
+            </ytd-ad-slot-renderer>
+          </div>
+
+          <ytd-reel-video-renderer id="locale-en-badge">
+            <badge-shape><span>Ad</span></badge-shape>
+          </ytd-reel-video-renderer>
+          <ytd-reel-video-renderer id="locale-en-long">
+            <reel-metapanel-view-model>
+              <span class="ytAttributedStringHost">Sponsored · super-long-advertiser-shop-name.example.com</span>
+            </reel-metapanel-view-model>
+          </ytd-reel-video-renderer>
+          <ytd-reel-video-renderer id="locale-fr-aria">
+            <div aria-label="sponsorisé"></div>
+          </ytd-reel-video-renderer>
+          <ytd-reel-video-renderer id="locale-ja-badge">
+            <badge-shape><span>広告</span></badge-shape>
+          </ytd-reel-video-renderer>
+          <ytd-reel-video-renderer id="locale-el-badge">
+            <badge-shape><span>Διαφήμιση</span></badge-shape>
+          </ytd-reel-video-renderer>
+        </div>
+      </ytd-shorts>
+    `;
+
+    const cowSiblingAd = document.getElementById('cow-sibling-ad')!;
+    const adsOverlay = document.querySelector<HTMLElement>('#slot-cow-sibling #ads-overlay')!;
+    const cowTextAd = document.getElementById('cow-text-ad')!;
+    const cowOrganic = document.getElementById('cow-organic-ad-channel')!;
+    const standaloneAd = document.getElementById('standalone-reel-ad')!;
+    const slotLevelAd = document.getElementById('slot-level-ad')!;
+    const shortsPlayer = cowSiblingAd.querySelector<HTMLElement>('#shorts-player')!;
+    const videoEl = shortsPlayer.querySelector<HTMLVideoElement>('video')!;
+    let isPaused = false;
+    Object.defineProperty(videoEl, 'paused', {
+      configurable: true,
+      get: () => isPaused,
+    });
+    vi.spyOn(videoEl, 'pause').mockImplementation(() => {
+      isPaused = true;
+    });
+
+    // While #ads-overlay has [hidden], COW reel is NOT flagged as an ad
+    expect(detectShortsAdReason(cowSiblingAd)).toBeNull();
+    // COW sibling text "Ad · 0:15" inside visible #ads-overlay IS detected and extracts meta
+    expect(detectShortsAdReason(cowTextAd)).toBe('cow_sibling_badge_text');
+    expect(extractShortsAdMeta(cowTextAd).title).toBe('Spring Collection');
+    // Organic COW Short with empty #ads-overlay, "Sponsored" in title, and channel named "Ad" is NEVER flagged
+    expect(detectShortsAdReason(cowOrganic)).toBeNull();
+    // Standalone ad renderers and multilingual/English Ad badges all detect cleanly
+    expect(detectShortsAdReason(standaloneAd)).toBe('dom_attr');
+    expect(detectShortsAdReason(slotLevelAd)).toBe('dom_attr');
+    expect(detectShortsAdReason(document.getElementById('locale-en-badge')!)).toBe('dom_badge_text');
+    expect(detectShortsAdReason(document.getElementById('locale-en-long')!)).toBe('dom_badge_text');
+    expect(detectShortsAdReason(document.getElementById('locale-fr-aria')!)).toBe('dom_selector');
+    expect(detectShortsAdReason(document.getElementById('locale-ja-badge')!)).toBe('dom_badge_text');
+    expect(detectShortsAdReason(document.getElementById('locale-el-badge')!)).toBe('dom_badge_text');
+
+    const diagEvents: Array<{ event: string; data?: Record<string, unknown> }> = [];
+    const adBlocked: Array<{ videoId: string; title: string; channelName: string }> = [];
+    const scanner = new PreloadedShortsScanner(
+      () => {},
+      undefined,
+      (info) => adBlocked.push(info),
+      undefined,
+      undefined,
+      (_level, event, _message, data) => diagEvents.push({ event, data })
+    );
+
+    try {
+      scanner.start('hash-cow-ads', true, true);
+      expect(cowSiblingAd.hasAttribute('data-ytai-masked')).toBe(false);
+      expect(cowTextAd.getAttribute('data-ytai-masked')).toBe('true');
+      expect(standaloneAd.getAttribute('data-ytai-masked')).toBe('true');
+      expect(slotLevelAd.getAttribute('data-ytai-masked')).toBe('true');
+      expect(cowOrganic.hasAttribute('data-ytai-masked')).toBe(false);
+
+      // 1. Ephemeral #shorts-player.ad-showing masks immediately via dedicated class observer,
+      //    and removing .ad-showing unmasks immediately without poisoning organic state
+      shortsPlayer.classList.add('ad-showing');
+      await Promise.resolve();
+      expect(cowSiblingAd.getAttribute('data-ytai-masked')).toBe('true');
+      expect(isPaused).toBe(true);
+      expect(
+        diagEvents.some((d) => d.event === 'shorts_ad_detected' && d.data?.reason === 'player_ad_state')
+      ).toBe(true);
+
+      shortsPlayer.classList.remove('ad-showing');
+      await Promise.resolve();
+      expect(cowSiblingAd.hasAttribute('data-ytai-masked')).toBe(false);
+
+      // 2. Removing [hidden] on COW sibling #ads-overlay triggers 0ms masking via hidden MutationObserver
+      adsOverlay.removeAttribute('hidden');
+      await Promise.resolve();
+      expect(detectShortsAdReason(cowSiblingAd)).toBe('cow_sibling_selector');
+      expect(extractShortsAdMeta(cowSiblingAd).channelName).toBe('Acme Brand');
+      expect(cowSiblingAd.getAttribute('data-ytai-masked')).toBe('true');
+
+      // 3. Privacy-safe shorts_reels_scanned diagnostic includes ad & overlay counters
+      scanner.scanNow();
+      const latestScan = [...diagEvents].reverse().find((d) => d.event === 'shorts_reels_scanned');
+      expect(latestScan?.data?.hideShortsAds).toBe(true);
+      expect(Number(latestScan?.data?.adsOverlayPopulated)).toBeGreaterThanOrEqual(2);
+      expect(Number(latestScan?.data?.adBlockedCount)).toBeGreaterThanOrEqual(4);
+      expect(latestScan?.data?.playerAdShowing).toBe(false);
+
+      // 4. Stylesheet hides COW sibling #ads-overlay when masked so ad UI cannot paint over our mask
+      const cssText = fs.readFileSync(
+        path.resolve('src/content/renderers/styles.css'),
+        'utf8'
+      );
+      expect(cssText).toContain(
+        '#reel-overlay-container:has(> ytd-reel-video-renderer-cow[data-ytai-masked="true"]) > #ads-overlay'
+      );
+    } finally {
+      scanner.stop();
+      window.history.replaceState({}, '', '/');
+    }
   });
 
   it('never falsely blocks an organic COW Short as an ad when enabling Hide Ads in Shorts after disabled browsing, and clears prior isAd flags cleanly', () => {

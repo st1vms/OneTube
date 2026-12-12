@@ -56,8 +56,21 @@ export const YT_SELECTORS = {
   ].join(', '),
 
   shortsContainer: '#shorts-container, ytd-shorts',
-  shortsRenderer: 'ytd-reel-video-renderer, ytd-reel-video-renderer-cow',
-  activeShortsRenderer: 'ytd-reel-video-renderer[is-active], ytd-reel-video-renderer-cow[is-active]',
+  shortsRenderer: [
+    'ytd-reel-video-renderer',
+    'ytd-reel-video-renderer-cow',
+    'ytd-reel-video-ad-renderer',
+    '.reel-video-in-sequence-new > ytd-ad-slot-renderer',
+    '.reel-video-in-sequence > ytd-ad-slot-renderer',
+    '#shorts-inner-container > ytd-ad-slot-renderer',
+  ].join(', '),
+  activeShortsRenderer: [
+    'ytd-reel-video-renderer[is-active]',
+    'ytd-reel-video-renderer-cow[is-active]',
+    'ytd-reel-video-ad-renderer[is-active]',
+    '.reel-video-in-sequence-new > ytd-ad-slot-renderer[is-active]',
+    '.reel-video-in-sequence > ytd-ad-slot-renderer[is-active]',
+  ].join(', '),
   highlightedShortsRenderer:
     'ytd-reel-video-renderer[data-ytai-highlighted-short="true"], ytd-reel-video-renderer-cow[data-ytai-highlighted-short="true"]',
 
@@ -185,8 +198,8 @@ const AD_ELEMENT_SELECTOR = [
   '[class*="yt-ad-badge"]',
   '[class*="ytAdBadge"]',
   '[class*="AdBadgeViewModel"]',
-  '[aria-label="Sponsored"]',
-  '[aria-label="Sponsorizzato"]',
+  '[aria-label="Sponsored" i]',
+  '[aria-label="Sponsorizzato" i]',
 ].join(', ');
 
 const MIX_OR_COLLECTION_CARD_SELECTOR = [
@@ -627,19 +640,41 @@ const SHORTS_AD_ELEMENT_SELECTOR = [
   AD_ELEMENT_SELECTOR,
   '[is-ad]',
   'ytd-reel-video-ad-renderer',
+  'ytd-shorts-ad-renderer',
+  'shorts-ad-renderer',
+  'ytd-reel-ad-renderer',
+  'reel-ad-renderer',
   'reel-ad-overlay-renderer',
+  'yt-shorts-ad-overlay-renderer',
+  'shorts-ad-overlay-renderer',
   'yt-ad-badge-view-model',
   'ytw-ad-badge-view-model',
   'ad-button-view-model',
   'yt-ad-button-view-model',
   'ytw-ad-button-view-model',
+  'ad-cta-button-view-model',
+  'yt-ad-cta-button-view-model',
+  'ytw-ad-cta-button-view-model',
+  'ad-hover-text-button-view-model',
+  'ytw-ad-hover-text-button-view-model',
   'ad-avatar-lockup-view-model',
   'yt-ad-avatar-lockup-view-model',
   'ytw-ad-avatar-lockup-view-model',
   'ytw-ad-slot-renderer',
   'ad-details-line-view-model',
+  'yt-ad-details-line-view-model',
+  'ytw-ad-details-line-view-model',
   'ad-metadata-view-model',
+  'yt-ad-metadata-view-model',
+  'ytw-ad-metadata-view-model',
   'ad-player-overlay-view-model',
+  'yt-ad-player-overlay-view-model',
+  'ytw-ad-player-overlay-view-model',
+  'ad-duration-remaining-view-model',
+  'ytw-ad-duration-remaining-view-model',
+  'ad-info-view-model',
+  'ytw-ad-info-view-model',
+  'ytd-ad-inline-playback-meta-block',
   'yt-ads-engagement-panel-content-renderer',
   'ytd-reel-player-overlay-renderer[is-ad]',
   'reel-player-overlay-renderer[is-ad]',
@@ -661,39 +696,237 @@ const SHORTS_AD_ELEMENT_SELECTOR = [
   '[class*="yt-ad-button"]',
   '[class*="AdButtonViewModel"]',
   '[class*="AdButton"]',
+  '[class*="AdCtaButton"]',
   '[class^="ad-details-line"]',
   '[class*=" ad-details-line"]',
   '[class*="yt-ad-details-line"]',
   '[class*="AdDetailsLineViewModel"]',
   '[class*="AdDetailsLine"]',
+  '[class*="AdMetadataViewModel"]',
+  '[class*="AdPlayerOverlay"]',
+  '[class*="SponsoredBadge"]',
+  '[class*="sponsored-badge"]',
   'a[href*="googleadservices.com"]',
   'a[href*="doubleclick.net"]',
   'a[href*="/pagead/"]',
   'a[href*="adurl="]',
-  '[aria-label="Anzeige"]',
-  '[aria-label="Gesponsert"]',
-  '[aria-label="Gesponsord"]',
-  '[aria-label="Sponsorisé"]',
-  '[aria-label="Patrocinado"]',
-  '[aria-label="Anuncio"]',
-  '[aria-label="Annuncio"]',
-  '[aria-label="Reklama"]',
-  '[aria-label="Реклама"]',
-  '[aria-label="スポンサー"]',
-  '[aria-label="広告"]',
-  '[aria-label="광고"]',
-  '[aria-label="贊助"]',
-  '[aria-label="赞助"]',
+  '[aria-label="Anzeige" i]',
+  '[aria-label="Gesponsert" i]',
+  '[aria-label="Werbung" i]',
+  '[aria-label="Gesponsord" i]',
+  '[aria-label="Advertentie" i]',
+  '[aria-label="Sponsorisé" i]',
+  '[aria-label="Sponsorise" i]',
+  '[aria-label="Annonce" i]',
+  '[aria-label="Publicité" i]',
+  '[aria-label="Patrocinado" i]',
+  '[aria-label="Anuncio" i]',
+  '[aria-label="Anúncio" i]',
+  '[aria-label="Publicidad" i]',
+  '[aria-label="Annuncio" i]',
+  '[aria-label="Promoted" i]',
+  '[aria-label="Reklama" i]',
+  '[aria-label="Sponsorowane" i]',
+  '[aria-label="Sponsoreret" i]',
+  '[aria-label="Sponsrad" i]',
+  '[aria-label="Sponsorisert" i]',
+  '[aria-label="Annonse" i]',
+  '[aria-label="Mainos" i]',
+  '[aria-label="Sponsorlu" i]',
+  '[aria-label="Sponzorováno" i]',
+  '[aria-label="Sponzorirano" i]',
+  '[aria-label="Hirdetés" i]',
+  '[aria-label="Реклама" i]',
+  '[aria-label="Оголошення" i]',
+  '[aria-label="Διαφήμιση" i]',
+  '[aria-label="מודעה" i]',
+  '[aria-label="スポンサー" i]',
+  '[aria-label="広告" i]',
+  '[aria-label="광고" i]',
+  '[aria-label="贊助" i]',
+  '[aria-label="赞助" i]',
+  '[aria-label="廣告" i]',
+  '[aria-label="广告" i]',
+  '[aria-label="إعلان" i]',
+  '[aria-label="ممول" i]',
+  '[aria-label="प्रायोजित" i]',
+  '[aria-label="विज्ञापन" i]',
+  '[aria-label="โฆษณา" i]',
+  '[aria-label="Quảng cáo" i]',
+  '[aria-label="Được tài trợ" i]',
+  '[aria-label="Iklan" i]',
+  '[aria-label="Bersponsor" i]',
 ].join(', ');
 
 const SPONSORED_BADGE_TEXT_REGEX =
-  /^(?:sponsored|sponsorizzato|anzeige|gesponsert|gesponsord|sponsoris[eé]|patrocinado|anuncio|promoted|annuncio|sponsoreret|sponsrad|sponsorlu|sponsorowane|reklama|реклама|スポンサー|広告|광고|贊助|赞助|إعلان|ممول|प्रायोजित)(?:\s*[·•|—-].{0,24})?$/i;
+  /^(?:sponsored(?:\s+ad)?|sponsorizzato|anzeige|gesponsert|werbung|gesponsord|advertentie|sponsoris[eé]|annonce|publicit[eé]|patrocinado|an[uú]ncio|publicidad|promoted|annuncio|sponsoreret|sponsrad|sponset|sponsorisert|annonse|annons|mainos|sponsoroitu|sponsorlu|reklam|sponsorowane|reklama|sponzorov[aá]no|sponzorovan[eé]|sponzorirano|hirdet[eé]s|szponzor[aá]lt|sponsorizat|reclam[aă]|реклама|оголошення|спонзорисано|διαφήμιση|χορηγούμενο|מודעה|ממומן|スポンサー|広告|プロモーション|광고|스폰서|贊助|赞助|廣告|广告|إعلان|ممول|محتوى ممول|प्रायोजित|विज्ञापन|โฆษณา|ได้รับการสนับสนุน|được tài trợ|tin tài trợ|quảng cáo|bersponsor|disponsori|iklan|naka-sponsor)(?:\s*[·•|—–-].{0,56})?$/i;
+
+const SHORT_AD_ONLY_BADGE_REGEX = /^(?:ad|ads)(?:\s*[·•|—–-].{0,56})?$/i;
+
+const SHORTS_AD_BADGE_NODE_SELECTOR = [
+  'badge-shape',
+  '.badge',
+  '[class*="badge"]',
+  '[class*="Badge"]',
+  '[class*="sponsor"]',
+  '[class*="Sponsor"]',
+  '[class*="subtitle"]',
+  '[class*="Subtitle"]',
+  '[class*="subhead"]',
+  '[class*="Subhead"]',
+  'ytd-reel-player-header-renderer span',
+  'yt-reel-channel-bar-view-model span',
+  'yt-reel-channel-bar-view-model div',
+  'yt-reel-metapanel-view-model span',
+  'reel-metapanel-view-model span',
+  '#metapanel span',
+  'ytd-reel-player-overlay-renderer span',
+  'reel-player-overlay-renderer span',
+  '#overlay span.yt-core-attributed-string',
+  '#overlay span.ytAttributedStringHost',
+  '#ads-overlay span',
+  '#ads-overlay div',
+  '#ads-overlay a',
+  '#ads-overlay button',
+  'span.yt-core-attributed-string',
+  'span.ytAttributedStringHost',
+  'yt-formatted-string',
+  '[role="text"]',
+  '[aria-label]',
+].join(', ');
+
+const SHORTS_AD_OWN_OVERLAY_EXCLUDED =
+  '[data-ytai-role="mask-overlay"], [data-ytai-role="revealed-shorts-frame"], [data-ytai-role="rehide-chip"], [data-ytai-role="revealed-filter-pills"], [data-ytai-role="highlighted-shorts-frame"], [data-ytai-role="highlighted-shorts-pills"], [data-ytai-role="shorts-highlight-queue"], #shorts-player';
+
+const SHORTS_AD_BADGE_EXCLUDED = `${SHORTS_AD_OWN_OVERLAY_EXCLUDED}, yt-shorts-video-title-view-model, h2`;
+
+const EXPLICIT_SHORT_AD_BADGE_CONTAINER_SELECTOR =
+  'badge-shape, .badge, [class*="badge" i], #ads-overlay';
+
+const PLAYER_ACTIVE_AD_OVERLAY_SELECTOR =
+  '.ytp-ad-player-overlay, .ytp-ad-player-overlay-layout, .ytp-ad-badge, .ytp-ad-simple-ad-badge, .ytp-ad-visit-advertiser-button';
 
 export type ShortsAdDetectionReason =
   | 'dom_attr'
   | 'polymer_attr'
   | 'dom_selector'
-  | 'dom_badge_text';
+  | 'dom_badge_text'
+  | 'cow_sibling_selector'
+  | 'cow_sibling_badge_text'
+  | 'player_ad_state';
+
+/**
+ * Returns the single-owner slot/overlay wrapper around a Shorts reel (e.g. `#reel-overlay-container`
+ * or `.reel-video-in-sequence-new` in YouTube COW Shorts DOM) ONLY when that container owns
+ * exclusively this one reel, preventing any cross-reel leakage.
+ */
+export function getSingleOwnerShortsOverlayScope(reelEl: HTMLElement): HTMLElement | null {
+  const slot = reelEl.closest<HTMLElement>('.reel-video-in-sequence-new, .reel-video-in-sequence');
+  if (slot && slot.querySelectorAll(YT_SELECTORS.shortsRenderer).length === 1) {
+    return slot;
+  }
+  const parent = reelEl.parentElement;
+  if (
+    parent &&
+    parent.id === 'reel-overlay-container' &&
+    parent.querySelectorAll(YT_SELECTORS.shortsRenderer).length === 1
+  ) {
+    return parent;
+  }
+  return null;
+}
+
+function isNodeVisibleWithinScope(node: Element, scopeRoot: Element): boolean {
+  return !isHiddenWithinCard(node, scopeRoot) && !isElementHiddenByCss(node);
+}
+
+function matchesShortsAdSelectorInScope(
+  scopeRoot: HTMLElement,
+  skipInsideEl?: HTMLElement
+): boolean {
+  const adNodes = scopeRoot.querySelectorAll(SHORTS_AD_ELEMENT_SELECTOR);
+  for (const adNode of adNodes) {
+    if (skipInsideEl && (adNode === skipInsideEl || skipInsideEl.contains(adNode))) {
+      continue;
+    }
+    if (adNode.closest(SHORTS_AD_OWN_OVERLAY_EXCLUDED)) {
+      continue;
+    }
+    if (!isNodeVisibleWithinScope(adNode, scopeRoot)) {
+      continue;
+    }
+    return true;
+  }
+  return false;
+}
+
+const FUTURE_AD_CUSTOM_TAG_RE = /^(?:ad|yt-ad|ytw-ad|ytd-ad|ytm-ad|shorts-ad|reel-ad)-/i;
+
+function hasVisibleFutureAdTagInAdsOverlay(scopeRoot: HTMLElement, skipInsideEl?: HTMLElement): boolean {
+  const adsOverlays = scopeRoot.querySelectorAll<HTMLElement>('#ads-overlay');
+  for (const overlay of adsOverlays) {
+    if (skipInsideEl && (overlay === skipInsideEl || skipInsideEl.contains(overlay))) {
+      continue;
+    }
+    if (overlay.childElementCount === 0) continue;
+    if (!isNodeVisibleWithinScope(overlay, scopeRoot)) continue;
+    for (const child of overlay.querySelectorAll('*')) {
+      if (!FUTURE_AD_CUSTOM_TAG_RE.test(child.tagName)) continue;
+      if (child.closest(SHORTS_AD_OWN_OVERLAY_EXCLUDED)) continue;
+      if (isNodeVisibleWithinScope(child, overlay)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function matchesShortsAdBadgeTextInScope(
+  scopeRoot: HTMLElement,
+  skipInsideEl?: HTMLElement
+): boolean {
+  const badgeNodes = scopeRoot.querySelectorAll(SHORTS_AD_BADGE_NODE_SELECTOR);
+  for (const node of badgeNodes) {
+    if (skipInsideEl && (node === skipInsideEl || skipInsideEl.contains(node))) {
+      continue;
+    }
+    if (node.closest(SHORTS_AD_BADGE_EXCLUDED)) {
+      continue;
+    }
+    const ariaLabel = node.getAttribute('aria-label')?.replace(/\s+/g, ' ').trim() ?? '';
+    const canCheckAria =
+      Boolean(ariaLabel) &&
+      ariaLabel.length <= 72 &&
+      !node.matches('a[href*="/shorts/"], a[href*="/watch?v="]');
+    const txt = node.children.length <= 2 ? getCleanText(node) : '';
+    const canCheckText = Boolean(txt) && txt.length <= 72;
+    if (!canCheckAria && !canCheckText) continue;
+
+    let matchedText =
+      (canCheckAria && SPONSORED_BADGE_TEXT_REGEX.test(ariaLabel)) ||
+      (canCheckText && SPONSORED_BADGE_TEXT_REGEX.test(txt));
+    if (!matchedText) {
+      const maybeShortAd =
+        (canCheckAria && SHORT_AD_ONLY_BADGE_REGEX.test(ariaLabel)) ||
+        (canCheckText && SHORT_AD_ONLY_BADGE_REGEX.test(txt));
+      if (
+        maybeShortAd &&
+        (node.matches(EXPLICIT_SHORT_AD_BADGE_CONTAINER_SELECTOR) ||
+          Boolean(node.closest(EXPLICIT_SHORT_AD_BADGE_CONTAINER_SELECTOR)))
+      ) {
+        matchedText = true;
+      }
+    }
+    if (!matchedText) continue;
+
+    // Defer expensive computed-style visibility check until a candidate actually matched text/aria-label
+    if (!isNodeVisibleWithinScope(node, scopeRoot)) {
+      continue;
+    }
+    return true;
+  }
+  return false;
+}
 
 export function detectShortsAdReason(reelEl: HTMLElement): ShortsAdDetectionReason | null {
   if (reelEl.getAttribute('data-ytai-reel-ad') === 'true') {
@@ -703,57 +936,44 @@ export function detectShortsAdReason(reelEl: HTMLElement): ShortsAdDetectionReas
     return 'dom_attr';
   }
   // Ignore our own mask/revealed/highlight overlays, hidden placeholders, and the shared #shorts-player so we never self-match or cross-match reels
-  const adNodes = reelEl.querySelectorAll(SHORTS_AD_ELEMENT_SELECTOR);
-  for (const adNode of adNodes) {
-    if (
-      adNode.closest(
-        '[data-ytai-role="mask-overlay"], [data-ytai-role="revealed-shorts-frame"], [data-ytai-role="rehide-chip"], [data-ytai-role="revealed-filter-pills"], [data-ytai-role="highlighted-shorts-frame"], [data-ytai-role="highlighted-shorts-pills"], [data-ytai-role="shorts-highlight-queue"], #shorts-player'
-      )
-    ) {
-      continue;
-    }
-    if (isHiddenWithinCard(adNode, reelEl)) {
-      continue;
-    }
+  if (matchesShortsAdSelectorInScope(reelEl) || hasVisibleFutureAdTagInAdsOverlay(reelEl)) {
     return 'dom_selector';
   }
   // Check lightweight badge/subtitle/metapanel nodes inside the reel overlay for localized "Sponsored"/"Sponsorizzato"
-  const badgeNodes = reelEl.querySelectorAll(
-    [
-      'badge-shape',
-      '.badge',
-      '[class*="badge"]',
-      '[class*="Badge"]',
-      '[class*="sponsor"]',
-      '[class*="Sponsor"]',
-      '[class*="subtitle"]',
-      '[class*="Subtitle"]',
-      '[class*="subhead"]',
-      '[class*="Subhead"]',
-      'ytd-reel-player-header-renderer span',
-      'yt-reel-channel-bar-view-model span',
-      'yt-reel-metapanel-view-model span',
-      '#metapanel span',
-      'ytd-reel-player-overlay-renderer span',
-      'reel-player-overlay-renderer span',
-      'yt-formatted-string',
-    ].join(', ')
-  );
-  for (const node of badgeNodes) {
+  if (matchesShortsAdBadgeTextInScope(reelEl)) {
+    return 'dom_badge_text';
+  }
+  // In YouTube COW Shorts DOM (<ytd-reel-video-renderer-cow>), YouTube mounts #ads-overlay and
+  // ad badge/slot overlays as siblings inside the single-owner #reel-overlay-container / sequence slot.
+  const siblingScope = getSingleOwnerShortsOverlayScope(reelEl);
+  if (siblingScope) {
     if (
-      node.closest(
-        '[data-ytai-role="mask-overlay"], [data-ytai-role="revealed-shorts-frame"], [data-ytai-role="rehide-chip"], [data-ytai-role="revealed-filter-pills"], [data-ytai-role="highlighted-shorts-frame"], [data-ytai-role="highlighted-shorts-pills"], [data-ytai-role="shorts-highlight-queue"], #shorts-player, yt-shorts-video-title-view-model, h2'
-      )
+      matchesShortsAdSelectorInScope(siblingScope, reelEl) ||
+      hasVisibleFutureAdTagInAdsOverlay(siblingScope, reelEl)
     ) {
-      continue;
+      return 'cow_sibling_selector';
     }
-    if (isHiddenWithinCard(node, reelEl)) {
-      continue;
+    if (matchesShortsAdBadgeTextInScope(siblingScope, reelEl)) {
+      return 'cow_sibling_badge_text';
     }
-    if (node.children.length > 2) continue;
-    const txt = getCleanText(node);
-    if (txt && txt.length <= 36 && SPONSORED_BADGE_TEXT_REGEX.test(txt)) {
-      return 'dom_badge_text';
+  }
+  // Ephemeral player-level ad signal on #shorts-player ONLY when #shorts-player is hosted inside
+  // this reel (never persisted into metaByVideoId, so scrolling off immediately clears it).
+  const playerInReel = reelEl.querySelector<HTMLElement>('#shorts-player');
+  if (playerInReel && !isHiddenWithinCard(playerInReel, reelEl)) {
+    if (
+      playerInReel.classList.contains('ad-showing') ||
+      playerInReel.classList.contains('ad-interrupting')
+    ) {
+      return 'player_ad_state';
+    }
+    const playerAdOverlay = playerInReel.querySelector(PLAYER_ACTIVE_AD_OVERLAY_SELECTOR);
+    if (
+      playerAdOverlay &&
+      isNodeVisibleWithinScope(playerAdOverlay, playerInReel) &&
+      getCleanText(playerAdOverlay).length > 0
+    ) {
+      return 'player_ad_state';
     }
   }
   return null;
@@ -765,25 +985,33 @@ export function isShortsAdElement(reelEl: HTMLElement): boolean {
 
 /**
  * Extracts best-effort advertiser/channel name and caption from a Shorts Ad reel
- * (strictly excluding our own mask overlay and the shared #shorts-player).
+ * (including COW sibling `#ads-overlay` / `#reel-overlay-container`, while strictly
+ * excluding our own mask overlay and the shared `#shorts-player`).
  */
 export function extractShortsAdMeta(
   reelEl: HTMLElement,
   metaFallback?: ShortMetaFallback
 ): { title: string; channelName: string } {
+  const scopes: HTMLElement[] = [reelEl];
+  const siblingScope = getSingleOwnerShortsOverlayScope(reelEl);
+  if (siblingScope) {
+    scopes.push(siblingScope);
+  }
+
   const findOwnText = (selector: string): string => {
-    const nodes = reelEl.querySelectorAll(selector);
-    for (const node of nodes) {
-      if (
-        node.closest(
-          '[data-ytai-role="mask-overlay"], [data-ytai-role="revealed-shorts-frame"], [data-ytai-role="rehide-chip"], [data-ytai-role="revealed-filter-pills"], [data-ytai-role="highlighted-shorts-frame"], [data-ytai-role="highlighted-shorts-pills"], [data-ytai-role="shorts-highlight-queue"], #shorts-player'
-        )
-      ) {
-        continue;
-      }
-      const txt = getCleanText(node);
-      if (txt && !SPONSORED_BADGE_TEXT_REGEX.test(txt)) {
-        return txt;
+    for (const scope of scopes) {
+      const nodes = scope.querySelectorAll(selector);
+      for (const node of nodes) {
+        if (node.closest(SHORTS_AD_OWN_OVERLAY_EXCLUDED)) {
+          continue;
+        }
+        if (!isNodeVisibleWithinScope(node, scope)) {
+          continue;
+        }
+        const txt = getCleanText(node);
+        if (txt && !SPONSORED_BADGE_TEXT_REGEX.test(txt) && !SHORT_AD_ONLY_BADGE_REGEX.test(txt)) {
+          return txt;
+        }
       }
     }
     return '';
@@ -798,6 +1026,8 @@ export function extractShortsAdMeta(
       'ytd-reel-player-header-renderer h2',
       'reel-player-header-renderer h2',
       '#overlay h2',
+      '#ads-overlay h2',
+      '#ads-overlay [class*="title" i]',
     ].join(', ')
   );
   const domChannel = findOwnText(

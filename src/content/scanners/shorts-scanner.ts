@@ -63,6 +63,7 @@ const SHORTS_FRAME_SELECTORS = [
   '#shorts-player',
   'ytd-player#player',
   '#player-container',
+  '#short-video-container',
   '.player-container',
   '.player-wrapper',
   '.reel-video-in-sequence-thumbnail',
@@ -127,6 +128,8 @@ export class PreloadedShortsScanner {
   private readonly hiddenPlayerEls = new Set<HTMLElement>();
 
   private mutationObserver: MutationObserver | null = null;
+  private playerClassObserver: MutationObserver | null = null;
+  private observedShortsPlayer: HTMLElement | null = null;
   private resizeObserver: ResizeObserver | null = null;
   private scanTimer: number | null = null;
   private pauseGuardTimer: number | null = null;
@@ -685,12 +688,42 @@ export class PreloadedShortsScanner {
       childList: true,
       subtree: true,
       attributes: true,
-      attributeFilter: ['is-active', 'is-ad', 'data-video-id', 'data-ytai-reel-vid', 'data-ytai-reel-ad'],
+      attributeFilter: [
+        'is-active',
+        'is-ad',
+        'hidden',
+        'data-video-id',
+        'data-ytai-reel-vid',
+        'data-ytai-reel-ad',
+      ],
     });
 
+    this.syncObservedShortsPlayer();
     this.scanNow();
     this.syncActiveHighlightQueueState();
     this.dispatchUpcomingSequenceShorts();
+  }
+
+  private syncObservedShortsPlayer(): void {
+    if (!this.active || typeof MutationObserver === 'undefined') return;
+    const playerEl = document.querySelector<HTMLElement>('#shorts-player');
+    if (playerEl === this.observedShortsPlayer) return;
+    this.playerClassObserver?.disconnect();
+    this.playerClassObserver = null;
+    this.observedShortsPlayer = null;
+    if (!playerEl) return;
+    this.observedShortsPlayer = playerEl;
+    this.playerClassObserver = new MutationObserver(() => {
+      if (!this.active || !this.masterEnabled) return;
+      this.cleanRecycledReelsNow();
+      this.syncActiveAdNow();
+      this.enforcePausedOnBlockedActive();
+      this.scheduleScan();
+    });
+    this.playerClassObserver.observe(playerEl, {
+      attributes: true,
+      attributeFilter: ['class'],
+    });
   }
 
   public stop(): void {
@@ -715,6 +748,9 @@ export class PreloadedShortsScanner {
 
     this.mutationObserver?.disconnect();
     this.mutationObserver = null;
+    this.playerClassObserver?.disconnect();
+    this.playerClassObserver = null;
+    this.observedShortsPlayer = null;
     for (const rec of this.trackedByVideoId.values()) {
       removeMaskFromCard(rec.element);
       removeRevealedBlockedState(rec.element);
@@ -1968,7 +2004,7 @@ export class PreloadedShortsScanner {
     }
     addAll(
       document.querySelectorAll<HTMLVideoElement>(
-        '#shorts-player video, ytd-shorts video.html5-main-video, ytd-reel-video-renderer[is-active] video, ytd-reel-video-renderer-cow video'
+        '#shorts-player video, ytd-shorts video.html5-main-video, ytd-reel-video-renderer[is-active] video, ytd-reel-video-renderer-cow video, ytd-reel-video-ad-renderer video'
       )
     );
     return [...seen];
@@ -2456,6 +2492,7 @@ export class PreloadedShortsScanner {
   public scanNow(): void {
     if (!this.active || !this.masterEnabled) return;
 
+    this.syncObservedShortsPlayer();
     const reels = document.querySelectorAll<HTMLElement>(YT_SELECTORS.shortsRenderer);
     const activeReel = this.getActiveReelElement();
     const toEvaluate: VideoCardInput[] = [];
@@ -2922,12 +2959,33 @@ export class PreloadedShortsScanner {
       }
     }
     let trackedTotal = 0;
+    let adBlockedCount = 0;
     for (const rec of this.trackedByVideoId.values()) {
-      if (rec.element.isConnected) trackedTotal++;
+      if (rec.element.isConnected) {
+        trackedTotal++;
+        if (rec.isAdBlock) adBlockedCount++;
+      }
     }
+    let adsOverlayPopulated = 0;
+    for (const overlay of document.querySelectorAll<HTMLElement>(
+      '#shorts-container #ads-overlay, ytd-shorts #ads-overlay'
+    )) {
+      if (
+        !overlay.hasAttribute('hidden') &&
+        (overlay.childElementCount > 0 || Boolean(overlay.textContent?.trim()))
+      ) {
+        adsOverlayPopulated++;
+      }
+    }
+    const shortsPlayer = document.querySelector<HTMLElement>('#shorts-player');
+    const playerAdShowing = Boolean(
+      shortsPlayer &&
+        (shortsPlayer.classList.contains('ad-showing') ||
+          shortsPlayer.classList.contains('ad-interrupting'))
+    );
     const sequenceTotal = this.sequenceByVideoId.size;
     const activeBound = Boolean(this.getActiveReelElement());
-    const sig = `${reelCount}|${cowCount}|${trackedTotal}|${sequenceTotal}|${activeBound ? 1 : 0}`;
+    const sig = `${reelCount}|${cowCount}|${trackedTotal}|${adBlockedCount}|${sequenceTotal}|${activeBound ? 1 : 0}|${this.hideShortsAds ? 1 : 0}|${adsOverlayPopulated}|${playerAdShowing ? 1 : 0}`;
     if (sig === this.lastDiagSig) return;
     this.lastDiagSig = sig;
     this.onDiagnostic(
@@ -2938,8 +2996,12 @@ export class PreloadedShortsScanner {
         reelCount,
         cowCount,
         trackedTotal,
+        adBlockedCount,
         sequenceTotal,
         activeBound,
+        hideShortsAds: this.hideShortsAds,
+        adsOverlayPopulated,
+        playerAdShowing,
       }
     );
   }

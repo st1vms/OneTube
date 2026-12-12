@@ -92,7 +92,7 @@ html[dark] {
 }
 
 /* Revealed-Blocked State — mirrors highlighted cards in rose/crimson with a top-right Hide chip */
-[data-ytai-revealed-blocked="true"]:not(ytd-reel-video-renderer):not(ytd-reel-video-renderer-cow) {
+[data-ytai-revealed-blocked="true"]:not(ytd-reel-video-renderer):not(ytd-reel-video-renderer-cow):not(ytd-reel-video-ad-renderer) {
   position: relative !important;
   border-radius: 12px !important;
   outline: 2px solid var(--ytai-hide-glow, #fb7185) !important;
@@ -101,7 +101,8 @@ html[dark] {
 }
 
 ytd-reel-video-renderer[data-ytai-revealed-blocked="true"],
-ytd-reel-video-renderer-cow[data-ytai-revealed-blocked="true"] {
+ytd-reel-video-renderer-cow[data-ytai-revealed-blocked="true"],
+ytd-reel-video-ad-renderer[data-ytai-revealed-blocked="true"] {
   position: relative !important;
 }
 
@@ -326,6 +327,22 @@ ytd-reel-video-renderer-cow[data-ytai-highlighted-short="true"] {
   pointer-events: none !important;
 }
 
+ytd-reel-video-renderer-cow[data-ytai-masked="true"],
+ytd-reel-video-ad-renderer[data-ytai-masked="true"],
+.reel-video-in-sequence-new > ytd-ad-slot-renderer[data-ytai-masked="true"],
+.reel-video-in-sequence > ytd-ad-slot-renderer[data-ytai-masked="true"],
+#shorts-inner-container > ytd-ad-slot-renderer[data-ytai-masked="true"] {
+  z-index: 120 !important;
+}
+
+/* On COW Shorts DOM, #ads-overlay is a sibling of <ytd-reel-video-renderer-cow> inside #reel-overlay-container;
+   hide it cleanly while the COW reel is masked and restore it immediately upon Reveal / Continue. */
+#reel-overlay-container:has(> ytd-reel-video-renderer-cow[data-ytai-masked="true"]) > #ads-overlay {
+  opacity: 0 !important;
+  visibility: hidden !important;
+  pointer-events: none !important;
+}
+
 /* Filter Placeholder Mask Overlay (Two-part Native YouTube Card Layout) */
 .ytai-mask-overlay {
   position: absolute;
@@ -363,7 +380,8 @@ ytd-reel-video-renderer-cow[data-ytai-highlighted-short="true"] {
 }
 
 ytd-reel-video-renderer:not([data-ytai-masked="true"]) .ytai-shorts-player-hidden,
-ytd-reel-video-renderer-cow:not([data-ytai-masked="true"]) .ytai-shorts-player-hidden {
+ytd-reel-video-renderer-cow:not([data-ytai-masked="true"]) .ytai-shorts-player-hidden,
+ytd-reel-video-ad-renderer:not([data-ytai-masked="true"]) .ytai-shorts-player-hidden {
   opacity: revert !important;
   visibility: revert !important;
   pointer-events: revert !important;

@@ -893,4 +893,100 @@ describe('Diagnostic Logging, Sanitization & Privacy-Safe Export', () => {
     });
     expect(hints.some((h) => h.toLowerCase().includes('paused'))).toBe(true);
   });
+
+  it('preserves privacy-safe Shorts reel scan and ad detection diagnostic counters in redacted exports', () => {
+    const baseEnv: Omit<DiagnosticEnvironmentSnapshot, 'rules'> = {
+      extensionName: 'OneTube',
+      extensionVersion: APP_VERSION,
+      buildMode: 'cws',
+      userAgent: 'Chrome/158',
+      platform: 'Win32',
+      language: 'en-US',
+      hardwareConcurrency: 4,
+      deviceMemoryGb: 8,
+      crossOriginIsolated: false,
+      webgpu: { available: true, hasShaderF16: false },
+      modelStatus: {
+        state: 'ready',
+        buildMode: 'cws',
+        modelPack: 'text-only-lite',
+        modelId: 'onnx-community/embeddinggemma-300m-ONNX',
+        activeBackend: 'webgpu',
+        webgpuAvailable: true,
+        visionReady: false,
+        downloadProgress: 100,
+        bundledModels: [],
+      },
+      settings: { ...DEFAULT_SETTINGS, hideShortsAds: true },
+      cacheStats: { cachedVideos: 0, cachedRules: 0, logEntries: 0, diagnosticLogEntries: 2 },
+      transformersCache: { fileCount: 0, totalBytes: 0, files: [] },
+    };
+
+    const eventsNewestFirst: DiagnosticLogEntry[] = [
+      {
+        ...createDiagnosticEntry(
+          'content',
+          'dom',
+          'debug',
+          'shorts_ad_detected',
+          'Detected Shorts ad via structural/metadata signal',
+          {
+            reason: 'cow_sibling_selector',
+            isCow: true,
+          }
+        ),
+        id: 2,
+        timestamp: 2000,
+      },
+      {
+        ...createDiagnosticEntry(
+          'content',
+          'dom',
+          'debug',
+          'shorts_reels_scanned',
+          'Scanned 2 Shorts reel(s) (2 tracked, 15 queued)',
+          {
+            reelCount: 2,
+            cowCount: 2,
+            trackedTotal: 2,
+            adBlockedCount: 1,
+            sequenceTotal: 15,
+            activeBound: true,
+            hideShortsAds: true,
+            adsOverlayPopulated: 1,
+            playerAdShowing: false,
+          }
+        ),
+        id: 1,
+        timestamp: 1000,
+      },
+    ];
+
+    const redacted = buildDiagnosticExportBundle({
+      redactionMode: 'redacted',
+      environment: baseEnv,
+      rules: [],
+      recentActivity: [],
+      eventsNewestFirst,
+      saltForTests: 'shorts-ad-diag-salt',
+    });
+
+    expect(redacted.events[0].event).toBe('shorts_reels_scanned');
+    expect(redacted.events[0].data).toEqual({
+      reelCount: 2,
+      cowCount: 2,
+      trackedTotal: 2,
+      adBlockedCount: 1,
+      sequenceTotal: 15,
+      activeBound: true,
+      hideShortsAds: true,
+      adsOverlayPopulated: 1,
+      playerAdShowing: false,
+    });
+    expect(redacted.events[1].event).toBe('shorts_ad_detected');
+    expect(redacted.events[1].data).toEqual({
+      reason: 'cow_sibling_selector',
+      isCow: true,
+    });
+  });
 });
