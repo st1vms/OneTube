@@ -792,8 +792,14 @@ const SHORTS_AD_BADGE_NODE_SELECTOR = [
   'span.ytAttributedStringHost',
   'yt-formatted-string',
   '[role="text"]',
-  '[aria-label]',
+  '[aria-label]:not(button):not(a):not(yt-icon-button):not(input)',
 ].join(', ');
+
+const SHORTS_AD_ROOT_TAG_SELECTOR =
+  'ytd-reel-video-ad-renderer, ytd-ad-slot-renderer, ytd-shorts-ad-renderer, shorts-ad-renderer, ytd-reel-ad-renderer, reel-ad-renderer';
+
+const SHORTS_PRIMARY_REEL_SELECTOR =
+  'ytd-reel-video-renderer, ytd-reel-video-renderer-cow, ytd-reel-video-ad-renderer';
 
 const SHORTS_AD_OWN_OVERLAY_EXCLUDED =
   '[data-ytai-role="mask-overlay"], [data-ytai-role="revealed-shorts-frame"], [data-ytai-role="rehide-chip"], [data-ytai-role="revealed-filter-pills"], [data-ytai-role="highlighted-shorts-frame"], [data-ytai-role="highlighted-shorts-pills"], [data-ytai-role="shorts-highlight-queue"], #shorts-player';
@@ -815,6 +821,13 @@ export type ShortsAdDetectionReason =
   | 'cow_sibling_badge_text'
   | 'player_ad_state';
 
+export function isStandaloneShortsReelElement(el: HTMLElement): boolean {
+  if (el.tagName.toLowerCase() !== 'ytd-ad-slot-renderer') return true;
+  const slot = el.closest<HTMLElement>('.reel-video-in-sequence-new, .reel-video-in-sequence');
+  if (!slot) return true;
+  return slot.querySelector(SHORTS_PRIMARY_REEL_SELECTOR) === null;
+}
+
 /**
  * Returns the single-owner slot/overlay wrapper around a Shorts reel (e.g. `#reel-overlay-container`
  * or `.reel-video-in-sequence-new` in YouTube COW Shorts DOM) ONLY when that container owns
@@ -822,22 +835,48 @@ export type ShortsAdDetectionReason =
  */
 export function getSingleOwnerShortsOverlayScope(reelEl: HTMLElement): HTMLElement | null {
   const slot = reelEl.closest<HTMLElement>('.reel-video-in-sequence-new, .reel-video-in-sequence');
-  if (slot && slot.querySelectorAll(YT_SELECTORS.shortsRenderer).length === 1) {
-    return slot;
+  if (slot) {
+    const primaryCount = slot.querySelectorAll(SHORTS_PRIMARY_REEL_SELECTOR).length;
+    if (
+      primaryCount === 1 ||
+      (primaryCount === 0 && slot.querySelectorAll(YT_SELECTORS.shortsRenderer).length === 1)
+    ) {
+      return slot;
+    }
   }
   const parent = reelEl.parentElement;
-  if (
-    parent &&
-    parent.id === 'reel-overlay-container' &&
-    parent.querySelectorAll(YT_SELECTORS.shortsRenderer).length === 1
-  ) {
-    return parent;
+  if (parent && parent.id === 'reel-overlay-container') {
+    const primaryCount = parent.querySelectorAll(SHORTS_PRIMARY_REEL_SELECTOR).length;
+    if (
+      primaryCount === 1 ||
+      (primaryCount === 0 && parent.querySelectorAll(YT_SELECTORS.shortsRenderer).length === 1)
+    ) {
+      return parent;
+    }
   }
   return null;
 }
 
+function isElementHiddenByCssWithinScope(el: Element, scopeRoot: Element): boolean {
+  if (typeof window === 'undefined' || typeof window.getComputedStyle !== 'function') {
+    return false;
+  }
+  let cur: Element | null = el;
+  while (cur && cur.nodeType === 1 && cur !== scopeRoot) {
+    try {
+      if (window.getComputedStyle(cur).display === 'none') {
+        return true;
+      }
+    } catch {
+      // Ignore computed style failures in detached environments
+    }
+    cur = cur.parentElement;
+  }
+  return false;
+}
+
 function isNodeVisibleWithinScope(node: Element, scopeRoot: Element): boolean {
-  return !isHiddenWithinCard(node, scopeRoot) && !isElementHiddenByCss(node);
+  return !isHiddenWithinCard(node, scopeRoot) && !isElementHiddenByCssWithinScope(node, scopeRoot);
 }
 
 function matchesShortsAdSelectorInScope(
@@ -932,7 +971,7 @@ export function detectShortsAdReason(reelEl: HTMLElement): ShortsAdDetectionReas
   if (reelEl.getAttribute('data-ytai-reel-ad') === 'true') {
     return 'polymer_attr';
   }
-  if (reelEl.hasAttribute('is-ad') || reelEl.matches(SHORTS_AD_ELEMENT_SELECTOR)) {
+  if (reelEl.hasAttribute('is-ad') || reelEl.matches(SHORTS_AD_ROOT_TAG_SELECTOR)) {
     return 'dom_attr';
   }
   // Ignore our own mask/revealed/highlight overlays, hidden placeholders, and the shared #shorts-player so we never self-match or cross-match reels

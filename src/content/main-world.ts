@@ -1656,10 +1656,14 @@ interface PolymerReelData {
 }
 
 const VALID_YT_VIDEO_ID_RE = /^[a-zA-Z0-9_-]{11}$/;
+const SHORTS_PRIMARY_REEL_SELECTOR =
+  'ytd-reel-video-renderer, ytd-reel-video-renderer-cow, ytd-reel-video-ad-renderer';
 const SHORTS_RENDERER_SELECTOR =
   'ytd-reel-video-renderer, ytd-reel-video-renderer-cow, ytd-reel-video-ad-renderer, .reel-video-in-sequence-new > ytd-ad-slot-renderer, .reel-video-in-sequence > ytd-ad-slot-renderer, #shorts-inner-container > ytd-ad-slot-renderer';
 const ACTIVE_SHORTS_RENDERER_SELECTOR =
   'ytd-reel-video-renderer[is-active], ytd-reel-video-renderer-cow[is-active], ytd-reel-video-ad-renderer[is-active], .reel-video-in-sequence-new > ytd-ad-slot-renderer[is-active], .reel-video-in-sequence > ytd-ad-slot-renderer[is-active]';
+const MAIN_WORLD_YTAI_OWN_ROLES_SELECTOR =
+  '[data-ytai-role="mask-overlay"], [data-ytai-role="revealed-shorts-frame"], [data-ytai-role="rehide-chip"], [data-ytai-role="revealed-filter-pills"], [data-ytai-role="highlighted-shorts-frame"], [data-ytai-role="highlighted-shorts-pills"], [data-ytai-role="shorts-highlight-queue"], [data-ytai-role="tag-tooltip"]';
 const SKIP_POLYMER_REEL_KEY_RE =
   /watchEndpoint|pivot|sound|audio|remix|suggested|related|channel|avatar|comment|subscribe|share|playlist/i;
 
@@ -1884,13 +1888,23 @@ function readPolymerReelInfo(
       const slotScope = reelEl.closest<HTMLElement>(
         '.reel-video-in-sequence-new, .reel-video-in-sequence'
       );
-      if (slotScope && slotScope.querySelectorAll(SHORTS_RENDERER_SELECTOR).length === 1) {
-        overlayTargets.push(slotScope);
-      } else if (
-        reelEl.parentElement?.id === 'reel-overlay-container' &&
-        reelEl.parentElement.querySelectorAll(SHORTS_RENDERER_SELECTOR).length === 1
-      ) {
-        overlayTargets.push(reelEl.parentElement);
+      if (slotScope) {
+        const primaryCount = slotScope.querySelectorAll(SHORTS_PRIMARY_REEL_SELECTOR).length;
+        if (
+          primaryCount === 1 ||
+          (primaryCount === 0 && slotScope.querySelectorAll(SHORTS_RENDERER_SELECTOR).length === 1)
+        ) {
+          overlayTargets.push(slotScope);
+        }
+      } else if (reelEl.parentElement?.id === 'reel-overlay-container') {
+        const primaryCount = reelEl.parentElement.querySelectorAll(SHORTS_PRIMARY_REEL_SELECTOR).length;
+        if (
+          primaryCount === 1 ||
+          (primaryCount === 0 &&
+            reelEl.parentElement.querySelectorAll(SHORTS_RENDERER_SELECTOR).length === 1)
+        ) {
+          overlayTargets.push(reelEl.parentElement);
+        }
       }
 
       const overlaySelector = [
@@ -1946,7 +1960,11 @@ function readPolymerReelInfo(
 
 function syncShortsReelAttributes(): void {
   if (!window.location.pathname.startsWith('/shorts')) return;
-  const reels = [...document.querySelectorAll<HTMLElement>(SHORTS_RENDERER_SELECTOR)];
+  const reels = [...document.querySelectorAll<HTMLElement>(SHORTS_RENDERER_SELECTOR)].filter((el) => {
+    if (el.tagName.toLowerCase() !== 'ytd-ad-slot-renderer') return true;
+    const slot = el.closest<HTMLElement>('.reel-video-in-sequence-new, .reel-video-in-sequence');
+    return !slot || slot.querySelector(SHORTS_PRIMARY_REEL_SELECTOR) === null;
+  });
   const infos = reels.map((reel) => ({ reel, info: readPolymerReelInfo(reel) }));
 
   // Count how many distinct reels reported each videoId so a shared/stale Polymer property
@@ -2460,8 +2478,41 @@ window.addEventListener('yt-page-data-updated', (event) => {
 });
 
 if (typeof MutationObserver !== 'undefined') {
-  const shortsAttrObserver = new MutationObserver(() => {
+  const shortsAttrObserver = new MutationObserver((mutations) => {
     if (window.location.pathname.startsWith('/shorts')) {
+      const hasRelevantMutation = mutations.some((m) => {
+        const targetEl = m.target instanceof Element ? m.target : m.target.parentElement;
+        if (!targetEl) return false;
+        if (targetEl.closest(MAIN_WORLD_YTAI_OWN_ROLES_SELECTOR)) {
+          return false;
+        }
+        if (m.type === 'childList') {
+          const touched = [...m.addedNodes, ...m.removedNodes];
+          if (
+            touched.length > 0 &&
+            touched.every(
+              (n) =>
+                n instanceof Element &&
+                (n.matches(MAIN_WORLD_YTAI_OWN_ROLES_SELECTOR) ||
+                  Boolean(n.closest(MAIN_WORLD_YTAI_OWN_ROLES_SELECTOR)))
+            )
+          ) {
+            return false;
+          }
+          return true;
+        }
+        if (m.type === 'attributes' && m.attributeName === 'hidden') {
+          if (targetEl.closest('#shorts-player')) return false;
+          return Boolean(
+            targetEl.id === 'ads-overlay' ||
+              targetEl.closest(
+                '#ads-overlay, #reel-overlay-container, .reel-video-in-sequence-new, .reel-video-in-sequence, ytd-reel-video-renderer, ytd-reel-video-renderer-cow, ytd-reel-video-ad-renderer, ytd-ad-slot-renderer'
+              )
+          );
+        }
+        return true;
+      });
+      if (!hasRelevantMutation) return;
       // Sync synchronously (0ms) on DOM/is-active mutations so recycled reels never keep a stale ID for a frame
       syncShortsReelAttributes();
     } else {

@@ -377,8 +377,12 @@ export function applyRevealedBlockedState(
 }
 
 export function removeRevealedBlockedState(host: HTMLElement): void {
-  host.removeAttribute('data-ytai-revealed-blocked');
-  delete host.dataset.ytaiRevealedSig;
+  if (host.hasAttribute('data-ytai-revealed-blocked')) {
+    host.removeAttribute('data-ytai-revealed-blocked');
+  }
+  if ('ytaiRevealedSig' in host.dataset) {
+    delete host.dataset.ytaiRevealedSig;
+  }
   const nodes = host.querySelectorAll(
     ':scope > [data-ytai-role="rehide-chip"], :scope > [data-ytai-role="revealed-filter-pills"], :scope > [data-ytai-role="revealed-shorts-frame"]'
   );
@@ -400,18 +404,24 @@ export function mountMaskOnCard(host: HTMLElement, options: MaskOverlayOptions):
   // while keeping the latest onReveal handler attached so closures never go stale.
   if (existing && existing.dataset.ytaiMaskSig === sig) {
     existing.__ytaiOnReveal = options.onReveal;
-    host.setAttribute('data-ytai-masked', 'true');
+    if (host.getAttribute('data-ytai-masked') !== 'true') {
+      host.setAttribute('data-ytai-masked', 'true');
+    }
     return;
   }
   removeMaskFromCard(host);
-  host.setAttribute('data-ytai-masked', 'true');
+  if (host.getAttribute('data-ytai-masked') !== 'true') {
+    host.setAttribute('data-ytai-masked', 'true');
+  }
   const overlay = createMaskOverlayElement(options);
   overlay.dataset.ytaiMaskSig = sig;
   host.appendChild(overlay);
 }
 
 export function removeMaskFromCard(host: HTMLElement): void {
-  host.removeAttribute('data-ytai-masked');
+  if (host.hasAttribute('data-ytai-masked')) {
+    host.removeAttribute('data-ytai-masked');
+  }
   const existing = host.querySelector(':scope > [data-ytai-role="mask-overlay"]');
   if (existing) {
     existing.remove();

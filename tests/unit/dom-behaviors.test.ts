@@ -1962,6 +1962,106 @@ describe('Preloaded Shorts Scanner', () => {
     }
   });
 
+  it('never enters a MutationObserver microtask freeze loop or pause storm when reaching a Shorts ad', async () => {
+    window.history.replaceState({}, '', '/shorts/adFreeze001');
+    document.body.innerHTML = `
+      <div id="unrelated-topbar-tooltip" hidden></div>
+      <ytd-shorts id="shorts-container">
+        <div class="reel-video-in-sequence-new">
+          <div id="reel-overlay-container">
+            <ytd-reel-video-renderer-cow id="cow-ad-reel" is-active data-ytai-reel-vid="adFreeze001">
+              <div id="short-video-container">
+                <div id="shorts-player" class="html5-video-player playing-mode">
+                  <video class="video-stream html5-main-video"></video>
+                  <div class="ytp-spinner" hidden></div>
+                </div>
+              </div>
+            </ytd-reel-video-renderer-cow>
+            <div id="ads-overlay">
+              <ytw-ad-badge-view-model><span>Sponsored</span></ytw-ad-badge-view-model>
+            </div>
+          </div>
+          <ytd-ad-slot-renderer id="sibling-slot-ad"></ytd-ad-slot-renderer>
+        </div>
+      </ytd-shorts>
+    `;
+
+    const adReel = document.getElementById('cow-ad-reel')!;
+    const siblingSlotAd = document.getElementById('sibling-slot-ad')!;
+    const shortsPlayer = document.getElementById('shorts-player')!;
+    const playerSpinner = shortsPlayer.querySelector<HTMLElement>('.ytp-spinner')!;
+    const unrelatedTooltip = document.getElementById('unrelated-topbar-tooltip')!;
+    const video = shortsPlayer.querySelector<HTMLVideoElement>('video')!;
+
+    let isPaused = false;
+    Object.defineProperty(video, 'paused', { get: () => isPaused, configurable: true });
+    vi.spyOn(video, 'pause').mockImplementation(() => {
+      isPaused = true;
+      shortsPlayer.classList.remove('playing-mode');
+      shortsPlayer.classList.add('paused-mode');
+    });
+
+    const playerControls: Array<'pause' | 'play'> = [];
+    const statsNotifications: number[] = [];
+    let playerClassMutations = 0;
+    const externalClassWatcher = new MutationObserver((records) => {
+      playerClassMutations += records.length;
+    });
+    externalClassWatcher.observe(shortsPlayer, {
+      attributes: true,
+      attributeFilter: ['class'],
+    });
+
+    const scanner = new PreloadedShortsScanner(
+      () => {},
+      (action) => playerControls.push(action),
+      undefined,
+      () => statsNotifications.push(Date.now())
+    );
+
+    try {
+      scanner.start('hash-freeze-guard', true, true);
+      expect(adReel.getAttribute('data-ytai-masked')).toBe('true');
+      // Sibling ytd-ad-slot-renderer sharing a slot with ytd-reel-video-renderer-cow must NOT be double-masked
+      expect(siblingSlotAd.hasAttribute('data-ytai-masked')).toBe(false);
+      expect(shortsPlayer.classList.contains('ytai-shorts-player-hidden')).toBe(true);
+      expect(isPaused).toBe(true);
+
+      const initialOverlay = adReel.querySelector(':scope > [data-ytai-role="mask-overlay"]');
+      expect(initialOverlay).not.toBeNull();
+
+      // Yield to a real macrotask — an unguarded classList.add -> playerClassObserver feedback loop
+      // would starve macrotasks and hang forever here.
+      await new Promise((resolve) => setTimeout(resolve, 25));
+
+      const pauseCountAfterSettle = playerControls.filter((c) => c === 'pause').length;
+      const classMutationsAfterSettle = playerClassMutations;
+      const statsCountAfterSettle = statsNotifications.length;
+      expect(pauseCountAfterSettle).toBeGreaterThanOrEqual(1);
+      expect(pauseCountAfterSettle).toBeLessThanOrEqual(3);
+      expect(classMutationsAfterSettle).toBeLessThanOrEqual(4);
+
+      // Simulate YouTube toggling unrelated player chrome classes & hidden attributes repeatedly:
+      // must NOT trigger extra pause storms, mask remounts, or redundant ytai-shorts-player-hidden mutations.
+      for (let i = 0; i < 10; i++) {
+        shortsPlayer.classList.toggle('ytp-autohide');
+        playerSpinner.toggleAttribute('hidden');
+        unrelatedTooltip.toggleAttribute('hidden');
+      }
+      await new Promise((resolve) => setTimeout(resolve, 25));
+
+      expect(playerControls.filter((c) => c === 'pause').length).toBe(pauseCountAfterSettle);
+      expect(statsNotifications.length).toBe(statsCountAfterSettle);
+      expect(adReel.querySelector(':scope > [data-ytai-role="mask-overlay"]')).toBe(initialOverlay);
+      // Only our 10 deliberate ytp-autohide toggles should have fired class mutations on #shorts-player
+      expect(playerClassMutations).toBe(classMutationsAfterSettle + 10);
+    } finally {
+      externalClassWatcher.disconnect();
+      scanner.stop();
+      window.history.replaceState({}, '', '/');
+    }
+  });
+
   it('never falsely blocks an organic COW Short as an ad when enabling Hide Ads in Shorts after disabled browsing, and clears prior isAd flags cleanly', () => {
     window.history.replaceState({}, '', '/shorts/Z_3pyxx0_Dc');
     document.body.innerHTML = `
