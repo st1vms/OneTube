@@ -1,5 +1,6 @@
 const VALID_YT_VIDEO_ID_RE = /^[a-zA-Z0-9_-]{11}$/;
-const SHORTS_RENDERER_SELECTOR = 'ytd-reel-video-renderer, ytd-reel-video-renderer-cow';
+const SHORTS_RENDERER_SELECTOR =
+  'ytd-reel-video-renderer, ytd-reel-video-renderer-cow, ytd-reel-video-ad-renderer, .reel-video-in-sequence-new > ytd-ad-slot-renderer, .reel-video-in-sequence > ytd-ad-slot-renderer, #shorts-inner-container > ytd-ad-slot-renderer';
 const THUMB_ID_RE = /\/(?:vi(?:_webp)?|an_webp)\/([a-zA-Z0-9_-]{11})\//;
 const SHORT_LINK_ID_RE = /\/shorts\/([a-zA-Z0-9_-]{11})/;
 const SHORTS_NON_OWNER_ANCESTOR_SELECTOR = [

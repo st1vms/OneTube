@@ -2857,6 +2857,8 @@ async function handleContentMessage(tabId: number, msg: ContentToSwMessage): Pro
       swDiag.log('dom', 'info', 'shorts_ad_blocked', 'Blocked sponsored Short via Hide Ads in Shorts', {
         tabId,
         videoId: msg.videoId,
+        ...(msg.reason ? { reason: msg.reason } : {}),
+        ...(typeof msg.isCow === 'boolean' ? { isCow: msg.isCow } : {}),
       });
       if (loggedSessionEvents.size > 4000) {
         loggedSessionEvents.clear();
