@@ -863,6 +863,43 @@ function extractDescriptionAndTagsFromPlayerResponse(pr?: RawPlayerResponse): {
   };
 }
 
+const MAX_AUTHORITATIVE_SHORTS_IDS = 600;
+const authoritativeOrganicVideoIds = new Set<string>();
+const authoritativeAdVideoIds = new Set<string>();
+
+function recordAuthoritativeShortsAdStatus(videoId: string, isAd: boolean): void {
+  if (!videoId || !VALID_YT_VIDEO_ID_RE.test(videoId)) return;
+  if (isAd) {
+    authoritativeOrganicVideoIds.delete(videoId);
+    if (
+      authoritativeAdVideoIds.size >= MAX_AUTHORITATIVE_SHORTS_IDS &&
+      !authoritativeAdVideoIds.has(videoId)
+    ) {
+      const oldest = authoritativeAdVideoIds.values().next().value;
+      if (oldest) authoritativeAdVideoIds.delete(oldest);
+    }
+    authoritativeAdVideoIds.add(videoId);
+  } else {
+    authoritativeAdVideoIds.delete(videoId);
+    if (
+      authoritativeOrganicVideoIds.size >= MAX_AUTHORITATIVE_SHORTS_IDS &&
+      !authoritativeOrganicVideoIds.has(videoId)
+    ) {
+      const oldest = authoritativeOrganicVideoIds.values().next().value;
+      if (oldest) authoritativeOrganicVideoIds.delete(oldest);
+    }
+    authoritativeOrganicVideoIds.add(videoId);
+    for (const reel of document.querySelectorAll<HTMLElement>('[data-ytai-reel-ad="true"]')) {
+      if (
+        reel.getAttribute('data-ytai-reel-vid') === videoId ||
+        reel.getAttribute('data-ytai-short-id') === videoId
+      ) {
+        reel.removeAttribute('data-ytai-reel-ad');
+      }
+    }
+  }
+}
+
 function emitShortsVideoMeta(
   videoId: string,
   title: string,
@@ -879,13 +916,13 @@ function emitShortsVideoMeta(
   const cleanTags = Array.isArray(tags) ? tags.filter(Boolean) : [];
   const cleanStructured = Array.isArray(structuredInfo) ? structuredInfo.filter((s) => Boolean(s?.label)) : [];
   const prevCached = cachedVideoMetaPayloads.get(videoId);
-  const clearsPriorAdFlag = isAd === false && prevCached?.isAd === true;
+  const setsExplicitAdState = isAd !== undefined && prevCached?.isAd !== isAd;
   if (
     !videoId ||
     (!title &&
       !channelName &&
       !isAd &&
-      !clearsPriorAdFlag &&
+      !setsExplicitAdState &&
       !isAgeRestricted &&
       !cleanDesc &&
       cleanTags.length === 0 &&
@@ -906,7 +943,7 @@ function emitShortsVideoMeta(
     prevCached?.structuredInfo,
     cleanStructured
   );
-  const resolvedIsAd = isAd !== undefined ? isAd : Boolean(prevCached?.isAd);
+  const resolvedIsAd = isAd !== undefined ? isAd : prevCached?.isAd;
   const mergedPayload: Extract<MainWorldBridgePayload, { type: 'SHORTS_VIDEO_META' }> = {
     channel: MAIN_WORLD_CHANNEL,
     type: 'SHORTS_VIDEO_META',
@@ -927,7 +964,8 @@ function emitShortsVideoMeta(
   const mergedStructuredSig = (mergedPayload.structuredInfo ?? [])
     .map((s) => `${s.kind}:${s.label}`)
     .join(',');
-  const sig = `${mergedPayload.title}|${mergedPayload.channelName}|${mergedPayload.isAd ? '1' : '0'}|${(mergedPayload.description ?? '').slice(0, 120)}|${(mergedPayload.tags ?? []).join(',')}|${mergedPayload.category ?? ''}|${mergedPayload.isLive ? '1' : '0'}|${mergedPayload.isAgeRestricted ? '1' : '0'}|${mergedStructuredSig}`;
+  const adSig = mergedPayload.isAd === true ? '1' : mergedPayload.isAd === false ? '0' : 'u';
+  const sig = `${mergedPayload.title}|${mergedPayload.channelName}|${adSig}|${(mergedPayload.description ?? '').slice(0, 120)}|${(mergedPayload.tags ?? []).join(',')}|${mergedPayload.category ?? ''}|${mergedPayload.isLive ? '1' : '0'}|${mergedPayload.isAgeRestricted ? '1' : '0'}|${mergedStructuredSig}`;
   if (postedMetaSignatures.get(videoId) === sig) return;
   if (postedMetaSignatures.size > 400) {
     const oldest = postedMetaSignatures.keys().next().value;
@@ -1128,11 +1166,15 @@ function inspectReelItemWatchResponse(
     }
   }
   const mergedDesc = appendUniqueChaptersToDescription(description, structured.chapters, 2500);
+  const resolvedAdState: boolean | undefined = isAd ? true : overlay ? false : undefined;
+  if (resolvedAdState !== undefined) {
+    recordAuthoritativeShortsAdStatus(videoId, resolvedAdState);
+  }
   emitShortsVideoMeta(
     videoId,
     title,
     channelName,
-    isAd,
+    resolvedAdState,
     mergedDesc,
     mergedTags,
     mergedCategory,
@@ -1246,6 +1288,7 @@ function extractShortsSequenceItemsFromData(root: unknown): ShortsSequenceItem[]
 
     if (entry.adSlotRenderer || entry.isAd || hasShortsAdMarker(entry)) {
       if (validVid) {
+        recordAuthoritativeShortsAdStatus(validVid, true);
         emitShortsVideoMeta(validVid, '', '', true);
       }
       return true;
@@ -1256,6 +1299,7 @@ function extractShortsSequenceItemsFromData(root: unknown): ShortsSequenceItem[]
     const overlay = (rwe?.overlay as Record<string, unknown> | undefined)
       ?.reelPlayerOverlayRenderer as Record<string, unknown> | undefined;
     if (overlay?.adBadge || hasShortsAdMarker(overlay)) {
+      recordAuthoritativeShortsAdStatus(vid, true);
       emitShortsVideoMeta(vid, '', '', true);
       return true;
     }
@@ -1305,6 +1349,7 @@ function extractShortsSequenceItemsFromData(root: unknown): ShortsSequenceItem[]
           prefetchOverlay?.adBadge ||
           hasShortsAdMarker(prefetchRiw)
         ) {
+          recordAuthoritativeShortsAdStatus(vid, true);
           emitShortsVideoMeta(
             vid,
             (prefetchPr?.videoDetails?.title ?? '').trim(),
@@ -1346,6 +1391,7 @@ function extractShortsSequenceItemsFromData(root: unknown): ShortsSequenceItem[]
     ).trim();
     const thumbnailUrl = extractBestThumbnailUrl(rwe?.thumbnail);
 
+    recordAuthoritativeShortsAdStatus(vid, false);
     items.push({
       videoId: vid,
       title: title || undefined,
@@ -1757,9 +1803,13 @@ function readPolymerReelInfo(
 
     // Strictly inspect ONLY properties owned by THIS reel element — NEVER `__dataHost`
     // (which points to the parent `<ytd-shorts>` container and holds the PREVIOUS active Short's ID!).
-    const sources = [
-      anyEl.data,
-      anyEl.__data?.data,
+    // Separate primary payload objects (`data`, `__data.data`) from secondary/internal Polymer bags
+    // (`__data`, `tempData`, controller proxies) so recycled COW reels (`cowCount === 1`) never bleed
+    // unstamped stale ad properties from a previous Sponsored Short onto a newly loaded organic Short.
+    const primarySources = [anyEl.data, anyEl.__data?.data].filter(
+      (s): s is PolymerReelData => Boolean(s && typeof s === 'object')
+    );
+    const secondarySources = [
       anyEl.__data,
       tempData?.data,
       tempData,
@@ -1767,20 +1817,26 @@ function readPolymerReelInfo(
       anyEl.controllerProxy?.data,
     ].filter((s): s is PolymerReelData => Boolean(s && typeof s === 'object'));
 
+    let hasPrimaryVideoId = Boolean(videoId);
     let title = '';
     let channelName = '';
     let description = '';
     let tags: string[] = [];
     let isAd = false;
 
-    for (const src of sources) {
+    const inspectSource = (src: PolymerReelData, isPrimary: boolean): void => {
       const srcVideoId = findAuthoritativeReelVideoId(src);
       if (!videoId && srcVideoId) {
         videoId = srcVideoId;
+        if (isPrimary) {
+          hasPrimaryVideoId = true;
+        }
+      } else if (isPrimary && srcVideoId) {
+        hasPrimaryVideoId = true;
       }
       // Skip stale Polymer layers belonging to a different recycled Short!
       if (videoId && srcVideoId && srcVideoId !== videoId) {
-        continue;
+        return;
       }
 
       const endpointVid =
@@ -1792,7 +1848,15 @@ function readPolymerReelInfo(
       const overlay = overlayMatchesVid
         ? src.reelWatchEndpoint?.overlay?.reelPlayerOverlayRenderer
         : undefined;
-      if (src.isAd || src.adSlotRenderer || overlay?.adBadge || hasShortsAdMarker(src)) {
+      const isConfirmedOrganic = Boolean(videoId && authoritativeOrganicVideoIds.has(videoId));
+      // Do not trust unstamped secondary internal bags (`anyEl.__data`, `tempData`) for `isAd`
+      // once a primary source already resolved a `videoId`, preventing recycled-reel ad bleed.
+      const allowAdHeuristicOnLayer =
+        !isConfirmedOrganic && (isPrimary || !hasPrimaryVideoId || srcVideoId === videoId);
+      if (
+        allowAdHeuristicOnLayer &&
+        (src.isAd || src.adSlotRenderer || overlay?.adBadge || hasShortsAdMarker(src))
+      ) {
         isAd = true;
       }
 
@@ -1850,6 +1914,13 @@ function readPolymerReelInfo(
             .slice(0, 40);
         }
       }
+    };
+
+    for (const src of primarySources) {
+      inspectSource(src, true);
+    }
+    for (const src of secondarySources) {
+      inspectSource(src, false);
     }
 
     const endpointCandidates = [
@@ -1869,8 +1940,10 @@ function readPolymerReelInfo(
       if (!videoId && ceVid) {
         videoId = ceVid;
       }
-      if (!isAd) {
-        const ceMatches = !videoId || !ceVid || ceVid === videoId;
+      if (!isAd && !(videoId && authoritativeOrganicVideoIds.has(videoId))) {
+        const ceMatches = hasPrimaryVideoId
+          ? Boolean(ceVid && ceVid === videoId)
+          : !videoId || !ceVid || ceVid === videoId;
         const epOverlay = (ep.overlay ?? nestedRwe?.overlay) as
           | { reelPlayerOverlayRenderer?: { adBadge?: unknown } }
           | undefined;
@@ -1883,7 +1956,11 @@ function readPolymerReelInfo(
       }
     }
 
-    if (!isAd) {
+    if (videoId && authoritativeOrganicVideoIds.has(videoId)) {
+      isAd = false;
+    }
+
+    if (!isAd && !(videoId && authoritativeOrganicVideoIds.has(videoId))) {
       const overlayTargets: HTMLElement[] = [reelEl];
       const slotScope = reelEl.closest<HTMLElement>(
         '.reel-video-in-sequence-new, .reel-video-in-sequence'
@@ -1916,6 +1993,40 @@ function readPolymerReelInfo(
         '#ads-overlay ad-player-overlay-view-model',
         '#ads-overlay reel-ad-overlay-renderer',
       ].join(', ');
+      const checkVisualHidden = reelEl.getAttribute('data-ytai-masked') !== 'true';
+      const isOverlayHiddenInScope = (el: HTMLElement, scopeRoot: HTMLElement): boolean => {
+        let cur: Element | null = el;
+        while (cur && cur.nodeType === 1) {
+          if (cur.hasAttribute('hidden') || cur.getAttribute('aria-hidden') === 'true') {
+            return true;
+          }
+          const styleAttr = cur.getAttribute('style');
+          if (
+            styleAttr &&
+            (/display\s*:\s*none/i.test(styleAttr) ||
+              (checkVisualHidden &&
+                /visibility\s*:\s*hidden|opacity\s*:\s*0(?:\.0+)?(?:\s*;|\s*$)/i.test(styleAttr)))
+          ) {
+            return true;
+          }
+          if (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
+            try {
+              const cs = window.getComputedStyle(cur);
+              if (
+                cs.display === 'none' ||
+                (checkVisualHidden && (cs.visibility === 'hidden' || cs.opacity === '0'))
+              ) {
+                return true;
+              }
+            } catch {
+              // Ignore computed style errors
+            }
+          }
+          if (cur === scopeRoot) break;
+          cur = cur.parentElement;
+        }
+        return false;
+      };
       const seenOverlays = new Set<HTMLElement>();
       for (const scope of overlayTargets) {
         for (const overlayEl of scope.querySelectorAll<
@@ -1923,20 +2034,15 @@ function readPolymerReelInfo(
         >(overlaySelector)) {
           if (seenOverlays.has(overlayEl)) continue;
           seenOverlays.add(overlayEl);
-          if (overlayEl.closest('#shorts-player') || overlayEl.hasAttribute('hidden')) continue;
-          const styleAttr = overlayEl.getAttribute('style');
-          if (styleAttr && /display\s*:\s*none/i.test(styleAttr)) continue;
-          const adsOverlayParent = overlayEl.closest<HTMLElement>('#ads-overlay');
-          if (
-            adsOverlayParent &&
-            (adsOverlayParent.hasAttribute('hidden') ||
-              /display\s*:\s*none/i.test(adsOverlayParent.getAttribute('style') ?? ''))
-          ) {
+          if (overlayEl.closest('#shorts-player') || isOverlayHiddenInScope(overlayEl, scope)) {
             continue;
           }
+          const isInsideAdsOverlay = Boolean(overlayEl.closest('#ads-overlay'));
           const overlayPayload = overlayEl.data ?? overlayEl.__data?.data ?? overlayEl.__data;
           const overlayVid = findAuthoritativeReelVideoId(overlayPayload);
-          const sameTargetOrUnstamped = !videoId || !overlayVid || overlayVid === videoId;
+          const sameTargetOrUnstamped = isInsideAdsOverlay
+            ? !videoId || !overlayVid || overlayVid === videoId
+            : overlayEl.hasAttribute('is-ad') || !videoId || overlayVid === videoId;
           if (
             sameTargetOrUnstamped &&
             (overlayEl.hasAttribute('is-ad') ||
@@ -1997,25 +2103,28 @@ function syncShortsReelAttributes(): void {
       }
     }
 
-    if (info.isAd) {
+    const effectiveIsAd = Boolean(info.isAd && !(vid && authoritativeOrganicVideoIds.has(vid)));
+    if (effectiveIsAd) {
       if (reel.getAttribute('data-ytai-reel-ad') !== 'true') {
         reel.setAttribute('data-ytai-reel-ad', 'true');
       }
     } else if (reel.hasAttribute('data-ytai-reel-ad')) {
       reel.removeAttribute('data-ytai-reel-ad');
     }
-    // Polymer sync can only ADD an ad flag; it must never clear one that an authoritative API
-    // response (reel_item_watch / reel_watch_sequence) already set for this videoId.
+    // Never let heuristic Polymer DOM sync poison global `metaByVideoId.isAd = true` (the live
+    // `data-ytai-reel-ad` attribute on the reel element already conveys Polymer ad state and
+    // auto-clears on recycling; global `isAd` metadata is reserved for authoritative API responses).
+    const authoritativeIsAd = vid && authoritativeAdVideoIds.has(vid) ? true : undefined;
     if (
       vid &&
       !isDuplicateAcrossReels &&
-      (info.title || info.channelName || info.description || info.tags.length > 0 || info.isAd)
+      (info.title || info.channelName || info.description || info.tags.length > 0 || authoritativeIsAd)
     ) {
       emitShortsVideoMeta(
         vid,
         info.title,
         info.channelName,
-        info.isAd ? true : undefined,
+        authoritativeIsAd,
         info.description,
         info.tags
       );
