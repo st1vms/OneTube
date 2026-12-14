@@ -334,8 +334,12 @@ export function isYouTubeShortCardElement(
 ): boolean {
   if (videoUrl?.includes('/shorts/')) return true;
   if (!el) return false;
-  if (el.matches('ytm-shorts-lockup-view-model, ytd-reel-item-renderer')) return true;
-  if (el.querySelector('ytm-shorts-lockup-view-model, ytd-reel-item-renderer')) return true;
+  if (el.matches('ytm-shorts-lockup-view-model, ytm-shorts-lockup-view-model-v2, ytd-reel-item-renderer')) {
+    return true;
+  }
+  if (el.querySelector('ytm-shorts-lockup-view-model, ytm-shorts-lockup-view-model-v2, ytd-reel-item-renderer')) {
+    return true;
+  }
   if (el.closest('ytd-rich-shelf-renderer[is-shorts], ytd-reel-shelf-renderer')) return true;
   return false;
 }

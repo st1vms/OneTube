@@ -394,6 +394,39 @@ export function removeRevealedBlockedState(host: HTMLElement): void {
   }
 }
 
+const SHORTS_CARD_THUMB_SELECTOR = [
+  '[class*="ThumbnailParentContainer"]',
+  '[class*="ThumbnailContainer"]',
+  '[class*="thumbnail-container"]',
+  'ytd-thumbnail',
+  'yt-thumbnail-view-model',
+  'img.ytCoreImageHost',
+  'img.yt-core-image',
+  'img#img',
+].join(', ');
+
+function measureShortCardThumbAspectRatio(host: HTMLElement): string | null {
+  for (const el of host.querySelectorAll<HTMLElement>(SHORTS_CARD_THUMB_SELECTOR)) {
+    if (el.closest('[data-ytai-role]')) continue;
+    const rect = el.getBoundingClientRect();
+    if (rect.width >= 40 && rect.height >= 40 && rect.height > rect.width) {
+      const ratio = rect.width / rect.height;
+      if (ratio >= 0.45 && ratio <= 0.85) {
+        return `${Number(rect.width.toFixed(2))} / ${Number(rect.height.toFixed(2))}`;
+      }
+    }
+  }
+  return null;
+}
+
+function syncShortsCardAspect(overlay: HTMLElement, host: HTMLElement): void {
+  if (overlay.style.getPropertyValue('--ytai-shorts-thumb-aspect')) return;
+  const aspect = measureShortCardThumbAspectRatio(host);
+  if (aspect) {
+    overlay.style.setProperty('--ytai-shorts-thumb-aspect', aspect);
+  }
+}
+
 export function mountMaskOnCard(host: HTMLElement, options: MaskOverlayOptions): void {
   removeRevealedBlockedState(host);
   const sig = computeMaskSignature(options);
@@ -404,6 +437,9 @@ export function mountMaskOnCard(host: HTMLElement, options: MaskOverlayOptions):
   // while keeping the latest onReveal handler attached so closures never go stale.
   if (existing && existing.dataset.ytaiMaskSig === sig) {
     existing.__ytaiOnReveal = options.onReveal;
+    if (options.variant === 'shorts-card') {
+      syncShortsCardAspect(existing, host);
+    }
     if (host.getAttribute('data-ytai-masked') !== 'true') {
       host.setAttribute('data-ytai-masked', 'true');
     }
@@ -415,6 +451,9 @@ export function mountMaskOnCard(host: HTMLElement, options: MaskOverlayOptions):
   }
   const overlay = createMaskOverlayElement(options);
   overlay.dataset.ytaiMaskSig = sig;
+  if (options.variant === 'shorts-card') {
+    syncShortsCardAspect(overlay, host);
+  }
   host.appendChild(overlay);
 }
 

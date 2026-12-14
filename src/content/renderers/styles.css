@@ -432,7 +432,7 @@ ytd-reel-video-ad-renderer:not([data-ytai-masked="true"]) .ytai-shorts-player-hi
   max-height: none;
 }
 
-/* Blocked Thumbnail Placeholder — matches exact 16:9 (or 9:16 for feed Shorts) aspect ratio */
+/* Blocked Thumbnail Placeholder — matches exact 16:9 (or vertical Shorts shelf) aspect ratio */
 .ytai-mask-thumb {
   width: 100%;
   aspect-ratio: 16 / 9;
@@ -451,7 +451,7 @@ ytd-reel-video-ad-renderer:not([data-ytai-masked="true"]) .ytai-shorts-player-hi
 }
 
 .ytai-mask-overlay--shorts-card .ytai-mask-thumb {
-  aspect-ratio: 9 / 16;
+  aspect-ratio: var(--ytai-shorts-thumb-aspect, 2 / 3);
 }
 
 .ytai-mask-overlay--search-row .ytai-mask-thumb {

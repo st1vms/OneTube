@@ -1131,8 +1131,18 @@ export class CardSurfaceScanner {
     this.scheduleUnevaluatedRetry(true);
   }
 
-  private resolveMaskVariant(el: HTMLElement): MaskOverlayVariant {
+  private resolveMaskVariant(el: HTMLElement, videoUrl?: string): MaskOverlayVariant {
     const tag = el.tagName.toUpperCase();
+    const shortLockupSelector =
+      'ytm-shorts-lockup-view-model, ytm-shorts-lockup-view-model-v2, ytd-reel-item-renderer';
+    if (
+      el.matches(shortLockupSelector) ||
+      Boolean(el.querySelector(shortLockupSelector)) ||
+      Boolean(el.closest('ytd-rich-shelf-renderer[is-shorts], ytd-reel-shelf-renderer')) ||
+      (tag === 'YTD-RICH-ITEM-RENDERER' && isYouTubeShortCardElement(el, videoUrl))
+    ) {
+      return 'shorts-card';
+    }
     if (
       this.surface === 'sidebar' ||
       tag === 'YTD-COMPACT-VIDEO-RENDERER' ||
@@ -1151,9 +1161,6 @@ export class CardSurfaceScanner {
         !el.closest('grid-shelf-view-model, ytd-reel-shelf-renderer'))
     ) {
       return 'search-row';
-    }
-    if (tag === 'YTM-SHORTS-LOCKUP-VIEW-MODEL' || tag === 'YTD-REEL-ITEM-RENDERER') {
-      return 'shorts-card';
     }
     return 'feed';
   }
@@ -1285,7 +1292,8 @@ export class CardSurfaceScanner {
       if (!effectiveResult.topFilter || activeFilters.length === 0) return;
       for (const el of els) {
         if (!el.isConnected) continue;
-        const variant = this.resolveMaskVariant(el) === 'compact' ? 'compact' : 'card';
+        const variant =
+          this.resolveMaskVariant(el, rec.input.videoUrl) === 'compact' ? 'compact' : 'card';
         applyRevealedBlockedState(el, {
           match: activeFilters[0],
           allFilterMatches: activeFilters,
@@ -1313,7 +1321,7 @@ export class CardSurfaceScanner {
           mountMaskOnCard(el, {
             match: primaryFilter,
             allFilterMatches: unrevealedFilters,
-            variant: this.resolveMaskVariant(el),
+            variant: this.resolveMaskVariant(el, rec.input.videoUrl),
             buttonLabel: 'Reveal anyway',
             onReveal: () => {
               for (const f of activeFilters) {
