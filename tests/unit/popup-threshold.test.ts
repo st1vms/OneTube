@@ -978,7 +978,18 @@ describe('Popup Rule Threshold Picker', () => {
     await act(async () => {
       await Promise.resolve();
     });
-    const loadingBanner = container.querySelector('.popup-download-banner')!;
+    const loadingTop = container.querySelector('.popup-top')!;
+    const loadingHeader = loadingTop.querySelector('.popup-header')!;
+    const loadingBanner = loadingTop.querySelector('.popup-download-banner')!;
+    const loadingOpenYt = loadingTop.querySelector('.popup-open-yt')!;
+    expect(loadingBanner).not.toBeNull();
+    expect(container.querySelector('.popup-body .popup-download-banner')).toBeNull();
+    expect(
+      loadingHeader.compareDocumentPosition(loadingBanner) & Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeTruthy();
+    expect(
+      loadingBanner.compareDocumentPosition(loadingOpenYt) & Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeTruthy();
     expect(loadingBanner.textContent).toContain('Getting Smart AI ready · 74%');
     expect(loadingBanner.textContent).toContain('Loading Vision AI');
   });

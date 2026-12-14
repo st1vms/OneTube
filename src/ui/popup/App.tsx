@@ -887,107 +887,6 @@ export function PopupApp(): React.JSX.Element {
           </div>
         )}
 
-        {pageStats ? (
-          <div className="popup-stats-section">
-            <div className="popup-stats-header">
-              <span className="field-label">This page</span>
-              <span className="badge badge-neutral" style={{ fontSize: 10, padding: '1px 7px' }}>
-                {formatPageTypeLabel(pageStats.pageType)}
-              </span>
-            </div>
-            <div className={`stats-grid ${advancedMode ? 'stats-grid--4' : ''}`}>
-              <div className="stat-tile">
-                <div className="stat-value" style={{ color: 'var(--hide)' }}>
-                  {pageStats.videosBlocked}
-                </div>
-                <div className="stat-label">Hidden</div>
-              </div>
-              <div className="stat-tile">
-                <div className="stat-value" style={{ color: 'var(--accent)' }}>
-                  {pageStats.videosHighlighted}
-                </div>
-                <div className="stat-label">Highlighted</div>
-              </div>
-              <div className="stat-tile">
-                <div className="stat-value">{pageStats.videosScanned}</div>
-                <div className="stat-label">Checked</div>
-              </div>
-              {advancedMode && (
-                <div className="stat-tile">
-                  <div className="stat-value">{pageStats.avgInferenceMs}ms</div>
-                  <div className="stat-label">Latency</div>
-                </div>
-              )}
-            </div>
-          </div>
-        ) : (
-          <div className="card-soft popup-open-yt">
-            <span className="muted" style={{ fontSize: 12 }}>
-              Live page stats appear on YouTube
-            </span>
-            <button type="button" className="btn btn-sm btn-primary" onClick={openYouTubeTab}>
-              <UiIcon name="youtube" size={14} />
-              <span>Open YouTube</span>
-            </button>
-          </div>
-        )}
-
-        <div className="segmented popup-tabs" role="tablist" aria-label="Popup sections">
-          <button
-            type="button"
-            id="popup-tab-my-rules"
-            role="tab"
-            aria-selected={activeTab === 'my-rules'}
-            aria-controls="popup-panel-my-rules"
-            className={`segmented-btn popup-tab-btn ${
-              activeTab === 'my-rules' ? 'segmented-btn--active' : ''
-            }`}
-            onClick={() => setActiveTab('my-rules')}
-          >
-            <UiIcon name="list-filter" size={12} />
-            <span>My Rules</span>
-            {snapshot.rules.length > 0 && (
-              <span className="popup-tab-count">{snapshot.rules.length}</span>
-            )}
-          </button>
-          <button
-            type="button"
-            id="popup-tab-new-rule"
-            role="tab"
-            aria-selected={activeTab === 'new-rule'}
-            aria-controls="popup-panel-new-rule"
-            className={`segmented-btn popup-tab-btn ${
-              activeTab === 'new-rule' ? 'segmented-btn--active' : ''
-            }`}
-            onClick={() => setActiveTab('new-rule')}
-          >
-            <UiIcon name="plus" size={12} />
-            <span>New Rule</span>
-          </button>
-          <button
-            type="button"
-            id="popup-tab-builtin"
-            role="tab"
-            aria-selected={activeTab === 'builtin'}
-            aria-controls="popup-panel-builtin"
-            className={`segmented-btn popup-tab-btn ${
-              activeTab === 'builtin' ? 'segmented-btn--active' : ''
-            }`}
-            onClick={() => setActiveTab('builtin')}
-          >
-            <UiIcon name="shield-check" size={12} />
-            <span>Built-in Rules</span>
-          </button>
-        </div>
-      </div>
-
-      <div className="popup-body">
-        {!masterEnabled && (
-          <div className="card-soft muted" style={{ fontSize: 12, textAlign: 'center' }}>
-            Paused right now. Flip the switch above whenever you want it back on.
-          </div>
-        )}
-
         {(modelStatus?.state === 'downloading' ||
           modelStatus?.state === 'paused' ||
           modelStatus?.state === 'loading' ||
@@ -1095,6 +994,107 @@ export function PopupApp(): React.JSX.Element {
                 </button>
               </div>
             )}
+          </div>
+        )}
+
+        {pageStats ? (
+          <div className="popup-stats-section">
+            <div className="popup-stats-header">
+              <span className="field-label">This page</span>
+              <span className="badge badge-neutral" style={{ fontSize: 10, padding: '1px 7px' }}>
+                {formatPageTypeLabel(pageStats.pageType)}
+              </span>
+            </div>
+            <div className={`stats-grid ${advancedMode ? 'stats-grid--4' : ''}`}>
+              <div className="stat-tile">
+                <div className="stat-value" style={{ color: 'var(--hide)' }}>
+                  {pageStats.videosBlocked}
+                </div>
+                <div className="stat-label">Hidden</div>
+              </div>
+              <div className="stat-tile">
+                <div className="stat-value" style={{ color: 'var(--accent)' }}>
+                  {pageStats.videosHighlighted}
+                </div>
+                <div className="stat-label">Highlighted</div>
+              </div>
+              <div className="stat-tile">
+                <div className="stat-value">{pageStats.videosScanned}</div>
+                <div className="stat-label">Checked</div>
+              </div>
+              {advancedMode && (
+                <div className="stat-tile">
+                  <div className="stat-value">{pageStats.avgInferenceMs}ms</div>
+                  <div className="stat-label">Latency</div>
+                </div>
+              )}
+            </div>
+          </div>
+        ) : (
+          <div className="card-soft popup-open-yt">
+            <span className="muted" style={{ fontSize: 12 }}>
+              Live page stats appear on YouTube
+            </span>
+            <button type="button" className="btn btn-sm btn-primary" onClick={openYouTubeTab}>
+              <UiIcon name="youtube" size={14} />
+              <span>Open YouTube</span>
+            </button>
+          </div>
+        )}
+
+        <div className="segmented popup-tabs" role="tablist" aria-label="Popup sections">
+          <button
+            type="button"
+            id="popup-tab-my-rules"
+            role="tab"
+            aria-selected={activeTab === 'my-rules'}
+            aria-controls="popup-panel-my-rules"
+            className={`segmented-btn popup-tab-btn ${
+              activeTab === 'my-rules' ? 'segmented-btn--active' : ''
+            }`}
+            onClick={() => setActiveTab('my-rules')}
+          >
+            <UiIcon name="list-filter" size={12} />
+            <span>My Rules</span>
+            {snapshot.rules.length > 0 && (
+              <span className="popup-tab-count">{snapshot.rules.length}</span>
+            )}
+          </button>
+          <button
+            type="button"
+            id="popup-tab-new-rule"
+            role="tab"
+            aria-selected={activeTab === 'new-rule'}
+            aria-controls="popup-panel-new-rule"
+            className={`segmented-btn popup-tab-btn ${
+              activeTab === 'new-rule' ? 'segmented-btn--active' : ''
+            }`}
+            onClick={() => setActiveTab('new-rule')}
+          >
+            <UiIcon name="plus" size={12} />
+            <span>New Rule</span>
+          </button>
+          <button
+            type="button"
+            id="popup-tab-builtin"
+            role="tab"
+            aria-selected={activeTab === 'builtin'}
+            aria-controls="popup-panel-builtin"
+            className={`segmented-btn popup-tab-btn ${
+              activeTab === 'builtin' ? 'segmented-btn--active' : ''
+            }`}
+            onClick={() => setActiveTab('builtin')}
+          >
+            <UiIcon name="shield-check" size={12} />
+            <span>Built-in Rules</span>
+          </button>
+        </div>
+      </div>
+
+      <div className="popup-body">
+        {!masterEnabled && (
+          <div className="card-soft muted" style={{ fontSize: 12, textAlign: 'center' }}>
+            Paused right now. Flip the switch above whenever you want it back on.
           </div>
         )}
 
