@@ -139,7 +139,13 @@ describe('YouTube Request Minimization, Cookie Hygiene, Rate Limits & DNR Policy
       const url = String(input);
       const body = String(init?.body ?? '');
       calls.push({ url, body });
-      if (url.includes('i.ytimg.com')) {
+      let hostname = '';
+      try {
+        hostname = new URL(url).hostname;
+      } catch {
+        hostname = '';
+      }
+      if (hostname === 'i.ytimg.com') {
         return new Response(new Uint8Array([255, 216, 255]), {
           status: 200,
           headers: { 'content-type': 'image/jpeg' },

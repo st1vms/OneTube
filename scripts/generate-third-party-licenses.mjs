@@ -24,12 +24,33 @@ function normalizeRepoUrl(repo) {
     .replace(/\.git$/, '');
 }
 
+function readRegularFileUtf8(filePath) {
+  let fd;
+  try {
+    fd = fs.openSync(filePath, 'r');
+    if (!fs.fstatSync(fd).isFile()) {
+      return null;
+    }
+    return fs.readFileSync(fd, 'utf8');
+  } catch (err) {
+    if (err && (err.code === 'ENOENT' || err.code === 'EISDIR' || err.code === 'ENOTDIR')) {
+      return null;
+    }
+    throw err;
+  } finally {
+    if (fd !== undefined) {
+      fs.closeSync(fd);
+    }
+  }
+}
+
 function readPackageLicenseText(pkgDir, pkgName, spdx) {
   const candidates = ['LICENSE', 'LICENSE.txt', 'LICENSE.md', 'license', 'license.txt', 'License.txt'];
   for (const name of candidates) {
     const full = path.join(pkgDir, name);
-    if (fs.existsSync(full) && fs.statSync(full).isFile()) {
-      return fs.readFileSync(full, 'utf8').replace(/^\r?\n+|\s+$/g, '');
+    const text = readRegularFileUtf8(full);
+    if (text !== null) {
+      return text.replace(/^\r?\n+|\s+$/g, '');
     }
   }
   if (spdx === 'MIT') {
@@ -208,10 +229,11 @@ async function discoverBundledRuntimePackages() {
     for (const relFile of files) {
       const subPath = relFile.startsWith(`${pkgName}/`) ? relFile.slice(pkgName.length + 1) : relFile;
       const mapPath = path.join(pkgDir, `${subPath}.map`);
-      if (!fs.existsSync(mapPath)) continue;
+      const rawMap = readRegularFileUtf8(mapPath);
+      if (rawMap === null) continue;
       let map;
       try {
-        map = JSON.parse(fs.readFileSync(mapPath, 'utf8'));
+        map = JSON.parse(rawMap);
       } catch {
         continue;
       }
@@ -284,8 +306,9 @@ async function discoverBundledRuntimePackages() {
     const notes = [];
     if (name === 'onnxruntime-web') {
       const nestedCommonPkg = path.join(pkgDir, 'node_modules/onnxruntime-common/package.json');
-      if (fs.existsSync(nestedCommonPkg)) {
-        const nestedPj = JSON.parse(fs.readFileSync(nestedCommonPkg, 'utf8'));
+      const nestedCommonRaw = readRegularFileUtf8(nestedCommonPkg);
+      if (nestedCommonRaw !== null) {
+        const nestedPj = JSON.parse(nestedCommonRaw);
         notes.push(
           `Pre-bundles onnxruntime-common v${nestedPj.version} (MIT) and ships compiled ONNX Runtime WebAssembly binaries (ort/*.wasm, ort/*.mjs).`
         );
@@ -393,7 +416,7 @@ async function main() {
   const content = formatLicenseDocument(discovered);
 
   if (CHECK_ONLY) {
-    const existing = fs.existsSync(OUT_FILE) ? fs.readFileSync(OUT_FILE, 'utf8') : '';
+    const existing = readRegularFileUtf8(OUT_FILE) ?? '';
     if (existing !== content) {
       console.error(
         '[licenses] THIRD_PARTY_LICENSES.txt is out of date with the built package. Run `npm run licenses:generate`.'
