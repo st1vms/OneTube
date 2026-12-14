@@ -12,6 +12,12 @@ import {
   classifyYouTubePageType,
   DiagnosticBuffer,
 } from '../shared/diagnostics';
+import {
+  compareEvalQueueItems,
+  mapPass2MetaWorkerPriority,
+  mapPass2SecondaryWorkerPriority,
+  mergeVisibilityRank,
+} from '../shared/eval-priority';
 import { hasAcceptedConsent } from '../shared/legal';
 import {
   appendActivityLogs,
@@ -139,6 +145,7 @@ const matchedCardRulesByKey = new Map<string, Set<string>>();
 const maskedCardKeys = new Set<string>();
 const cardInputSigByKey = new Map<string, string>();
 const pass1DispatchedCardKeys = new Set<string>();
+const pass1CompletedCardKeys = new Set<string>();
 const visualCompletedCardKeys = new Set<string>();
 const inFlightVisualJobs = new Map<string, number>();
 const captionCompletedCardKeys = new Set<string>();
@@ -256,6 +263,10 @@ function recordSwCardResult(
   result: import('../shared/types').VideoEvaluationResult
 ): void {
   const key = makeSwCardKey(tabId, navGen, result.ruleSetHash, result.videoId);
+  if (pass1CompletedCardKeys.size >= MAX_SETTLED_CARD_TRACK && !pass1CompletedCardKeys.has(key)) {
+    pass1CompletedCardKeys.clear();
+  }
+  pass1CompletedCardKeys.add(key);
   if (result.visualEvaluated) {
     if (visualCompletedCardKeys.size >= MAX_SETTLED_CARD_TRACK && !visualCompletedCardKeys.has(key)) {
       visualCompletedCardKeys.clear();
@@ -316,6 +327,9 @@ function clearSwCardProgressForTab(tabId: number): void {
   for (const key of pass1DispatchedCardKeys) {
     if (key.startsWith(prefix)) pass1DispatchedCardKeys.delete(key);
   }
+  for (const key of pass1CompletedCardKeys) {
+    if (key.startsWith(prefix)) pass1CompletedCardKeys.delete(key);
+  }
   for (const key of visualCompletedCardKeys) {
     if (key.startsWith(prefix)) visualCompletedCardKeys.delete(key);
   }
@@ -345,6 +359,7 @@ function clearAllSwCardProgress(): void {
   maskedCardKeys.clear();
   cardInputSigByKey.clear();
   pass1DispatchedCardKeys.clear();
+  pass1CompletedCardKeys.clear();
   visualCompletedCardKeys.clear();
   inFlightVisualJobs.clear();
   captionCompletedCardKeys.clear();
@@ -1644,7 +1659,10 @@ interface QueuedPass2Item {
   needCaptions?: boolean;
   resolvedMeta?: CardVideoMetadata | null;
   enqueuedAt: number;
+  enqueueSeq: number;
 }
+
+let nextPass2EnqueueSeq = 1;
 
 function getPass2Limits() {
   if (cachedSettings.pageDataOnlyMode) {
@@ -1728,6 +1746,7 @@ function mergeVideoCardInputs(prev: VideoCardInput, next: VideoCardInput): Video
         ? prev.channelName
         : next.channelName || prev.channelName;
   const mergedStructuredInfo = mergeStructuredVideoInfo(prev.structuredInfo, next.structuredInfo);
+  const rank = mergeVisibilityRank(prev, next);
   return {
     ...prev,
     ...next,
@@ -1745,7 +1764,9 @@ function mergeVideoCardInputs(prev: VideoCardInput, next: VideoCardInput): Video
     isMix: Boolean(prev.isMix || next.isMix) || undefined,
     isOfficialMusicTrack:
       Boolean(prev.isOfficialMusicTrack || next.isOfficialMusicTrack) || undefined,
-    priority: Math.min(prev.priority, next.priority),
+    priority: rank.priority,
+    visualOrder: rank.visualOrder,
+    scanGen: rank.scanGen,
   };
 }
 
@@ -1753,6 +1774,8 @@ const pendingPass2EvalJobs: Array<{
   tabId: number;
   ruleSetHash: string;
   video: VideoCardInput;
+  workerPriority: number;
+  enqueueSeq: number;
   resetSettled?: boolean;
 }> = [];
 let pass2EvalFlushTimer: ReturnType<typeof setTimeout> | null = null;
@@ -1768,6 +1791,23 @@ function flushPass2EvalJobs(): void {
     return;
   }
   const jobs = pendingPass2EvalJobs.splice(0, pendingPass2EvalJobs.length);
+  jobs.sort((a, b) =>
+    compareEvalQueueItems(
+      {
+        priority: a.workerPriority,
+        scanGen: a.video.scanGen,
+        visualOrder: a.video.visualOrder,
+        enqueueSeq: a.enqueueSeq,
+      },
+      {
+        priority: b.workerPriority,
+        scanGen: b.video.scanGen,
+        visualOrder: b.video.visualOrder,
+        enqueueSeq: b.enqueueSeq,
+      },
+      { alwaysPreferNewerScanGen: true }
+    )
+  );
   for (const job of jobs) {
     if (currentRuleSetHash && job.ruleSetHash && job.ruleSetHash !== currentRuleSetHash) {
       continue;
@@ -1777,6 +1817,7 @@ function flushPass2EvalJobs(): void {
       tabId: job.tabId,
       ruleSetHash: job.ruleSetHash,
       video: job.video,
+      workerPriority: job.workerPriority,
       resetSettled: job.resetSettled,
     });
   }
@@ -1786,6 +1827,7 @@ function queuePass2EvalVideoJob(job: {
   tabId: number;
   ruleSetHash: string;
   video: VideoCardInput;
+  workerPriority: number;
   resetSettled?: boolean;
 }): void {
   if (currentRuleSetHash && job.ruleSetHash && job.ruleSetHash !== currentRuleSetHash) {
@@ -1799,12 +1841,18 @@ function queuePass2EvalVideoJob(job: {
   );
   if (existing) {
     existing.video = mergeVideoCardInputs(existing.video, job.video);
+    existing.workerPriority = Math.min(existing.workerPriority, job.workerPriority);
+    existing.enqueueSeq = nextPass2EnqueueSeq++;
     existing.resetSettled = Boolean(existing.resetSettled || job.resetSettled) || undefined;
   } else {
-    pendingPass2EvalJobs.push(job);
+    pendingPass2EvalJobs.push({
+      ...job,
+      enqueueSeq: nextPass2EnqueueSeq++,
+    });
   }
 
   if (
+    job.video.priority <= 1 ||
     pendingPass2EvalJobs.length >= 4 ||
     (activePass2MetaWorkers + activePass2AttrWorkers <= 1 &&
       pass2MetaQueue.length === 0 &&
@@ -1863,10 +1911,17 @@ function popBestPass2Item(
   mode: 'default' | 'visual' | 'caption' = 'default'
 ): QueuedPass2Item | null {
   let bestIdx = -1;
-  let bestMasked = true;
-  let bestPriority = Infinity;
-  let bestBatch = -Infinity;
-  let bestEnqueuedAt = Infinity;
+  let bestKey: ReturnType<typeof toPass2SortKey> | null = null;
+
+  function toPass2SortKey(cand: QueuedPass2Item, masked: boolean) {
+    return {
+      priority: cand.video.priority,
+      masked,
+      scanGen: cand.video.scanGen,
+      visualOrder: cand.video.visualOrder,
+      enqueueSeq: cand.enqueueSeq,
+    };
+  }
 
   for (let i = queue.length - 1; i >= 0; i--) {
     const cand = queue[i];
@@ -1904,24 +1959,13 @@ function popBestPass2Item(
     if (mode === 'caption' && inFlightCaptionJobs.has(cardKey)) {
       continue;
     }
-    const isMasked = maskedCardKeys.has(cardKey);
-    const batchBucket = Math.floor(cand.enqueuedAt / 120);
-
-    const better =
-      bestIdx === -1 ||
-      (bestMasked && !isMasked) ||
-      (bestMasked === isMasked &&
-        (cand.video.priority < bestPriority ||
-          (cand.video.priority === bestPriority &&
-            (batchBucket > bestBatch ||
-              (batchBucket === bestBatch && cand.enqueuedAt < bestEnqueuedAt)))));
-
-    if (better) {
+    const candKey = toPass2SortKey(cand, maskedCardKeys.has(cardKey));
+    if (
+      bestKey === null ||
+      compareEvalQueueItems(candKey, bestKey, { alwaysPreferNewerScanGen: true }) < 0
+    ) {
       bestIdx = i;
-      bestMasked = isMasked;
-      bestPriority = cand.video.priority;
-      bestBatch = batchBucket;
-      bestEnqueuedAt = cand.enqueuedAt;
+      bestKey = candKey;
     }
   }
 
@@ -1944,6 +1988,8 @@ function upsertQueueItems(
         existing.jobHash === incoming.jobHash &&
         existing.video.videoId === incoming.video.videoId
       ) {
+        const prevPriority = existing.video.priority;
+        const prevScanGen = existing.video.scanGen ?? 0;
         existing.video = mergeVideoCardInputs(existing.video, incoming.video);
         existing.fetchVid = existing.fetchVid || incoming.fetchVid;
         existing.needVisual = existing.needVisual || incoming.needVisual;
@@ -1952,6 +1998,12 @@ function upsertQueueItems(
         existing.needCaptions = Boolean(existing.needCaptions || incoming.needCaptions);
         existing.resolvedMeta = incoming.resolvedMeta ?? existing.resolvedMeta;
         existing.enqueuedAt = incoming.enqueuedAt;
+        if (
+          (incoming.video.scanGen ?? 0) > prevScanGen ||
+          incoming.video.priority < prevPriority
+        ) {
+          existing.enqueueSeq = incoming.enqueueSeq;
+        }
         merged = true;
         break;
       }
@@ -1961,7 +2013,7 @@ function upsertQueueItems(
     }
   }
 
-  // Bound per-tab pending items, evicting oldest scrolled-past off-screen entries first
+  // Bound per-tab pending items, evicting worst-ranked scrolled-past/off-screen entries first
   const tabId = items[0].tabId;
   const tabIndices: number[] = [];
   for (let i = 0; i < queue.length; i++) {
@@ -1970,10 +2022,22 @@ function upsertQueueItems(
   if (tabIndices.length > maxPerTab) {
     const excess = tabIndices.length - maxPerTab;
     const sortedToEvict = [...tabIndices]
-      .sort(
-        (idxA, idxB) =>
-          queue[idxB].video.priority - queue[idxA].video.priority ||
-          queue[idxA].enqueuedAt - queue[idxB].enqueuedAt
+      .sort((idxA, idxB) =>
+        compareEvalQueueItems(
+          {
+            priority: queue[idxB].video.priority,
+            scanGen: queue[idxB].video.scanGen,
+            visualOrder: queue[idxB].video.visualOrder,
+            enqueueSeq: queue[idxB].enqueueSeq,
+          },
+          {
+            priority: queue[idxA].video.priority,
+            scanGen: queue[idxA].video.scanGen,
+            visualOrder: queue[idxA].video.visualOrder,
+            enqueueSeq: queue[idxA].enqueueSeq,
+          },
+          { alwaysPreferNewerScanGen: true }
+        )
       )
       .slice(0, excess)
       .sort((a, b) => b - a);
@@ -2066,19 +2130,13 @@ async function processPass2MetaItem(item: QueuedPass2Item): Promise<void> {
       !isSwCardFullySatisfied(tabId, navGen, jobHash, latestVideo.videoId, latestVideo.surface)
     ) {
       const alreadyMasked = maskedCardKeys.has(metaCardKey);
-      const pass2MetaPriority = alreadyMasked
-        ? item.video.priority + 10
-        : item.video.priority <= 2
-          ? 5
-          : 7;
+      const pass2MetaPriority = mapPass2MetaWorkerPriority(item.video.priority, alreadyMasked);
       // Fast Pass 2A: evaluate description/tags/category immediately without waiting for thumbnails or /next
       queuePass2EvalVideoJob({
         tabId,
         ruleSetHash: jobHash,
-        video: {
-          ...latestVideo,
-          priority: pass2MetaPriority,
-        },
+        video: latestVideo,
+        workerPriority: pass2MetaPriority,
         resetSettled: identityCorrected || undefined,
       });
     }
@@ -2117,6 +2175,7 @@ async function processPass2MetaItem(item: QueuedPass2Item): Promise<void> {
           needMusicAttr: true,
           resolvedMeta: meta,
           enqueuedAt: Date.now(),
+          enqueueSeq: nextPass2EnqueueSeq++,
         },
       ],
       limits.maxAttrPerTab
@@ -2144,6 +2203,7 @@ async function processPass2MetaItem(item: QueuedPass2Item): Promise<void> {
           needCaptions: false,
           resolvedMeta: meta,
           enqueuedAt: Date.now(),
+          enqueueSeq: nextPass2EnqueueSeq++,
         },
       ],
       limits.maxVisualPerTab
@@ -2180,6 +2240,7 @@ async function processPass2MetaItem(item: QueuedPass2Item): Promise<void> {
           needCaptions: true,
           resolvedMeta: meta,
           enqueuedAt: Date.now(),
+          enqueueSeq: nextPass2EnqueueSeq++,
         },
       ],
       limits.maxCaptionPerTab
@@ -2293,18 +2354,12 @@ async function processPass2AttrItem(item: QueuedPass2Item): Promise<void> {
   const attrCardKey = makeSwCardKey(tabId, navGen, jobHash, enrichedVideo.videoId);
   cardInputSigByKey.set(attrCardKey, computeCardInputSig(enrichedVideo));
   const alreadyMasked = maskedCardKeys.has(attrCardKey);
-  const attrPriority = alreadyMasked
-    ? item.video.priority + 10
-    : item.video.priority <= 2
-      ? 5
-      : 7;
+  const attrPriority = mapPass2MetaWorkerPriority(item.video.priority, alreadyMasked);
   queuePass2EvalVideoJob({
     tabId,
     ruleSetHash: jobHash,
-    video: {
-      ...enrichedVideo,
-      priority: attrPriority,
-    },
+    video: enrichedVideo,
+    workerPriority: attrPriority,
   });
 }
 
@@ -2372,9 +2427,8 @@ async function processPass2VisualItem(item: QueuedPass2Item): Promise<void> {
     type: 'EVALUATE_VIDEO_VISUAL_JOB',
     tabId,
     ruleSetHash: jobHash,
-    video: alreadyMasked
-      ? { ...latestVideo, priority: item.video.priority + 10 }
-      : latestVideo,
+    video: latestVideo,
+    workerPriority: mapPass2SecondaryWorkerPriority(item.video.priority, alreadyMasked),
     thumbnailBase64: thumb,
     thumbnailFramesBase64: thumbFrames,
   });
@@ -2484,9 +2538,8 @@ async function processPass2CaptionItem(item: QueuedPass2Item): Promise<void> {
     type: 'EVALUATE_VIDEO_CAPTIONS_JOB',
     tabId,
     ruleSetHash: jobHash,
-    video: alreadyMasked
-      ? { ...latestVideo, priority: item.video.priority + 10 }
-      : latestVideo,
+    video: latestVideo,
+    workerPriority: mapPass2SecondaryWorkerPriority(item.video.priority, alreadyMasked),
     captionSegments: captionData.segments,
     captionLanguage: captionData.languageCode,
   });
@@ -2546,6 +2599,19 @@ function enqueuePass2Items(items: QueuedPass2Item[]): void {
   for (const item of items) {
     if (item.needDesc && item.fetchVid && limits.maxMetaPerTab > 0) {
       metaItems.push(item);
+      // For currently visible viewport cards & active/next Shorts, run thumbnail visual AI
+      // (i.ytimg.com, cookieless) in parallel with rate-limited /player metadata lookups so the
+      // top-most thumbnails never stall behind sequential 1.5 req/s metadata API fetches.
+      if (item.video.priority <= 1 && item.needVisual && limits.maxVisualPerTab > 0) {
+        visualItems.push({
+          ...item,
+          needDesc: false,
+          needMusicAttr: false,
+          needVisual: true,
+          needCaptions: false,
+          enqueueSeq: nextPass2EnqueueSeq++,
+        });
+      }
     } else {
       if (item.needMusicAttr && item.fetchVid && limits.maxAttrPerTab > 0) {
         attrItems.push(item);
@@ -2765,6 +2831,7 @@ async function handleContentMessage(tabId: number, msg: ContentToSwMessage): Pro
           matchedCardRulesByKey.delete(cardKey);
           maskedCardKeys.delete(cardKey);
           pass1DispatchedCardKeys.delete(cardKey);
+          pass1CompletedCardKeys.delete(cardKey);
           if (!preserveWatchVisual) {
             visualCompletedCardKeys.delete(cardKey);
             inFlightVisualJobs.delete(cardKey);
@@ -2809,8 +2876,13 @@ async function handleContentMessage(tabId: number, msg: ContentToSwMessage): Pro
           !inputMetadataChanged &&
           prevInputSig === inputSig &&
           pass1DispatchedCardKeys.has(cardKey);
+        const isPromotedInFlightPass1 = Boolean(
+          isAlreadyPass1Evaluated &&
+            pass1Video.priority <= 1 &&
+            !pass1CompletedCardKeys.has(cardKey)
+        );
 
-        if (!isAlreadyPass1Evaluated && !deferPass1ForShortMeta) {
+        if ((!isAlreadyPass1Evaluated || isPromotedInFlightPass1) && !deferPass1ForShortMeta) {
           if (
             pass1DispatchedCardKeys.size >= MAX_SETTLED_CARD_TRACK &&
             !pass1DispatchedCardKeys.has(cardKey)
@@ -2868,6 +2940,7 @@ async function handleContentMessage(tabId: number, msg: ContentToSwMessage): Pro
             needCaptions,
             resolvedMeta: cachedMeta ?? undefined,
             enqueuedAt: batchNow,
+            enqueueSeq: nextPass2EnqueueSeq++,
           });
         }
       }

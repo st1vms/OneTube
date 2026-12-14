@@ -101,6 +101,10 @@ export const DASHBOARD_TAB_GUIDES: Record<DashboardTabKey, TabGuideSpec> = {
         defaultOpen: true,
         items: [
           {
+            label: 'Visibility-first order',
+            text: 'Videos and Shorts are checked from top to bottom in the order you see them on screen (and re-prioritized live as you scroll). Direct keyword, channel, category, and 18+ matches apply instantaneously on the page while deeper Smart AI, description, thumbnail, and caption checks finish visible items before off-screen cards.',
+          },
+          {
             label: 'Title & Channel',
             text: 'Primary signal across regular videos, Mix playlists, music videos, live streams, and Shorts. Shorts title matching binds to each video ID\'s authoritative metadata (preventing recycled reel titles from leaking across Shorts), while Title & Channel AI guards short acronyms and creator handles (like "*Tube" nicknames or slang tags) so unrelated titles do not misfire.',
           },

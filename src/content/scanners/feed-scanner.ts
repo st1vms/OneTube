@@ -2,8 +2,10 @@ import { extractHashtagsFromText } from '../../shared/description-utils';
 import { classifyYouTubePageType } from '../../shared/diagnostics';
 import { formatMatchReason } from '../../shared/match-reason';
 import type { CardInteractionMetaItem } from '../../shared/messages';
+import { evaluateStage0Deterministic } from '../../shared/stage0-fastpath';
 import type {
   DiagnosticLevel,
+  Rule,
   RuleMatch,
   SurfaceType,
   VideoCardInput,
@@ -45,7 +47,32 @@ interface TrackedCard {
   lastEvaluatedHash: string;
   inFlightHash: string;
   inFlightAt: number;
+  lastDispatchedPriority: number;
+  bestEvaluatedPriority: number;
   lastResult?: VideoEvaluationResult;
+}
+
+interface CardVisibilityMetrics {
+  priority: 1 | 2 | 3;
+  band: 0 | 1 | 2 | 3 | 4;
+  rowBucket: number;
+  left: number;
+  top: number;
+  distancePx: number;
+  domIndex: number;
+}
+
+function compareCardMetrics(a: CardVisibilityMetrics, b: CardVisibilityMetrics): number {
+  if (a.band !== b.band) return a.band - b.band;
+  if (a.band === 2 || a.band === 4) {
+    return a.distancePx - b.distancePx || a.left - b.left || a.domIndex - b.domIndex;
+  }
+  return (
+    a.rowBucket - b.rowBucket ||
+    a.left - b.left ||
+    a.top - b.top ||
+    a.domIndex - b.domIndex
+  );
 }
 
 const IN_FLIGHT_RETRY_TIMEOUT_MS = 15000;
@@ -263,6 +290,7 @@ export class CardSurfaceScanner {
   private mutationObserver: MutationObserver | null = null;
   private intersectionObserver: IntersectionObserver | null = null;
   private scanTimer: number | null = null;
+  private scanTimerDelay = Infinity;
   private rootRetryTimer: number | null = null;
   private rootRetryAttempt = 0;
   private retryTimer: number | null = null;
@@ -270,6 +298,11 @@ export class CardSurfaceScanner {
   private active = false;
   private ruleSetHash = '';
   private masterEnabled = true;
+  private localRules: Rule[] = [];
+  private localAiEnabled = false;
+  private scanGeneration = 1;
+  private lastScrollScanAt = 0;
+  private scrollTrailingTimer: number | null = null;
   private lastActiveChipSignature: string | null = null;
   private searchLoadMoreRequested = false;
   private searchLastScrollY: number | null = null;
@@ -279,6 +312,7 @@ export class CardSurfaceScanner {
     if (event.target instanceof Element && event.target.closest('.ytai-shelf')) {
       return;
     }
+    this.scanGeneration++;
     if (
       typeof window !== 'undefined' &&
       this.searchLastScrollY !== null &&
@@ -286,7 +320,22 @@ export class CardSurfaceScanner {
     ) {
       this.searchLastScrollY = window.scrollY;
     }
-    this.scheduleScan(200);
+    const now = Date.now();
+    if (now - this.lastScrollScanAt >= 50) {
+      this.lastScrollScanAt = now;
+      if (this.scrollTrailingTimer !== null) {
+        window.clearTimeout(this.scrollTrailingTimer);
+        this.scrollTrailingTimer = null;
+      }
+      this.scheduleScan(16);
+    } else if (this.scrollTrailingTimer === null) {
+      const remaining = Math.max(10, 50 - (now - this.lastScrollScanAt));
+      this.scrollTrailingTimer = window.setTimeout(() => {
+        this.scrollTrailingTimer = null;
+        this.lastScrollScanAt = Date.now();
+        this.scanNow();
+      }, remaining);
+    }
   };
   private readonly onFilterChipClick = (event: Event) => {
     const target = event.target instanceof Element ? event.target : null;
@@ -299,13 +348,19 @@ export class CardSurfaceScanner {
         chip &&
         (chip.hasAttribute('selected') || chip.getAttribute('aria-selected') === 'true');
       if (chip && !isSelected) {
+        this.scanGeneration++;
         this.shelf.clear();
         this.clearSearchContinuationGuard();
         this.clearStaleContinuationSpinners();
       }
-      this.scheduleScan(60);
+      this.scheduleScan(30);
     }
   };
+
+  public setLocalFastPathConfig(rules: Rule[], aiEnabled: boolean): void {
+    this.localRules = rules;
+    this.localAiEnabled = aiEnabled;
+  }
 
   constructor(options: {
     surface: Extract<SurfaceType, 'feed' | 'sidebar'>;
@@ -573,7 +628,7 @@ export class CardSurfaceScanner {
               if (entry.target instanceof HTMLElement) {
                 const vid = this.elementToVideoId.get(entry.target);
                 const rec = vid ? this.trackedByVideoId.get(vid) : undefined;
-                if (!vid || !rec || (rec.input.priority > 2 && !rec.lastResult?.topFilter)) {
+                if (!vid || !rec || (rec.input.priority > 1 && !rec.lastResult?.topFilter)) {
                   needsViewportScan = true;
                 }
               }
@@ -582,7 +637,8 @@ export class CardSurfaceScanner {
             }
           }
           if (needsViewportScan) {
-            this.scheduleScan(80);
+            this.scanGeneration++;
+            this.scheduleScan(20);
           }
         },
         { rootMargin: '250px' }
@@ -783,6 +839,11 @@ export class CardSurfaceScanner {
     if (this.scanTimer !== null) {
       window.clearTimeout(this.scanTimer);
       this.scanTimer = null;
+      this.scanTimerDelay = Infinity;
+    }
+    if (this.scrollTrailingTimer !== null) {
+      window.clearTimeout(this.scrollTrailingTimer);
+      this.scrollTrailingTimer = null;
     }
     this.clearAllRetryTimers();
     if (typeof window !== 'undefined') {
@@ -1043,10 +1104,13 @@ export class CardSurfaceScanner {
     }
 
     // Reset cached evaluation results & prune detached cards so threshold/rule changes apply cleanly
+    this.scanGeneration++;
     for (const [videoId, rec] of this.trackedByVideoId) {
       rec.lastEvaluatedHash = '';
       rec.inFlightHash = '';
       rec.inFlightAt = 0;
+      rec.lastDispatchedPriority = 3;
+      rec.bestEvaluatedPriority = 3;
       rec.lastResult = undefined;
       for (const el of [...rec.elements]) {
         if (!el.isConnected) {
@@ -1097,7 +1161,8 @@ export class CardSurfaceScanner {
   public applyEvaluationResult(
     result: VideoEvaluationResult,
     fromLocalCache = false,
-    resolvedMeta?: { title?: string; channelName?: string; channelUrl?: string }
+    resolvedMeta?: { title?: string; channelName?: string; channelUrl?: string },
+    isProvisionalStage0 = false
   ): void {
     if (!this.active || result.surface !== this.surface) return;
     if (!this.masterEnabled) return;
@@ -1129,45 +1194,44 @@ export class CardSurfaceScanner {
     const prevResult = rec.lastResult;
     const isPass2Modality = (mod?: string) =>
       mod === 'visual_thumbnail' || mod === 'description_tags' || mod === 'caption';
-    const prevHadPass2Filter = Boolean(
-      prevResult &&
-        prevResult.ruleSetHash === result.ruleSetHash &&
-        prevResult.topFilter &&
-        isPass2Modality(prevResult.topFilter.modality)
-    );
-    const prevHadPass2Highlighter = Boolean(
-      prevResult &&
-        prevResult.ruleSetHash === result.ruleSetHash &&
-        prevResult.topHighlighter &&
-        isPass2Modality(prevResult.topHighlighter.modality)
-    );
     let effectiveResult = result;
     if (
-      (prevHadPass2Filter && prevResult?.topFilter && !result.topFilter) ||
-      (prevHadPass2Highlighter && prevResult?.topHighlighter && !result.topHighlighter)
+      prevResult &&
+      (!prevResult.ruleSetHash || !result.ruleSetHash || prevResult.ruleSetHash === result.ruleSetHash) &&
+      !isProvisionalStage0
     ) {
-      // Preserve already-confirmed Pass 2 (category, description/tags, or thumbnail) filter &
-      // highlighter matches when a Pass 1 re-evaluation arrives under the same ruleSetHash,
-      // preventing hidden cards from flashing visible and highlighted cards from dropping off the shelf.
-      const preservedMatches = [...result.allMatches];
-      const nextTopFilter =
-        result.topFilter ?? (prevHadPass2Filter ? prevResult!.topFilter : null);
-      const nextTopHighlighter =
-        result.topHighlighter ?? (prevHadPass2Highlighter ? prevResult!.topHighlighter : null);
-      if (prevHadPass2Filter && prevResult?.topFilter && !result.topFilter) {
-        const prevFilters = prevResult.allMatches.filter((m) => m.ruleType === 'filter');
-        preservedMatches.push(...(prevFilters.length > 0 ? prevFilters : [prevResult.topFilter]));
+      const mergedByRuleId = new Map<string, RuleMatch>();
+      for (const m of prevResult.allMatches) {
+        if (isPass2Modality(m.modality)) {
+          mergedByRuleId.set(m.ruleId, m);
+        }
       }
-      if (prevHadPass2Highlighter && prevResult?.topHighlighter && !result.topHighlighter) {
-        const prevHls = prevResult.allMatches.filter((m) => m.ruleType === 'highlighter');
-        preservedMatches.push(...(prevHls.length > 0 ? prevHls : [prevResult.topHighlighter]));
+      for (const topM of [prevResult.topFilter, prevResult.topHighlighter]) {
+        if (topM && isPass2Modality(topM.modality)) {
+          const prevM = mergedByRuleId.get(topM.ruleId);
+          if (!prevM || topM.score > prevM.score) {
+            mergedByRuleId.set(topM.ruleId, topM);
+          }
+        }
       }
-      effectiveResult = {
-        ...result,
-        topFilter: nextTopFilter,
-        topHighlighter: nextTopHighlighter,
-        allMatches: preservedMatches,
-      };
+      if (mergedByRuleId.size > 0 || result.allMatches.length > 0) {
+        for (const m of result.allMatches) {
+          const existingMatch = mergedByRuleId.get(m.ruleId);
+          if (!existingMatch || m.score >= existingMatch.score) {
+            mergedByRuleId.set(m.ruleId, m);
+          }
+        }
+        const mergedMatches = [...mergedByRuleId.values()].sort((a, b) => b.score - a.score);
+        const topFilter = mergedMatches.find((m) => m.ruleType === 'filter') ?? result.topFilter ?? null;
+        const topHighlighter =
+          mergedMatches.find((m) => m.ruleType === 'highlighter') ?? result.topHighlighter ?? null;
+        effectiveResult = {
+          ...result,
+          topFilter,
+          topHighlighter,
+          allMatches: mergedMatches.length > 0 ? mergedMatches : result.allMatches,
+        };
+      }
     }
 
     const prevHadVisualEval = Boolean(
@@ -1178,12 +1242,15 @@ export class CardSurfaceScanner {
     }
 
     rec.lastResult = effectiveResult;
-    rec.lastEvaluatedHash = effectiveResult.ruleSetHash;
-    rec.inFlightAt = 0;
+    if (!isProvisionalStage0) {
+      rec.lastEvaluatedHash = effectiveResult.ruleSetHash;
+      rec.inFlightAt = 0;
+      rec.bestEvaluatedPriority = Math.min(rec.bestEvaluatedPriority, rec.input.priority);
+    }
 
     // Cache evaluated result for this ruleSetHash so Back/Forward navigation restores masks &
     // Highlighted Shelf synchronously at 0ms without waiting on a full worker round-trip!
-    if (!fromLocalCache && effectiveResult.ruleSetHash) {
+    if (!fromLocalCache && !isProvisionalStage0 && effectiveResult.ruleSetHash) {
       const cacheKey = `${effectiveResult.ruleSetHash}:${effectiveResult.videoId}`;
       const prevCached = this.recentResultsByKey.get(cacheKey);
       if (this.recentResultsByKey.size >= MAX_RECENT_RESULTS && !prevCached) {
@@ -1328,6 +1395,7 @@ export class CardSurfaceScanner {
     if (!rec.lastResult.visualEvaluated) {
       rec.lastResult = { ...rec.lastResult, visualEvaluated: true };
     }
+    rec.bestEvaluatedPriority = Math.min(rec.bestEvaluatedPriority, rec.input.priority);
     const cacheKey = `${rec.lastResult.ruleSetHash}:${videoId}`;
     const cached = this.recentResultsByKey.get(cacheKey);
     if (cached && !cached.result.visualEvaluated) {
@@ -1335,25 +1403,125 @@ export class CardSurfaceScanner {
     }
   }
 
-  private isElementNearViewport(el: HTMLElement): boolean {
-    if (this.visibleElements.has(el)) return true;
+  private hasPendingVisibleCard(): boolean {
+    for (const rec of this.trackedByVideoId.values()) {
+      if (rec.input.priority > 1) continue;
+      if (!rec.lastResult) return true;
+      if (
+        !rec.lastResult.visualEvaluated &&
+        !rec.lastResult.topFilter &&
+        !rec.lastResult.topHighlighter
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private measureCardVisibility(el: HTMLElement, domIndex: number): CardVisibilityMetrics {
     if (typeof window === 'undefined' || typeof el.getBoundingClientRect !== 'function') {
-      return false;
+      const visible = this.visibleElements.has(el);
+      return {
+        priority: visible ? 1 : 3,
+        band: visible ? 0 : 3,
+        rowBucket: 0,
+        left: 0,
+        top: 0,
+        distancePx: visible ? 0 : domIndex,
+        domIndex,
+      };
     }
     const rect = el.getBoundingClientRect();
-    if (rect.width === 0 && rect.height === 0) return false;
     const vh = window.innerHeight || document.documentElement.clientHeight || 0;
-    if (vh <= 0) return false;
-    return rect.bottom >= -250 && rect.top <= vh + 250;
+    if ((rect.width === 0 && rect.height === 0) || vh <= 0) {
+      const visible = this.visibleElements.has(el);
+      return {
+        priority: visible ? 1 : 3,
+        band: visible ? 0 : 3,
+        rowBucket: 0,
+        left: 0,
+        top: 0,
+        distancePx: visible ? 0 : domIndex,
+        domIndex,
+      };
+    }
+    const isRtl =
+      typeof document !== 'undefined' && document.documentElement?.dir === 'rtl';
+    const readingX = isRtl ? -rect.right : rect.left;
+
+    // Band 0: Currently visible in viewport
+    if (rect.bottom > 4 && rect.top < vh - 4) {
+      return {
+        priority: 1,
+        band: 0,
+        rowBucket: Math.floor(Math.max(0, rect.top) / 28),
+        left: readingX,
+        top: rect.top,
+        distancePx: Math.max(0, rect.top),
+        domIndex,
+      };
+    }
+    // Band 1: Near-viewport below the fold (lookahead in scroll direction)
+    if (rect.top >= vh - 4 && rect.top <= vh + 400) {
+      return {
+        priority: 2,
+        band: 1,
+        rowBucket: Math.floor(rect.top / 28),
+        left: readingX,
+        top: rect.top,
+        distancePx: rect.top - vh,
+        domIndex,
+      };
+    }
+    // Band 2: Near-viewport just above the fold (strictly behind visible & near-below cards)
+    if (rect.bottom <= 4 && rect.bottom >= -250) {
+      return {
+        priority: 2,
+        band: 2,
+        rowBucket: Math.floor(Math.abs(rect.bottom) / 28),
+        left: readingX,
+        top: rect.top,
+        distancePx: Math.abs(rect.bottom),
+        domIndex,
+      };
+    }
+    // Band 3: Far off-screen below fold
+    if (rect.top > vh + 400) {
+      return {
+        priority: 3,
+        band: 3,
+        rowBucket: Math.floor(rect.top / 28),
+        left: readingX,
+        top: rect.top,
+        distancePx: rect.top - vh,
+        domIndex,
+      };
+    }
+    // Band 4: Far off-screen above fold (already scrolled past)
+    return {
+      priority: 3,
+      band: 4,
+      rowBucket: Math.floor(Math.abs(rect.bottom) / 28),
+      left: readingX,
+      top: rect.top,
+      distancePx: Math.abs(rect.bottom),
+      domIndex,
+    };
   }
 
   private scheduleScan(customDelayMs?: number): void {
     if (!this.active) return;
-    if (this.scanTimer !== null) return;
-    // React near-instantly (25ms) when a newly navigated page hasn't discovered any cards yet
-    const delayMs = customDelayMs ?? (this.trackedByVideoId.size === 0 ? 25 : 180);
+    const delayMs =
+      customDelayMs ??
+      (this.trackedByVideoId.size === 0 || this.hasPendingVisibleCard() ? 20 : 60);
+    if (this.scanTimer !== null) {
+      if (delayMs >= this.scanTimerDelay) return;
+      window.clearTimeout(this.scanTimer);
+    }
+    this.scanTimerDelay = delayMs;
     this.scanTimer = window.setTimeout(() => {
       this.scanTimer = null;
+      this.scanTimerDelay = Infinity;
       this.scanNow();
     }, delayMs);
   }
@@ -1395,7 +1563,7 @@ export class CardSurfaceScanner {
             !rec.lastResult.topHighlighter &&
             rec.element.isConnected &&
             !isInsideHiddenYouTubePage(rec.element) &&
-            this.isElementNearViewport(rec.element)
+            this.measureCardVisibility(rec.element, 0).priority <= 2
           ) {
             rec.lastEvaluatedHash = '';
             rec.inFlightHash = '';
@@ -1467,9 +1635,15 @@ export class CardSurfaceScanner {
     const seenInThisScan = new Set<string>();
     const activeDispatchHash = this.ruleSetHash || '__boot__';
     const now = Date.now();
+    const scanGen = this.scanGeneration;
     let newlyDiscoveredOrHydrated = false;
     let brandNewDiscoveredCount = 0;
 
+    // Sort candidate DOM cards strictly by visual visibility order (currently visible top-to-bottom /
+    // left-to-right -> near-viewport below -> near-viewport above -> off-screen) BEFORE running
+    // 0ms Stage 0 checks or building the dispatch batch.
+    const candidateEntries: Array<{ el: HTMLElement; metrics: CardVisibilityMetrics }> = [];
+    let domIndex = 0;
     for (const el of elements) {
       if (el.closest('.ytai-shelf') && !el.closest('.ytai-shelf-native-host')) continue;
       if (isInsideHiddenYouTubePage(el)) continue;
@@ -1479,7 +1653,16 @@ export class CardSurfaceScanner {
       if (el.parentElement?.closest(this.cardSelector)) continue;
 
       this.intersectionObserver?.observe(el);
-      const priority = this.isElementNearViewport(el) ? 2 : 3;
+      candidateEntries.push({
+        el,
+        metrics: this.measureCardVisibility(el, domIndex++),
+      });
+    }
+    candidateEntries.sort((a, b) => compareCardMetrics(a.metrics, b.metrics));
+
+    let visualRank = 0;
+    for (const { el, metrics } of candidateEntries) {
+      const priority = metrics.priority;
       const rawInput = extractCardInput(el, this.surface, priority);
       if (!rawInput) {
         continue;
@@ -1505,9 +1688,12 @@ export class CardSurfaceScanner {
         }
         return base.length > 0 ? base : undefined;
       })();
+      const currentVisualOrder = visualRank++;
       const input: VideoCardInput = cachedInteraction
         ? {
             ...rawInput,
+            visualOrder: currentVisualOrder,
+            scanGen,
             snippet: mergedSnippet,
             tags: mergedTags,
             isLive: Boolean(rawInput.isLive || cachedInteraction.isLive) || undefined,
@@ -1519,7 +1705,11 @@ export class CardSurfaceScanner {
             animatedPreviewUrl:
               rawInput.animatedPreviewUrl || cachedInteraction.animatedPreviewUrl,
           }
-        : rawInput;
+        : {
+            ...rawInput,
+            visualOrder: currentVisualOrder,
+            scanGen,
+          };
       if (this.isInputDismissed(input)) {
         continue;
       }
@@ -1554,6 +1744,7 @@ export class CardSurfaceScanner {
 
       const existing = this.trackedByVideoId.get(input.videoId);
       let targetRec: TrackedCard;
+      let runLocalStage0FastPath = false;
       if (existing) {
         targetRec = existing;
         const isDuplicateCopy = existing.elements.has(el)
@@ -1565,8 +1756,13 @@ export class CardSurfaceScanner {
         if (isDuplicateCopy) {
           // Another DOM copy of the same videoId (common on /results across shelves):
           // apply existing result directly without overwriting primary metadata or re-evaluating!
-          if (existing.lastEvaluatedHash === this.ruleSetHash && existing.lastResult) {
-            this.applyEvaluationResult(existing.lastResult, true);
+          if (existing.lastResult) {
+            this.applyEvaluationResult(
+              existing.lastResult,
+              true,
+              undefined,
+              existing.lastEvaluatedHash !== this.ruleSetHash
+            );
           }
           continue;
         }
@@ -1585,20 +1781,30 @@ export class CardSurfaceScanner {
         const hydratedOrChanged =
           metadataChanged || (!existing.input.thumbnailUrl && Boolean(input.thumbnailUrl));
 
-        // Promote a previously off-screen card (priority 3 -> 2) exactly once when it enters the
-        // viewport so SW can run viewport-gated Pass 2 enrichment unless a Filter rule already hid it.
+        // Promote a previously off-screen or near-viewport card immediately when it scrolls into
+        // the visible viewport (or from off-screen 3 -> near-viewport 2) until Pass 2 completes.
+        const needsPass2Upgrade =
+          !existing.lastResult ||
+          (!existing.lastResult.visualEvaluated && !existing.lastResult.topFilter);
+        const improvedToVisible =
+          input.priority === 1 &&
+          existing.lastDispatchedPriority > 1 &&
+          needsPass2Upgrade &&
+          (!existing.lastResult || now - existing.inFlightAt >= 150);
         const promotedToViewport =
-          input.priority <= 2 &&
-          existing.input.priority > 2 &&
-          !existing.lastResult?.topFilter &&
-          (!existing.lastResult || now - existing.inFlightAt >= 1200);
+          improvedToVisible ||
+          (input.priority <= 2 &&
+            existing.bestEvaluatedPriority > 2 &&
+            !existing.lastResult?.topFilter &&
+            needsPass2Upgrade &&
+            (!existing.lastResult || now - existing.inFlightAt >= 1200));
 
         existing.element = el;
         existing.input = {
           ...input,
-          priority: hydratedOrChanged
-            ? input.priority
-            : Math.min(existing.input.priority, input.priority),
+          priority: input.priority,
+          visualOrder: input.visualOrder,
+          scanGen: input.scanGen,
           durationText: input.durationText || existing.input.durationText,
           metaText: input.metaText || existing.input.metaText,
           channelUrl: input.isMix
@@ -1611,6 +1817,7 @@ export class CardSurfaceScanner {
           existing.lastEvaluatedHash = '';
           existing.inFlightHash = '';
           existing.inFlightAt = 0;
+          existing.bestEvaluatedPriority = 3;
           if (metadataChanged) {
             // Card text/category genuinely changed (e.g. Polymer finished rebinding a recycled card
             // after Back/Forward): discard stale pre-hydration matches so they are never preserved!
@@ -1620,9 +1827,10 @@ export class CardSurfaceScanner {
             }
           }
           newlyDiscoveredOrHydrated = true;
+          runLocalStage0FastPath = true;
         } else if (promotedToViewport) {
           // Card just entered the viewport while awaiting initial or Pass 2 visual evaluation:
-          // preserve current DOM rendering and re-dispatch at priority=2 so SW promotes it to front.
+          // preserve current DOM rendering and re-dispatch with higher priority so SW/worker promotes it.
           if (existing.lastEvaluatedHash === this.ruleSetHash && existing.lastResult) {
             this.applyEvaluationResult(existing.lastResult, true);
           }
@@ -1649,6 +1857,8 @@ export class CardSurfaceScanner {
           lastEvaluatedHash: '',
           inFlightHash: '',
           inFlightAt: 0,
+          lastDispatchedPriority: input.priority,
+          bestEvaluatedPriority: 3,
         };
         this.trackedByVideoId.set(input.videoId, targetRec);
 
@@ -1656,6 +1866,7 @@ export class CardSurfaceScanner {
         // the current ruleSetHash, re-apply its masks & shelf entry synchronously right now!
         // Never short-circuit empty results across SPA navigations so cards whose Pass 2
         // metadata fetch was interrupted or pending always get a clean cache-backed recheck.
+        let hitRecentMatch = false;
         if (this.ruleSetHash) {
           const cached = this.recentResultsByKey.get(`${this.ruleSetHash}:${input.videoId}`);
           if (
@@ -1667,9 +1878,28 @@ export class CardSurfaceScanner {
           ) {
             this.applyEvaluationResult(cached.result, true);
             if (cached.result.topFilter || cached.result.topHighlighter) {
+              hitRecentMatch = true;
               continue;
             }
           }
+        }
+        if (!hitRecentMatch) {
+          runLocalStage0FastPath = true;
+        }
+      }
+
+      // 0ms synchronous Stage 0 deterministic fast path (exact keywords/channels/categories/18+)
+      // renders hides & highlights on the exact discovery frame while still dispatching to SW for
+      // stats, activity logs, Pass 2 gating, and any remaining Smart AI rules.
+      if (runLocalStage0FastPath && this.localRules.length > 0 && this.masterEnabled) {
+        const { authoritativeResult } = evaluateStage0Deterministic({
+          video: targetRec.input,
+          rules: this.localRules,
+          ruleSetHash: this.ruleSetHash,
+          aiEnabled: this.localAiEnabled,
+        });
+        if (authoritativeResult.topFilter || authoritativeResult.topHighlighter) {
+          this.applyEvaluationResult(authoritativeResult, true, undefined, true);
         }
       }
 
@@ -1677,7 +1907,8 @@ export class CardSurfaceScanner {
         seenInThisScan.add(input.videoId);
         targetRec.inFlightHash = activeDispatchHash;
         targetRec.inFlightAt = now;
-        toEvaluate.push(input);
+        targetRec.lastDispatchedPriority = targetRec.input.priority;
+        toEvaluate.push(targetRec.input);
       }
     }
 
@@ -1692,8 +1923,12 @@ export class CardSurfaceScanner {
     }
 
     if (toEvaluate.length > 0) {
-      // Evaluate cards currently inside the user's viewport before off-screen cards
-      toEvaluate.sort((a, b) => a.priority - b.priority);
+      // Evaluate strictly in visibility order (priority tier -> top-to-bottom visualOrder)
+      toEvaluate.sort(
+        (a, b) =>
+          a.priority - b.priority ||
+          (a.visualOrder ?? Number.MAX_SAFE_INTEGER) - (b.visualOrder ?? Number.MAX_SAFE_INTEGER)
+      );
       const pathname = typeof window !== 'undefined' ? window.location.pathname : '';
       this.onDiagnostic?.('debug', 'cards_queued_for_eval', `Queued ${toEvaluate.length} card(s) on ${this.surface}`, {
         surface: this.surface,

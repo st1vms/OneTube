@@ -1,8 +1,10 @@
 import { mergeStructuredVideoInfo } from '../../shared/description-utils';
 import type { ShortsSequenceItem } from '../../shared/messages';
+import { evaluateStage0Deterministic } from '../../shared/stage0-fastpath';
 import {
   SHORTS_AD_RULE_ID,
   SHORTS_AD_RULE_NAME,
+  type Rule,
   type RuleMatch,
   type VideoCardInput,
   type VideoEvaluationResult,
@@ -168,6 +170,9 @@ export class PreloadedShortsScanner {
   private ruleSetHash = '';
   private masterEnabled = true;
   private hideShortsAds = false;
+  private localRules: Rule[] = [];
+  private localAiEnabled = false;
+  private scanGeneration = 1;
   private lastDiagSig = '';
 
   private readonly handleGlobalMediaEvent = (event: Event): void => {
@@ -241,11 +246,18 @@ export class PreloadedShortsScanner {
 
   private readonly handleShortsScroll = (): void => {
     if (!this.active || !this.masterEnabled) return;
+    const prevLocked = this.lockedBlockedReel;
     // Immediately check viewport-dominant reel & #shorts-player host so scrolling off a blocked Short
     // releases the playback lock on the very first scroll frame instead of waiting for load/is-active!
     this.syncPlayerAdStateTracking();
+    this.cleanRecycledReelsNow();
     this.syncActiveAdNow();
     this.enforcePausedOnBlockedActive();
+    const dominantNow = this.getViewportDominantReel();
+    if (dominantNow && dominantNow.reel !== prevLocked) {
+      this.scanGeneration++;
+      this.scheduleScan();
+    }
     if (this.scrollSyncRaf === null && typeof window.requestAnimationFrame === 'function') {
       this.scrollSyncRaf = window.requestAnimationFrame(() => {
         this.scrollSyncRaf = null;
@@ -258,6 +270,11 @@ export class PreloadedShortsScanner {
       });
     }
   };
+
+  public setLocalFastPathConfig(rules: Rule[], aiEnabled: boolean): void {
+    this.localRules = rules;
+    this.localAiEnabled = aiEnabled;
+  }
 
   constructor(
     onRequestEvaluate: (videos: VideoCardInput[]) => void,
@@ -622,12 +639,22 @@ export class PreloadedShortsScanner {
       });
       if (isActive) {
         seq.input.priority = 0;
+        seq.input.visualOrder = 0;
+      } else {
+        seq.input.priority = 2;
+        seq.input.visualOrder = 100 + lookaheadCount;
       }
+      seq.input.scanGen = this.scanGeneration;
       seq.lastEvaluatedHash = evalToken;
       toEvaluate.push(seq.input);
     }
 
     if (toEvaluate.length > 0) {
+      toEvaluate.sort(
+        (a, b) =>
+          a.priority - b.priority ||
+          (a.visualOrder ?? Number.MAX_SAFE_INTEGER) - (b.visualOrder ?? Number.MAX_SAFE_INTEGER)
+      );
       this.onRequestEvaluate(toEvaluate);
     }
   }
@@ -1084,6 +1111,7 @@ export class PreloadedShortsScanner {
    */
   public onShortsUrlChanged(): void {
     if (!this.active) return;
+    this.scanGeneration++;
     this.syncPlayerAdStateTracking();
     this.cleanRecycledReelsNow();
     this.syncActiveAdNow();
@@ -1504,10 +1532,40 @@ export class PreloadedShortsScanner {
     ) {
       return incoming;
     }
+    const isPass2Modality = (mod?: string) =>
+      mod === 'visual_thumbnail' || mod === 'description_tags' || mod === 'caption';
     const prevHadConfirmedFilter = Boolean(prevResult.topFilter);
     const prevHadConfirmedHighlighter = Boolean(prevResult.topHighlighter && !incoming.topFilter);
+    const mergedByRuleId = new Map<string, RuleMatch>();
+    for (const m of prevResult.allMatches) {
+      if (isPass2Modality(m.modality) || prevHadConfirmedFilter || prevHadConfirmedHighlighter) {
+        mergedByRuleId.set(m.ruleId, m);
+      }
+    }
     let effective = incoming;
-    if (
+    if (mergedByRuleId.size > 0) {
+      for (const m of incoming.allMatches) {
+        const existingMatch = mergedByRuleId.get(m.ruleId);
+        if (!existingMatch || m.score >= existingMatch.score) {
+          mergedByRuleId.set(m.ruleId, m);
+        }
+      }
+      const mergedMatches = [...mergedByRuleId.values()].sort((a, b) => b.score - a.score);
+      const nextTopFilter =
+        mergedMatches.find((m) => m.ruleType === 'filter') ??
+        incoming.topFilter ??
+        (prevHadConfirmedFilter ? prevResult.topFilter : null);
+      const nextTopHighlighter =
+        mergedMatches.find((m) => m.ruleType === 'highlighter') ??
+        incoming.topHighlighter ??
+        (prevHadConfirmedHighlighter ? prevResult.topHighlighter : null);
+      effective = {
+        ...incoming,
+        topFilter: nextTopFilter,
+        topHighlighter: nextTopHighlighter,
+        allMatches: mergedMatches.length > 0 ? mergedMatches : incoming.allMatches,
+      };
+    } else if (
       (prevHadConfirmedFilter && prevResult.topFilter && !incoming.topFilter) ||
       (prevHadConfirmedHighlighter && prevResult.topHighlighter && !incoming.topHighlighter)
     ) {
@@ -2820,7 +2878,7 @@ export class PreloadedShortsScanner {
     this.scanTimer = window.setTimeout(() => {
       this.scanTimer = null;
       this.scanNow();
-    }, 200);
+    }, 25);
   }
 
   /**
@@ -3072,10 +3130,47 @@ export class PreloadedShortsScanner {
       this.highlightQueue.syncTimelineOrder(prePassDomIds, { source: 'dom' });
     }
 
+    const activeDomIdx = activeReel ? reels.indexOf(activeReel) : -1;
+    const activeRect =
+      activeReel && typeof activeReel.getBoundingClientRect === 'function'
+        ? activeReel.getBoundingClientRect()
+        : null;
+    const hasLayoutGeometry = Boolean(
+      activeRect &&
+        activeRect.height > 0 &&
+        reels.some((r) => {
+          const rect = typeof r.getBoundingClientRect === 'function' ? r.getBoundingClientRect() : null;
+          return Boolean(rect && (rect.width > 0 || rect.height > 0));
+        })
+    );
+
+    let domIdx = -1;
     for (const reel of reels) {
+      domIdx++;
       const liveOwnId = liveOwnIdByReel.get(reel) ?? null;
       const prevIdOnReel = this.elementToVideoId.get(reel) ?? null;
       const isCurrentlyActive = reel.hasAttribute('is-active') || reel === activeReel;
+      let reelPriority = 1;
+      let reelVisualOrder = 1 + domIdx;
+      if (isCurrentlyActive) {
+        reelPriority = 0;
+        reelVisualOrder = 0;
+      } else if (hasLayoutGeometry && activeRect && typeof reel.getBoundingClientRect === 'function') {
+        const rect = reel.getBoundingClientRect();
+        if (rect.height > 0 && rect.top < activeRect.top - 10) {
+          reelPriority = 3;
+          reelVisualOrder = 1000 + Math.round(activeRect.top - rect.top);
+        } else if (rect.height > 0) {
+          reelPriority = 1;
+          reelVisualOrder = 1 + Math.max(0, Math.round(rect.top - activeRect.top));
+        }
+      } else if (activeDomIdx !== -1 && domIdx < activeDomIdx) {
+        reelPriority = 3;
+        reelVisualOrder = 1000 + (activeDomIdx - domIdx);
+      } else if (activeDomIdx !== -1) {
+        reelPriority = 1;
+        reelVisualOrder = 1 + (domIdx - activeDomIdx);
+      }
 
       // Handle genuine Shorts DOM node recycling ONLY when this reel's OWN live DOM signals
       // changed to a different videoId — NEVER because of a lagging URL or shared #shorts-player!
@@ -3302,9 +3397,12 @@ export class PreloadedShortsScanner {
       if (!input) continue;
 
       const evalToken = this.getEvalToken();
-      const prioritizedInput: VideoCardInput = isCurrentlyActive
-        ? { ...input, priority: 0 }
-        : input;
+      const prioritizedInput: VideoCardInput = {
+        ...input,
+        priority: isCurrentlyActive ? 0 : Math.max(reelPriority, input.priority > 1 ? 1 : reelPriority),
+        visualOrder: isCurrentlyActive ? 0 : reelVisualOrder,
+        scanGen: this.scanGeneration,
+      };
 
       const existing = this.trackedByVideoId.get(prioritizedInput.videoId);
       if (existing) {
@@ -3459,14 +3557,19 @@ export class PreloadedShortsScanner {
           }
         } else if (seqRec && seqRec.lastEvaluatedHash === evalToken && !seqAddedMeta) {
           // Sequence Short is already in-flight in the service worker under this ruleset:
-          // attach the mounted DOM reel so the highlight frame paints at 0ms when the result returns!
+          // attach the mounted DOM reel so the highlight frame paints at 0ms when the result returns,
+          // and immediately promote if it just became active (0) or mounted preloaded next (1).
           this.trackedByVideoId.set(mergedWithSeqInput.videoId, {
             videoId: mergedWithSeqInput.videoId,
             element: reel,
             input: mergedWithSeqInput,
             lastEvaluatedHash: evalToken,
           });
-          continue;
+          const needsPriorityPromotion =
+            isCurrentlyActive || prioritizedInput.priority < seqRec.input.priority;
+          if (!needsPriorityPromotion) {
+            continue;
+          }
         } else {
           const cachedBlocked = this.blockedResultsByVideoId.get(mergedWithSeqInput.videoId);
           if (
@@ -3515,6 +3618,22 @@ export class PreloadedShortsScanner {
       }
 
       const trackedForDispatch = this.trackedByVideoId.get(prioritizedInput.videoId);
+      if (
+        trackedForDispatch &&
+        !trackedForDispatch.lastResult &&
+        this.localRules.length > 0 &&
+        this.masterEnabled
+      ) {
+        const { authoritativeResult } = evaluateStage0Deterministic({
+          video: trackedForDispatch.input,
+          rules: this.localRules,
+          ruleSetHash: this.ruleSetHash,
+          aiEnabled: this.localAiEnabled,
+        });
+        if (authoritativeResult.topFilter || authoritativeResult.topHighlighter) {
+          this.applyEvaluationResult(authoritativeResult);
+        }
+      }
       if (trackedForDispatch) {
         trackedForDispatch.lastEvaluatedHash = evalToken;
         toEvaluate.push(trackedForDispatch.input);
@@ -3529,6 +3648,11 @@ export class PreloadedShortsScanner {
     this.syncActiveHighlightQueueState();
 
     if (toEvaluate.length > 0) {
+      toEvaluate.sort(
+        (a, b) =>
+          a.priority - b.priority ||
+          (a.visualOrder ?? Number.MAX_SAFE_INTEGER) - (b.visualOrder ?? Number.MAX_SAFE_INTEGER)
+      );
       this.onRequestEvaluate(toEvaluate);
     }
     this.dispatchUpcomingSequenceShorts();
