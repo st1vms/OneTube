@@ -52,7 +52,7 @@ Creates a compact package bundling the local ONNX Runtime WASM binaries and inst
 
 ```bash
 npm run build:cws
-# Or build + create dist/onevision-cws-v<version_slug>.zip (e.g. dist/onevision-cws-v0_5_0.zip):
+# Or build + create dist/onevision-cws-v<version_slug>.zip (e.g. dist/onevision-cws-v0_6_0.zip):
 npm run package:cws
 ```
 
