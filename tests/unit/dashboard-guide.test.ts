@@ -113,7 +113,7 @@ describe('Dashboard Right-Hand Guide & Tips Side Panel', () => {
     });
 
     const sidebar = container.querySelector('.dash-sidebar')!;
-    expect(sidebar.textContent).toContain('OneTube');
+    expect(sidebar.textContent).toContain('OneVision');
     expect(sidebar.textContent).toContain(`v${packageJson.version}`);
     expect(sidebar.textContent).toContain('Not affiliated with Google LLC or YouTube.');
 

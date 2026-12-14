@@ -271,7 +271,7 @@ export function RulesView({
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = 'onetube-rules.json';
+    a.download = 'onevision-rules.json';
     a.click();
     URL.revokeObjectURL(url);
   };

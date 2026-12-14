@@ -21,11 +21,11 @@ if (!APP_VERSION) {
   process.exit(1);
 }
 const APP_NAME =
-  String(PACKAGE_JSON.name ?? 'onetube')
+  String(PACKAGE_JSON.name ?? 'onevision')
     .trim()
     .toLowerCase()
     .replace(/[^a-z0-9-]+/g, '-')
-    .replace(/^-+|-+$/g, '') || 'onetube';
+    .replace(/^-+|-+$/g, '') || 'onevision';
 const MANIFEST_VERSION = APP_VERSION.split('-')[0].split('+')[0];
 const VERSION_SLUG = APP_VERSION.replace(/\./g, '_')
   .replace(/[^a-zA-Z0-9_-]+/g, '-')
@@ -109,8 +109,8 @@ function writeManifest(outDir, mode) {
 
   const manifest = {
     manifest_version: 3,
-    name: 'OneTube',
-    short_name: 'OneTube',
+    name: 'OneVision',
+    short_name: 'OneVision',
     version: MANIFEST_VERSION,
     ...(MANIFEST_VERSION !== APP_VERSION ? { version_name: APP_VERSION } : {}),
     minimum_chrome_version: '116',
@@ -122,7 +122,7 @@ function writeManifest(outDir, mode) {
       128: 'icons/icon128.png',
     },
     action: {
-      default_title: 'OneTube',
+      default_title: 'OneVision',
       default_popup: 'ui/popup/index.html',
       default_icon: {
         16: 'icons/icon16.png',
@@ -261,7 +261,7 @@ async function runBuild() {
       target: 'es2022',
       lib: {
         entry: path.join(SRC, 'content/isolated.ts'),
-        name: 'OneTubeIsolated',
+        name: 'OneVisionIsolated',
         formats: ['iife'],
         fileName: () => 'content/isolated.js',
       },
@@ -285,7 +285,7 @@ async function runBuild() {
       target: 'es2022',
       lib: {
         entry: path.join(SRC, 'content/main-world.ts'),
-        name: 'OneTubeMainWorld',
+        name: 'OneVisionMainWorld',
         formats: ['iife'],
         fileName: () => 'content/main-world.js',
       },

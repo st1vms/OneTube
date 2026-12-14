@@ -144,7 +144,7 @@ describe('First-Run Disclosure, Consent Gate & Legal Compliance', () => {
     expect(consentRegion).not.toBeNull();
 
     const text = consentRegion.textContent ?? '';
-    expect(text).toContain('Welcome to OneTube');
+    expect(text).toContain('Welcome to OneVision');
     expect(text).toContain('titles');
     expect(text).toContain('descriptions');
     expect(text).toContain('captions');

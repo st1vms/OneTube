@@ -1022,9 +1022,9 @@ export function ModelsView({
               <span>YouTube Requests &amp; Privacy</span>
             </div>
             <div className="muted" style={{ fontSize: 12, marginTop: 4, lineHeight: 1.45 }}>
-              OneTube relies on passive YouTube page data first, sends background card lookups
+              OneVision relies on passive YouTube page data first, sends background card lookups
               without cookies, only enriches visible cards, and applies automatic rate limits.
-              Tune how much background enrichment OneTube performs while you browse.
+              Tune how much background enrichment OneVision performs while you browse.
             </div>
           </div>
           <span
@@ -1065,7 +1065,7 @@ export function ModelsView({
                 <div className="muted" style={{ fontSize: 12, marginTop: 4, lineHeight: 1.45 }}>
                   Stops all background <code>www.youtube.com</code> metadata and caption requests
                   while browsing Feed, Search, Up Next, Shorts, and Watch, and automatically
-                  unregisters OneTube&apos;s header rule while enabled.
+                  unregisters OneVision&apos;s header rule while enabled.
                 </div>
               </div>
               <label
@@ -1095,7 +1095,7 @@ export function ModelsView({
                 <span>
                   You want zero background <code>youtube.com</code> API or caption lookups, the
                   lowest possible network footprint and rate-limit risk, and fastest scrolling.
-                  OneTube still evaluates titles, channels, page snippets, Live &amp; 18+ badges,
+                  OneVision still evaluates titles, channels, page snippets, Live &amp; 18+ badges,
                   passively loaded Watch/Shorts metadata &amp; captions, and optional thumbnails.
                 </span>
               </div>
@@ -1105,7 +1105,7 @@ export function ModelsView({
                   <span>Turn Off when</span>
                 </span>
                 <span>
-                  You want OneTube to look up full video descriptions, uploader tags, YouTube
+                  You want OneVision to look up full video descriptions, uploader tags, YouTube
                   categories, and card captions for visible cards whenever YouTube&apos;s feed HTML
                   does not include them.
                 </span>

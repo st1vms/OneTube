@@ -808,7 +808,7 @@ export function PopupApp(): React.JSX.Element {
       <div className="popup-header">
         <div className="popup-brand">
           <span className={`status-dot ${masterEnabled ? 'status-dot--on' : 'status-dot--off'}`} />
-          <span>OneTube</span>
+          <span>OneVision</span>
           {advancedMode && modelStatus && (
             <span
               className={`badge ${
@@ -829,7 +829,7 @@ export function PopupApp(): React.JSX.Element {
         </div>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
-          <label className="switch" title={masterEnabled ? 'Pause OneTube' : 'Turn OneTube on'}>
+          <label className="switch" title={masterEnabled ? 'Pause OneVision' : 'Turn OneVision on'}>
             <input
               type="checkbox"
               checked={masterEnabled}

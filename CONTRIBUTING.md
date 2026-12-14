@@ -1,6 +1,6 @@
-# Contributing to OneTube
+# Contributing to OneVision
 
-Thank you for reviewing and contributing to **OneTube**! This repository is **source-available** (not open source) under the **PolyForm Noncommercial License 1.0.0** (`LICENSE.md`), allowing community review, noncommercial personal/educational/research use, and code contributions.
+Thank you for reviewing and contributing to **OneVision**! This repository is **source-available** (not open source) under the **PolyForm Noncommercial License 1.0.0** (`LICENSE.md`), allowing community review, noncommercial personal/educational/research use, and code contributions.
 
 ## How to Inspect, Build, and Test
 
@@ -31,7 +31,7 @@ AI-generated and AI-assisted contributions are **welcome**, provided that:
 
 ## Contributor License Agreement (CLA)
 
-Because OneTube is source-available under the PolyForm Noncommercial License 1.0.0 while official Chrome Web Store releases are distributed commercially by the copyright holder, **all accepted contributions require the following grant of rights**:
+Because OneVision is source-available under the PolyForm Noncommercial License 1.0.0 while official Chrome Web Store releases are distributed commercially by the copyright holder, **all accepted contributions require the following grant of rights**:
 
 By submitting any Contribution (including any pull request, patch, source code, documentation, UI asset, or sample code submitted through GitHub or any other channel) to this project, **You** agree to the following terms:
 
@@ -42,7 +42,7 @@ By submitting any Contribution (including any pull request, patch, source code, 
 3. **Authority & Originality:** You represent that you are legally entitled to grant the above license, that each Contribution is your original creation (or you have sufficient rights to submit it under this CLA), and that no Contribution introduces undisclosed third-party proprietary or copyleft dependencies incompatible with the project's distribution.
 4. **No Obligation to Merge:** Maintainer is under no obligation to accept or use any Contribution.
 5. **Disclaimer of Warranties:** Except for the express representations in Section 3 above, You provide each Contribution on an **"AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND**, either express or implied, including, without limitation, any warranties or conditions of title, non-infringement, merchantability, or fitness for a particular purpose.
-6. **Moral Rights:** To the fullest extent permitted by applicable law, You waive and agree not to assert any moral rights (including rights of attribution, integrity, or objection to modification) in your Contribution against Maintainer or anyone using, modifying, or distributing OneTube under the licenses granted above. Where moral rights cannot be waived under applicable law, You irrevocably consent to Maintainer and downstream users exercising all rights granted under this CLA—including modifying, adapting, refactoring, translating, or removing any part of your Contribution—without separate approval or attribution beyond normal version-control history.
+6. **Moral Rights:** To the fullest extent permitted by applicable law, You waive and agree not to assert any moral rights (including rights of attribution, integrity, or objection to modification) in your Contribution against Maintainer or anyone using, modifying, or distributing OneVision under the licenses granted above. Where moral rights cannot be waived under applicable law, You irrevocably consent to Maintainer and downstream users exercising all rights granted under this CLA—including modifying, adapting, refactoring, translating, or removing any part of your Contribution—without separate approval or attribution beyond normal version-control history.
 7. **AI-Generated Contributions:** If any part of your Contribution was generated or assisted by AI tools, You confirm that You reviewed and verified it, complied with all requirements in [`AGENTS.md`](AGENTS.md), and remain fully responsible for your representations under Section 3 and the grants in this CLA.
 
 If you are submitting a Contribution on behalf of an employer, you confirm that your employer has authorized you to make the Contribution under these terms.

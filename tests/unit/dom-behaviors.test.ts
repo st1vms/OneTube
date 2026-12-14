@@ -2548,7 +2548,7 @@ describe('Preloaded Shorts Scanner', () => {
     expect(detectShortsAdReason(reelCssHidden)).toBeNull();
     expect(detectShortsAdReason(reelOpacityZero)).toBeNull();
 
-    // Masked COW ad reel STILL detects sibling #ads-overlay even when OneTube's stylesheet sets
+    // Masked COW ad reel STILL detects sibling #ads-overlay even when OneVision's stylesheet sets
     // visibility:hidden + opacity:0 on #ads-overlay while masked
     expect(detectShortsAdReason(reelMaskedCow)).toBe('cow_sibling_selector');
 
@@ -7859,7 +7859,7 @@ describe('Feed Card Masking, Multi-Filter Support & Hover Isolation', () => {
       expect(nativeSlot.querySelector('.ytai-shelf-native-host')?.firstElementChild).toBe(modernLockup);
       expect(modernLockup.getAttribute('data-ytai-relocated')).toBe('true');
       expect(modernLockup.hasAttribute('data-ytai-deduped')).toBe(false);
-      // Native preview iframe is NOT injected by OneTube — YouTube's own hover preview controller handles it!
+      // Native preview iframe is NOT injected by OneVision — YouTube's own hover preview controller handles it!
       expect(nativeSlot.querySelector('.ytai-shelf-preview-iframe')).toBeNull();
       const parentHoverSpy = vi.fn();
       feedGrid.addEventListener('mouseover', parentHoverSpy);

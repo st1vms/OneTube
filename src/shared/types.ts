@@ -482,7 +482,7 @@ export interface DiagnosticExportSummary {
 
 export interface DiagnosticExportBundle {
   schemaVersion: '1.0' | '1.1';
-  app: 'OneTube';
+  app: 'OneVision';
   exportedAt: string;
   redactionMode: DiagnosticRedactionMode;
   disclaimer: string;

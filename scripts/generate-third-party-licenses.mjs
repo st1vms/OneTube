@@ -93,7 +93,7 @@ async function discoverBundledRuntimePackages() {
   };
 
   const trackerPlugin = {
-    name: 'onetube-third-party-license-tracker',
+    name: 'onevision-third-party-license-tracker',
     moduleParsed(info) {
       const parsed = parseNodeModuleFromPath(info.id);
       if (parsed) {
@@ -174,7 +174,7 @@ async function discoverBundledRuntimePackages() {
       target: 'es2022',
       lib: {
         entry: path.join(SRC, 'content/isolated.ts'),
-        name: 'OneTubeIsolated',
+        name: 'OneVisionIsolated',
         formats: ['iife'],
         fileName: () => 'content/isolated.js',
       },
@@ -192,7 +192,7 @@ async function discoverBundledRuntimePackages() {
       target: 'es2022',
       lib: {
         entry: path.join(SRC, 'content/main-world.ts'),
-        name: 'OneTubeMainWorld',
+        name: 'OneVisionMainWorld',
         formats: ['iife'],
         fileName: () => 'content/main-world.js',
       },
@@ -311,11 +311,11 @@ function formatLicenseDocument({ packages, embeddedNotices }) {
   const sections = [];
   sections.push(
     [
-      'OneTube — Third-Party Software & AI Model Licenses',
+      'OneVision — Third-Party Software & AI Model Licenses',
       '',
       'This file is generated from the actual built extension package',
       '(via `npm run licenses:generate`) and lists the third-party open-source',
-      'runtime libraries and AI models bundled in or used by OneTube.',
+      'runtime libraries and AI models bundled in or used by OneVision.',
     ].join('\n')
   );
 
@@ -380,7 +380,7 @@ function formatLicenseDocument({ packages, embeddedNotices }) {
       'Section 3.2 of the Gemma Terms of Use (https://ai.google.dev/gemma/terms) and',
       'the Gemma Prohibited Use Policy (https://ai.google.dev/gemma/prohibited_use_policy).',
       '',
-      'Bundled builds of OneTube that distribute EmbeddingGemma-300M model weights',
+      'Bundled builds of OneVision that distribute EmbeddingGemma-300M model weights',
       'include a full copy of the Gemma Terms of Use in GEMMA_TERMS_OF_USE.txt.',
     ].join('\n')
   );

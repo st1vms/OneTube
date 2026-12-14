@@ -1,6 +1,6 @@
 Copyright 2026 Stefano Raneri
 
-Required Notice: Copyright 2026 Stefano Raneri (OneTube)
+Required Notice: Copyright 2026 Stefano Raneri (OneVision)
 
 SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 

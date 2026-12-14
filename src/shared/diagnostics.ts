@@ -24,10 +24,10 @@ import type {
 import { fallbackClassifyKeywordVisual } from './visualizability';
 
 export const DIAGNOSTIC_DISCLAIMER_REDACTED =
-  'PRIVACY NOTICE (Privacy-Safe / Redacted Export — Default): OneTube stores activity history and diagnostic logs locally in your browser profile and never sends them anywhere automatically. This exported file contains technical and scoring telemetry (extension version & build mode, browser/OS/CPU/RAM/WebGPU capabilities, local AI model & cache inventory, settings, queue/tab state, inference timings, per-source scores, match sources, YouTube categories, DOM/network diagnostics, and error messages). Video IDs, Mix seed IDs, titles, channel names/handles, structured video info labels (game, show, podcast, course, location), matched text/tag/caption excerpts, and your custom rule names/keywords have been replaced with consistent one-way per-export pseudonyms (vid_*, chan_*, rule_*, kw_*) so developers or AI agents can trace timelines without seeing what you watched or filtered. Cookies, auth tokens, API keys, URL search queries, signed timedtext URLs, raw images/frames, and full transcripts are never logged. Please review this file before sharing it publicly.';
+  'PRIVACY NOTICE (Privacy-Safe / Redacted Export — Default): OneVision stores activity history and diagnostic logs locally in your browser profile and never sends them anywhere automatically. This exported file contains technical and scoring telemetry (extension version & build mode, browser/OS/CPU/RAM/WebGPU capabilities, local AI model & cache inventory, settings, queue/tab state, inference timings, per-source scores, match sources, YouTube categories, DOM/network diagnostics, and error messages). Video IDs, Mix seed IDs, titles, channel names/handles, structured video info labels (game, show, podcast, course, location), matched text/tag/caption excerpts, and your custom rule names/keywords have been replaced with consistent one-way per-export pseudonyms (vid_*, chan_*, rule_*, kw_*) so developers or AI agents can trace timelines without seeing what you watched or filtered. Cookies, auth tokens, API keys, URL search queries, signed timedtext URLs, raw images/frames, and full transcripts are never logged. Please review this file before sharing it publicly.';
 
 export const DIAGNOSTIC_DISCLAIMER_FULL =
-  'PRIVACY NOTICE (Sensitive Data Opt-In — Unredacted Export): OneTube stores activity history and diagnostic logs locally in your browser profile and never sends them anywhere automatically. Because you checked the sensitive-data opt-in box, this exported file includes UNREDACTED YouTube video IDs, video titles, channel names/handles, structured video info labels (game/show/location), short matched text/tag/description/caption excerpts, and your custom topic/rule names & keywords alongside technical telemetry (browser/OS/GPU info, model cache state, settings, timings, scores, and errors). This data can reveal videos that appeared on your YouTube pages and personal topics you chose to hide or highlight—do not post unredacted exports publicly (e.g. on public GitHub issues) unless you are comfortable sharing that content. Cookies, auth headers, API keys, URL search queries, signed timedtext URLs, raw images/frames, and full transcripts remain excluded. Please review this file carefully before sharing it.';
+  'PRIVACY NOTICE (Sensitive Data Opt-In — Unredacted Export): OneVision stores activity history and diagnostic logs locally in your browser profile and never sends them anywhere automatically. Because you checked the sensitive-data opt-in box, this exported file includes UNREDACTED YouTube video IDs, video titles, channel names/handles, structured video info labels (game/show/location), short matched text/tag/description/caption excerpts, and your custom topic/rule names & keywords alongside technical telemetry (browser/OS/GPU info, model cache state, settings, timings, scores, and errors). This data can reveal videos that appeared on your YouTube pages and personal topics you chose to hide or highlight—do not post unredacted exports publicly (e.g. on public GitHub issues) unless you are comfortable sharing that content. Cookies, auth headers, API keys, URL search queries, signed timedtext URLs, raw images/frames, and full transcripts remain excluded. Please review this file carefully before sharing it.';
 
 export const DIAGNOSTIC_SENSITIVE_CHECKBOX_LABEL =
   'Include sensitive data: unredacted YouTube video IDs, titles, channel names, matched excerpts & rule keywords';
@@ -650,7 +650,7 @@ export function computeDiagnosticHints(params: {
 
   if (!settings.masterEnabled) {
     hints.push(
-      'OneTube is currently Paused (master switch is Off). Turn it back On in the sidebar or popup to resume filtering and highlighting.'
+      'OneVision is currently Paused (master switch is Off). Turn it back On in the sidebar or popup to resume filtering and highlighting.'
     );
   }
 
@@ -665,7 +665,7 @@ export function computeDiagnosticHints(params: {
 
   if (settings.aiEnabled && modelStatus.state === 'not_downloaded' && (anySemanticRule || anyVisualRule)) {
     hints.push(
-      'Smart AI is enabled, but the selected model pack has not been downloaded yet—OneTube is currently running in Basic keyword-only mode. Open the Smart AI tab to download the pack.'
+      'Smart AI is enabled, but the selected model pack has not been downloaded yet—OneVision is currently running in Basic keyword-only mode. Open the Smart AI tab to download the pack.'
     );
   } else if (modelStatus.state === 'paused') {
     hints.push(
@@ -696,7 +696,7 @@ export function computeDiagnosticHints(params: {
     runtimeState.connectedYouTubeTabs === 0
   ) {
     hints.push(
-      'No active YouTube tab is currently connected to OneTube. Open YouTube—or reload an already-open YouTube tab if OneTube was just installed or updated.'
+      'No active YouTube tab is currently connected to OneVision. Open YouTube—or reload an already-open YouTube tab if OneVision was just installed or updated.'
     );
   }
 
@@ -708,7 +708,7 @@ export function computeDiagnosticHints(params: {
 
   if (settings.pageDataOnlyMode) {
     hints.push(
-      'Page-Data-Only mode is enabled: OneTube relies strictly on passive YouTube page data and optional thumbnails without making background youtube.com API or caption requests.'
+      'Page-Data-Only mode is enabled: OneVision relies strictly on passive YouTube page data and optional thumbnails without making background youtube.com API or caption requests.'
     );
   }
 
@@ -729,7 +729,7 @@ export function computeDiagnosticHints(params: {
       (networkHealth.cardCaptionCooldowns ?? 0) > 0
     ) {
       hints.push(
-        'YouTube temporarily rate-limited or bot-gated one or more background metadata/caption requests (HTTP 403/429/503); OneTube automatically backed off background requests and continued using passive page data.'
+        'YouTube temporarily rate-limited or bot-gated one or more background metadata/caption requests (HTTP 403/429/503); OneVision automatically backed off background requests and continued using passive page data.'
       );
     }
     if (networkHealth.drmFrameBlocks > 0) {
@@ -932,7 +932,7 @@ export function buildDiagnosticExportBundle(params: {
 
   return {
     schemaVersion: '1.1',
-    app: 'OneTube',
+    app: 'OneVision',
     exportedAt: new Date().toISOString(),
     redactionMode,
     disclaimer: isRedacted ? DIAGNOSTIC_DISCLAIMER_REDACTED : DIAGNOSTIC_DISCLAIMER_FULL,
@@ -979,5 +979,5 @@ export function buildDiagnosticExportFilename(redactionMode: DiagnosticRedaction
   const stamp = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(
     now.getHours()
   )}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
-  return `onetube-diagnostics-${redactionMode}-${stamp}.json`;
+  return `onevision-diagnostics-${redactionMode}-${stamp}.json`;
 }

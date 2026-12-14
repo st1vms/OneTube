@@ -95,7 +95,7 @@ export const DASHBOARD_TAB_GUIDES: Record<DashboardTabKey, TabGuideSpec> = {
       },
       {
         id: 'what-gets-scanned',
-        title: 'What OneTube Scans',
+        title: 'What OneVision Scans',
         badge: 'Sources',
         badgeTone: 'neutral',
         defaultOpen: true,
@@ -168,7 +168,7 @@ export const DASHBOARD_TAB_GUIDES: Record<DashboardTabKey, TabGuideSpec> = {
     shortLabel: 'Built-in',
     heading: 'Using Built-in Rules',
     intro:
-      'Built-in Rules are ready-to-use filters maintained by OneTube. Toggle them here or from the collapsible Built-in Rules selector in the toolbar popup—updates apply live to open YouTube tabs.',
+      'Built-in Rules are ready-to-use filters maintained by OneVision. Toggle them here or from the collapsible Built-in Rules selector in the toolbar popup—updates apply live to open YouTube tabs.',
     sections: [
       {
         id: 'builtin-overview',
@@ -289,7 +289,7 @@ export const DASHBOARD_TAB_GUIDES: Record<DashboardTabKey, TabGuideSpec> = {
           },
           {
             label: 'Works offline after download & waits cleanly on startup',
-            text: 'Weights stay cached locally in browser Cache Storage. While Smart AI is downloading, initializing, or clearing its cache, OneTube shows the yellow-dot busy toolbar icon and pauses video, Shorts, and Watch checks so every evaluation waits until full Smart AI is ready (with no partial keyword-only checks).',
+            text: 'Weights stay cached locally in browser Cache Storage. While Smart AI is downloading, initializing, or clearing its cache, OneVision shows the yellow-dot busy toolbar icon and pauses video, Shorts, and Watch checks so every evaluation waits until full Smart AI is ready (with no partial keyword-only checks).',
           },
           {
             label: 'Embedding cache',
@@ -310,7 +310,7 @@ export const DASHBOARD_TAB_GUIDES: Record<DashboardTabKey, TabGuideSpec> = {
         items: [
           {
             label: 'Page-Data-Only mode',
-            text: 'Turn On to disable all background youtube.com API and caption lookups while browsing (and automatically unregister OneTube\'s header rule)—relying strictly on passive page data (titles, channels, page snippets, Live/18+ badges, passively loaded Watch/Shorts metadata & captions) plus optional thumbnails. Turn Off when you want OneTube to fetch full descriptions, tags, categories, and card captions for visible cards.',
+            text: 'Turn On to disable all background youtube.com API and caption lookups while browsing (and automatically unregister OneVision\'s header rule)—relying strictly on passive page data (titles, channels, page snippets, Live/18+ badges, passively loaded Watch/Shorts metadata & captions) plus optional thumbnails. Turn Off when you want OneVision to fetch full descriptions, tags, categories, and card captions for visible cards.',
           },
           {
             label: 'Low-Traffic mode (Recommended)',
@@ -318,7 +318,7 @@ export const DASHBOARD_TAB_GUIDES: Record<DashboardTabKey, TabGuideSpec> = {
           },
           {
             label: 'Built-in safeguards (always active)',
-            text: 'OneTube always prioritizes passive page data, enriches only cards near the viewport, stops background lookups immediately once a Hide rule matches, strips cookies from background card lookups, and backs off automatically on HTTP 429/503 rate limits.',
+            text: 'OneVision always prioritizes passive page data, enriches only cards near the viewport, stops background lookups immediately once a Hide rule matches, strips cookies from background card lookups, and backs off automatically on HTTP 429/503 rate limits.',
           },
         ],
       },
@@ -352,7 +352,7 @@ export const DASHBOARD_TAB_GUIDES: Record<DashboardTabKey, TabGuideSpec> = {
           },
           {
             label: 'Automated checks',
-            text: 'OneTube highlights actionable setup or runtime notices automatically (such as un-downloaded Smart AI packs, Text-Only mode with Thumbnail rules, worker memory resets, or DRM-protected Watch frames).',
+            text: 'OneVision highlights actionable setup or runtime notices automatically (such as un-downloaded Smart AI packs, Text-Only mode with Thumbnail rules, worker memory resets, or DRM-protected Watch frames).',
           },
         ],
       },
@@ -402,7 +402,7 @@ export const DASHBOARD_TAB_GUIDES: Record<DashboardTabKey, TabGuideSpec> = {
 export const GLOBAL_QUICK_TIPS: GuideItem[] = [
   {
     label: 'Popup quick controls & toolbar icon states',
-    text: 'The OneTube toolbar icon reflects live status at a glance: blue when active, yellow-dot busy while Smart AI is downloading, loading, or clearing cache (checks pause cleanly until ready), and grey when OneTube is turned off. Click it on YouTube to see live "This page" rule-matched stats (or click "Open YouTube" from other tabs), toggle OneTube on/off, expand Built-in Rules (Hide Ads in Shorts, Hide NSFW Content), add or edit topics, or adjust sensitivity and sources.',
+    text: 'The OneVision toolbar icon reflects live status at a glance: blue when active, yellow-dot busy while Smart AI is downloading, loading, or clearing cache (checks pause cleanly until ready), and grey when OneVision is turned off. Click it on YouTube to see live "This page" rule-matched stats (or click "Open YouTube" from other tabs), toggle OneVision on/off, expand Built-in Rules (Hide Ads in Shorts, Hide NSFW Content), add or edit topics, or adjust sensitivity and sources.',
   },
   {
     label: 'Advanced mode',
@@ -410,10 +410,10 @@ export const GLOBAL_QUICK_TIPS: GuideItem[] = [
   },
   {
     label: 'On-device AI & YouTube request controls',
-    text: 'Before OneTube processes any YouTube page, a first-run notice explains what it reads, requests, and stores locally. Matching and AI run on your device with no developer servers or tracking; in Smart AI → YouTube Requests & Privacy you can also enable Page-Data-Only mode or tune Low-Traffic mode (on by default).',
+    text: 'Before OneVision processes any YouTube page, a first-run notice explains what it reads, requests, and stores locally. Matching and AI run on your device with no developer servers or tracking; in Smart AI → YouTube Requests & Privacy you can also enable Page-Data-Only mode or tune Low-Traffic mode (on by default).',
   },
   {
     label: 'Privacy & Legal',
-    text: 'Click "Privacy & Legal" at the bottom of the left sidebar anytime to review OneTube\'s non-affiliation disclaimer, privacy summary, links to the full Privacy Policy and Terms of Use, Gemma & SigLIP 2 model terms, source-available license, and third-party open-source library licenses.',
+    text: 'Click "Privacy & Legal" at the bottom of the left sidebar anytime to review OneVision\'s non-affiliation disclaimer, privacy summary, links to the full Privacy Policy and Terms of Use, Gemma & SigLIP 2 model terms, source-available license, and third-party open-source library licenses.',
   },
 ];
