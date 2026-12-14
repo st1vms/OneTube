@@ -7,7 +7,7 @@
 
 ## 1. Summary
 
-OneVision is a browser extension for Chromium-based browsers (Manifest V3) that filters, highlights, deduplicates, and monitors YouTube content according to rules you set. Its keyword matching and AI analysis run on your device. We do not operate servers for OneVision, and the extension contains no analytics, telemetry, or advertising code. We never receive your rules, your activity history, or the YouTube content OneVision analyzes, and we do not sell or share that information.
+OneVision is a browser extension for Chromium-based browsers (Manifest V3) that filters, highlights, deduplicates, and monitors YouTube content according to rules you set. It does not process any YouTube page until you accept its first-run notice by selecting "Agree and continue." Its keyword matching and AI analysis run on your device. We do not operate servers for OneVision, and the extension contains no analytics, telemetry, or advertising code. We never receive your rules, your activity history, or the YouTube content OneVision analyzes, and we do not sell or share that information.
 
 To work, OneVision connects to two outside services: YouTube, to retrieve information about the videos you see, and Hugging Face, only if you choose to download a Smart AI model pack. Section 6 explains what each of them receives.
 
@@ -19,7 +19,7 @@ Because OneVision processes your information on your own device, we do not colle
 
 ## 3. Information OneVision Processes on Your Device
 
-**3.1 Your rules and settings.** Topic labels, keywords, channel names, match thresholds, the YouTube surfaces and sources each rule uses, highlight colors, built-in rule toggles (such as "Hide Ads in Shorts" and "Hide NSFW Content"), Smart AI and hardware preferences, and interface preferences.
+**3.1 Your rules and settings.** Topic labels, keywords, channel names, match thresholds, the YouTube surfaces and sources each rule uses, highlight colors, built-in rule toggles (such as "Hide Ads in Shorts" and "Hide NSFW Content"), Smart AI and hardware preferences, network settings (Low-Traffic and Page-Data-Only modes), interface preferences, and a record that you accepted the first-run notice and when.
 
 **3.2 YouTube page content and video information.** When you browse www.youtube.com, OneVision reads the YouTube pages you open, including the data those pages receive from YouTube, to identify the videos and Shorts displayed. For those videos it processes video IDs, titles, channel names and links, descriptions, tags, categories, structured information (such as game, show, location, and chapters), captions and transcripts, age-restriction and sponsored-content labels, and thumbnails.
 
@@ -42,17 +42,19 @@ Everything OneVision keeps is stored in your browser profile on your device:
 - chrome.storage.local: your rules, settings, and cumulative counts.
 - IndexedDB: cached embeddings, each stored with the video ID it relates to (up to the limit you set, 5,000 videos by default); Activity history (up to the limit you set, 1,000 entries by default); diagnostic logs (up to 4,000 entries by default); and temporary progress data while a model pack downloads.
 - Cache Storage: downloaded AI model files.
-- localStorage: minor interface state, such as whether the Guide panel is collapsed and your light/dark theme preference.
+- localStorage: minor interface state, such as whether the Guide panel is collapsed.
 
 Information retrieved from YouTube is also held briefly in memory while OneVision runs. Frames and images are processed in memory only. Stored information remains until it is replaced under these limits, you delete it, or you uninstall OneVision; your browser removes the extension's storage when you uninstall it. Because the embedding cache and Activity history list videos that appeared on your YouTube pages, they reflect part of your YouTube browsing.
 
 ## 6. Network Connections
 
-**6.1 YouTube.** To evaluate the videos that appear on your YouTube pages, and videos you test in the Live Rule Sandbox, OneVision sends its own requests to youtube.com and i.ytimg.com, both from the extension's background process and from within the YouTube page, to retrieve public video information, captions or transcripts, and thumbnails. These requests identify the videos concerned. Some are sent with your browser's YouTube cookies, so YouTube may associate them with your YouTube or Google account in the same way as requests made by the YouTube page itself; thumbnail requests are sent without cookies. So that YouTube accepts the requests sent from the background process, OneVision applies a browser network rule that sets YouTube's address as their origin and referrer. The rule applies only to requests the extension itself initiates and does not change any request made by your YouTube tabs. Google's Privacy Policy governs how YouTube handles these requests.
+**6.1 YouTube.** To evaluate the videos that appear on your YouTube pages, and videos you test in the Live Rule Sandbox, OneVision sends its own requests to youtube.com and i.ytimg.com, from the extension's background process and from within the YouTube page, to retrieve public video information, captions or transcripts, and thumbnails. These requests identify the videos concerned. By default they are sent without your YouTube cookies. OneVision retries with your browser's YouTube cookies only when YouTube rejects a cookieless request for the captions or transcript of the video you are watching, or for a Live Rule Sandbox lookup you start; YouTube may associate those retries with your YouTube or Google account in the same way as requests made by the YouTube page itself. Thumbnail requests are always sent without cookies. OneVision paces its requests and backs off when YouTube signals a rate limit. So that YouTube accepts the requests sent from the background process, OneVision applies a browser network rule that sets YouTube's address as their origin and referrer. The rule covers only the four YouTube addresses OneVision uses for video information, captions, and transcripts; applies only to requests the extension itself initiates; does not change any request made by your YouTube tabs; and is removed while OneVision is paused, before you accept the first-run notice, and in Page-Data-Only mode. Google's Privacy Policy governs how YouTube handles these requests.
 
-**6.2 Hugging Face (Chrome Web Store version, only if you choose).** If you click to download a Smart AI model pack (EmbeddingGemma-300M and/or SigLIP 2 Base), OneVision downloads public model files directly from Hugging Face (huggingface.co and subdomains of huggingface.co and hf.co). As with any website, Hugging Face receives your IP address and standard browser request information. It does not receive your rules, your YouTube information, or your activity. Hugging Face's own privacy policy governs that information. After the download, Smart AI runs on your device. Versions of OneVision built with the models included ("bundled" builds) do not connect to Hugging Face.
+**6.2 Low-Traffic and Page-Data-Only modes.** Low-Traffic mode, which is on by default, applies stricter pacing and per-page limits, scans one cover thumbnail per video instead of four frames, and skips secondary information lookups for feed cards. Page-Data-Only mode, which is off by default, stops the background requests to youtube.com for video information and captions and removes the network rule described in Section 6.1, so OneVision relies on information already loaded in the YouTube page. In Page-Data-Only mode, OneVision may still fetch thumbnails from i.ytimg.com, request captions for the video you are watching from within the YouTube page, and perform Live Rule Sandbox lookups you start. You can change both modes in Dashboard > Smart AI.
 
-**6.3 No other connections.** OneVision does not connect to any server operated by us and does not use analytics, telemetry, crash-reporting, or advertising services. All of its network requests use HTTPS.
+**6.3 Hugging Face (Chrome Web Store version, only if you choose).** If you click to download a Smart AI model pack (EmbeddingGemma-300M and/or SigLIP 2 Base), OneVision downloads public model files directly from Hugging Face (huggingface.co and subdomains of huggingface.co and hf.co). As with any website, Hugging Face receives your IP address and standard browser request information. It does not receive your rules, your YouTube information, or your activity. Hugging Face's own privacy policy governs that information. After the download, Smart AI runs on your device. Versions of OneVision built with the models included ("bundled" builds) do not connect to Hugging Face.
+
+**6.4 No other connections.** OneVision does not connect to any server operated by us and does not use analytics, telemetry, crash-reporting, or advertising services. All of its network requests use HTTPS.
 
 ## 7. Sharing of Information
 
@@ -80,6 +82,7 @@ The use of information received from Google APIs will adhere to the Chrome Web S
 ## 11. Your Choices
 
 - Turn OneVision off at any time with its main switch.
+- Use Low-Traffic mode (on by default) or Page-Data-Only mode to reduce or stop OneVision's background requests to YouTube (Dashboard > Smart AI).
 - For each rule, choose the YouTube surfaces and sources it uses (title and channel, category, descriptions and tags, thumbnails and video frames, captions and transcripts) and whether it pauses videos during playback.
 - Turn off Smart AI understanding and use keyword matching only, or never download a model pack.
 - Turn off diagnostic logging, and clear Activity history and diagnostic logs (Dashboard > Activity & Diagnostics).

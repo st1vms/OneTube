@@ -8,7 +8,7 @@
 
 ## 1. Acceptance of These Terms
 
-These Terms of Use ("Terms") are an agreement between you and Stefano Raneri ("we," "us," or "our") that governs your use of OneVision (the "Extension") as distributed through the Chrome Web Store or another official release channel identified in the OneVision repository. By installing or using the Extension, you agree to these Terms, including the use restrictions in Section 6. If you do not agree, do not install or use the Extension.
+These Terms of Use ("Terms") are an agreement between you and Stefano Raneri ("we," "us," or "our") that governs your use of OneVision (the "Extension") as distributed through the Chrome Web Store or another official release channel identified in the OneVision repository. By selecting "Agree and continue" on the Extension's first-run screen, or by otherwise using the Extension, you agree to these Terms, including the use restrictions in Section 6. If you do not agree, do not use the Extension and uninstall it.
 
 You must be old enough to use YouTube in your country. If you are under the age of majority where you live, you may use the Extension only with the permission of a parent or guardian.
 
