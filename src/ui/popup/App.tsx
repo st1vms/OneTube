@@ -37,8 +37,10 @@ import {
   requestPauseModelDownload,
   requestResumeModelDownload,
 } from '../shared/api';
+import { BrandIcon } from '../shared/BrandIcon';
 import { ConsentGate } from '../shared/ConsentGate';
 import { UiIcon, type UiIconName } from '../shared/Icons';
+import { useUiTheme } from '../shared/theme';
 
 function formatCompactBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return '0 MB';
@@ -409,10 +411,13 @@ function ThresholdPicker({
   );
 }
 
+type PopupTabKey = 'my-rules' | 'new-rule' | 'builtin';
+
 export function PopupApp(): React.JSX.Element {
+  const { resolvedTheme, toggleTheme } = useUiTheme();
   const [snapshot, setSnapshot] = useState<UiSnapshotResponse | null>(null);
   const [acceptingConsent, setAcceptingConsent] = useState(false);
-  const [builtInOpen, setBuiltInOpen] = useState(false);
+  const [activeTab, setActiveTab] = useState<PopupTabKey>('my-rules');
   const [quickType, setQuickType] = useState<RuleType>('filter');
   const [quickName, setQuickName] = useState('');
   const [quickKeywords, setQuickKeywords] = useState('');
@@ -756,6 +761,7 @@ export function PopupApp(): React.JSX.Element {
     setQuickThreshold(DEFAULT_RULE_THRESHOLD);
     setQuickModalities({ ...DEFAULT_MODALITIES });
     await refresh();
+    setActiveTab('my-rules');
   };
 
   const handleAcceptConsent = async () => {
@@ -771,8 +777,10 @@ export function PopupApp(): React.JSX.Element {
   if (!snapshot) {
     return (
       <div className="popup-root">
-        <div className="card-soft muted" style={{ fontSize: 12, textAlign: 'center' }}>
-          Getting everything ready...
+        <div className="popup-body">
+          <div className="card-soft muted" style={{ fontSize: 12, textAlign: 'center' }}>
+            Getting everything ready...
+          </div>
         </div>
       </div>
     );
@@ -803,724 +811,811 @@ export function PopupApp(): React.JSX.Element {
   const visionDisabledReason = visionState.disabledReason;
   const visionActive = visionAvailable;
 
+  const themeToggleLabel =
+    resolvedTheme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode';
+
   return (
     <div className="popup-root">
-      <div className="popup-header">
-        <div className="popup-brand">
-          <span className={`status-dot ${masterEnabled ? 'status-dot--on' : 'status-dot--off'}`} />
-          <span>OneVision</span>
-          {advancedMode && modelStatus && (
-            <span
-              className={`badge ${
-                modelStatus.activeBackend === 'webgpu'
-                  ? 'badge-success'
+      <div className="popup-top">
+        <div className="popup-header">
+          <div className="popup-brand">
+            <BrandIcon
+              size={22}
+              masterEnabled={masterEnabled}
+              aiEnabled={settings.aiEnabled}
+              modelState={modelStatus.state}
+            />
+            <span>OneVision</span>
+            {advancedMode && modelStatus && (
+              <span
+                className={`badge ${
+                  modelStatus.activeBackend === 'webgpu'
+                    ? 'badge-success'
+                    : modelStatus.activeBackend === 'wasm'
+                      ? 'badge-highlight'
+                      : 'badge-neutral'
+                }`}
+              >
+                {modelStatus.activeBackend === 'webgpu'
+                  ? 'WebGPU'
                   : modelStatus.activeBackend === 'wasm'
-                    ? 'badge-highlight'
-                    : 'badge-neutral'
-              }`}
+                    ? 'WASM'
+                    : 'Keyword'}
+              </span>
+            )}
+          </div>
+
+          <div className="popup-header-actions">
+            <button
+              type="button"
+              className="btn btn-ghost btn-icon"
+              onClick={toggleTheme}
+              title={themeToggleLabel}
+              aria-label={themeToggleLabel}
             >
-              {modelStatus.activeBackend === 'webgpu'
-                ? 'WebGPU'
-                : modelStatus.activeBackend === 'wasm'
-                  ? 'WASM'
-                  : 'Keyword'}
-            </span>
-          )}
+              <UiIcon name={resolvedTheme === 'dark' ? 'sun' : 'moon'} size={14} />
+            </button>
+            <label className="switch" title={masterEnabled ? 'Pause OneVision' : 'Turn OneVision on'}>
+              <input
+                type="checkbox"
+                checked={masterEnabled}
+                onChange={(e) => void toggleMaster(e.target.checked)}
+              />
+              <span className="switch-track" />
+            </label>
+            <button type="button" className="btn btn-sm" onClick={openDashboardTab}>
+              <UiIcon name="layout-dashboard" size={13} />
+              <span>Dashboard</span>
+            </button>
+          </div>
         </div>
 
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
-          <label className="switch" title={masterEnabled ? 'Pause OneVision' : 'Turn OneVision on'}>
-            <input
-              type="checkbox"
-              checked={masterEnabled}
-              onChange={(e) => void toggleMaster(e.target.checked)}
-            />
-            <span className="switch-track" />
-          </label>
-          <button type="button" className="btn btn-sm" onClick={openDashboardTab}>
-            <UiIcon name="layout-dashboard" size={13} />
-            <span>Dashboard</span>
+        {masterEnabled && modelStatus?.state === 'not_downloaded' && (
+          <div className="banner banner-soft popup-setup-banner">
+            <span>
+              Word matching is ready! Set up Smart AI to also understand related topics and
+              thumbnails.
+            </span>
+            <button
+              type="button"
+              className="btn btn-sm btn-primary"
+              onClick={openDashboardTab}
+            >
+              <UiIcon name="sparkles" size={13} />
+              <span>Set up Smart AI</span>
+            </button>
+          </div>
+        )}
+
+        {pageStats ? (
+          <div className="popup-stats-section">
+            <div className="popup-stats-header">
+              <span className="field-label">This page</span>
+              <span className="badge badge-neutral" style={{ fontSize: 10, padding: '1px 7px' }}>
+                {formatPageTypeLabel(pageStats.pageType)}
+              </span>
+            </div>
+            <div className={`stats-grid ${advancedMode ? 'stats-grid--4' : ''}`}>
+              <div className="stat-tile">
+                <div className="stat-value" style={{ color: 'var(--hide)' }}>
+                  {pageStats.videosBlocked}
+                </div>
+                <div className="stat-label">Hidden</div>
+              </div>
+              <div className="stat-tile">
+                <div className="stat-value" style={{ color: 'var(--accent)' }}>
+                  {pageStats.videosHighlighted}
+                </div>
+                <div className="stat-label">Highlighted</div>
+              </div>
+              <div className="stat-tile">
+                <div className="stat-value">{pageStats.videosScanned}</div>
+                <div className="stat-label">Checked</div>
+              </div>
+              {advancedMode && (
+                <div className="stat-tile">
+                  <div className="stat-value">{pageStats.avgInferenceMs}ms</div>
+                  <div className="stat-label">Latency</div>
+                </div>
+              )}
+            </div>
+          </div>
+        ) : (
+          <div className="card-soft popup-open-yt">
+            <span className="muted" style={{ fontSize: 12 }}>
+              Live page stats appear on YouTube
+            </span>
+            <button type="button" className="btn btn-sm btn-primary" onClick={openYouTubeTab}>
+              <UiIcon name="youtube" size={14} />
+              <span>Open YouTube</span>
+            </button>
+          </div>
+        )}
+
+        <div className="segmented popup-tabs" role="tablist" aria-label="Popup sections">
+          <button
+            type="button"
+            id="popup-tab-my-rules"
+            role="tab"
+            aria-selected={activeTab === 'my-rules'}
+            aria-controls="popup-panel-my-rules"
+            className={`segmented-btn popup-tab-btn ${
+              activeTab === 'my-rules' ? 'segmented-btn--active' : ''
+            }`}
+            onClick={() => setActiveTab('my-rules')}
+          >
+            <UiIcon name="list-filter" size={12} />
+            <span>My Rules</span>
+            {snapshot.rules.length > 0 && (
+              <span className="popup-tab-count">{snapshot.rules.length}</span>
+            )}
+          </button>
+          <button
+            type="button"
+            id="popup-tab-new-rule"
+            role="tab"
+            aria-selected={activeTab === 'new-rule'}
+            aria-controls="popup-panel-new-rule"
+            className={`segmented-btn popup-tab-btn ${
+              activeTab === 'new-rule' ? 'segmented-btn--active' : ''
+            }`}
+            onClick={() => setActiveTab('new-rule')}
+          >
+            <UiIcon name="plus" size={12} />
+            <span>New Rule</span>
+          </button>
+          <button
+            type="button"
+            id="popup-tab-builtin"
+            role="tab"
+            aria-selected={activeTab === 'builtin'}
+            aria-controls="popup-panel-builtin"
+            className={`segmented-btn popup-tab-btn ${
+              activeTab === 'builtin' ? 'segmented-btn--active' : ''
+            }`}
+            onClick={() => setActiveTab('builtin')}
+          >
+            <UiIcon name="shield-check" size={12} />
+            <span>Built-in Rules</span>
+            <span className="popup-tab-count">
+              {enabledBuiltInCount}/{BUILT_IN_RULES.length}
+            </span>
           </button>
         </div>
       </div>
 
-      {!masterEnabled && (
-        <div className="card-soft muted" style={{ fontSize: 12, textAlign: 'center' }}>
-          Paused right now. Flip the switch above whenever you want it back on.
-        </div>
-      )}
+      <div className="popup-body">
+        {!masterEnabled && (
+          <div className="card-soft muted" style={{ fontSize: 12, textAlign: 'center' }}>
+            Paused right now. Flip the switch above whenever you want it back on.
+          </div>
+        )}
 
-      {masterEnabled && modelStatus?.state === 'not_downloaded' && (
-        <div className="banner banner-soft">
-          <span>
-            Word matching is ready! Set up Smart AI to also understand related topics and
-            thumbnails.
-          </span>
-          <button
-            type="button"
-            className="btn btn-sm btn-primary"
-            style={{ alignSelf: 'flex-start' }}
-            onClick={openDashboardTab}
+        {(modelStatus?.state === 'downloading' ||
+          modelStatus?.state === 'paused' ||
+          modelStatus?.state === 'loading' ||
+          modelStatus?.state === 'deleting') && (
+          <div
+            className={`banner ${
+              modelStatus.state === 'paused' ? 'banner-warn' : 'banner-soft'
+            } popup-download-banner`}
           >
-            <UiIcon name="sparkles" size={13} />
-            <span>Set up Smart AI</span>
-          </button>
-        </div>
-      )}
-
-      {(modelStatus?.state === 'downloading' ||
-        modelStatus?.state === 'paused' ||
-        modelStatus?.state === 'loading' ||
-        modelStatus?.state === 'deleting') && (
-        <div
-          className={`banner ${
-            modelStatus.state === 'paused' ? 'banner-warn' : 'banner-soft'
-          } popup-download-banner`}
-        >
-          <div className="popup-download-header">
-            <span>
-              {modelStatus.state === 'deleting'
-                ? `Deleting downloaded models (${modelStatus.downloadProgress}%)...`
-                : modelStatus.state === 'paused'
-                  ? `Smart AI download paused · ${modelStatus.downloadProgress}%`
-                  : modelStatus.state === 'downloading'
-                    ? `Downloading Smart AI · ${modelStatus.downloadProgress}%`
-                    : `Getting Smart AI ready · ${modelStatus.downloadProgress}%`}
-            </span>
-          </div>
-          {modelStatus.downloadDetails && modelStatus.state !== 'deleting' && (() => {
-            const loadingPhase = modelStatus.downloadDetails.phase ?? modelStatus.loadPhase;
-            const loadingLabel =
-              loadingPhase === 'initializing_vision'
-                ? 'Loading Vision AI'
-                : loadingPhase === 'warming_up'
-                  ? 'Finalizing Smart AI'
-                  : 'Loading Text AI';
-            return (
-              <div className="popup-download-meta">
-                {formatCompactBytes(modelStatus.downloadDetails.loadedBytes)} /{' '}
-                {formatCompactBytes(modelStatus.downloadDetails.totalBytes)}
-                {modelStatus.state === 'downloading'
-                  ? ` · ${formatCompactSpeed(modelStatus.downloadDetails.speedBytesPerSec)} · ${formatCompactEta(modelStatus.downloadDetails.etaSeconds)}`
+            <div className="popup-download-header">
+              <span>
+                {modelStatus.state === 'deleting'
+                  ? `Deleting downloaded models (${modelStatus.downloadProgress}%)...`
                   : modelStatus.state === 'paused'
-                    ? ` · ${modelStatus.downloadDetails.completedFiles}/${modelStatus.downloadDetails.totalFiles} files`
-                    : ` · ${loadingLabel}`}
-              </div>
-            );
-          })()}
-          {!modelStatus.downloadDetails && modelStatus.state === 'loading' && (
-            <div className="popup-download-meta">
-              {modelStatus.downloadFile || 'Loading local cache...'}
+                    ? `Smart AI download paused · ${modelStatus.downloadProgress}%`
+                    : modelStatus.state === 'downloading'
+                      ? `Downloading Smart AI · ${modelStatus.downloadProgress}%`
+                      : `Getting Smart AI ready · ${modelStatus.downloadProgress}%`}
+              </span>
             </div>
-          )}
-          <div className="progress-bar">
-            <div
-              className={`progress-bar-fill ${
-                modelStatus.state === 'paused'
-                  ? 'progress-bar-fill--paused'
-                  : modelStatus.state === 'loading'
-                    ? 'progress-bar-fill--loading'
-                    : ''
-              }`}
-              style={{
-                width: `${Math.max(4, modelStatus.downloadProgress)}%`,
-                background: modelStatus.state === 'deleting' ? 'var(--hide)' : undefined,
-              }}
-            />
-          </div>
-          {masterEnabled &&
-            (modelStatus.state === 'loading' || modelStatus.state === 'downloading') && (
-              <div className="muted" style={{ fontSize: 11 }}>
-                Video &amp; Shorts checks will start automatically once Smart AI is ready.
+            {modelStatus.downloadDetails && modelStatus.state !== 'deleting' && (() => {
+              const loadingPhase = modelStatus.downloadDetails.phase ?? modelStatus.loadPhase;
+              const loadingLabel =
+                loadingPhase === 'initializing_vision'
+                  ? 'Loading Vision AI'
+                  : loadingPhase === 'warming_up'
+                    ? 'Finalizing Smart AI'
+                    : 'Loading Text AI';
+              return (
+                <div className="popup-download-meta">
+                  {formatCompactBytes(modelStatus.downloadDetails.loadedBytes)} /{' '}
+                  {formatCompactBytes(modelStatus.downloadDetails.totalBytes)}
+                  {modelStatus.state === 'downloading'
+                    ? ` · ${formatCompactSpeed(modelStatus.downloadDetails.speedBytesPerSec)} · ${formatCompactEta(modelStatus.downloadDetails.etaSeconds)}`
+                    : modelStatus.state === 'paused'
+                      ? ` · ${modelStatus.downloadDetails.completedFiles}/${modelStatus.downloadDetails.totalFiles} files`
+                      : ` · ${loadingLabel}`}
+                </div>
+              );
+            })()}
+            {!modelStatus.downloadDetails && modelStatus.state === 'loading' && (
+              <div className="popup-download-meta">
+                {modelStatus.downloadFile || 'Loading local cache...'}
               </div>
             )}
-          {modelStatus.state !== 'deleting' && (
-            <div className="popup-download-actions">
-              {modelStatus.state === 'downloading' &&
-                modelStatus.downloadDetails?.canPause !== false && (
+            <div className="progress-bar">
+              <div
+                className={`progress-bar-fill ${
+                  modelStatus.state === 'paused'
+                    ? 'progress-bar-fill--paused'
+                    : modelStatus.state === 'loading'
+                      ? 'progress-bar-fill--loading'
+                      : ''
+                }`}
+                style={{
+                  width: `${Math.max(4, modelStatus.downloadProgress)}%`,
+                  background: modelStatus.state === 'deleting' ? 'var(--hide)' : undefined,
+                }}
+              />
+            </div>
+            {masterEnabled &&
+              (modelStatus.state === 'loading' || modelStatus.state === 'downloading') && (
+                <div className="muted" style={{ fontSize: 11 }}>
+                  Video &amp; Shorts checks will start automatically once Smart AI is ready.
+                </div>
+              )}
+            {modelStatus.state !== 'deleting' && (
+              <div className="popup-download-actions">
+                {modelStatus.state === 'downloading' &&
+                  modelStatus.downloadDetails?.canPause !== false && (
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={() =>
+                        void requestPauseModelDownload().then(() => refresh())
+                      }
+                    >
+                      <UiIcon name="pause" size={12} />
+                      <span>Pause</span>
+                    </button>
+                  )}
+                {modelStatus.state === 'paused' && (
                   <button
                     type="button"
-                    className="btn btn-sm"
+                    className="btn btn-sm btn-primary"
                     onClick={() =>
-                      void requestPauseModelDownload().then(() => refresh())
+                      void requestResumeModelDownload(
+                        modelStatus.downloadDetails?.packId ?? modelStatus.modelPack
+                      ).then(() => refresh())
                     }
                   >
-                    <UiIcon name="pause" size={12} />
-                    <span>Pause</span>
+                    <UiIcon name="play" size={12} />
+                    <span>Resume</span>
                   </button>
                 )}
-              {modelStatus.state === 'paused' && (
+                <button
+                  type="button"
+                  className="btn btn-sm btn-hide"
+                  onClick={() =>
+                    void requestCancelModelDownload().then(() => refresh())
+                  }
+                >
+                  <UiIcon name="x" size={12} />
+                  <span>Cancel</span>
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+
+        {activeTab === 'my-rules' && (
+          <div
+            id="popup-panel-my-rules"
+            role="tabpanel"
+            aria-labelledby="popup-tab-my-rules"
+            className="popup-tab-panel"
+          >
+            <div className="popup-section-header">
+              <span className="field-label">
+                My Rules {snapshot.rules.length > 0 ? `(${snapshot.rules.length})` : ''}
+              </span>
+              {snapshot.rules.length > 0 && (
+                <button
+                  type="button"
+                  className="btn btn-sm btn-ghost"
+                  style={{ padding: '2px 6px', fontSize: 11 }}
+                  onClick={openDashboardTab}
+                >
+                  <UiIcon name="pencil" size={11} />
+                  <span>Edit all</span>
+                </button>
+              )}
+            </div>
+
+            {snapshot.rules.length === 0 ? (
+              <div className="card-soft muted popup-empty-state">
+                <span>No rules added yet. Create a rule to hide or highlight topics on YouTube.</span>
                 <button
                   type="button"
                   className="btn btn-sm btn-primary"
-                  onClick={() =>
-                    void requestResumeModelDownload(
-                      modelStatus.downloadDetails?.packId ?? modelStatus.modelPack
-                    ).then(() => refresh())
-                  }
+                  onClick={() => setActiveTab('new-rule')}
                 >
-                  <UiIcon name="play" size={12} />
-                  <span>Resume</span>
+                  <UiIcon name="plus" size={13} />
+                  <span>Create a rule</span>
                 </button>
-              )}
-              <button
-                type="button"
-                className="btn btn-sm btn-hide"
-                onClick={() =>
-                  void requestCancelModelDownload().then(() => refresh())
-                }
-              >
-                <UiIcon name="x" size={12} />
-                <span>Cancel</span>
-              </button>
-            </div>
-          )}
-        </div>
-      )}
+              </div>
+            ) : (
+              <div className={`rule-list ${editDraft ? 'rule-list--editing' : ''}`}>
+                {snapshot.rules.map((rule) => {
+                  const isEditing = editDraft?.id === rule.id;
+                  if (isEditing && editDraft) {
+                    const parsedEditKeywords = editDraft.keywordsText
+                      .split(/[,\n;]+/)
+                      .map((k) => k.trim())
+                      .filter(Boolean);
+                    const canSaveEdit =
+                      parsedEditKeywords.length > 0 &&
+                      SOURCE_OPTIONS.some(
+                        (s) => editDraft.modalities[s.key] && (s.key !== 'visual' || visionAvailable)
+                      );
+                    const visibleSurfaces = SURFACE_OPTIONS.filter(
+                      (s) => !s.filterOnly || editDraft.type === 'filter'
+                    );
 
-      {pageStats ? (
-        <div className="popup-stats-section">
-          <div className="popup-stats-header">
-            <span className="field-label">This page</span>
-            <span className="badge badge-neutral" style={{ fontSize: 10, padding: '1px 7px' }}>
-              {formatPageTypeLabel(pageStats.pageType)}
-            </span>
-          </div>
-          <div className={`stats-grid ${advancedMode ? 'stats-grid--4' : ''}`}>
-            <div className="stat-tile">
-              <div className="stat-value" style={{ color: 'var(--hide)' }}>
-                {pageStats.videosBlocked}
-              </div>
-              <div className="stat-label">Hidden</div>
-            </div>
-            <div className="stat-tile">
-              <div className="stat-value" style={{ color: 'var(--accent)' }}>
-                {pageStats.videosHighlighted}
-              </div>
-              <div className="stat-label">Highlighted</div>
-            </div>
-            <div className="stat-tile">
-              <div className="stat-value">{pageStats.videosScanned}</div>
-              <div className="stat-label">Checked</div>
-            </div>
-            {advancedMode && (
-              <div className="stat-tile">
-                <div className="stat-value">{pageStats.avgInferenceMs}ms</div>
-                <div className="stat-label">Latency</div>
+                    return (
+                      <form
+                        key={rule.id}
+                        className="rule-row rule-row--stack rule-row--editing"
+                        aria-label={`Edit ${rule.name}`}
+                        onSubmit={(e) => void handleInlineEditSave(e, rule)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Escape') {
+                            e.preventDefault();
+                            cancelEditingRule();
+                          }
+                        }}
+                      >
+                        <div className="rule-edit-header">
+                          <span className="rule-edit-heading">
+                            <UiIcon name="pencil" size={12} />
+                            <span>Edit topic</span>
+                          </span>
+                          <button
+                            type="button"
+                            className="btn btn-ghost btn-icon"
+                            onClick={cancelEditingRule}
+                            title="Cancel editing"
+                            aria-label={`Cancel editing ${rule.name}`}
+                          >
+                            <UiIcon name="x" size={13} />
+                          </button>
+                        </div>
+
+                        <div className="segmented segmented--sm">
+                          <button
+                            type="button"
+                            className={`segmented-btn ${editDraft.type === 'filter' ? 'segmented-btn--hide' : ''}`}
+                            aria-pressed={editDraft.type === 'filter'}
+                            onClick={() =>
+                              setEditDraft((prev) =>
+                                prev
+                                  ? {
+                                      ...prev,
+                                      type: 'filter',
+                                      surfaces: {
+                                        ...prev.surfaces,
+                                        watch:
+                                          prev.type === 'highlighter' ? true : prev.surfaces.watch,
+                                      },
+                                    }
+                                  : prev
+                              )
+                            }
+                          >
+                            <UiIcon name="eye-off" size={12} />
+                            <span>Hide</span>
+                          </button>
+                          <button
+                            type="button"
+                            className={`segmented-btn ${
+                              editDraft.type === 'highlighter' ? 'segmented-btn--highlight' : ''
+                            }`}
+                            aria-pressed={editDraft.type === 'highlighter'}
+                            onClick={() =>
+                              setEditDraft((prev) =>
+                                prev
+                                  ? {
+                                      ...prev,
+                                      type: 'highlighter',
+                                      surfaces: { ...prev.surfaces, watch: false },
+                                    }
+                                  : prev
+                              )
+                            }
+                          >
+                            <UiIcon name="sparkles" size={12} />
+                            <span>Highlight</span>
+                          </button>
+                        </div>
+
+                        <input
+                          className="input input--sm"
+                          placeholder="Rule label (optional)"
+                          aria-label={`Edit ${rule.name} label`}
+                          value={editDraft.name}
+                          onChange={(e) =>
+                            setEditDraft((prev) => (prev ? { ...prev, name: e.target.value } : prev))
+                          }
+                        />
+
+                        <input
+                          className="input input--sm"
+                          placeholder="Keywords, phrases, or channels (comma-separated)"
+                          aria-label={`Edit ${rule.name} keywords`}
+                          value={editDraft.keywordsText}
+                          onChange={(e) =>
+                            setEditDraft((prev) =>
+                              prev ? { ...prev, keywordsText: e.target.value } : prev
+                            )
+                          }
+                          required
+                        />
+
+                        <ThresholdPicker
+                          compact
+                          threshold={editDraft.threshold}
+                          advancedMode={advancedMode}
+                          ariaLabelPrefix={`Edit ${rule.name}`}
+                          onChange={(val) =>
+                            setEditDraft((prev) => (prev ? { ...prev, threshold: val } : prev))
+                          }
+                        />
+
+                        <SourcePicker
+                          compact
+                          modalities={editDraft.modalities}
+                          ariaLabelPrefix={`Edit ${rule.name}`}
+                          visionAvailable={visionAvailable}
+                          visionDisabledReason={visionDisabledReason}
+                          onToggle={(key, nextVal) =>
+                            setEditDraft((prev) =>
+                              prev
+                                ? {
+                                    ...prev,
+                                    modalities: { ...prev.modalities, [key]: nextVal },
+                                  }
+                                : prev
+                            )
+                          }
+                        />
+
+                        {editDraft.type === 'highlighter' && (
+                          <GlowColorPicker
+                            color={editDraft.glowColor}
+                            ariaLabelPrefix={`Edit ${rule.name}`}
+                            onChange={(hex) =>
+                              setEditDraft((prev) => (prev ? { ...prev, glowColor: hex } : prev))
+                            }
+                          />
+                        )}
+
+                        {advancedMode && (
+                          <div className="rule-edit-surfaces">
+                            <span className="muted" style={{ fontSize: 11 }}>
+                              Surfaces
+                            </span>
+                            <div
+                              className="rule-edit-surface-grid"
+                              role="group"
+                              aria-label={`Edit ${rule.name} surfaces`}
+                            >
+                              {visibleSurfaces.map((surf) => {
+                                const active = Boolean(editDraft.surfaces[surf.key]);
+                                return (
+                                  <button
+                                    key={surf.key}
+                                    type="button"
+                                    className={`source-chip ${active ? 'source-chip--active' : ''}`}
+                                    aria-pressed={active}
+                                    onClick={() =>
+                                      setEditDraft((prev) =>
+                                        prev
+                                          ? {
+                                              ...prev,
+                                              surfaces: { ...prev.surfaces, [surf.key]: !active },
+                                            }
+                                          : prev
+                                      )
+                                    }
+                                  >
+                                    <UiIcon name={active ? 'check' : 'plus'} size={10} />
+                                    <span>{surf.label}</span>
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        )}
+
+                        <div className="rule-edit-actions">
+                          <button
+                            type="button"
+                            className="btn btn-sm btn-ghost"
+                            onClick={cancelEditingRule}
+                          >
+                            <UiIcon name="x" size={12} />
+                            <span>Cancel</span>
+                          </button>
+                          <button
+                            type="submit"
+                            className={`btn btn-sm ${editDraft.type === 'filter' ? 'btn-hide' : 'btn-primary'}`}
+                            disabled={!canSaveEdit}
+                          >
+                            <UiIcon name="check" size={12} />
+                            <span>Save changes</span>
+                          </button>
+                        </div>
+                      </form>
+                    );
+                  }
+
+                  const effectiveThreshold = draftThresholds[rule.id] ?? rule.threshold;
+                  return (
+                    <div key={rule.id} className="rule-row rule-row--stack">
+                      <div className="rule-row-top">
+                        <div className="rule-row-info">
+                          <div className="rule-row-title">
+                            {rule.type === 'highlighter' && (
+                              <span className="color-dot" style={{ background: rule.glowColor }} />
+                            )}
+                            <span
+                              className={`badge ${
+                                rule.type === 'filter' ? 'badge-hide' : 'badge-highlight'
+                              }`}
+                            >
+                              {rule.type === 'filter' ? 'Hide' : 'Highlight'}
+                            </span>
+                            <span
+                              style={{
+                                overflow: 'hidden',
+                                textOverflow: 'ellipsis',
+                                whiteSpace: 'nowrap',
+                              }}
+                            >
+                              {rule.name}
+                            </span>
+                          </div>
+                          <div className="rule-row-keywords">{rule.keywords.join(', ')}</div>
+                        </div>
+
+                        <div className="rule-row-inline-controls">
+                          <label className="switch">
+                            <input
+                              type="checkbox"
+                              checked={rule.enabled}
+                              onChange={(e) => void toggleRule(rule.id, e.target.checked)}
+                            />
+                            <span className="switch-track" />
+                          </label>
+                          <button
+                            type="button"
+                            className="btn btn-ghost btn-icon"
+                            onClick={() => startEditingRule(rule)}
+                            title="Edit rule"
+                            aria-label={`Edit ${rule.name}`}
+                          >
+                            <UiIcon name="pencil" size={13} />
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-ghost btn-icon"
+                            onClick={() => void deleteRule(rule.id)}
+                            title="Remove"
+                            aria-label={`Remove ${rule.name}`}
+                          >
+                            <UiIcon name="trash" size={13} />
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="rule-row-threshold">
+                        <ThresholdPicker
+                          compact
+                          threshold={effectiveThreshold}
+                          advancedMode={advancedMode}
+                          ariaLabelPrefix={rule.name}
+                          onChange={(val) => handleRuleThresholdInput(rule.id, val)}
+                          onCommit={(val) => void commitRuleThreshold(rule.id, val)}
+                        />
+                        <SourcePicker
+                          compact
+                          modalities={rule.modalities}
+                          ariaLabelPrefix={rule.name}
+                          visionAvailable={visionAvailable}
+                          visionDisabledReason={visionDisabledReason}
+                          onToggle={(key, nextVal) =>
+                            void handleRuleModalityToggle(rule.id, key, nextVal)
+                          }
+                        />
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
             )}
           </div>
-        </div>
-      ) : (
-        <div className="card-soft popup-open-yt">
-          <span className="muted" style={{ fontSize: 12 }}>
-            Live page stats appear on YouTube
-          </span>
-          <button type="button" className="btn btn-sm btn-primary" onClick={openYouTubeTab}>
-            <UiIcon name="youtube" size={14} />
-            <span>Open YouTube</span>
-          </button>
-        </div>
-      )}
-
-      <div className="builtin-panel">
-        <button
-          type="button"
-          className="builtin-panel-header"
-          aria-expanded={builtInOpen}
-          aria-controls="popup-builtin-rules"
-          onClick={() => setBuiltInOpen((prev) => !prev)}
-        >
-          <span className="builtin-panel-title">
-            <UiIcon
-              name="chevron-right"
-              size={13}
-              className={`builtin-panel-chevron ${builtInOpen ? 'builtin-panel-chevron--open' : ''}`}
-            />
-            <UiIcon name="shield-check" size={14} className="builtin-panel-icon" />
-            <span>Built-in Rules</span>
-          </span>
-          <span
-            className={`badge ${enabledBuiltInCount > 0 ? 'badge-highlight' : 'badge-neutral'}`}
-          >
-            {enabledBuiltInCount}/{BUILT_IN_RULES.length} active
-          </span>
-        </button>
-
-        {builtInOpen && (
-          <div id="popup-builtin-rules" className="builtin-panel-body">
-            {BUILT_IN_RULES.map((def) => {
-              const enabled = isBuiltInRuleEnabled(def, settings);
-              const showVisionNote = def.engineKind === 'hybrid' && enabled && !visionActive;
-              return (
-                <div key={def.id} className="builtin-item">
-                  <div className="builtin-item-top">
-                    <div className="rule-row-info">
-                      <div className="rule-row-title">
-                        <span
-                          className={`badge ${
-                            def.type === 'filter' ? 'badge-hide' : 'badge-highlight'
-                          }`}
-                        >
-                          {def.type === 'filter' ? 'Hide' : 'Highlight'}
-                        </span>
-                        <span>{def.name}</span>
-                        <span className="badge badge-neutral builtin-surface-badge">
-                          {def.popupSurfaceLabel}
-                        </span>
-                      </div>
-                      <div className="rule-row-keywords">{def.shortDescription}</div>
-                    </div>
-                    <label
-                      className="switch"
-                      title={enabled ? `Disable ${def.name}` : `Enable ${def.name}`}
-                    >
-                      <input
-                        type="checkbox"
-                        aria-label={def.name}
-                        checked={enabled}
-                        onChange={(e) => void toggleBuiltInRule(def.settingKey, e.target.checked)}
-                      />
-                      <span className="switch-track" />
-                    </label>
-                  </div>
-                  {showVisionNote && (
-                    <div className="builtin-ai-note">
-                      18+ flags &amp; text active now — enable Visual Smart AI in Dashboard to also
-                      screen thumbnails &amp; Watch frames.
-                    </div>
-                  )}
-                </div>
-              );
-            })}
-          </div>
         )}
-      </div>
 
-      <form
-        className="card"
-        style={{ padding: 13, display: 'flex', flexDirection: 'column', gap: 9 }}
-        onSubmit={(e) => void handleQuickAdd(e)}
-      >
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-          <strong style={{ fontSize: 13 }}>Add a topic</strong>
-          {snapshot?.activeWatchContext && (
-            <button
-              type="button"
-              className="btn btn-sm btn-ghost"
-              style={{ padding: '2px 7px', fontSize: 11 }}
-              onClick={prefillFromCurrentVideo}
-              title={snapshot.activeWatchContext.title}
+        {activeTab === 'new-rule' && (
+          <div
+            id="popup-panel-new-rule"
+            role="tabpanel"
+            aria-labelledby="popup-tab-new-rule"
+            className="popup-tab-panel"
+          >
+            <form
+              className="card popup-new-rule-form"
+              onSubmit={(e) => void handleQuickAdd(e)}
             >
-              <UiIcon name="video" size={12} />
-              <span>+ From this video</span>
-            </button>
-          )}
-        </div>
-
-        <div className="segmented">
-          <button
-            type="button"
-            className={`segmented-btn ${quickType === 'filter' ? 'segmented-btn--hide' : ''}`}
-            onClick={() => setQuickType('filter')}
-          >
-            <UiIcon name="eye-off" size={13} />
-            <span>Hide topic</span>
-          </button>
-          <button
-            type="button"
-            className={`segmented-btn ${
-              quickType === 'highlighter' ? 'segmented-btn--highlight' : ''
-            }`}
-            onClick={() => setQuickType('highlighter')}
-          >
-            <UiIcon name="sparkles" size={13} />
-            <span>Highlight topic</span>
-          </button>
-        </div>
-
-        {advancedMode && (
-          <input
-            className="input"
-            placeholder="Custom rule label (optional)"
-            value={quickName}
-            onChange={(e) => setQuickName(e.target.value)}
-          />
-        )}
-
-        <input
-          className="input"
-          placeholder={
-            quickType === 'filter'
-              ? 'e.g. spoilers, politics, spiders'
-              : 'e.g. woodworking, coding, jazz'
-          }
-          value={quickKeywords}
-          onChange={(e) => setQuickKeywords(e.target.value)}
-          required
-        />
-
-        <ThresholdPicker
-          threshold={quickThreshold}
-          advancedMode={advancedMode}
-          ariaLabelPrefix="New topic"
-          onChange={setQuickThreshold}
-        />
-
-        <SourcePicker
-          modalities={quickModalities}
-          ariaLabelPrefix="New topic"
-          hint={visionAvailable ? quickVisualHint : null}
-          visionAvailable={visionAvailable}
-          visionDisabledReason={visionDisabledReason}
-          onToggle={(key, nextVal) => {
-            if (key === 'visual') {
-              quickVisualManualRef.current = true;
-              setQuickVisualHint(null);
-            }
-            setQuickModalities((prev) => ({ ...prev, [key]: nextVal }));
-          }}
-        />
-
-        {quickType === 'highlighter' && (
-          <GlowColorPicker
-            color={quickColor}
-            ariaLabelPrefix="New topic"
-            onChange={setQuickColor}
-          />
-        )}
-
-        <button
-          type="submit"
-          className={`btn btn-sm ${quickType === 'filter' ? 'btn-hide' : 'btn-primary'}`}
-          disabled={
-            !SOURCE_OPTIONS.some((s) => quickModalities[s.key] && (s.key !== 'visual' || visionAvailable))
-          }
-        >
-          <UiIcon name={quickType === 'filter' ? 'eye-off' : 'sparkles'} size={13} />
-          <span>{quickType === 'filter' ? 'Hide this topic' : 'Highlight this topic'}</span>
-        </button>
-      </form>
-
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 7 }}>
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-          <span className="field-label">
-            Your topics {snapshot && snapshot.rules.length > 0 ? `(${snapshot.rules.length})` : ''}
-          </span>
-          {snapshot && snapshot.rules.length > 0 && (
-            <button
-              type="button"
-              className="btn btn-sm btn-ghost"
-              style={{ padding: '2px 6px', fontSize: 11 }}
-              onClick={openDashboardTab}
-            >
-              <UiIcon name="pencil" size={11} />
-              <span>Edit all</span>
-            </button>
-          )}
-        </div>
-
-        {!snapshot || snapshot.rules.length === 0 ? (
-          <div className="card-soft muted" style={{ textAlign: 'center', fontSize: 12 }}>
-            No topics added yet. Type anything you want to hide or highlight above.
-          </div>
-        ) : (
-          <div className={`rule-list ${editDraft ? 'rule-list--editing' : ''}`}>
-            {snapshot.rules.map((rule) => {
-              const isEditing = editDraft?.id === rule.id;
-              if (isEditing && editDraft) {
-                const parsedEditKeywords = editDraft.keywordsText
-                  .split(/[,\n;]+/)
-                  .map((k) => k.trim())
-                  .filter(Boolean);
-                const canSaveEdit =
-                  parsedEditKeywords.length > 0 &&
-                  SOURCE_OPTIONS.some(
-                    (s) => editDraft.modalities[s.key] && (s.key !== 'visual' || visionAvailable)
-                  );
-                const visibleSurfaces = SURFACE_OPTIONS.filter(
-                  (s) => !s.filterOnly || editDraft.type === 'filter'
-                );
-
-                return (
-                  <form
-                    key={rule.id}
-                    className="rule-row rule-row--stack rule-row--editing"
-                    aria-label={`Edit ${rule.name}`}
-                    onSubmit={(e) => void handleInlineEditSave(e, rule)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Escape') {
-                        e.preventDefault();
-                        cancelEditingRule();
-                      }
-                    }}
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                <strong style={{ fontSize: 13 }}>New Rule</strong>
+                {snapshot?.activeWatchContext && (
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-ghost"
+                    style={{ padding: '2px 7px', fontSize: 11 }}
+                    onClick={prefillFromCurrentVideo}
+                    title={snapshot.activeWatchContext.title}
                   >
-                    <div className="rule-edit-header">
-                      <span className="rule-edit-heading">
-                        <UiIcon name="pencil" size={12} />
-                        <span>Edit topic</span>
-                      </span>
-                      <button
-                        type="button"
-                        className="btn btn-ghost btn-icon"
-                        onClick={cancelEditingRule}
-                        title="Cancel editing"
-                        aria-label={`Cancel editing ${rule.name}`}
-                      >
-                        <UiIcon name="x" size={13} />
-                      </button>
-                    </div>
+                    <UiIcon name="video" size={12} />
+                    <span>+ From this video</span>
+                  </button>
+                )}
+              </div>
 
-                    <div className="segmented segmented--sm">
-                      <button
-                        type="button"
-                        className={`segmented-btn ${editDraft.type === 'filter' ? 'segmented-btn--hide' : ''}`}
-                        aria-pressed={editDraft.type === 'filter'}
-                        onClick={() =>
-                          setEditDraft((prev) =>
-                            prev
-                              ? {
-                                  ...prev,
-                                  type: 'filter',
-                                  surfaces: {
-                                    ...prev.surfaces,
-                                    watch:
-                                      prev.type === 'highlighter' ? true : prev.surfaces.watch,
-                                  },
-                                }
-                              : prev
-                          )
-                        }
-                      >
-                        <UiIcon name="eye-off" size={12} />
-                        <span>Hide</span>
-                      </button>
-                      <button
-                        type="button"
-                        className={`segmented-btn ${
-                          editDraft.type === 'highlighter' ? 'segmented-btn--highlight' : ''
-                        }`}
-                        aria-pressed={editDraft.type === 'highlighter'}
-                        onClick={() =>
-                          setEditDraft((prev) =>
-                            prev
-                              ? {
-                                  ...prev,
-                                  type: 'highlighter',
-                                  surfaces: { ...prev.surfaces, watch: false },
-                                }
-                              : prev
-                          )
-                        }
-                      >
-                        <UiIcon name="sparkles" size={12} />
-                        <span>Highlight</span>
-                      </button>
-                    </div>
+              <div className="segmented">
+                <button
+                  type="button"
+                  className={`segmented-btn ${quickType === 'filter' ? 'segmented-btn--hide' : ''}`}
+                  onClick={() => setQuickType('filter')}
+                >
+                  <UiIcon name="eye-off" size={13} />
+                  <span>Hide topic</span>
+                </button>
+                <button
+                  type="button"
+                  className={`segmented-btn ${
+                    quickType === 'highlighter' ? 'segmented-btn--highlight' : ''
+                  }`}
+                  onClick={() => setQuickType('highlighter')}
+                >
+                  <UiIcon name="sparkles" size={13} />
+                  <span>Highlight topic</span>
+                </button>
+              </div>
 
-                    <input
-                      className="input input--sm"
-                      placeholder="Rule label (optional)"
-                      aria-label={`Edit ${rule.name} label`}
-                      value={editDraft.name}
-                      onChange={(e) =>
-                        setEditDraft((prev) => (prev ? { ...prev, name: e.target.value } : prev))
-                      }
-                    />
+              {advancedMode && (
+                <input
+                  className="input"
+                  placeholder="Custom rule label (optional)"
+                  value={quickName}
+                  onChange={(e) => setQuickName(e.target.value)}
+                />
+              )}
 
-                    <input
-                      className="input input--sm"
-                      placeholder="Keywords, phrases, or channels (comma-separated)"
-                      aria-label={`Edit ${rule.name} keywords`}
-                      value={editDraft.keywordsText}
-                      onChange={(e) =>
-                        setEditDraft((prev) =>
-                          prev ? { ...prev, keywordsText: e.target.value } : prev
-                        )
-                      }
-                      required
-                    />
+              <input
+                className="input"
+                placeholder={
+                  quickType === 'filter'
+                    ? 'e.g. spoilers, politics, spiders'
+                    : 'e.g. woodworking, coding, jazz'
+                }
+                value={quickKeywords}
+                onChange={(e) => setQuickKeywords(e.target.value)}
+                required
+              />
 
-                    <ThresholdPicker
-                      compact
-                      threshold={editDraft.threshold}
-                      advancedMode={advancedMode}
-                      ariaLabelPrefix={`Edit ${rule.name}`}
-                      onChange={(val) =>
-                        setEditDraft((prev) => (prev ? { ...prev, threshold: val } : prev))
-                      }
-                    />
+              <ThresholdPicker
+                threshold={quickThreshold}
+                advancedMode={advancedMode}
+                ariaLabelPrefix="New topic"
+                onChange={setQuickThreshold}
+              />
 
-                    <SourcePicker
-                      compact
-                      modalities={editDraft.modalities}
-                      ariaLabelPrefix={`Edit ${rule.name}`}
-                      visionAvailable={visionAvailable}
-                      visionDisabledReason={visionDisabledReason}
-                      onToggle={(key, nextVal) =>
-                        setEditDraft((prev) =>
-                          prev
-                            ? {
-                                ...prev,
-                                modalities: { ...prev.modalities, [key]: nextVal },
-                              }
-                            : prev
-                        )
-                      }
-                    />
+              <SourcePicker
+                modalities={quickModalities}
+                ariaLabelPrefix="New topic"
+                hint={visionAvailable ? quickVisualHint : null}
+                visionAvailable={visionAvailable}
+                visionDisabledReason={visionDisabledReason}
+                onToggle={(key, nextVal) => {
+                  if (key === 'visual') {
+                    quickVisualManualRef.current = true;
+                    setQuickVisualHint(null);
+                  }
+                  setQuickModalities((prev) => ({ ...prev, [key]: nextVal }));
+                }}
+              />
 
-                    {editDraft.type === 'highlighter' && (
-                      <GlowColorPicker
-                        color={editDraft.glowColor}
-                        ariaLabelPrefix={`Edit ${rule.name}`}
-                        onChange={(hex) =>
-                          setEditDraft((prev) => (prev ? { ...prev, glowColor: hex } : prev))
-                        }
-                      />
-                    )}
+              {quickType === 'highlighter' && (
+                <GlowColorPicker
+                  color={quickColor}
+                  ariaLabelPrefix="New topic"
+                  onChange={setQuickColor}
+                />
+              )}
 
-                    {advancedMode && (
-                      <div className="rule-edit-surfaces">
-                        <span className="muted" style={{ fontSize: 11 }}>
-                          Surfaces
-                        </span>
-                        <div
-                          className="rule-edit-surface-grid"
-                          role="group"
-                          aria-label={`Edit ${rule.name} surfaces`}
-                        >
-                          {visibleSurfaces.map((surf) => {
-                            const active = Boolean(editDraft.surfaces[surf.key]);
-                            return (
-                              <button
-                                key={surf.key}
-                                type="button"
-                                className={`source-chip ${active ? 'source-chip--active' : ''}`}
-                                aria-pressed={active}
-                                onClick={() =>
-                                  setEditDraft((prev) =>
-                                    prev
-                                      ? {
-                                          ...prev,
-                                          surfaces: { ...prev.surfaces, [surf.key]: !active },
-                                        }
-                                      : prev
-                                  )
-                                }
-                              >
-                                <UiIcon name={active ? 'check' : 'plus'} size={10} />
-                                <span>{surf.label}</span>
-                              </button>
-                            );
-                          })}
+              <button
+                type="submit"
+                className={`btn btn-sm ${quickType === 'filter' ? 'btn-hide' : 'btn-primary'}`}
+                disabled={
+                  !SOURCE_OPTIONS.some((s) => quickModalities[s.key] && (s.key !== 'visual' || visionAvailable))
+                }
+              >
+                <UiIcon name={quickType === 'filter' ? 'eye-off' : 'sparkles'} size={13} />
+                <span>{quickType === 'filter' ? 'Hide this topic' : 'Highlight this topic'}</span>
+              </button>
+            </form>
+          </div>
+        )}
+
+        {activeTab === 'builtin' && (
+          <div
+            id="popup-panel-builtin"
+            role="tabpanel"
+            aria-labelledby="popup-tab-builtin"
+            className="popup-tab-panel"
+          >
+            <div className="popup-section-header">
+              <span className="field-label">Built-in Rules</span>
+              <span
+                className={`badge ${enabledBuiltInCount > 0 ? 'badge-highlight' : 'badge-neutral'}`}
+              >
+                {enabledBuiltInCount}/{BUILT_IN_RULES.length} active
+              </span>
+            </div>
+
+            <div id="popup-builtin-rules" className="popup-builtin-list">
+              {BUILT_IN_RULES.map((def) => {
+                const enabled = isBuiltInRuleEnabled(def, settings);
+                const showVisionNote = def.engineKind === 'hybrid' && enabled && !visionActive;
+                return (
+                  <div key={def.id} className="popup-builtin-card">
+                    <div className="builtin-item-top">
+                      <div className="rule-row-info">
+                        <div className="rule-row-title">
+                          <span
+                            className={`badge ${
+                              def.type === 'filter' ? 'badge-hide' : 'badge-highlight'
+                            }`}
+                          >
+                            {def.type === 'filter' ? 'Hide' : 'Highlight'}
+                          </span>
+                          <span>{def.name}</span>
+                          <span className="badge badge-neutral builtin-surface-badge">
+                            {def.popupSurfaceLabel}
+                          </span>
+                        </div>
+                        <div className="rule-row-keywords" style={{ whiteSpace: 'normal' }}>
+                          {def.shortDescription}
                         </div>
                       </div>
-                    )}
-
-                    <div className="rule-edit-actions">
-                      <button
-                        type="button"
-                        className="btn btn-sm btn-ghost"
-                        onClick={cancelEditingRule}
+                      <label
+                        className="switch"
+                        title={enabled ? `Disable ${def.name}` : `Enable ${def.name}`}
                       >
-                        <UiIcon name="x" size={12} />
-                        <span>Cancel</span>
-                      </button>
-                      <button
-                        type="submit"
-                        className={`btn btn-sm ${editDraft.type === 'filter' ? 'btn-hide' : 'btn-primary'}`}
-                        disabled={!canSaveEdit}
-                      >
-                        <UiIcon name="check" size={12} />
-                        <span>Save changes</span>
-                      </button>
-                    </div>
-                  </form>
-                );
-              }
-
-              const effectiveThreshold = draftThresholds[rule.id] ?? rule.threshold;
-              return (
-                <div key={rule.id} className="rule-row rule-row--stack">
-                  <div className="rule-row-top">
-                    <div className="rule-row-info">
-                      <div className="rule-row-title">
-                        {rule.type === 'highlighter' && (
-                          <span className="color-dot" style={{ background: rule.glowColor }} />
-                        )}
-                        <span
-                          className={`badge ${
-                            rule.type === 'filter' ? 'badge-hide' : 'badge-highlight'
-                          }`}
-                        >
-                          {rule.type === 'filter' ? 'Hide' : 'Highlight'}
-                        </span>
-                        <span
-                          style={{
-                            overflow: 'hidden',
-                            textOverflow: 'ellipsis',
-                            whiteSpace: 'nowrap',
-                          }}
-                        >
-                          {rule.name}
-                        </span>
-                      </div>
-                      <div className="rule-row-keywords">{rule.keywords.join(', ')}</div>
-                    </div>
-
-                    <div className="rule-row-inline-controls">
-                      <label className="switch">
                         <input
                           type="checkbox"
-                          checked={rule.enabled}
-                          onChange={(e) => void toggleRule(rule.id, e.target.checked)}
+                          aria-label={def.name}
+                          checked={enabled}
+                          onChange={(e) => void toggleBuiltInRule(def.settingKey, e.target.checked)}
                         />
                         <span className="switch-track" />
                       </label>
-                      <button
-                        type="button"
-                        className="btn btn-ghost btn-icon"
-                        onClick={() => startEditingRule(rule)}
-                        title="Edit rule"
-                        aria-label={`Edit ${rule.name}`}
-                      >
-                        <UiIcon name="pencil" size={13} />
-                      </button>
-                      <button
-                        type="button"
-                        className="btn btn-ghost btn-icon"
-                        onClick={() => void deleteRule(rule.id)}
-                        title="Remove"
-                        aria-label={`Remove ${rule.name}`}
-                      >
-                        <UiIcon name="trash" size={13} />
-                      </button>
                     </div>
+                    {showVisionNote && (
+                      <div className="builtin-ai-note">
+                        18+ flags &amp; text active now — enable Visual Smart AI in Dashboard to also
+                        screen thumbnails &amp; Watch frames.
+                      </div>
+                    )}
                   </div>
-
-                  <div className="rule-row-threshold">
-                    <ThresholdPicker
-                      compact
-                      threshold={effectiveThreshold}
-                      advancedMode={advancedMode}
-                      ariaLabelPrefix={rule.name}
-                      onChange={(val) => handleRuleThresholdInput(rule.id, val)}
-                      onCommit={(val) => void commitRuleThreshold(rule.id, val)}
-                    />
-                    <SourcePicker
-                      compact
-                      modalities={rule.modalities}
-                      ariaLabelPrefix={rule.name}
-                      visionAvailable={visionAvailable}
-                      visionDisabledReason={visionDisabledReason}
-                      onToggle={(key, nextVal) =>
-                        void handleRuleModalityToggle(rule.id, key, nextVal)
-                      }
-                    />
-                  </div>
-                </div>
-              );
-            })}
+                );
+              })}
+            </div>
           </div>
         )}
       </div>

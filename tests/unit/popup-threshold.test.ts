@@ -17,6 +17,7 @@ import {
   type Rule,
 } from '../../src/shared/types';
 import { PopupApp } from '../../src/ui/popup/App';
+import { THEME_STORAGE_KEY } from '../../src/ui/shared/theme';
 
 (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -96,6 +97,16 @@ function createMockChrome(
   return { store, chromeMock };
 }
 
+function clickPopupTab(container: HTMLElement, tabLabel: 'My Rules' | 'New Rule' | 'Built-in Rules'): void {
+  const tabBtn = [...container.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find((b) =>
+    b.textContent?.includes(tabLabel)
+  );
+  if (!tabBtn) {
+    throw new Error(`Popup tab "${tabLabel}" not found`);
+  }
+  tabBtn.click();
+}
+
 function setInputValue(input: HTMLInputElement, value: string): void {
   const proto = HTMLInputElement.prototype;
   const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
@@ -109,6 +120,8 @@ describe('Popup Rule Threshold Picker', () => {
   let root: Root | null = null;
 
   beforeEach(() => {
+    window.localStorage.clear();
+    delete document.documentElement.dataset.theme;
     container = document.createElement('div');
     document.body.appendChild(container);
   });
@@ -120,6 +133,8 @@ describe('Popup Rule Threshold Picker', () => {
       });
       root = null;
     }
+    window.localStorage.clear();
+    delete document.documentElement.dataset.theme;
     container.remove();
     vi.restoreAllMocks();
   });
@@ -156,11 +171,9 @@ describe('Popup Rule Threshold Picker', () => {
     // No range sliders in Easy mode
     expect(container.querySelectorAll('input[type="range"]')).toHaveLength(0);
 
-    // 3 sensitivity groups: New topic + Spoilers + Cooking
-    const newTopicGroup = container.querySelector('[aria-label="New topic sensitivity"]')!;
+    // My Rules tab is active by default: 2 saved sensitivity groups (Spoilers + Cooking)
     const spoilersGroup = container.querySelector('[aria-label="Spoilers sensitivity"]')!;
     const cookingGroup = container.querySelector('[aria-label="Cooking sensitivity"]')!;
-    expect(newTopicGroup.querySelectorAll('button')).toHaveLength(3);
     expect(spoilersGroup.querySelectorAll('button')).toHaveLength(3);
     expect(cookingGroup.querySelectorAll('button')).toHaveLength(3);
 
@@ -194,7 +207,12 @@ describe('Popup Rule Threshold Picker', () => {
     });
     expect((store[STORAGE_KEYS.RULES] as Rule[]).find((r) => r.id === r1.id)?.threshold).toBe(0.7);
 
-    // Pick "Strict" in the quick-add form and add a new topic -> created with 0.85 threshold
+    // Switch to New Rule tab, pick "Strict", add a new topic -> created with 0.85 and auto-returns to My Rules
+    await act(async () => {
+      clickPopupTab(container, 'New Rule');
+    });
+    const newTopicGroup = container.querySelector('[aria-label="New topic sensitivity"]')!;
+    expect(newTopicGroup.querySelectorAll('button')).toHaveLength(3);
     const newStrict = [...newTopicGroup.querySelectorAll('button')].find(
       (b) => b.textContent === 'Strict'
     )!;
@@ -213,6 +231,7 @@ describe('Popup Rule Threshold Picker', () => {
     const added = rulesAfterAdd.find((r) => r.keywords.includes('chess'));
     expect(added).toBeDefined();
     expect(added?.threshold).toBe(0.85);
+    expect(container.querySelector('#popup-panel-my-rules')).not.toBeNull();
   });
 
   it('renders percentage sliders for new topics and every saved rule in Advanced mode', async () => {
@@ -231,14 +250,11 @@ describe('Popup Rule Threshold Picker', () => {
     // No Easy-mode 3-button preset groups in Advanced mode
     expect(container.querySelector('[aria-label="Spoilers sensitivity"]')).toBeNull();
 
-    // 3 sliders: New topic + Spoilers + Cooking
-    const newSlider = container.querySelector<HTMLInputElement>('input[aria-label="New topic threshold"]')!;
+    // 2 saved rule sliders on My Rules tab: Spoilers + Cooking
     const spoilersSlider = container.querySelector<HTMLInputElement>('input[aria-label="Spoilers threshold"]')!;
     const cookingSlider = container.querySelector<HTMLInputElement>('input[aria-label="Cooking threshold"]')!;
-    expect(newSlider).not.toBeNull();
     expect(spoilersSlider).not.toBeNull();
     expect(cookingSlider).not.toBeNull();
-    expect(newSlider.value).toBe('0.7');
     expect(spoilersSlider.value).toBe('0.7');
     expect(cookingSlider.value).toBe('0.85');
 
@@ -256,6 +272,14 @@ describe('Popup Rule Threshold Picker', () => {
     const rulesAfterSlide = store[STORAGE_KEYS.RULES] as Rule[];
     expect(rulesAfterSlide.find((r) => r.id === r1.id)?.threshold).toBe(0.77);
     expect(rulesAfterSlide.find((r) => r.id === r2.id)?.threshold).toBe(0.85);
+
+    // New Rule tab renders New topic threshold slider
+    await act(async () => {
+      clickPopupTab(container, 'New Rule');
+    });
+    const newSlider = container.querySelector<HTMLInputElement>('input[aria-label="New topic threshold"]')!;
+    expect(newSlider).not.toBeNull();
+    expect(newSlider.value).toBe('0.7');
 
     const footer = container.querySelector('.popup-footer');
     expect(footer?.textContent).toContain(`v${packageJson.version}`);
@@ -288,7 +312,7 @@ describe('Popup Rule Threshold Picker', () => {
     });
     expect(afterAtomic.find((r) => r.id === rHighlight.id)?.modalities.visual).toBe(true);
 
-    // 2. Render popup and verify source chips for New topic + every saved rule
+    // 2. Render popup and verify source chips for saved rules on My Rules tab
     root = createRoot(container);
     await act(async () => {
       root!.render(React.createElement(PopupApp));
@@ -297,18 +321,10 @@ describe('Popup Rule Threshold Picker', () => {
       await Promise.resolve();
     });
 
-    const newSourcesGroup = container.querySelector('[aria-label="New topic sources"]')!;
     const musicSourcesGroup = container.querySelector('[aria-label="Music sources"]')!;
     const animeSourcesGroup = container.querySelector('[aria-label="Anime sources"]')!;
 
     // Both Hide and Highlight rules show all 5 sources (Title, Category, Desc/Tags, Thumbnails, Captions)
-    expect([...newSourcesGroup.querySelectorAll('button')].map((b) => b.textContent)).toEqual([
-      'Title',
-      'Category',
-      'Desc/Tags',
-      'Thumbnails',
-      'Captions',
-    ]);
     expect([...musicSourcesGroup.querySelectorAll('button')].map((b) => b.textContent)).toEqual([
       'Title',
       'Category',
@@ -323,10 +339,6 @@ describe('Popup Rule Threshold Picker', () => {
       'Thumbnails',
       'Captions',
     ]);
-    // Creator and saved rule source buttons must use identical chip classes so their 3+2 layout stays identical
-    expect(
-      [...newSourcesGroup.querySelectorAll('button')].map((b) => b.classList.contains('source-chip--sm'))
-    ).toEqual([false, false, false, false, false]);
     expect(
       [...animeSourcesGroup.querySelectorAll('button')].map((b) => b.classList.contains('source-chip--sm'))
     ).toEqual([false, false, false, false, false]);
@@ -356,7 +368,21 @@ describe('Popup Rule Threshold Picker', () => {
     expect(rulesAfterEdit.find((r) => r.id === rFilter.id)?.modalities.description).toBe(true);
     expect(rulesAfterEdit.find((r) => r.id === rFilter.id)?.modalities.visual).toBe(false);
 
-    // 4. Configure sources BEFORE creation: switch to Highlight topic, turn off Thumbnails, and create "music"
+    // 4. Switch to New Rule tab, configure sources BEFORE creation: switch to Highlight topic, turn off Thumbnails, and create "music"
+    await act(async () => {
+      clickPopupTab(container, 'New Rule');
+    });
+    const newSourcesGroup = container.querySelector('[aria-label="New topic sources"]')!;
+    expect([...newSourcesGroup.querySelectorAll('button')].map((b) => b.textContent)).toEqual([
+      'Title',
+      'Category',
+      'Desc/Tags',
+      'Thumbnails',
+      'Captions',
+    ]);
+    expect(
+      [...newSourcesGroup.querySelectorAll('button')].map((b) => b.classList.contains('source-chip--sm'))
+    ).toEqual([false, false, false, false, false]);
     const highlightTabBtn = [...container.querySelectorAll('form .segmented-btn')].find(
       (b) => b.textContent === 'Highlight topic'
     ) as HTMLButtonElement;
@@ -400,7 +426,10 @@ describe('Popup Rule Threshold Picker', () => {
       captions: true,
     });
 
-    // 5. Turning off all visible sources disables form submission cleanly
+    // 5. Turning off all visible sources in New Rule disables form submission cleanly
+    await act(async () => {
+      clickPopupTab(container, 'New Rule');
+    });
     const resetButtons = [...container.querySelectorAll('[aria-label="New topic sources"] button')];
     const submitBtn = container.querySelector<HTMLButtonElement>('form button[type="submit"]')!;
     expect(submitBtn.disabled).toBe(false);
@@ -420,6 +449,9 @@ describe('Popup Rule Threshold Picker', () => {
       });
       await act(async () => {
         await Promise.resolve();
+      });
+      await act(async () => {
+        clickPopupTab(container, 'New Rule');
       });
 
       const kwInput = container.querySelector<HTMLInputElement>('form input[required]')!;
@@ -544,7 +576,7 @@ describe('Popup Rule Threshold Picker', () => {
     expect(container.textContent).not.toContain('400');
   });
 
-  it('renders a decorative inline SVG icon inside every Popup button', async () => {
+  it('renders a decorative inline SVG icon inside every Popup button across all three tabs', async () => {
     const r1 = createNewRule({ name: 'Spoilers', type: 'filter', keywords: ['spoiler'] });
     const r2 = createNewRule({ name: 'Jazz', type: 'highlighter', keywords: ['jazz'] });
     createMockChrome([r1, r2], false, { pageStats: null });
@@ -557,21 +589,38 @@ describe('Popup Rule Threshold Picker', () => {
       await Promise.resolve();
     });
 
-    // Switch quick-add to Highlight topic to also reveal glow color swatch buttons
+    const assertAllButtonsHaveIcons = (tabName: string) => {
+      const buttons = [...container.querySelectorAll<HTMLButtonElement>('button')];
+      expect(buttons.length).toBeGreaterThan(5);
+      for (const btn of buttons) {
+        const icon = btn.querySelector('svg[data-ui-icon]');
+        expect(
+          icon,
+          `Missing icon in ${tabName} popup button "${btn.textContent || btn.getAttribute('aria-label')}"`
+        ).not.toBeNull();
+        expect(icon?.getAttribute('aria-hidden')).toBe('true');
+      }
+    };
+
+    assertAllButtonsHaveIcons('My Rules');
+
+    // Switch to New Rule and also toggle Highlight topic to reveal glow color swatch buttons
+    await act(async () => {
+      clickPopupTab(container, 'New Rule');
+    });
     const highlightBtn = [...container.querySelectorAll<HTMLButtonElement>('button')].find(
       (b) => b.textContent === 'Highlight topic'
     )!;
     await act(async () => {
       highlightBtn.click();
     });
+    assertAllButtonsHaveIcons('New Rule');
 
-    const buttons = [...container.querySelectorAll<HTMLButtonElement>('button')];
-    expect(buttons.length).toBeGreaterThan(10);
-    for (const btn of buttons) {
-      const icon = btn.querySelector('svg[data-ui-icon]');
-      expect(icon, `Missing icon in popup button "${btn.textContent || btn.getAttribute('aria-label')}"`).not.toBeNull();
-      expect(icon?.getAttribute('aria-hidden')).toBe('true');
-    }
+    // Switch to Built-in Rules tab
+    await act(async () => {
+      clickPopupTab(container, 'Built-in Rules');
+    });
+    assertAllButtonsHaveIcons('Built-in Rules');
   });
 
   it('supports editing saved rules in place in the Popup (label, keywords, type, threshold, sources, glow, surfaces, cancel/escape)', async () => {
@@ -750,12 +799,10 @@ describe('Popup Rule Threshold Picker', () => {
       return thumbBtn;
     };
 
-    const newThumbBtn = checkDisabledThumbButton('[aria-label="New topic sources"]');
     const savedThumbBtn = checkDisabledThumbButton('[aria-label="Spiders sources"]');
 
     // Clicking disabled Thumbnail button does not alter saved rule.modalities.visual
     await act(async () => {
-      newThumbBtn.click();
       savedThumbBtn.click();
       await Promise.resolve();
     });
@@ -766,6 +813,16 @@ describe('Popup Rule Threshold Picker', () => {
       container.querySelector<HTMLButtonElement>('button[aria-label="Edit Spiders"]')!.click();
     });
     checkDisabledThumbButton('[aria-label="Edit Spiders sources"]');
+
+    // New Rule tab also shows Thumbnails disabled with tooltip
+    await act(async () => {
+      clickPopupTab(container, 'New Rule');
+    });
+    const newThumbBtn = checkDisabledThumbButton('[aria-label="New topic sources"]');
+    await act(async () => {
+      newThumbBtn.click();
+      await Promise.resolve();
+    });
 
     // Case 2: Smart AI disabled (aiEnabled: false) also disables Thumbnails
     store[STORAGE_KEYS.SETTINGS] = {
@@ -924,5 +981,216 @@ describe('Popup Rule Threshold Picker', () => {
     const loadingBanner = container.querySelector('.popup-download-banner')!;
     expect(loadingBanner.textContent).toContain('Getting Smart AI ready · 74%');
     expect(loadingBanner.textContent).toContain('Loading Vision AI');
+  });
+
+  it('replaces the brand green dot with the state-aware extension icon and organizes controls into 3 tabs with a pinned footer', async () => {
+    // 1. Active state -> icon48.png, no .status-dot
+    createMockChrome([], false, {
+      settings: { masterEnabled: true, aiEnabled: true },
+      modelStatus: { state: 'ready' },
+    });
+
+    root = createRoot(container);
+    await act(async () => {
+      root!.render(React.createElement(PopupApp));
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(container.querySelector('.status-dot')).toBeNull();
+    const brandIcon = container.querySelector<HTMLImageElement>('.popup-brand img.brand-icon')!;
+    expect(brandIcon).not.toBeNull();
+    expect(brandIcon.getAttribute('src')).toContain('icon48.png');
+    expect(brandIcon.getAttribute('data-brand-icon-mode')).toBe('active');
+
+    // Empty My Rules tab offers "+ Create a rule" shortcut into New Rule tab
+    expect(container.querySelector('#popup-panel-my-rules')).not.toBeNull();
+    expect(container.querySelector('#popup-panel-new-rule')).toBeNull();
+    expect(container.querySelector('#popup-panel-builtin')).toBeNull();
+    const createCta = [...container.querySelectorAll<HTMLButtonElement>('#popup-panel-my-rules button')].find(
+      (b) => b.textContent?.includes('Create a rule')
+    )!;
+    expect(createCta).toBeDefined();
+    await act(async () => {
+      createCta.click();
+    });
+    expect(container.querySelector('#popup-panel-new-rule')).not.toBeNull();
+
+    // 2. Busy state -> icon_busy48.png; Paused state -> icon_disabled48.png
+    await act(async () => {
+      root!.unmount();
+    });
+    createMockChrome([], false, {
+      settings: { masterEnabled: true, aiEnabled: true },
+      modelStatus: { state: 'downloading', downloadProgress: 30 },
+    });
+    root = createRoot(container);
+    await act(async () => {
+      root!.render(React.createElement(PopupApp));
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    const busyIcon = container.querySelector<HTMLImageElement>('.popup-brand img.brand-icon')!;
+    expect(busyIcon.getAttribute('src')).toContain('icon_busy48.png');
+    expect(busyIcon.getAttribute('data-brand-icon-mode')).toBe('busy');
+
+    await act(async () => {
+      root!.unmount();
+    });
+    const manyRules = Array.from({ length: 25 }, (_, i) =>
+      createNewRule({ name: `Topic ${i + 1}`, type: 'filter', keywords: [`kw${i + 1}`] })
+    );
+    createMockChrome(manyRules, false, {
+      settings: { masterEnabled: false, aiEnabled: true },
+      modelStatus: { state: 'ready' },
+    });
+    root = createRoot(container);
+    await act(async () => {
+      root!.render(React.createElement(PopupApp));
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    const disabledIcon = container.querySelector<HTMLImageElement>('.popup-brand img.brand-icon')!;
+    expect(disabledIcon.getAttribute('src')).toContain('icon_disabled48.png');
+    expect(disabledIcon.getAttribute('data-brand-icon-mode')).toBe('disabled');
+
+    // Footer sits directly under .popup-root outside .popup-body scroll container even with 25 rules
+    const popupRoot = container.querySelector('.popup-root')!;
+    const popupBody = container.querySelector('.popup-body')!;
+    const popupFooter = container.querySelector('.popup-footer')!;
+    expect(popupFooter.parentElement).toBe(popupRoot);
+    expect(popupBody.contains(popupFooter)).toBe(false);
+    expect(container.querySelectorAll('.popup-body .rule-row')).toHaveLength(25);
+    expect(container.querySelector('#popup-tab-my-rules')?.textContent).toContain('25');
+
+    // Switching to Built-in Rules keeps footer outside .popup-body
+    await act(async () => {
+      clickPopupTab(container, 'Built-in Rules');
+    });
+    expect(container.querySelector('#popup-panel-builtin')).not.toBeNull();
+    expect(container.querySelector('.popup-footer')?.parentElement).toBe(popupRoot);
+  });
+
+  it('syncs Light/Dark theme with browser preference by default and persists manual override in localStorage', async () => {
+    // Mock browser preference = light initially
+    Object.defineProperty(window, 'matchMedia', {
+      writable: true,
+      configurable: true,
+      value: vi.fn().mockImplementation((query: string) => ({
+        matches: query === '(prefers-color-scheme: light)',
+        media: query,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      })),
+    });
+
+    createMockChrome([], false);
+    root = createRoot(container);
+    await act(async () => {
+      root!.render(React.createElement(PopupApp));
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    // No manual override -> data-theme unset (CSS prefers-color-scheme: light applies), button offers switching to dark
+    expect(document.documentElement.dataset.theme).toBeUndefined();
+    expect(window.localStorage.getItem(THEME_STORAGE_KEY)).toBeNull();
+    const toDarkBtn = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Switch to dark mode"]'
+    )!;
+    expect(toDarkBtn).not.toBeNull();
+    expect(toDarkBtn.querySelector('svg[data-ui-icon="moon"]')).not.toBeNull();
+
+    // Click toggle -> overrides to dark and persists in localStorage
+    await act(async () => {
+      toDarkBtn.click();
+    });
+    expect(document.documentElement.dataset.theme).toBe('dark');
+    expect(window.localStorage.getItem(THEME_STORAGE_KEY)).toBe('dark');
+
+    const toLightBtn = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Switch to light mode"]'
+    )!;
+    expect(toLightBtn).not.toBeNull();
+    expect(toLightBtn.querySelector('svg[data-ui-icon="sun"]')).not.toBeNull();
+
+    // Click toggle again -> switches back to light and persists in localStorage
+    await act(async () => {
+      toLightBtn.click();
+    });
+    expect(document.documentElement.dataset.theme).toBe('light');
+    expect(window.localStorage.getItem(THEME_STORAGE_KEY)).toBe('light');
+  });
+
+  it('places the Set up Smart AI banner below the header and above Open YouTube / page stats, and renders the compact New Rule form', async () => {
+    createMockChrome([], false, {
+      pageStats: null,
+      settings: { masterEnabled: true, aiEnabled: true },
+      modelStatus: { state: 'not_downloaded', visionReady: false },
+    });
+
+    root = createRoot(container);
+    await act(async () => {
+      root!.render(React.createElement(PopupApp));
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    const popupTop = container.querySelector('.popup-top')!;
+    const header = popupTop.querySelector('.popup-header')!;
+    const setupBanner = popupTop.querySelector('.popup-setup-banner')!;
+    const openYt = popupTop.querySelector('.popup-open-yt')!;
+    expect(setupBanner).not.toBeNull();
+    expect(setupBanner.textContent).toContain('Set up Smart AI');
+    expect(container.querySelector('.popup-body .popup-setup-banner')).toBeNull();
+    expect(
+      header.compareDocumentPosition(setupBanner) & Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeTruthy();
+    expect(
+      setupBanner.compareDocumentPosition(openYt) & Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeTruthy();
+
+    await act(async () => {
+      clickPopupTab(container, 'New Rule');
+    });
+    expect(container.querySelector('#popup-panel-new-rule form.popup-new-rule-form')).not.toBeNull();
+
+    // Also verify placement directly above .popup-stats-section on YouTube tabs
+    await act(async () => {
+      root!.unmount();
+    });
+    createMockChrome([], false, {
+      pageStats: {
+        route: 'feed',
+        pageType: 'home',
+        videosBlocked: 1,
+        videosHighlighted: 2,
+        videosScanned: 5,
+        avgInferenceMs: 4,
+        ruleSetHash: 'h-home',
+      },
+      settings: { masterEnabled: true, aiEnabled: true },
+      modelStatus: { state: 'not_downloaded', visionReady: false },
+    });
+    root = createRoot(container);
+    await act(async () => {
+      root!.render(React.createElement(PopupApp));
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    const ytTop = container.querySelector('.popup-top')!;
+    const ytBanner = ytTop.querySelector('.popup-setup-banner')!;
+    const ytStats = ytTop.querySelector('.popup-stats-section')!;
+    expect(
+      ytBanner.compareDocumentPosition(ytStats) & Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeTruthy();
   });
 });

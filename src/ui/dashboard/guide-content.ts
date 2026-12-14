@@ -131,7 +131,7 @@ export const DASHBOARD_TAB_GUIDES: Record<DashboardTabKey, TabGuideSpec> = {
         items: [
           {
             label: 'Built-in Rules selector',
-            text: 'Open the dedicated Built-in Rules tab in the left sidebar (or expand the collapsible Built-in Rules panel in the toolbar popup) to toggle maintained presets like Hide Ads in Shorts and Hide NSFW Content without cluttering My Topics.',
+            text: 'Open the dedicated Built-in Rules tab in the left sidebar (or switch to the Built-in Rules tab in the toolbar popup) to toggle maintained presets like Hide Ads in Shorts and Hide NSFW Content without cluttering My Topics.',
           },
           {
             label: 'Mix, Music & Live cards',
@@ -168,7 +168,7 @@ export const DASHBOARD_TAB_GUIDES: Record<DashboardTabKey, TabGuideSpec> = {
     shortLabel: 'Built-in',
     heading: 'Using Built-in Rules',
     intro:
-      'Built-in Rules are ready-to-use filters maintained by OneVision. Toggle them here or from the collapsible Built-in Rules selector in the toolbar popup—updates apply live to open YouTube tabs.',
+      'Built-in Rules are ready-to-use filters maintained by OneVision. Toggle them here or from the Built-in Rules tab in the toolbar popup—updates apply live to open YouTube tabs.',
     sections: [
       {
         id: 'builtin-overview',
@@ -401,8 +401,12 @@ export const DASHBOARD_TAB_GUIDES: Record<DashboardTabKey, TabGuideSpec> = {
 
 export const GLOBAL_QUICK_TIPS: GuideItem[] = [
   {
-    label: 'Popup quick controls & toolbar icon states',
-    text: 'The OneVision toolbar icon reflects live status at a glance: blue when active, yellow-dot busy while Smart AI is downloading, loading, or clearing cache (checks pause cleanly until ready), and grey when OneVision is turned off. Click it on YouTube to see live "This page" rule-matched stats (or click "Open YouTube" from other tabs), toggle OneVision on/off, expand Built-in Rules (Hide Ads in Shorts, Hide NSFW Content), add or edit topics, or adjust sensitivity and sources.',
+    label: 'Popup tabs, theme & icon states',
+    text: 'The OneVision icon in the toolbar and UI header reflects live status at a glance: blue when active, yellow-dot busy while Smart AI is downloading, loading, or clearing cache (checks pause cleanly until ready), and grey when OneVision is turned off. Click the toolbar icon to see live "This page" counts (or "Open YouTube" from other tabs), switch across the My Rules, New Rule, and Built-in Rules tabs, or toggle OneVision, Light/Dark theme, and Advanced mode in the pinned footer.',
+  },
+  {
+    label: 'Light/Dark theme & GitHub links',
+    text: 'The Popup and Dashboard follow your browser\'s Light or Dark mode automatically. Click the Sun/Moon button in the header to override it anytime. Use the GitHub and Bug buttons in the bottom-left Dashboard sidebar to visit the repository or report an issue.',
   },
   {
     label: 'Advanced mode',

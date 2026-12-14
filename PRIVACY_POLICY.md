@@ -42,7 +42,7 @@ Everything OneVision keeps is stored in your browser profile on your device:
 - chrome.storage.local: your rules, settings, and cumulative counts.
 - IndexedDB: cached embeddings, each stored with the video ID it relates to (up to the limit you set, 5,000 videos by default); Activity history (up to the limit you set, 1,000 entries by default); diagnostic logs (up to 4,000 entries by default); and temporary progress data while a model pack downloads.
 - Cache Storage: downloaded AI model files.
-- localStorage: minor interface state, such as whether the Guide panel is collapsed.
+- localStorage: minor interface state, such as whether the Guide panel is collapsed and your light/dark theme preference.
 
 Information retrieved from YouTube is also held briefly in memory while OneVision runs. Frames and images are processed in memory only. Stored information remains until it is replaced under these limits, you delete it, or you uninstall OneVision; your browser removes the extension's storage when you uninstall it. Because the embedding cache and Activity history list videos that appeared on your YouTube pages, they reflect part of your YouTube browsing.
 

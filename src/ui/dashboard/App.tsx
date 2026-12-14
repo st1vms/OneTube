@@ -10,16 +10,20 @@ import {
   GEMMA_REQUIRED_NOTICE,
   GEMMA_TERMS_URL,
   hasAcceptedConsent,
+  ISSUES_URL,
   NON_AFFILIATION_DISCLAIMER,
   PRIVACY_POLICY_URL,
+  REPO_URL,
   TERMS_OF_USE_URL,
 } from '../../shared/legal';
 import type { UiSnapshotResponse } from '../../shared/messages';
 import { saveSettings } from '../../shared/storage';
 import { APP_VERSION } from '../../shared/version';
 import { fetchUiSnapshot } from '../shared/api';
+import { BrandIcon } from '../shared/BrandIcon';
 import { ConsentGate } from '../shared/ConsentGate';
 import { UiIcon } from '../shared/Icons';
+import { useUiTheme } from '../shared/theme';
 import { BuiltInRulesView } from './BuiltInRulesView';
 import { GuidePanel } from './GuidePanel';
 import type { DashboardTabKey } from './guide-content';
@@ -38,6 +42,7 @@ function readInitialGuideCollapsed(): boolean {
 }
 
 export function DashboardApp(): React.JSX.Element {
+  const { resolvedTheme, toggleTheme } = useUiTheme();
   const [tab, setTab] = useState<DashboardTabKey>('rules');
   const [snapshot, setSnapshot] = useState<UiSnapshotResponse | null>(null);
   const [guideCollapsed, setGuideCollapsed] = useState<boolean>(readInitialGuideCollapsed);
@@ -136,25 +141,41 @@ export function DashboardApp(): React.JSX.Element {
   const advancedMode = snapshot.settings.advancedMode ?? false;
   const masterEnabled = snapshot.settings.masterEnabled ?? true;
   const enabledBuiltInCount = countEnabledBuiltInRules(snapshot.settings);
+  const themeToggleLabel =
+    resolvedTheme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode';
 
   return (
     <div className={`dash-shell ${guideCollapsed ? 'dash-shell--guide-collapsed' : ''}`}>
       <aside className="dash-sidebar">
         <div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <span
-              className={`status-dot ${masterEnabled ? 'status-dot--on' : 'status-dot--off'}`}
+          <div className="dash-brand-row">
+            <BrandIcon
+              size={24}
+              masterEnabled={masterEnabled}
+              aiEnabled={snapshot.settings.aiEnabled}
+              modelState={snapshot.modelStatus.state}
             />
             <span style={{ fontSize: 17, fontWeight: 800, letterSpacing: '-0.02em' }}>
               OneVision
             </span>
-            <span
-              className="badge badge-neutral"
-              style={{ marginLeft: 'auto', fontSize: 11 }}
-              title={`OneVision v${APP_VERSION}`}
-            >
-              v{APP_VERSION}
-            </span>
+            <div className="dash-brand-actions">
+              <span
+                className="badge badge-neutral"
+                style={{ fontSize: 11 }}
+                title={`OneVision v${APP_VERSION}`}
+              >
+                v{APP_VERSION}
+              </span>
+              <button
+                type="button"
+                className="btn btn-sm btn-ghost btn-icon"
+                onClick={toggleTheme}
+                title={themeToggleLabel}
+                aria-label={themeToggleLabel}
+              >
+                <UiIcon name={resolvedTheme === 'dark' ? 'sun' : 'moon'} size={14} />
+              </button>
+            </div>
           </div>
           <div className="muted" style={{ fontSize: 12, marginTop: 3 }}>
             Private, on-device YouTube AI filter &amp; highlighter
@@ -301,6 +322,28 @@ export function DashboardApp(): React.JSX.Element {
               <UiIcon name="file-text" size={13} />
               <span>Privacy &amp; Legal</span>
             </button>
+            <div className="dash-links-row">
+              <a
+                href={REPO_URL}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="btn btn-sm btn-ghost dash-repo-btn"
+                title="Open OneVision GitHub repository"
+              >
+                <UiIcon name="github" size={14} />
+                <span>GitHub</span>
+              </a>
+              <a
+                href={ISSUES_URL}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="btn btn-sm btn-ghost btn-icon"
+                title="Report a bug on GitHub Issues"
+                aria-label="Report a bug on GitHub Issues"
+              >
+                <UiIcon name="bug" size={14} />
+              </a>
+            </div>
             <div className="dash-legal-disclaimer">
               Not affiliated with Google LLC or YouTube.
             </div>

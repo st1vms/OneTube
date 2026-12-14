@@ -252,11 +252,13 @@ describe('Built-in Rules Registry & Hide NSFW Content Scoring', () => {
   });
 });
 
-describe('Popup Collapsible Built-in Rules Selector', () => {
+describe('Popup Built-in Rules Tab', () => {
   let container: HTMLDivElement;
   let root: Root | null = null;
 
   beforeEach(() => {
+    window.localStorage.clear();
+    delete document.documentElement.dataset.theme;
     container = document.createElement('div');
     document.body.appendChild(container);
   });
@@ -268,11 +270,13 @@ describe('Popup Collapsible Built-in Rules Selector', () => {
       });
       root = null;
     }
+    window.localStorage.clear();
+    delete document.documentElement.dataset.theme;
     container.remove();
     vi.restoreAllMocks();
   });
 
-  it('replaces the standalone Hide Ads in Shorts row with a collapsible Built-in Rules selector supporting Hide Ads in Shorts and Hide NSFW Content', async () => {
+  it('places Built-in Rules in its dedicated Popup tab supporting Hide Ads in Shorts and Hide NSFW Content', async () => {
     const { store } = createMockPopupChrome(
       { hideShortsAds: false, hideNsfwContent: false },
       { state: 'not_downloaded', visionReady: false }
@@ -286,26 +290,25 @@ describe('Popup Collapsible Built-in Rules Selector', () => {
       await Promise.resolve();
     });
 
-    // Collapsed by default: shows Built-in Rules header with 0/2 active, NOT the standalone Hide Ads in Shorts row
-    const headerBtn = container.querySelector<HTMLButtonElement>('.builtin-panel-header')!;
-    expect(headerBtn).not.toBeNull();
-    expect(headerBtn.getAttribute('aria-expanded')).toBe('false');
-    expect(headerBtn.textContent).toContain('Built-in Rules');
-    expect(headerBtn.textContent).toContain('0/2 active');
+    // My Rules is active by default; Built-in Rules tab shows 0/2 count
+    const builtInTabBtn = container.querySelector<HTMLButtonElement>('#popup-tab-builtin')!;
+    expect(builtInTabBtn).not.toBeNull();
+    expect(builtInTabBtn.getAttribute('aria-selected')).toBe('false');
+    expect(builtInTabBtn.textContent).toContain('Built-in Rules');
+    expect(builtInTabBtn.textContent).toContain('0/2');
     expect(container.querySelector('#popup-builtin-rules')).toBeNull();
-    expect(container.textContent).not.toContain('Hide Ads in Shorts');
 
-    // Expand selector
+    // Switch to Built-in Rules tab
     await act(async () => {
-      headerBtn.click();
+      builtInTabBtn.click();
     });
-    expect(headerBtn.getAttribute('aria-expanded')).toBe('true');
+    expect(builtInTabBtn.getAttribute('aria-selected')).toBe('true');
     const body = container.querySelector('#popup-builtin-rules')!;
     expect(body).not.toBeNull();
     expect(body.textContent).toContain('Hide Ads in Shorts');
     expect(body.textContent).toContain('Hide NSFW Content');
 
-    // Toggle Hide Ads in Shorts ON -> persists hideShortsAds=true & updates count to 1/2 active
+    // Toggle Hide Ads in Shorts ON -> persists hideShortsAds=true & updates count to 1/2
     const shortsToggle = body.querySelector<HTMLInputElement>(
       'input[aria-label="Hide Ads in Shorts"]'
     )!;
@@ -321,16 +324,16 @@ describe('Popup Collapsible Built-in Rules Selector', () => {
       await Promise.resolve();
     });
     expect((store[STORAGE_KEYS.SETTINGS] as ExtensionSettings).hideShortsAds).toBe(true);
-    expect(headerBtn.textContent).toContain('1/2 active');
+    expect(builtInTabBtn.textContent).toContain('1/2');
 
-    // Toggle Hide NSFW Content ON -> persists hideNsfwContent=true, shows 2/2 active & Visual Smart AI hint
+    // Toggle Hide NSFW Content ON -> persists hideNsfwContent=true, shows 2/2 & Visual Smart AI hint
     await act(async () => {
       nsfwToggle.click();
       await Promise.resolve();
       await Promise.resolve();
     });
     expect((store[STORAGE_KEYS.SETTINGS] as ExtensionSettings).hideNsfwContent).toBe(true);
-    expect(headerBtn.textContent).toContain('2/2 active');
+    expect(builtInTabBtn.textContent).toContain('2/2');
     expect(body.textContent).toContain('18+ flags & text active now');
   });
 });

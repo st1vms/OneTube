@@ -2,7 +2,7 @@ import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import packageJson from '../../package.json';
-import { PRIVACY_POLICY_URL, TERMS_OF_USE_URL } from '../../src/shared/legal';
+import { ISSUES_URL, PRIVACY_POLICY_URL, REPO_URL, TERMS_OF_USE_URL } from '../../src/shared/legal';
 import type { UiSnapshotResponse } from '../../src/shared/messages';
 import { STORAGE_KEYS } from '../../src/shared/storage';
 import {
@@ -12,6 +12,7 @@ import {
   type Rule,
 } from '../../src/shared/types';
 import { DashboardApp } from '../../src/ui/dashboard/App';
+import { THEME_STORAGE_KEY } from '../../src/ui/shared/theme';
 
 (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -86,6 +87,7 @@ describe('Dashboard Right-Hand Guide & Tips Side Panel', () => {
 
   beforeEach(() => {
     window.localStorage.clear();
+    delete document.documentElement.dataset.theme;
     container = document.createElement('div');
     document.body.appendChild(container);
   });
@@ -97,6 +99,8 @@ describe('Dashboard Right-Hand Guide & Tips Side Panel', () => {
       });
       root = null;
     }
+    window.localStorage.clear();
+    delete document.documentElement.dataset.theme;
     container.remove();
     vi.restoreAllMocks();
   });
@@ -616,7 +620,7 @@ describe('Dashboard Right-Hand Guide & Tips Side Panel', () => {
 
     const assertAllButtonsHaveIcons = (contextLabel: string) => {
       const controls = [
-        ...container.querySelectorAll<HTMLElement>('button, label.btn'),
+        ...container.querySelectorAll<HTMLElement>('button, label.btn, a.btn'),
       ];
       expect(controls.length).toBeGreaterThan(0);
       for (const ctrl of controls) {
@@ -1083,5 +1087,65 @@ describe('Dashboard Right-Hand Guide & Tips Side Panel', () => {
     for (const btn of buttons) {
       expect(btn.querySelector('svg[data-ui-icon]')).not.toBeNull();
     }
+  });
+
+  it('renders the state-aware extension icon, Light/Dark theme switch, GitHub repo button, and Bug issues link in the Dashboard sidebar', async () => {
+    createMockChrome({ masterEnabled: true, aiEnabled: true }, { state: 'ready' });
+
+    root = createRoot(container);
+    await act(async () => {
+      root!.render(React.createElement(DashboardApp));
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    const sidebar = container.querySelector('.dash-sidebar')!;
+    expect(sidebar.querySelector('.status-dot')).toBeNull();
+    const brandIcon = sidebar.querySelector<HTMLImageElement>('img.brand-icon')!;
+    expect(brandIcon).not.toBeNull();
+    expect(brandIcon.getAttribute('src')).toContain('icon48.png');
+    expect(brandIcon.getAttribute('data-brand-icon-mode')).toBe('active');
+
+    // GitHub repository button & Bug issues icon link
+    const repoLink = sidebar.querySelector<HTMLAnchorElement>(`a[href="${REPO_URL}"]`)!;
+    const bugLink = sidebar.querySelector<HTMLAnchorElement>(`a[href="${ISSUES_URL}"]`)!;
+    expect(repoLink).not.toBeNull();
+    expect(repoLink.textContent).toContain('GitHub');
+    expect(repoLink.target).toBe('_blank');
+    expect(repoLink.rel).toContain('noopener');
+    expect(repoLink.querySelector('svg[data-ui-icon="github"]')).not.toBeNull();
+
+    expect(bugLink).not.toBeNull();
+    expect(bugLink.getAttribute('aria-label')).toBe('Report a bug on GitHub Issues');
+    expect(bugLink.target).toBe('_blank');
+    expect(bugLink.rel).toContain('noopener');
+    expect(bugLink.querySelector('svg[data-ui-icon="bug"]')).not.toBeNull();
+
+    // Theme toggle defaults to browser dark when matchMedia is absent -> clicking switches to light & persists
+    expect(document.documentElement.dataset.theme).toBeUndefined();
+    const toLightBtn = sidebar.querySelector<HTMLButtonElement>(
+      'button[aria-label="Switch to light mode"]'
+    )!;
+    expect(toLightBtn).not.toBeNull();
+    expect(toLightBtn.querySelector('svg[data-ui-icon="sun"]')).not.toBeNull();
+
+    await act(async () => {
+      toLightBtn.click();
+    });
+    expect(document.documentElement.dataset.theme).toBe('light');
+    expect(window.localStorage.getItem(THEME_STORAGE_KEY)).toBe('light');
+
+    const toDarkBtn = sidebar.querySelector<HTMLButtonElement>(
+      'button[aria-label="Switch to dark mode"]'
+    )!;
+    expect(toDarkBtn).not.toBeNull();
+    expect(toDarkBtn.querySelector('svg[data-ui-icon="moon"]')).not.toBeNull();
+
+    // Guide & Tips reflects updated 3-tab Popup, Light/Dark theme, and GitHub/Bug links
+    const guideText = container.querySelector('#dash-guide-panel')?.textContent ?? '';
+    expect(guideText).toContain('My Rules, New Rule, and Built-in Rules tabs');
+    expect(guideText).toContain('Light/Dark theme');
+    expect(guideText).toContain('GitHub and Bug buttons');
   });
 });

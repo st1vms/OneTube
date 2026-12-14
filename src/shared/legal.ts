@@ -1,6 +1,7 @@
 import type { ExtensionSettings } from './types';
 
 export const REPO_URL = 'https://github.com/st1vms/OneVision';
+export const ISSUES_URL = 'https://github.com/st1vms/OneVision/issues';
 export const PRIVACY_POLICY_URL = 'https://github.com/st1vms/OneVision/blob/main/PRIVACY_POLICY.md';
 export const TERMS_OF_USE_URL = 'https://github.com/st1vms/OneVision/blob/main/TERMS_OF_USE.md';
 export const GEMMA_TERMS_URL = 'https://ai.google.dev/gemma/terms';
