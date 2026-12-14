@@ -64,6 +64,7 @@ export class WatchPageMonitor {
   private noWatchVisualVectorsForHash = '';
   private hasAuthoritativeMetaTitle = false;
   private hasAuthoritativeMetaChannel = false;
+  private hasPageAuthoritativeMeta = false;
   private lastDispatchedMetaSig = '';
   private captionMatches: WatchCaptionMatch[] = [];
   private captionsReceivedForVideo = false;
@@ -221,6 +222,7 @@ export class WatchPageMonitor {
     this.isAgeRestricted = false;
     this.hasAuthoritativeMetaTitle = false;
     this.hasAuthoritativeMetaChannel = false;
+    this.hasPageAuthoritativeMeta = false;
     this.lastDispatchedMetaSig = '';
     this.dismissedRuleIds.clear();
     this.captionMatches = [];
@@ -298,6 +300,7 @@ export class WatchPageMonitor {
     this.isAgeRestricted = false;
     this.hasAuthoritativeMetaTitle = false;
     this.hasAuthoritativeMetaChannel = false;
+    this.hasPageAuthoritativeMeta = false;
     this.lastDispatchedMetaSig = '';
     this.captionMatches = [];
     this.captionsReceivedForVideo = false;
@@ -428,10 +431,15 @@ export class WatchPageMonitor {
       structuredInfo?: import('../../shared/types').StructuredVideoInfoItem[];
       isLive?: boolean;
       isAgeRestricted?: boolean;
+      metadataFromPage?: boolean;
     }
   ): void {
     if (!this.active || !this.videoId || videoId !== this.videoId) return;
     let changed = false;
+    if (meta.metadataFromPage && !this.hasPageAuthoritativeMeta) {
+      this.hasPageAuthoritativeMeta = true;
+      changed = true;
+    }
     if (meta.title && meta.title.trim()) {
       const nextTitle = meta.title.trim();
       this.hasAuthoritativeMetaTitle = true;
@@ -713,6 +721,7 @@ export class WatchPageMonitor {
       structuredInfo: this.structuredInfo.length > 0 ? this.structuredInfo : undefined,
       isLive: this.isLive || undefined,
       isAgeRestricted: this.isAgeRestricted || undefined,
+      metadataFromPage: this.hasPageAuthoritativeMeta || undefined,
       thumbnailUrl: buildFallbackThumbnailUrl(this.videoId),
       videoUrl: window.location.href,
       priority: 0,

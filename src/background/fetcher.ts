@@ -2,7 +2,6 @@ import { buildCardCaptionSegments, parseCaptions } from '../offscreen/caption-pa
 import {
   appendUniqueChaptersToDescription,
   extractHashtagsFromText,
-  extractMusicVideoIdsFromYouTubeData,
   extractStructuredVideoInfoFromInitialData,
   extractVerifiedMusicCategoryFromInitialData,
   extractYouTubeResponseIdentity,
@@ -64,7 +63,8 @@ export interface CardVideoMetadata {
     | 'web_player'
     | 'watch_html'
     | 'web_plus_watch_html'
-    | 'watch_next';
+    | 'watch_next'
+    | 'oembed';
 }
 
 export interface CardStructuredAttributionResult {
@@ -126,20 +126,312 @@ const cardCaptionsInFlight = new Map<string, Promise<CardCaptionsData | null>>()
 const TIMEDTEXT_CARD_COOLDOWN_MS = 90 * 1000;
 let consecutiveTimedtextCardBlocks = 0;
 let timedtextCardBlockedUntil = 0;
-const PLAYER_BOT_BLOCK_COOLDOWN_MS = 3 * 60 * 1000;
-let consecutivePlayerBotBlocks = 0;
-let playerBotBlockedUntil = 0;
 let cachedInnertubeApiKey: string | null = null;
 let cachedInnertubeClientVersion: string | null = null;
 const DEFAULT_WEB_CLIENT_VERSION = '2.20250101.00.00';
-const YT_INNERTUBE_DNR_RULE_ID = 1001;
-const YT_TIMEDTEXT_DNR_RULE_ID = 1002;
+
+export const YT_DNR_PLAYER_RULE_ID = 1001;
+export const YT_DNR_TIMEDTEXT_RULE_ID = 1002;
+export const YT_DNR_NEXT_RULE_ID = 1003;
+export const YT_DNR_TRANSCRIPT_RULE_ID = 1004;
+export const YT_DNR_RULE_IDS = [
+  YT_DNR_PLAYER_RULE_ID,
+  YT_DNR_TIMEDTEXT_RULE_ID,
+  YT_DNR_NEXT_RULE_ID,
+  YT_DNR_TRANSCRIPT_RULE_ID,
+] as const;
+
 let headerRuleInitPromise: Promise<void> | null = null;
+
+export type YouTubeRequestPriority = 'background' | 'user';
+
+export interface YouTubeRequestLimiterConfig {
+  lowTrafficMode: boolean;
+  maxConcurrent: number;
+  burst: number;
+  refillPerSec: number;
+  maxPerNavPerTab: number;
+}
+
+export interface YouTubeRateLimitState {
+  backoffActive: boolean;
+  backoffRemainingMs: number;
+  lowTrafficMode: boolean;
+  maxPerNavPerTab: number;
+}
+
+const BACKOFF_LADDER_MS = [60_000, 180_000, 600_000] as const;
+const MAX_TRACKED_NAV_BUDGETS = 100;
+
+function buildLimiterConfig(lowTrafficMode: boolean): YouTubeRequestLimiterConfig {
+  return lowTrafficMode
+    ? {
+        lowTrafficMode: true,
+        maxConcurrent: 1,
+        burst: 2,
+        refillPerSec: 1.5,
+        maxPerNavPerTab: 18,
+      }
+    : {
+        lowTrafficMode: false,
+        maxConcurrent: 2,
+        burst: 4,
+        refillPerSec: 2,
+        maxPerNavPerTab: 30,
+      };
+}
+
+function parseRetryAfterMs(retryAfterHeader?: string | null): number | null {
+  if (!retryAfterHeader) return null;
+  const trimmed = retryAfterHeader.trim();
+  if (!trimmed) return null;
+  const asSeconds = Number(trimmed);
+  if (Number.isFinite(asSeconds) && asSeconds > 0) {
+    return Math.min(600_000, Math.max(5_000, Math.round(asSeconds * 1000)));
+  }
+  const asDate = Date.parse(trimmed);
+  if (Number.isFinite(asDate)) {
+    const delta = asDate - Date.now();
+    if (delta > 0) return Math.min(600_000, Math.max(5_000, delta));
+  }
+  return null;
+}
+
+/**
+ * Global polite rate limiter & circuit breaker for all background `www.youtube.com` calls.
+ * Enforces:
+ * - Global concurrency cap (1 in Low-Traffic, 2 in Standard)
+ * - Token-bucket pacing (burst 2 @ 1.5 req/s in Low-Traffic; burst 4 @ 2 req/s in Standard)
+ * - Per-navigation per-tab background request budget (18 in Low-Traffic, 30 in Standard)
+ * - Immediate exponential backoff on first HTTP 429/503 (honoring `Retry-After`) or
+ *   2 consecutive 401/403/`LOGIN_REQUIRED` responses (60s -> 180s -> 600s).
+ */
+export class YouTubeRequestLimiter {
+  private config: YouTubeRequestLimiterConfig;
+  private tokens: number;
+  private lastRefillAt: number;
+  private activeCount = 0;
+  private waiters: Array<() => void> = [];
+  private backoffUntil = 0;
+  private backoffStep = 0;
+  private consecutiveAuthBlocks = 0;
+  private readonly navBudgetCounts = new Map<string, number>();
+  private readonly nowFn: () => number;
+  private readonly sleepFn: (ms: number) => Promise<void>;
+
+  constructor(options?: {
+    lowTrafficMode?: boolean;
+    nowFn?: () => number;
+    sleepFn?: (ms: number) => Promise<void>;
+  }) {
+    this.nowFn = options?.nowFn ?? (() => Date.now());
+    this.sleepFn =
+      options?.sleepFn ??
+      ((ms: number) => new Promise((resolve) => setTimeout(resolve, Math.max(0, ms))));
+    this.config = buildLimiterConfig(options?.lowTrafficMode ?? true);
+    this.tokens = this.config.burst;
+    this.lastRefillAt = this.nowFn();
+  }
+
+  public configure(lowTrafficMode: boolean): void {
+    const next = buildLimiterConfig(lowTrafficMode);
+    this.config = next;
+    this.tokens = Math.min(this.tokens, next.burst);
+    this.drainWaiters();
+  }
+
+  public getConfig(): YouTubeRequestLimiterConfig {
+    return { ...this.config };
+  }
+
+  public isBackoffActive(): boolean {
+    return this.nowFn() < this.backoffUntil;
+  }
+
+  public getState(): YouTubeRateLimitState {
+    const remaining = Math.max(0, this.backoffUntil - this.nowFn());
+    return {
+      backoffActive: remaining > 0,
+      backoffRemainingMs: remaining,
+      lowTrafficMode: this.config.lowTrafficMode,
+      maxPerNavPerTab: this.config.maxPerNavPerTab,
+    };
+  }
+
+  public getTabNavCount(tabBudgetKey: string): number {
+    return this.navBudgetCounts.get(tabBudgetKey) ?? 0;
+  }
+
+  public resetTabBudget(tabId: number): void {
+    const prefix = `${tabId}:`;
+    for (const key of this.navBudgetCounts.keys()) {
+      if (key.startsWith(prefix)) {
+        this.navBudgetCounts.delete(key);
+      }
+    }
+  }
+
+  public resetAll(): void {
+    this.tokens = this.config.burst;
+    this.lastRefillAt = this.nowFn();
+    this.activeCount = 0;
+    this.backoffUntil = 0;
+    this.backoffStep = 0;
+    this.consecutiveAuthBlocks = 0;
+    this.navBudgetCounts.clear();
+    const pending = this.waiters.splice(0, this.waiters.length);
+    for (const resolve of pending) resolve();
+  }
+
+  private refillTokens(): void {
+    const now = this.nowFn();
+    const elapsedSec = Math.max(0, (now - this.lastRefillAt) / 1000);
+    if (elapsedSec > 0) {
+      this.tokens = Math.min(
+        this.config.burst,
+        this.tokens + elapsedSec * this.config.refillPerSec
+      );
+      this.lastRefillAt = now;
+    }
+  }
+
+  private drainWaiters(): void {
+    while (this.activeCount < this.config.maxConcurrent && this.waiters.length > 0) {
+      const next = this.waiters.shift();
+      if (next) next();
+    }
+  }
+
+  public recordSuccess(): void {
+    this.consecutiveAuthBlocks = 0;
+    this.backoffStep = 0;
+  }
+
+  public recordRateLimit(status: number, retryAfterHeader?: string | null): number {
+    const ladderMs =
+      BACKOFF_LADDER_MS[Math.min(this.backoffStep, BACKOFF_LADDER_MS.length - 1)];
+    const retryAfterMs = parseRetryAfterMs(retryAfterHeader);
+    const durationMs = retryAfterMs ? Math.max(retryAfterMs, ladderMs) : ladderMs;
+    this.backoffStep = Math.min(this.backoffStep + 1, BACKOFF_LADDER_MS.length - 1);
+    this.backoffUntil = Math.max(this.backoffUntil, this.nowFn() + durationMs);
+    diagLog?.(
+      'network',
+      'warn',
+      'youtube_rate_limit_backoff',
+      'YouTube returned rate-limit response; pausing background requests temporarily',
+      {
+        httpStatus: status,
+        backoffMs: durationMs,
+        backoffStep: this.backoffStep,
+      }
+    );
+    return durationMs;
+  }
+
+  public recordAuthBlock(reason = 'auth_block'): number {
+    this.consecutiveAuthBlocks++;
+    if (this.consecutiveAuthBlocks < 2) {
+      return 0;
+    }
+    const ladderMs =
+      BACKOFF_LADDER_MS[Math.min(this.backoffStep, BACKOFF_LADDER_MS.length - 1)];
+    this.backoffStep = Math.min(this.backoffStep + 1, BACKOFF_LADDER_MS.length - 1);
+    this.backoffUntil = Math.max(this.backoffUntil, this.nowFn() + ladderMs);
+    diagLog?.(
+      'network',
+      'warn',
+      'youtube_auth_block_backoff',
+      'Repeated YouTube 401/403/LOGIN_REQUIRED responses; pausing background requests temporarily',
+      {
+        reason,
+        consecutiveBlocks: this.consecutiveAuthBlocks,
+        backoffMs: ladderMs,
+        backoffStep: this.backoffStep,
+      }
+    );
+    return ladderMs;
+  }
+
+  public async run<T>(
+    options: { priority?: YouTubeRequestPriority; tabBudgetKey?: string },
+    fn: () => Promise<T>
+  ): Promise<{ ok: true; value: T } | { ok: false; reason: 'backoff_active' | 'budget_exhausted' }> {
+    const priority = options.priority ?? 'background';
+    if (priority === 'background') {
+      if (this.isBackoffActive()) {
+        return { ok: false, reason: 'backoff_active' };
+      }
+      if (options.tabBudgetKey) {
+        const currentCount = this.navBudgetCounts.get(options.tabBudgetKey) ?? 0;
+        if (currentCount >= this.config.maxPerNavPerTab) {
+          return { ok: false, reason: 'budget_exhausted' };
+        }
+        if (
+          this.navBudgetCounts.size >= MAX_TRACKED_NAV_BUDGETS &&
+          !this.navBudgetCounts.has(options.tabBudgetKey)
+        ) {
+          const oldest = this.navBudgetCounts.keys().next().value;
+          if (oldest) this.navBudgetCounts.delete(oldest);
+        }
+        this.navBudgetCounts.set(options.tabBudgetKey, currentCount + 1);
+      }
+
+      while (this.activeCount >= this.config.maxConcurrent) {
+        await new Promise<void>((resolve) => {
+          this.waiters.push(resolve);
+        });
+      }
+      this.activeCount++;
+      try {
+        // Re-check backoff after waiting in queue
+        if (this.isBackoffActive()) {
+          return { ok: false, reason: 'backoff_active' };
+        }
+        this.refillTokens();
+        if (this.tokens < 1) {
+          const waitMs = Math.ceil(((1 - this.tokens) / this.config.refillPerSec) * 1000);
+          await this.sleepFn(waitMs);
+          this.refillTokens();
+          if (this.isBackoffActive()) {
+            return { ok: false, reason: 'backoff_active' };
+          }
+        }
+        this.tokens = Math.max(0, this.tokens - 1);
+        const value = await fn();
+        return { ok: true, value };
+      } finally {
+        this.activeCount = Math.max(0, this.activeCount - 1);
+        this.drainWaiters();
+      }
+    }
+
+    const value = await fn();
+    return { ok: true, value };
+  }
+}
+
+const youtubeRequestLimiter = new YouTubeRequestLimiter({ lowTrafficMode: true });
+
+export function configureYouTubeRequestLimiter(options: { lowTrafficMode: boolean }): void {
+  youtubeRequestLimiter.configure(options.lowTrafficMode);
+}
+
+export function getYouTubeRateLimitState(): YouTubeRateLimitState {
+  return youtubeRequestLimiter.getState();
+}
+
+export function resetTabNavigationBudget(tabId: number): void {
+  youtubeRequestLimiter.resetTabBudget(tabId);
+}
+
+export function resetYouTubeRequestLimiterForTests(): void {
+  youtubeRequestLimiter.resetAll();
+}
 
 /**
  * Remembers YouTube's live Innertube API key & WEB client version (bridged from ytcfg
- * in active YouTube tabs or extracted from /watch HTML) so Pass 2 /player, /next, and
- * /search requests match YouTube's live client config.
+ * in active YouTube tabs or extracted from /watch HTML) so Pass 2 /player and /next
+ * requests match YouTube's live client config.
  */
 export function setInnertubeClientConfig(config: {
   apiKey?: string | null;
@@ -235,10 +527,10 @@ function upsertCardMetaCache(videoId: string, incoming: CardVideoMetadata): Card
 
 /**
  * Chrome automatically attaches `Origin: chrome-extension://<id>` to POST fetches from
- * the extension service worker, which YouTube's `/youtubei/v1/*` endpoints reject with HTTP 403.
- * Register a dynamic declarativeNetRequest rule scoped strictly to our own extension
- * (`initiatorDomains: [chrome.runtime.id]`) so YouTube Innertube & timedtext caption requests
- * succeed without ever affecting user tabs.
+ * the extension service worker, which YouTube's Innertube endpoints reject with HTTP 403.
+ * Register dynamic declarativeNetRequest header rules narrowed to ONLY the exact endpoints
+ * OneVision uses (`player`, `next`, `get_transcript`, `timedtext`) and strictly scoped to our
+ * own extension (`initiatorDomains: [chrome.runtime.id]`) so user tabs are never affected.
  */
 export function ensureYouTubeInnertubeHeaderRule(): Promise<void> {
   if (headerRuleInitPromise) return headerRuleInitPromise;
@@ -252,38 +544,40 @@ export function ensureYouTubeInnertubeHeaderRule(): Promise<void> {
     }
     try {
       const extDomain = chrome.runtime.id;
+      const resourceTypes = [
+        chrome.declarativeNetRequest.ResourceType.XMLHTTPREQUEST,
+        chrome.declarativeNetRequest.ResourceType.OTHER,
+      ];
+      const innertubeHeaders: chrome.declarativeNetRequest.ModifyHeaderInfo[] = [
+        {
+          header: 'origin',
+          operation: chrome.declarativeNetRequest.HeaderOperation.SET,
+          value: 'https://www.youtube.com',
+        },
+        {
+          header: 'referer',
+          operation: chrome.declarativeNetRequest.HeaderOperation.SET,
+          value: 'https://www.youtube.com/',
+        },
+      ];
       await chrome.declarativeNetRequest.updateDynamicRules({
-        removeRuleIds: [YT_INNERTUBE_DNR_RULE_ID, YT_TIMEDTEXT_DNR_RULE_ID],
+        removeRuleIds: [...YT_DNR_RULE_IDS],
         addRules: [
           {
-            id: YT_INNERTUBE_DNR_RULE_ID,
+            id: YT_DNR_PLAYER_RULE_ID,
             priority: 1,
             action: {
               type: chrome.declarativeNetRequest.RuleActionType.MODIFY_HEADERS,
-              requestHeaders: [
-                {
-                  header: 'origin',
-                  operation: chrome.declarativeNetRequest.HeaderOperation.SET,
-                  value: 'https://www.youtube.com',
-                },
-                {
-                  header: 'referer',
-                  operation: chrome.declarativeNetRequest.HeaderOperation.SET,
-                  value: 'https://www.youtube.com/',
-                },
-              ],
+              requestHeaders: innertubeHeaders,
             },
             condition: {
-              urlFilter: '||www.youtube.com/youtubei/v1/',
+              urlFilter: '||www.youtube.com/youtubei/v1/player',
               initiatorDomains: [extDomain],
-              resourceTypes: [
-                chrome.declarativeNetRequest.ResourceType.XMLHTTPREQUEST,
-                chrome.declarativeNetRequest.ResourceType.OTHER,
-              ],
+              resourceTypes,
             },
           },
           {
-            id: YT_TIMEDTEXT_DNR_RULE_ID,
+            id: YT_DNR_TIMEDTEXT_RULE_ID,
             priority: 1,
             action: {
               type: chrome.declarativeNetRequest.RuleActionType.MODIFY_HEADERS,
@@ -302,15 +596,43 @@ export function ensureYouTubeInnertubeHeaderRule(): Promise<void> {
             condition: {
               urlFilter: '||www.youtube.com/api/timedtext',
               initiatorDomains: [extDomain],
-              resourceTypes: [
-                chrome.declarativeNetRequest.ResourceType.XMLHTTPREQUEST,
-                chrome.declarativeNetRequest.ResourceType.OTHER,
-              ],
+              resourceTypes,
+            },
+          },
+          {
+            id: YT_DNR_NEXT_RULE_ID,
+            priority: 1,
+            action: {
+              type: chrome.declarativeNetRequest.RuleActionType.MODIFY_HEADERS,
+              requestHeaders: innertubeHeaders,
+            },
+            condition: {
+              urlFilter: '||www.youtube.com/youtubei/v1/next',
+              initiatorDomains: [extDomain],
+              resourceTypes,
+            },
+          },
+          {
+            id: YT_DNR_TRANSCRIPT_RULE_ID,
+            priority: 1,
+            action: {
+              type: chrome.declarativeNetRequest.RuleActionType.MODIFY_HEADERS,
+              requestHeaders: innertubeHeaders,
+            },
+            condition: {
+              urlFilter: '||www.youtube.com/youtubei/v1/get_transcript',
+              initiatorDomains: [extDomain],
+              resourceTypes,
             },
           },
         ],
       });
-      diagLog?.('network', 'info', 'dnr_rules_registered', 'Registered YouTube Innertube & timedtext DNR header rules');
+      diagLog?.(
+        'network',
+        'info',
+        'dnr_rules_registered',
+        'Registered scoped YouTube DNR header rules for player, next, get_transcript, and timedtext'
+      );
     } catch (err) {
       headerRuleInitPromise = null;
       diagLog?.('network', 'error', 'dnr_rules_error', 'Failed registering YouTube DNR header rules', {
@@ -322,6 +644,35 @@ export function ensureYouTubeInnertubeHeaderRule(): Promise<void> {
   return headerRuleInitPromise;
 }
 
+/**
+ * Unregisters all dynamic YouTube DNR header rules when OneVision is paused,
+ * before first-run consent, or while Page-Data-Only mode is active.
+ */
+export async function removeYouTubeDnrRules(): Promise<void> {
+  headerRuleInitPromise = null;
+  if (
+    typeof chrome === 'undefined' ||
+    !chrome.declarativeNetRequest?.updateDynamicRules
+  ) {
+    return;
+  }
+  try {
+    await chrome.declarativeNetRequest.updateDynamicRules({
+      removeRuleIds: [...YT_DNR_RULE_IDS],
+    });
+    diagLog?.(
+      'network',
+      'info',
+      'dnr_rules_removed',
+      'Unregistered dynamic YouTube DNR header rules'
+    );
+  } catch (err) {
+    diagLog?.('network', 'warn', 'dnr_rules_remove_error', 'Failed removing YouTube DNR header rules', {
+      error: err instanceof Error ? err : String(err),
+    });
+  }
+}
+
 export async function areYouTubeDnrRulesRegistered(): Promise<boolean | undefined> {
   if (typeof chrome === 'undefined' || !chrome.declarativeNetRequest?.getDynamicRules) {
     return undefined;
@@ -329,7 +680,7 @@ export async function areYouTubeDnrRulesRegistered(): Promise<boolean | undefine
   try {
     const rules = await chrome.declarativeNetRequest.getDynamicRules();
     const ids = new Set(rules.map((r) => r.id));
-    return ids.has(YT_INNERTUBE_DNR_RULE_ID) && ids.has(YT_TIMEDTEXT_DNR_RULE_ID);
+    return YT_DNR_RULE_IDS.every((id) => ids.has(id));
   } catch {
     return undefined;
   }
@@ -894,7 +1245,11 @@ export function getCachedCardMetadata(videoId: string): CardVideoMetadata | null
 }
 
 export async function fetchVideoMetadataForCard(
-  videoId: string
+  videoId: string,
+  options?: {
+    priority?: YouTubeRequestPriority;
+    tabBudgetKey?: string;
+  }
 ): Promise<CardVideoMetadata | null> {
   if (!videoId || !/^[a-zA-Z0-9_-]{11}$/.test(videoId)) return null;
 
@@ -903,351 +1258,318 @@ export async function fetchVideoMetadataForCard(
     return cached.meta;
   }
 
+  const priority = options?.priority ?? 'background';
+  if (priority === 'background' && youtubeRequestLimiter.isBackoffActive()) {
+    return null;
+  }
+
   const inFlight = cardMetaInFlight.get(videoId);
   if (inFlight) return inFlight;
 
-  const fetchWithClient = async (
-    clientName: 'WEB',
-    clientVersion: string,
-    credentials: RequestCredentials
-  ): Promise<{ meta: CardVideoMetadata | null; botBlocked: boolean; hasRawCategory: boolean }> => {
-    try {
-      const res = await fetchWithTimeout(
-        buildInnertubeUrl('/youtubei/v1/player'),
-        {
-          method: 'POST',
-          credentials,
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({
-            videoId,
-            context: {
-              client: {
-                clientName,
-                clientVersion,
-                hl: 'en',
-                gl: 'US',
-              },
+  const fetchWithWebPlayer = async (
+    clientVersion: string
+  ): Promise<{ meta: CardVideoMetadata | null }> => {
+    const gated = await youtubeRequestLimiter.run(
+      { priority, tabBudgetKey: options?.tabBudgetKey },
+      async () => {
+        try {
+          const res = await fetchWithTimeout(
+            buildInnertubeUrl('/youtubei/v1/player'),
+            {
+              method: 'POST',
+              credentials: 'omit',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({
+                videoId,
+                context: {
+                  client: {
+                    clientName: 'WEB',
+                    clientVersion,
+                    hl: 'en',
+                    gl: 'US',
+                  },
+                },
+              }),
             },
-          }),
-        },
-        6000
-      );
-      if (!res.ok) {
-        return {
-          meta: null,
-          botBlocked: res.status === 401 || res.status === 403 || res.status === 429,
-          hasRawCategory: false,
-        };
-      }
+            6000
+          );
+          if (res.status === 429 || res.status === 503) {
+            youtubeRequestLimiter.recordRateLimit(res.status, res.headers.get('retry-after'));
+            return { meta: null };
+          }
+          if (res.status === 401 || res.status === 403) {
+            youtubeRequestLimiter.recordAuthBlock(`player_http_${res.status}`);
+            return { meta: null };
+          }
+          if (!res.ok) {
+            return { meta: null };
+          }
 
-      const data = (await res.json()) as {
-        playabilityStatus?: {
-          status?: string;
-          reason?: string;
-          desktopLegacyAgeGateReason?: unknown;
-        };
-        videoDetails?: {
-          channelId?: string;
-          title?: string;
-          author?: string;
-          shortDescription?: string;
-          keywords?: string[];
-          musicVideoType?: string;
-          isLive?: boolean;
-          isLiveContent?: boolean;
-        };
-        microformat?: {
-          playerMicroformatRenderer?: {
-            description?: { simpleText?: string; runs?: Array<{ text?: string }> };
-            category?: string;
-            isFamilySafe?: boolean;
-            liveBroadcastDetails?: { isLiveNow?: boolean };
+          const data = (await res.json()) as {
+            playabilityStatus?: {
+              status?: string;
+              reason?: string;
+              desktopLegacyAgeGateReason?: unknown;
+            };
+            videoDetails?: {
+              channelId?: string;
+              title?: string;
+              author?: string;
+              shortDescription?: string;
+              keywords?: string[];
+              musicVideoType?: string;
+              isLive?: boolean;
+              isLiveContent?: boolean;
+            };
+            microformat?: {
+              playerMicroformatRenderer?: {
+                description?: { simpleText?: string; runs?: Array<{ text?: string }> };
+                category?: string;
+                isFamilySafe?: boolean;
+                liveBroadcastDetails?: { isLiveNow?: boolean };
+              };
+            };
+            captions?: {
+              playerCaptionsTracklistRenderer?: {
+                captionTracks?: Array<{
+                  baseUrl?: string;
+                  languageCode?: string;
+                  name?: { simpleText?: string; runs?: Array<{ text?: string }> };
+                  kind?: string;
+                }>;
+              };
+            };
           };
-        };
-        captions?: {
-          playerCaptionsTracklistRenderer?: {
-            captionTracks?: Array<{
-              baseUrl?: string;
-              languageCode?: string;
-              name?: { simpleText?: string; runs?: Array<{ text?: string }> };
-              kind?: string;
-            }>;
+
+          const microDesc =
+            data.microformat?.playerMicroformatRenderer?.description?.simpleText ??
+            data.microformat?.playerMicroformatRenderer?.description?.runs
+              ?.map((r) => r.text ?? '')
+              .join('') ??
+            '';
+          const rawDesc = (data.videoDetails?.shortDescription || microDesc || '').trim();
+          const description = rawDesc.length > 2500 ? rawDesc.slice(0, 2500) : rawDesc;
+
+          const tags: string[] = [];
+          const seenPlayerTags = new Set<string>();
+          const pushPlayerTag = (candidate: unknown) => {
+            if (typeof candidate !== 'string' || tags.length >= 40) return;
+            const t = candidate.trim();
+            if (!t) return;
+            const k = t.toLocaleLowerCase();
+            if (seenPlayerTags.has(k)) return;
+            seenPlayerTags.add(k);
+            tags.push(t);
           };
-        };
-      };
+          if (Array.isArray(data.videoDetails?.keywords)) {
+            for (const k of data.videoDetails.keywords) pushPlayerTag(k);
+          }
+          // Preserve hashtags from the truncated tail when rawDesc exceeds 2500 chars
+          if (rawDesc.length > 2500) {
+            for (const ht of extractHashtagsFromText(rawDesc.slice(2500))) pushPlayerTag(ht);
+          }
 
-      const microDesc =
-        data.microformat?.playerMicroformatRenderer?.description?.simpleText ??
-        data.microformat?.playerMicroformatRenderer?.description?.runs
-          ?.map((r) => r.text ?? '')
-          .join('') ??
-        '';
-      const rawDesc = (data.videoDetails?.shortDescription || microDesc || '').trim();
-      const description = rawDesc.length > 2500 ? rawDesc.slice(0, 2500) : rawDesc;
+          const rawCategory = data.microformat?.playerMicroformatRenderer?.category;
+          const mvt = data.videoDetails?.musicVideoType;
+          const isMusicType = typeof mvt === 'string' && mvt.startsWith('MUSIC_VIDEO_TYPE_');
+          const title = data.videoDetails?.title?.trim() ?? '';
+          const channelName = data.videoDetails?.author?.trim() ?? '';
+          const isOfficialMusicTrack = Boolean(
+            isMusicType ||
+              isAutoGeneratedArtTrackDescription(rawDesc) ||
+              /-\s*topic\s*$/i.test(channelName)
+          );
+          const category =
+            normalizeYouTubeCategoryTag(rawCategory) ?? (isOfficialMusicTrack ? 'Music' : null);
+          if (category && !tags.some((t) => t.toLocaleLowerCase() === category.toLocaleLowerCase())) {
+            tags.push(category);
+          }
 
-      const tags: string[] = [];
-      const seenPlayerTags = new Set<string>();
-      const pushPlayerTag = (candidate: unknown) => {
-        if (typeof candidate !== 'string' || tags.length >= 40) return;
-        const t = candidate.trim();
-        if (!t) return;
-        const k = t.toLocaleLowerCase();
-        if (seenPlayerTags.has(k)) return;
-        seenPlayerTags.add(k);
-        tags.push(t);
-      };
-      if (Array.isArray(data.videoDetails?.keywords)) {
-        for (const k of data.videoDetails.keywords) pushPlayerTag(k);
+          const isLive = Boolean(
+            data.videoDetails?.isLive ||
+              data.videoDetails?.isLiveContent ||
+              data.microformat?.playerMicroformatRenderer?.liveBroadcastDetails?.isLiveNow
+          );
+          if (isLive && !tags.some((t) => t.toLocaleLowerCase() === 'live')) {
+            tags.push('Live');
+          }
+
+          const isAgeRestricted = isAgeRestrictedFromPlayerResponse(data);
+
+          const rawCaptionTracks = data.captions?.playerCaptionsTracklistRenderer?.captionTracks ?? [];
+          const captionTracks: CaptionTrackInfo[] = [];
+          for (const t of rawCaptionTracks) {
+            if (!t.baseUrl) continue;
+            const name =
+              t.name?.simpleText ??
+              t.name?.runs?.map((r) => r.text ?? '').join('') ??
+              t.languageCode ??
+              'unknown';
+            captionTracks.push({
+              baseUrl: t.baseUrl,
+              languageCode: t.languageCode ?? 'und',
+              name,
+              kind: t.kind,
+            });
+          }
+
+          if (!description && tags.length === 0 && !title && !channelName && !isAgeRestricted) {
+            if (data.playabilityStatus?.status === 'LOGIN_REQUIRED') {
+              youtubeRequestLimiter.recordAuthBlock('player_login_required');
+            }
+            return { meta: null };
+          }
+
+          youtubeRequestLimiter.recordSuccess();
+          const playerChannelId = data.videoDetails?.channelId?.trim();
+          const channelUrl =
+            playerChannelId && /^UC[A-Za-z0-9_-]{16,}$/.test(playerChannelId)
+              ? `https://www.youtube.com/channel/${playerChannelId}`
+              : undefined;
+
+          return {
+            meta: {
+              title,
+              channelName,
+              channelUrl,
+              description,
+              tags,
+              category,
+              isLive,
+              isOfficialMusicTrack: isOfficialMusicTrack || undefined,
+              isAgeRestricted: isAgeRestricted || undefined,
+              captionTracks: captionTracks.length > 0 ? captionTracks : undefined,
+            },
+          };
+        } catch {
+          return { meta: null };
+        }
       }
-      // Preserve hashtags from the truncated tail when rawDesc exceeds 2500 chars
-      if (rawDesc.length > 2500) {
-        for (const ht of extractHashtagsFromText(rawDesc.slice(2500))) pushPlayerTag(ht);
-      }
-
-      const rawCategory = data.microformat?.playerMicroformatRenderer?.category;
-      const mvt = data.videoDetails?.musicVideoType;
-      const isMusicType = typeof mvt === 'string' && mvt.startsWith('MUSIC_VIDEO_TYPE_');
-      const title = data.videoDetails?.title?.trim() ?? '';
-      const channelName = data.videoDetails?.author?.trim() ?? '';
-      const isOfficialMusicTrack = Boolean(
-        isMusicType ||
-          isAutoGeneratedArtTrackDescription(rawDesc) ||
-          /-\s*topic\s*$/i.test(channelName)
-      );
-      const hasRawCategory = Boolean(
-        (rawCategory && rawCategory.trim()) || isOfficialMusicTrack
-      );
-      const category =
-        normalizeYouTubeCategoryTag(rawCategory) ?? (isOfficialMusicTrack ? 'Music' : null);
-      if (category && !tags.some((t) => t.toLocaleLowerCase() === category.toLocaleLowerCase())) {
-        tags.push(category);
-      }
-
-      const isLive = Boolean(
-        data.videoDetails?.isLive ||
-          data.videoDetails?.isLiveContent ||
-          data.microformat?.playerMicroformatRenderer?.liveBroadcastDetails?.isLiveNow
-      );
-      if (isLive && !tags.some((t) => t.toLocaleLowerCase() === 'live')) {
-        tags.push('Live');
-      }
-
-      const isAgeRestricted = isAgeRestrictedFromPlayerResponse(data);
-
-      const rawCaptionTracks = data.captions?.playerCaptionsTracklistRenderer?.captionTracks ?? [];
-      const captionTracks: CaptionTrackInfo[] = [];
-      for (const t of rawCaptionTracks) {
-        if (!t.baseUrl) continue;
-        const name =
-          t.name?.simpleText ??
-          t.name?.runs?.map((r) => r.text ?? '').join('') ??
-          t.languageCode ??
-          'unknown';
-        captionTracks.push({
-          baseUrl: t.baseUrl,
-          languageCode: t.languageCode ?? 'und',
-          name,
-          kind: t.kind,
-        });
-      }
-
-      if (!description && tags.length === 0 && !title && !channelName && !isAgeRestricted) {
-        const botBlocked = data.playabilityStatus?.status === 'LOGIN_REQUIRED';
-        return { meta: null, botBlocked, hasRawCategory: false };
-      }
-
-      const playerChannelId = data.videoDetails?.channelId?.trim();
-      const channelUrl =
-        playerChannelId && /^UC[A-Za-z0-9_-]{16,}$/.test(playerChannelId)
-          ? `https://www.youtube.com/channel/${playerChannelId}`
-          : undefined;
-
-      return {
-        meta: {
-          title,
-          channelName,
-          channelUrl,
-          description,
-          tags,
-          category,
-          isLive,
-          isOfficialMusicTrack: isOfficialMusicTrack || undefined,
-          isAgeRestricted: isAgeRestricted || undefined,
-          captionTracks: captionTracks.length > 0 ? captionTracks : undefined,
-        },
-        botBlocked: false,
-        hasRawCategory,
-      };
-    } catch {
-      return { meta: null, botBlocked: false, hasRawCategory: false };
-    }
-  };
-
-  const fetchFromWatchHtml = async (): Promise<CardVideoMetadata | null> => {
-    try {
-      const res = await fetchWithTimeout(
-        `https://www.youtube.com/watch?v=${encodeURIComponent(videoId)}`,
-        { credentials: 'include' },
-        8500
-      );
-      if (!res.ok) return null;
-      const html = await res.text();
-      const parsed = parseYouTubeWatchHtml(html, { skipInitialDataWhenComplete: true });
-      if (
-        !parsed.description &&
-        parsed.tags.length === 0 &&
-        !parsed.title &&
-        !parsed.category &&
-        !parsed.isAgeRestricted
-      ) {
-        return null;
-      }
-      return {
-        title: parsed.title,
-        channelName: parsed.channelName,
-        channelUrl: parsed.channelUrl,
-        description: parsed.description,
-        tags: parsed.tags,
-        category: parsed.category,
-        structuredInfo: parsed.structuredInfo.length > 0 ? parsed.structuredInfo : undefined,
-        isLive: parsed.isLive,
-        isOfficialMusicTrack: parsed.isOfficialMusicTrack || undefined,
-        isAgeRestricted: parsed.isAgeRestricted || undefined,
-        captionTracks: parsed.captionTracks.length > 0 ? parsed.captionTracks : undefined,
-        musicAttributionChecked: parsed.hasInitialData || undefined,
-        structuredAttrChecked: parsed.hasInitialData || undefined,
-      };
-    } catch {
-      return null;
-    }
-  };
-
-  const mergePartialMeta = (
-    base: CardVideoMetadata | null,
-    incoming: CardVideoMetadata
-  ): CardVideoMetadata => {
-    if (!base) return incoming;
-    const mergedTracks =
-      incoming.captionTracks && incoming.captionTracks.length > 0
-        ? incoming.captionTracks
-        : base.captionTracks;
-    const mergedStructured = mergeStructuredVideoInfo(
-      base.structuredInfo,
-      incoming.structuredInfo
     );
-    return {
-      title: base.title || incoming.title,
-      channelName:
-        /-\s*topic\s*$/i.test(incoming.channelName) && !/-\s*topic\s*$/i.test(base.channelName)
-          ? incoming.channelName
-          : base.channelName || incoming.channelName,
-      channelUrl: base.channelUrl || incoming.channelUrl,
-      description:
-        incoming.description.length > base.description.length
-          ? incoming.description
-          : base.description,
-      tags: incoming.tags.length > base.tags.length ? incoming.tags : base.tags,
-      category: base.category ?? incoming.category,
-      structuredInfo: mergedStructured.length > 0 ? mergedStructured : undefined,
-      isLive: base.isLive || incoming.isLive,
-      isOfficialMusicTrack:
-        Boolean(base.isOfficialMusicTrack || incoming.isOfficialMusicTrack) || undefined,
-      isAgeRestricted:
-        Boolean(base.isAgeRestricted || incoming.isAgeRestricted) || undefined,
-      captionTracks: mergedTracks,
-      musicAttributionChecked:
-        Boolean(base.musicAttributionChecked || incoming.musicAttributionChecked) || undefined,
-      structuredAttrChecked:
-        Boolean(base.structuredAttrChecked || incoming.structuredAttrChecked) || undefined,
-    };
+    return gated.ok ? gated.value : { meta: null };
+  };
+
+  const fetchFromWatchHtmlCookieless = async (): Promise<CardVideoMetadata | null> => {
+    const gated = await youtubeRequestLimiter.run(
+      { priority, tabBudgetKey: options?.tabBudgetKey },
+      async () => {
+        try {
+          const res = await fetchWithTimeout(
+            `https://www.youtube.com/watch?v=${encodeURIComponent(videoId)}`,
+            { credentials: 'omit' },
+            8500
+          );
+          if (res.status === 429 || res.status === 503) {
+            youtubeRequestLimiter.recordRateLimit(res.status, res.headers.get('retry-after'));
+            return null;
+          }
+          if (!res.ok) return null;
+          const html = await res.text();
+          const parsed = parseYouTubeWatchHtml(html, { skipInitialDataWhenComplete: true });
+          if (
+            !parsed.description &&
+            parsed.tags.length === 0 &&
+            !parsed.title &&
+            !parsed.category &&
+            !parsed.isAgeRestricted
+          ) {
+            return null;
+          }
+          youtubeRequestLimiter.recordSuccess();
+          return {
+            title: parsed.title,
+            channelName: parsed.channelName,
+            channelUrl: parsed.channelUrl,
+            description: parsed.description,
+            tags: parsed.tags,
+            category: parsed.category,
+            structuredInfo: parsed.structuredInfo.length > 0 ? parsed.structuredInfo : undefined,
+            isLive: parsed.isLive,
+            isOfficialMusicTrack: parsed.isOfficialMusicTrack || undefined,
+            isAgeRestricted: parsed.isAgeRestricted || undefined,
+            captionTracks: parsed.captionTracks.length > 0 ? parsed.captionTracks : undefined,
+            musicAttributionChecked: parsed.hasInitialData || undefined,
+            structuredAttrChecked: parsed.hasInitialData || undefined,
+          };
+        } catch {
+          return null;
+        }
+      }
+    );
+    return gated.ok ? gated.value : null;
+  };
+
+  const fetchFromOembedCookieless = async (): Promise<CardVideoMetadata | null> => {
+    const gated = await youtubeRequestLimiter.run(
+      { priority, tabBudgetKey: options?.tabBudgetKey },
+      async () => {
+        try {
+          const res = await fetchWithTimeout(
+            `https://www.youtube.com/oembed?url=${encodeURIComponent(
+              `https://www.youtube.com/watch?v=${videoId}`
+            )}&format=json`,
+            { credentials: 'omit' },
+            5000
+          );
+          if (res.status === 429 || res.status === 503) {
+            youtubeRequestLimiter.recordRateLimit(res.status, res.headers.get('retry-after'));
+            return null;
+          }
+          if (!res.ok) return null;
+          const data = (await res.json()) as { title?: string; author_name?: string; author_url?: string };
+          const title = data.title?.trim() ?? '';
+          const channelName = data.author_name?.trim() ?? '';
+          if (!title && !channelName) return null;
+          youtubeRequestLimiter.recordSuccess();
+          return {
+            title,
+            channelName,
+            description: '',
+            tags: [],
+            category: null,
+            isLive: false,
+            resolvedVia: 'oembed' as const,
+          };
+        } catch {
+          return null;
+        }
+      }
+    );
+    return gated.ok ? gated.value : null;
   };
 
   const promise = (async (): Promise<CardVideoMetadata | null> => {
     await ensureYouTubeInnertubeHeaderRule();
     try {
       let meta: CardVideoMetadata | null = null;
-      let hasRawCategory = false;
       const webVer = getWebInnertubeClientVersion();
 
-      if (Date.now() >= playerBotBlockedUntil) {
-        // Prefer anonymous WEB Innertube first (~9 KB JSON, zero SAPISIDHASH cookie-auth conflicts
-        // on signed-in Chrome profiles while still returning full microformat.category & videoDetails).
-        const anonRes = await fetchWithClient('WEB', webVer, 'omit');
-        if (anonRes.meta) {
-          consecutivePlayerBotBlocks = 0;
-          meta = { ...anonRes.meta, resolvedVia: 'web_player' };
-          hasRawCategory = anonRes.hasRawCategory;
-        } else if (anonRes.botBlocked) {
-          consecutivePlayerBotBlocks++;
-          if (consecutivePlayerBotBlocks >= 3) {
-            playerBotBlockedUntil = Date.now() + PLAYER_BOT_BLOCK_COOLDOWN_MS;
-            diagLog?.(
-              'network',
-              'warn',
-              'innertube_player_bot_cooldown',
-              'Innertube WEB player returned repeated 401/403/429/LOGIN_REQUIRED; entering watch-HTML cooldown',
-              {
-                consecutiveBlocks: consecutivePlayerBotBlocks,
-                cooldownMs: PLAYER_BOT_BLOCK_COOLDOWN_MS,
-              }
-            );
-          }
-        }
+      // 1. Primary lookup: anonymous WEB /youtubei/v1/player (cookieless, ~9 KB JSON).
+      //    When it returns valid metadata, accept it as complete — do NOT cascade into
+      //    /watch HTML just because category was omitted or description/tags were empty.
+      const anonRes = await fetchWithWebPlayer(webVer);
+      if (anonRes.meta) {
+        meta = { ...anonRes.meta, resolvedVia: 'web_player' };
       }
 
-      // If Innertube WEB was bot-gated (e.g. LOGIN_REQUIRED on VEVO/music videos), omitted microformat.category,
-      // or returned an empty description/tags payload, fall back to watch HTML (identical to Live Rule Sandbox).
-      if (!meta || !hasRawCategory || (!meta.description && meta.tags.length <= 1)) {
-        const watchMeta = await fetchFromWatchHtml();
+      // 2. Only if WEB /player returned nothing (e.g. LOGIN_REQUIRED on a single video)
+      //    and global backoff is not active, try a single cookieless /watch HTML fallback.
+      if (!meta && (priority === 'user' || !youtubeRequestLimiter.isBackoffActive())) {
+        const watchMeta = await fetchFromWatchHtmlCookieless();
         if (watchMeta) {
-          const hadWeb = Boolean(meta);
-          meta = {
-            ...mergePartialMeta(meta, watchMeta),
-            resolvedVia: hadWeb ? 'web_plus_watch_html' : 'watch_html',
-          };
+          meta = { ...watchMeta, resolvedVia: 'watch_html' };
         }
       }
 
-      if (!meta) {
-        const nextMeta = await fetchWatchNextInnertube(videoId);
-        if (
-          nextMeta &&
-          (nextMeta.title ||
-            nextMeta.description ||
-            nextMeta.category ||
-            nextMeta.structuredInfo.length > 0)
-        ) {
-          const nextOfficialMusic = Boolean(
-            nextMeta.category === 'Music' ||
-              isAutoGeneratedArtTrackDescription(nextMeta.description) ||
-              /-\s*topic\s*$/i.test(nextMeta.channelName)
-          );
-          const nextTags: string[] = [];
-          for (const candidate of [...nextMeta.hashtags, ...(nextMeta.category ? [nextMeta.category] : [])]) {
-            if (!nextTags.some((t) => t.toLocaleLowerCase() === candidate.toLocaleLowerCase())) {
-              nextTags.push(candidate);
-            }
-          }
-          meta = {
-            title: nextMeta.title,
-            channelName: nextMeta.channelName,
-            description: nextMeta.description,
-            tags: nextTags,
-            category: nextMeta.category,
-            structuredInfo: nextMeta.structuredInfo.length > 0 ? nextMeta.structuredInfo : undefined,
-            isLive: false,
-            isOfficialMusicTrack: nextOfficialMusic || undefined,
-            musicAttributionChecked: true,
-            structuredAttrChecked: true,
-            resolvedVia: 'watch_next',
-          };
-        }
+      // 3. Final cookieless public oEmbed fallback if both /player and /watch failed.
+      if (!meta && (priority === 'user' || !youtubeRequestLimiter.isBackoffActive())) {
+        meta = await fetchFromOembedCookieless();
       }
 
       if (!meta) {
         diagLog?.('network', 'debug', 'card_meta_fetch_empty', 'Card metadata lookup returned empty', {
           videoId,
-          botBlockedActive: Date.now() < playerBotBlockedUntil,
+          backoffActive: youtubeRequestLimiter.isBackoffActive(),
         });
         return null;
       }
@@ -1265,10 +1587,10 @@ export async function fetchVideoMetadataForCard(
 }
 
 /**
- * Enriches a video card from YouTube's Innertube `/youtubei/v1/next` in a single request:
+ * Enriches a video card from YouTube's Innertube `/youtubei/v1/next` in a single cookieless request:
  *  - When upload category was generic (`People & Blogs` / `Entertainment`, `category === null`),
- *    checks Content-ID Music attribution & Search ♪ Music icon PLUS any structured video info
- *    (Game, Movie/Show, Podcast, Course, Location, superTitle hashtags, Auto-Chapters).
+ *    checks Content-ID Music attribution PLUS any structured video info (Game, Movie/Show,
+ *    Podcast, Course, Location, superTitle hashtags, Auto-Chapters).
  *  - When upload category is a rich-entity category (e.g. `Gaming`, `Film & Animation`, `Sports`,
  *    `Education`, `Travel & Events`), extracts structured video info (such as the attached Game
  *    like "Grand Theft Auto V"), Location, superTitle hashtags, and non-generic Chapters.
@@ -1276,7 +1598,8 @@ export async function fetchVideoMetadataForCard(
  */
 export async function fetchCardStructuredAttribution(
   videoId: string,
-  baseMeta?: CardVideoMetadata | null
+  baseMeta?: CardVideoMetadata | null,
+  options?: { tabBudgetKey?: string }
 ): Promise<CardStructuredAttributionResult | null> {
   if (!videoId || !/^[a-zA-Z0-9_-]{11}$/.test(videoId)) return null;
 
@@ -1301,6 +1624,10 @@ export async function fetchCardStructuredAttribution(
     return null;
   }
 
+  if (youtubeRequestLimiter.isBackoffActive()) {
+    return null;
+  }
+
   const inflight = cardStructuredAttrInFlight.get(videoId);
   if (inflight) return inflight;
 
@@ -1316,12 +1643,14 @@ export async function fetchCardStructuredAttribution(
               category: currentMeta.category,
             }
           : undefined,
-        4500
+        4500,
+        {
+          priority: 'background',
+          tabBudgetKey: options?.tabBudgetKey,
+          allowCookieFallback: false,
+        }
       );
-      let promotedCategory = !currentMeta?.category ? (nextRes?.category ?? null) : null;
-      if (!currentMeta?.category && !promotedCategory) {
-        promotedCategory = await fetchSearchMusicClassification(videoId);
-      }
+      const promotedCategory = !currentMeta?.category ? (nextRes?.category ?? null) : null;
 
       const structuredInfo = mergeStructuredVideoInfo(
         currentMeta?.structuredInfo,
@@ -1484,7 +1813,8 @@ export async function fetchThumbnailAsBase64(
  */
 export async function fetchVideoThumbnailsAsBase64(
   url: string,
-  fallbackVideoId?: string
+  fallbackVideoId?: string,
+  options?: { singleCoverOnly?: boolean }
 ): Promise<string[]> {
   const resolvedVid =
     fallbackVideoId && /^[a-zA-Z0-9_-]{11}$/.test(fallbackVideoId)
@@ -1492,7 +1822,7 @@ export async function fetchVideoThumbnailsAsBase64(
       : (/\/(?:vi(?:_webp)?|an_webp)\/([a-zA-Z0-9_-]{11})\//.exec(url)?.[1] ?? null);
   const isVerticalShortThumb = Boolean(url && !url.includes('/an_webp/') && /\/oar(?:2|default)?\./i.test(url));
 
-  if (!resolvedVid || isVerticalShortThumb) {
+  if (!resolvedVid || isVerticalShortThumb || options?.singleCoverOnly) {
     const primary = await fetchThumbnailAsBase64(url, fallbackVideoId);
     return primary ? [primary] : [];
   }
@@ -1566,11 +1896,12 @@ async function fetchTimedtextUrl(
   url: string,
   languageCode: string,
   credentials: RequestCredentials
-): Promise<{ captions: FetchedCaptions | null; status: number }> {
+): Promise<{ captions: FetchedCaptions | null; status: number; retryAfter: string | null }> {
   try {
     const res = await fetchWithTimeout(url, { credentials });
+    const retryAfter = res.headers.get('retry-after');
     if (!res.ok) {
-      return { captions: null, status: res.status };
+      return { captions: null, status: res.status, retryAfter };
     }
     const text = await res.text();
     const trimmed = text.trim();
@@ -1578,23 +1909,26 @@ async function fetchTimedtextUrl(
       return {
         captions: { rawPayload: text, format: 'json3', languageCode },
         status: res.status,
+        retryAfter,
       };
     }
     if (trimmed.startsWith('<')) {
       return {
         captions: { rawPayload: text, format: 'xml', languageCode },
         status: res.status,
+        retryAfter,
       };
     }
-    return { captions: null, status: res.status };
+    return { captions: null, status: res.status, retryAfter };
   } catch {
-    return { captions: null, status: 0 };
+    return { captions: null, status: 0, retryAfter: null };
   }
 }
 
 async function fetchCaptionsPayloadWithStatus(
   tracks: CaptionTrackInfo[],
-  credentials: RequestCredentials = 'include'
+  credentials: RequestCredentials = 'omit',
+  options?: { allowCookieFallback?: boolean }
 ): Promise<CaptionsFetchOutcome> {
   if (!tracks || tracks.length === 0) {
     return { captions: null, blockedByRateLimit: false };
@@ -1604,8 +1938,9 @@ async function fetchCaptionsPayloadWithStatus(
   const sorted = prioritizeCaptionTracks(tracks);
   let rateLimitedCount = 0;
   let loggedBlock = false;
+  const allowCookieFallback = options?.allowCookieFallback === true;
 
-  for (const track of sorted.slice(0, 8)) {
+  for (const track of sorted.slice(0, 6)) {
     if (!track.baseUrl) continue;
     const hasFmt = /[?&]fmt=/.test(track.baseUrl);
     const json3Url = hasFmt ? track.baseUrl : `${track.baseUrl}&fmt=json3`;
@@ -1615,16 +1950,32 @@ async function fetchCaptionsPayloadWithStatus(
       return { captions: attempt.captions, blockedByRateLimit: false };
     }
 
-    // If uncookied timedtext hits HTTP 429/403 ("Sorry..."), retry once with Chrome cookies
-    // (DNR removes Origin & sets youtube.com Referer for /api/timedtext).
-    if ((attempt.status === 429 || attempt.status === 403) && credentials === 'omit') {
+    // Only retry with session cookies when explicitly opted in (active /watch or Sandbox)
+    // and only if cookieless returned HTTP 403/401 (never hammer after HTTP 429).
+    if (attempt.status === 403 && credentials === 'omit' && allowCookieFallback) {
       attempt = await fetchTimedtextUrl(json3Url, track.languageCode, 'include');
       if (attempt.captions) {
         return { captions: attempt.captions, blockedByRateLimit: false };
       }
     }
 
-    if (attempt.status === 429 || attempt.status === 403) {
+    if (attempt.status === 429 || attempt.status === 503) {
+      youtubeRequestLimiter.recordRateLimit(attempt.status, attempt.retryAfter);
+      diagLog?.(
+        'network',
+        'warn',
+        'caption_timedtext_http_blocked',
+        `Timedtext fetch returned HTTP ${attempt.status}`,
+        {
+          languageCode: track.languageCode,
+          httpStatus: attempt.status,
+          credentials,
+        }
+      );
+      return { captions: null, blockedByRateLimit: true };
+    }
+
+    if (attempt.status === 403) {
       rateLimitedCount++;
       if (!loggedBlock) {
         loggedBlock = true;
@@ -1651,7 +2002,11 @@ async function fetchCaptionsPayloadWithStatus(
       if (xmlAttempt.captions) {
         return { captions: xmlAttempt.captions, blockedByRateLimit: false };
       }
-      if (xmlAttempt.status === 429 || xmlAttempt.status === 403) {
+      if (xmlAttempt.status === 429 || xmlAttempt.status === 503) {
+        youtubeRequestLimiter.recordRateLimit(xmlAttempt.status, xmlAttempt.retryAfter);
+        return { captions: null, blockedByRateLimit: true };
+      }
+      if (xmlAttempt.status === 403) {
         rateLimitedCount++;
         if (rateLimitedCount >= 2) {
           return { captions: null, blockedByRateLimit: true };
@@ -1666,17 +2021,19 @@ async function fetchCaptionsPayloadWithStatus(
 /**
  * Fetches YouTube timedtext captions reusing the exact signed baseUrl
  * intercepted from MAIN world, watch HTML, or Innertube player API.
+ * Defaults to cookieless (`credentials: 'omit'`).
  */
 export async function fetchCaptionsPayload(
   tracks: CaptionTrackInfo[],
-  credentials: RequestCredentials = 'include'
+  credentials: RequestCredentials = 'omit',
+  options?: { allowCookieFallback?: boolean }
 ): Promise<FetchedCaptions | null> {
-  const outcome = await fetchCaptionsPayloadWithStatus(tracks, credentials);
+  const outcome = await fetchCaptionsPayloadWithStatus(tracks, credentials, options);
   return outcome.captions;
 }
 
 export function isCardTimedtextCooldownActive(): boolean {
-  return Date.now() < timedtextCardBlockedUntil;
+  return Date.now() < timedtextCardBlockedUntil || youtubeRequestLimiter.isBackoffActive();
 }
 
 export function getCachedCardCaptions(videoId: string): CardCaptionsData | null | undefined {
@@ -1706,23 +2063,27 @@ export function resetCardCaptionCachesForTests(): void {
   cardMetaCache.clear();
   cardMetaInFlight.clear();
   cardStructuredAttrInFlight.clear();
+  videoBundleCache.clear();
+  thumbnailCache.clear();
   consecutiveTimedtextCardBlocks = 0;
   timedtextCardBlockedUntil = 0;
-  consecutivePlayerBotBlocks = 0;
-  playerBotBlockedUntil = 0;
+  headerRuleInitPromise = null;
+  youtubeRequestLimiter.resetAll();
 }
 
 /**
- * Polite, fast, cached Pass 2C card caption fetcher for Feed / Search / Sidebar / Shorts cards.
+ * Polite, cookieless, rate-limited Pass 2C card caption fetcher for Feed / Search / Sidebar / Shorts cards.
  * - Reuses RAM cache (30 min TTL) & pre-captured /watch captions at 0ms.
+ * - Strictly cookieless (`credentials: 'omit'`) and gated by `YouTubeRequestLimiter`.
  * - Fetches ONLY the top-1 prioritized track (with at most 1 fallback on non-429 empty body).
  * - Immediately parses cues into compact non-overlapping ~25s `CardCaptionSegment[]` and discards raw XML/JSON3.
- * - Dedicated 90s circuit breaker after 2 consecutive HTTP 429/403 blocks so feeds stay fast and never spam timedtext.
+ * - Immediately enters exponential backoff on the first HTTP 429/503 (or 2 consecutive 403 blocks).
  */
 export async function fetchCardCaptionsForVideo(
   videoId: string,
   tracks?: CaptionTrackInfo[],
-  preCaptured?: PreCapturedWatchCaptions
+  preCaptured?: PreCapturedWatchCaptions,
+  options?: { tabBudgetKey?: string }
 ): Promise<CardCaptionsData | null> {
   if (!videoId || !/^[a-zA-Z0-9_-]{11}$/.test(videoId)) return null;
 
@@ -1760,7 +2121,7 @@ export async function fetchCardCaptionsForVideo(
     return null;
   }
 
-  if (Date.now() < timedtextCardBlockedUntil) {
+  if (isCardTimedtextCooldownActive()) {
     return null;
   }
 
@@ -1770,68 +2131,110 @@ export async function fetchCardCaptionsForVideo(
   const promise = (async (): Promise<CardCaptionsData | null> => {
     try {
       await ensureYouTubeInnertubeHeaderRule();
-      const prioritized = prioritizeCaptionTracks(effectiveTracks).slice(0, 2);
-      let fetched: FetchedCaptions | null = null;
-      let hitRateLimit = false;
+      const gated = await youtubeRequestLimiter.run(
+        { priority: 'background', tabBudgetKey: options?.tabBudgetKey },
+        async () => {
+          const prioritized = prioritizeCaptionTracks(effectiveTracks).slice(0, 2);
+          let fetched: FetchedCaptions | null = null;
+          let hitRateLimitStatus = 0;
+          let hitRetryAfter: string | null = null;
+          let hitForbidden = false;
 
-      for (const track of prioritized) {
-        if (!track.baseUrl) continue;
-        const hasFmt = /[?&]fmt=/.test(track.baseUrl);
-        const json3Url = hasFmt ? track.baseUrl : `${track.baseUrl}&fmt=json3`;
-        const attempt = await fetchTimedtextUrl(json3Url, track.languageCode, 'include');
-        if (attempt.captions) {
-          fetched = attempt.captions;
-          break;
-        }
-        if (attempt.status === 429 || attempt.status === 403) {
-          hitRateLimit = true;
-          break;
-        }
-        if (!hasFmt) {
-          const xmlAttempt = await fetchTimedtextUrl(track.baseUrl, track.languageCode, 'include');
-          if (xmlAttempt.captions) {
-            fetched = xmlAttempt.captions;
-            break;
-          }
-          if (xmlAttempt.status === 429 || xmlAttempt.status === 403) {
-            hitRateLimit = true;
-            break;
-          }
-        }
-      }
-
-      if (hitRateLimit) {
-        consecutiveTimedtextCardBlocks++;
-        if (consecutiveTimedtextCardBlocks >= 2) {
-          timedtextCardBlockedUntil = Date.now() + TIMEDTEXT_CARD_COOLDOWN_MS;
-          diagLog?.(
-            'network',
-            'warn',
-            'card_caption_timedtext_cooldown',
-            'Timedtext card caption fetch hit repeated HTTP 403/429; pausing card caption fetches temporarily',
-            {
-              consecutiveBlocks: consecutiveTimedtextCardBlocks,
-              cooldownMs: TIMEDTEXT_CARD_COOLDOWN_MS,
+          for (const track of prioritized) {
+            if (!track.baseUrl) continue;
+            const hasFmt = /[?&]fmt=/.test(track.baseUrl);
+            const json3Url = hasFmt ? track.baseUrl : `${track.baseUrl}&fmt=json3`;
+            const attempt = await fetchTimedtextUrl(json3Url, track.languageCode, 'omit');
+            if (attempt.captions) {
+              fetched = attempt.captions;
+              break;
             }
-          );
+            if (attempt.status === 429 || attempt.status === 503) {
+              hitRateLimitStatus = attempt.status;
+              hitRetryAfter = attempt.retryAfter;
+              break;
+            }
+            if (attempt.status === 403) {
+              hitForbidden = true;
+              break;
+            }
+            if (!hasFmt) {
+              const xmlAttempt = await fetchTimedtextUrl(track.baseUrl, track.languageCode, 'omit');
+              if (xmlAttempt.captions) {
+                fetched = xmlAttempt.captions;
+                break;
+              }
+              if (xmlAttempt.status === 429 || xmlAttempt.status === 503) {
+                hitRateLimitStatus = xmlAttempt.status;
+                hitRetryAfter = xmlAttempt.retryAfter;
+                break;
+              }
+              if (xmlAttempt.status === 403) {
+                hitForbidden = true;
+                break;
+              }
+            }
+          }
+
+          if (hitRateLimitStatus > 0) {
+            const backoffMs = youtubeRequestLimiter.recordRateLimit(
+              hitRateLimitStatus,
+              hitRetryAfter
+            );
+            timedtextCardBlockedUntil = Math.max(
+              timedtextCardBlockedUntil,
+              Date.now() + Math.max(TIMEDTEXT_CARD_COOLDOWN_MS, backoffMs)
+            );
+            diagLog?.(
+              'network',
+              'warn',
+              'card_caption_timedtext_cooldown',
+              'Timedtext card caption fetch hit HTTP 429/503; pausing card caption fetches temporarily',
+              {
+                httpStatus: hitRateLimitStatus,
+                cooldownMs: Math.max(TIMEDTEXT_CARD_COOLDOWN_MS, backoffMs),
+              }
+            );
+            return null;
+          }
+
+          if (hitForbidden) {
+            consecutiveTimedtextCardBlocks++;
+            youtubeRequestLimiter.recordAuthBlock('timedtext_403');
+            if (consecutiveTimedtextCardBlocks >= 2) {
+              timedtextCardBlockedUntil = Date.now() + TIMEDTEXT_CARD_COOLDOWN_MS;
+              diagLog?.(
+                'network',
+                'warn',
+                'card_caption_timedtext_cooldown',
+                'Timedtext card caption fetch hit repeated HTTP 403; pausing card caption fetches temporarily',
+                {
+                  consecutiveBlocks: consecutiveTimedtextCardBlocks,
+                  cooldownMs: TIMEDTEXT_CARD_COOLDOWN_MS,
+                }
+              );
+            }
+            return null;
+          }
+
+          if (!fetched) {
+            return upsertCardCaptionsCache(videoId, null);
+          }
+
+          consecutiveTimedtextCardBlocks = 0;
+          youtubeRequestLimiter.recordSuccess();
+          const cues = parseCaptions(fetched.rawPayload, fetched.format);
+          const segments = buildCardCaptionSegments(cues);
+          if (segments.length === 0) {
+            return upsertCardCaptionsCache(videoId, null);
+          }
+          return upsertCardCaptionsCache(videoId, {
+            segments,
+            languageCode: fetched.languageCode,
+          });
         }
-        return null;
-      }
-
-      if (!fetched) {
-        return upsertCardCaptionsCache(videoId, null);
-      }
-
-      consecutiveTimedtextCardBlocks = 0;
-      const cues = parseCaptions(fetched.rawPayload, fetched.format);
-      const segments = buildCardCaptionSegments(cues);
-      if (segments.length === 0) {
-        return upsertCardCaptionsCache(videoId, null);
-      }
-      return upsertCardCaptionsCache(videoId, {
-        segments,
-        languageCode: fetched.languageCode,
-      });
+      );
+      return gated.ok ? gated.value : null;
     } catch {
       return null;
     } finally {
@@ -1843,273 +2246,15 @@ export async function fetchCardCaptionsForVideo(
   return promise;
 }
 
-interface AndroidPlayerBundle {
-  title: string;
-  channelName: string;
-  description: string;
-  tags: string[];
-  tracks: CaptionTrackInfo[];
-  captions: FetchedCaptions | null;
-  playabilityStatus: string | null;
-  blockedByRateLimit: boolean;
-}
-
-async function fetchSingleInnertubePlayerCaptions(
-  videoId: string,
-  client: { clientName: 'ANDROID' | 'IOS'; clientVersion: string },
-  apiKey?: string | null,
-  fetchCaptionBody = true
-): Promise<AndroidPlayerBundle | null> {
-  await ensureYouTubeInnertubeHeaderRule();
-  try {
-    const endpoint = apiKey
-      ? `https://www.youtube.com/youtubei/v1/player?key=${encodeURIComponent(apiKey)}&prettyPrint=false`
-      : 'https://www.youtube.com/youtubei/v1/player?prettyPrint=false';
-    const res = await fetchWithTimeout(endpoint, {
-      method: 'POST',
-      credentials: 'omit',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        videoId,
-        context: {
-          client: {
-            clientName: client.clientName,
-            clientVersion: client.clientVersion,
-            hl: 'en',
-            gl: 'US',
-          },
-        },
-      }),
-    });
-    if (!res.ok) {
-      diagLog?.(
-        'network',
-        'warn',
-        'caption_android_player_http_error',
-        `${client.clientName} player HTTP ${res.status}`,
-        {
-          videoId,
-          clientName: client.clientName,
-          httpStatus: res.status,
-        }
-      );
-      return null;
-    }
-    const data = (await res.json()) as {
-      playabilityStatus?: { status?: string; reason?: string };
-      videoDetails?: {
-        title?: string;
-        author?: string;
-        shortDescription?: string;
-        keywords?: string[];
-        isLive?: boolean;
-        isLiveContent?: boolean;
-      };
-      microformat?: {
-        playerMicroformatRenderer?: {
-          description?: { simpleText?: string; runs?: Array<{ text?: string }> };
-          category?: string;
-        };
-      };
-      captions?: {
-        playerCaptionsTracklistRenderer?: {
-          captionTracks?: Array<{
-            baseUrl?: string;
-            languageCode?: string;
-            kind?: string;
-            name?: { simpleText?: string; runs?: Array<{ text?: string }> };
-          }>;
-        };
-      };
-    };
-
-    const rawTracks = data.captions?.playerCaptionsTracklistRenderer?.captionTracks ?? [];
-    const tracks: CaptionTrackInfo[] = [];
-    for (const t of rawTracks) {
-      if (!t.baseUrl) continue;
-      const name =
-        t.name?.simpleText ??
-        t.name?.runs?.map((r) => r.text ?? '').join('') ??
-        t.languageCode ??
-        'unknown';
-      tracks.push({
-        baseUrl: t.baseUrl,
-        languageCode: t.languageCode ?? 'und',
-        name,
-        kind: t.kind,
-      });
-    }
-
-    const playabilityStatus = data.playabilityStatus?.status ?? null;
-    const outcome: CaptionsFetchOutcome =
-      fetchCaptionBody && tracks.length > 0
-        ? await fetchCaptionsPayloadWithStatus(tracks, 'omit')
-        : { captions: null, blockedByRateLimit: false };
-    const captions = outcome.captions;
-    diagLog?.(
-      'network',
-      captions ? 'info' : 'warn',
-      'caption_android_player_result',
-      captions
-        ? `Fetched ${client.clientName} captions (${captions.format}, ${captions.rawPayload.length} bytes)`
-        : `${client.clientName} player returned ${tracks.length} track(s) but no caption payload`,
-      {
-        videoId,
-        clientName: client.clientName,
-        playabilityStatus,
-        trackCount: tracks.length,
-        hasCaptions: Boolean(captions),
-        captionFormat: captions?.format ?? null,
-        captionBytes: captions?.rawPayload.length ?? 0,
-        languageCode: captions?.languageCode ?? tracks[0]?.languageCode ?? null,
-        blockedByRateLimit: outcome.blockedByRateLimit,
-      }
-    );
-    const microDesc =
-      data.microformat?.playerMicroformatRenderer?.description?.simpleText ??
-      data.microformat?.playerMicroformatRenderer?.description?.runs
-        ?.map((r) => r.text ?? '')
-        .join('') ??
-      '';
-    const descRaw = (data.videoDetails?.shortDescription || microDesc || '').trim();
-    const tags = Array.isArray(data.videoDetails?.keywords)
-      ? data.videoDetails.keywords
-          .filter((k): k is string => typeof k === 'string' && Boolean(k.trim()))
-          .map((k) => k.trim())
-          .slice(0, 40)
-      : [];
-    if (descRaw.length > 3000) {
-      for (const ht of extractHashtagsFromText(descRaw.slice(3000))) {
-        if (tags.length >= 40) break;
-        if (!tags.some((t) => t.toLocaleLowerCase() === ht.toLocaleLowerCase())) {
-          tags.push(ht);
-        }
-      }
-    }
-    const normalizedCategory = normalizeYouTubeCategoryTag(
-      data.microformat?.playerMicroformatRenderer?.category
-    );
-    if (
-      normalizedCategory &&
-      !tags.some((t) => t.toLocaleLowerCase() === normalizedCategory.toLocaleLowerCase())
-    ) {
-      tags.push(normalizedCategory);
-    }
-    if (
-      (data.videoDetails?.isLive || data.videoDetails?.isLiveContent) &&
-      !tags.some((t) => t.toLocaleLowerCase() === 'live')
-    ) {
-      tags.push('Live');
-    }
-    return {
-      title: data.videoDetails?.title?.trim() ?? '',
-      channelName: data.videoDetails?.author?.trim() ?? '',
-      description: descRaw.length > 3000 ? descRaw.slice(0, 3000) : descRaw,
-      tags,
-      tracks,
-      captions,
-      playabilityStatus,
-      blockedByRateLimit: outcome.blockedByRateLimit,
-    };
-  } catch (err) {
-    diagLog?.(
-      'network',
-      'warn',
-      'caption_android_player_exception',
-      `${client.clientName} player fetch threw`,
-      {
-        videoId,
-        clientName: client.clientName,
-        error: err instanceof Error ? err : String(err),
-      }
-    );
-    return null;
-  }
-}
-
-/**
- * Queries YouTube's Innertube ANDROID player endpoint (with IOS fallback if unplayable
- * or caption tracks fail without IP rate-limiting), whose captionTrack baseUrls
- * do not require a web `pot` token.
- */
-async function fetchAndroidPlayerCaptions(
-  videoId: string,
-  apiKey?: string | null,
-  expectTracksFromWatch = false,
-  fetchCaptionBody = true
-): Promise<AndroidPlayerBundle | null> {
-  const androidBundle = await fetchSingleInnertubePlayerCaptions(
-    videoId,
-    { clientName: 'ANDROID', clientVersion: '20.10.38' },
-    apiKey,
-    fetchCaptionBody
-  );
-  if (androidBundle?.captions || !fetchCaptionBody) return androidBundle;
-
-  const androidOkNoTracks =
-    androidBundle &&
-    androidBundle.playabilityStatus === 'OK' &&
-    androidBundle.tracks.length === 0 &&
-    !expectTracksFromWatch;
-  if (androidOkNoTracks || androidBundle?.blockedByRateLimit) {
-    return androidBundle;
-  }
-
-  const iosBundle = await fetchSingleInnertubePlayerCaptions(
-    videoId,
-    { clientName: 'IOS', clientVersion: '20.10.4' },
-    apiKey,
-    fetchCaptionBody
-  );
-  if (!androidBundle) return iosBundle;
-  if (!iosBundle) return androidBundle;
-
-  return {
-    title: androidBundle.title || iosBundle.title,
-    channelName: androidBundle.channelName || iosBundle.channelName,
-    description: androidBundle.description || iosBundle.description,
-    tags: androidBundle.tags.length > 0 ? androidBundle.tags : iosBundle.tags,
-    tracks: iosBundle.tracks.length > 0 ? iosBundle.tracks : androidBundle.tracks,
-    captions: iosBundle.captions ?? androidBundle.captions,
-    playabilityStatus: iosBundle.playabilityStatus ?? androidBundle.playabilityStatus,
-    blockedByRateLimit: androidBundle.blockedByRateLimit || iosBundle.blockedByRateLimit,
-  };
-}
-
-async function fetchSearchMusicClassification(
-  videoId: string,
-  apiKey?: string | null
-): Promise<'Music' | null> {
-  if (!videoId || !/^[a-zA-Z0-9_-]{11}$/.test(videoId)) return null;
-  await ensureYouTubeInnertubeHeaderRule();
-  try {
-    const endpoint = buildInnertubeUrl('/youtubei/v1/search', apiKey);
-    const res = await fetchWithTimeout(
-      endpoint,
-      {
-        method: 'POST',
-        credentials: 'omit',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({
-          context: getWebInnertubeContext(),
-          query: videoId,
-        }),
-      },
-      5500
-    );
-    if (!res.ok) return null;
-    const json = await res.json();
-    const matched = extractMusicVideoIdsFromYouTubeData(json, videoId);
-    return matched.has(videoId) ? 'Music' : null;
-  } catch {
-    return null;
-  }
-}
-
 async function fetchWatchNextInnertube(
   videoId: string,
   fallbackMeta?: { title?: string; channelName?: string; tags?: string[]; category?: string | null },
-  timeoutMs = 7000
+  timeoutMs = 7000,
+  options?: {
+    priority?: YouTubeRequestPriority;
+    tabBudgetKey?: string;
+    allowCookieFallback?: boolean;
+  }
 ): Promise<{
   title: string;
   channelName: string;
@@ -2121,106 +2266,138 @@ async function fetchWatchNextInnertube(
   transcriptParams: string | null;
 } | null> {
   await ensureYouTubeInnertubeHeaderRule();
+  const priority = options?.priority ?? 'background';
+  const allowCookieFallback = options?.allowCookieFallback === true;
   const endpoint = buildInnertubeUrl('/youtubei/v1/next');
   const body = JSON.stringify({
     videoId,
     context: getWebInnertubeContext(),
   });
-  try {
-    let res = await fetchWithTimeout(
-      endpoint,
-      {
-        method: 'POST',
-        credentials: 'omit',
-        headers: { 'content-type': 'application/json' },
-        body,
-      },
-      timeoutMs
-    );
-    if (!res.ok) {
-      res = await fetchWithTimeout(
-        endpoint,
-        {
-          method: 'POST',
-          credentials: 'include',
-          headers: { 'content-type': 'application/json' },
-          body,
-        },
-        timeoutMs
-      );
+  const gated = await youtubeRequestLimiter.run(
+    { priority, tabBudgetKey: options?.tabBudgetKey },
+    async () => {
+      try {
+        let res = await fetchWithTimeout(
+          endpoint,
+          {
+            method: 'POST',
+            credentials: 'omit',
+            headers: { 'content-type': 'application/json' },
+            body,
+          },
+          timeoutMs
+        );
+        if (res.status === 429 || res.status === 503) {
+          youtubeRequestLimiter.recordRateLimit(res.status, res.headers.get('retry-after'));
+          return null;
+        }
+        if (!res.ok && allowCookieFallback) {
+          res = await fetchWithTimeout(
+            endpoint,
+            {
+              method: 'POST',
+              credentials: 'include',
+              headers: { 'content-type': 'application/json' },
+              body,
+            },
+            timeoutMs
+          );
+          if (res.status === 429 || res.status === 503) {
+            youtubeRequestLimiter.recordRateLimit(res.status, res.headers.get('retry-after'));
+            return null;
+          }
+        }
+        if (res.status === 401 || res.status === 403) {
+          youtubeRequestLimiter.recordAuthBlock(`next_http_${res.status}`);
+          return null;
+        }
+        if (!res.ok) return null;
+        const json = await res.json();
+        const nextIdentity = extractYouTubeResponseIdentity(json, { ignorePlayerResponse: true });
+        if (nextIdentity.videoId && nextIdentity.videoId !== videoId) {
+          return null;
+        }
+        youtubeRequestLimiter.recordSuccess();
+        const details = extractWatchNextDetails(json);
+        const transcriptParams = findTranscriptParamsDeep(json);
+        const structured = extractStructuredVideoInfoFromInitialData(json, {
+          category: fallbackMeta?.category,
+          expectedVideoId: videoId,
+          expectedTitle: details.title || fallbackMeta?.title || null,
+        });
+        const verifiedMusicCategory = extractVerifiedMusicCategoryFromInitialData(
+          json,
+          details.title || fallbackMeta?.title || '',
+          details.channelName || fallbackMeta?.channelName || '',
+          fallbackMeta?.tags ?? []
+        );
+        const category = verifiedMusicCategory ?? structured.fallbackCategory;
+        const description = appendUniqueChaptersToDescription(
+          details.description,
+          structured.chapters,
+          3000
+        );
+        if (
+          !details.title &&
+          !description &&
+          !transcriptParams &&
+          !category &&
+          structured.items.length === 0 &&
+          structured.hashtags.length === 0 &&
+          structured.chapters.length === 0
+        ) {
+          return null;
+        }
+        return {
+          title: details.title,
+          channelName: details.channelName,
+          description,
+          category,
+          structuredInfo: structured.items,
+          hashtags: structured.hashtags,
+          chapters: structured.chapters,
+          transcriptParams,
+        };
+      } catch {
+        return null;
+      }
     }
-    if (!res.ok) return null;
-    const json = await res.json();
-    const nextIdentity = extractYouTubeResponseIdentity(json, { ignorePlayerResponse: true });
-    if (nextIdentity.videoId && nextIdentity.videoId !== videoId) {
-      return null;
-    }
-    const details = extractWatchNextDetails(json);
-    const transcriptParams = findTranscriptParamsDeep(json);
-    const structured = extractStructuredVideoInfoFromInitialData(json, {
-      category: fallbackMeta?.category,
-      expectedVideoId: videoId,
-      expectedTitle: details.title || fallbackMeta?.title || null,
-    });
-    const verifiedMusicCategory = extractVerifiedMusicCategoryFromInitialData(
-      json,
-      details.title || fallbackMeta?.title || '',
-      details.channelName || fallbackMeta?.channelName || '',
-      fallbackMeta?.tags ?? []
-    );
-    const category = verifiedMusicCategory ?? structured.fallbackCategory;
-    const description = appendUniqueChaptersToDescription(
-      details.description,
-      structured.chapters,
-      3000
-    );
-    if (
-      !details.title &&
-      !description &&
-      !transcriptParams &&
-      !category &&
-      structured.items.length === 0 &&
-      structured.hashtags.length === 0 &&
-      structured.chapters.length === 0
-    ) {
-      return null;
-    }
-    return {
-      title: details.title,
-      channelName: details.channelName,
-      description,
-      category,
-      structuredInfo: structured.items,
-      hashtags: structured.hashtags,
-      chapters: structured.chapters,
-      transcriptParams,
-    };
-  } catch {
-    return null;
-  }
+  );
+  return gated.ok ? gated.value : null;
 }
 
 async function fetchTranscriptInnertubeFromSw(
   apiKey: string | null,
   context: unknown,
-  params: string
+  params: string,
+  options?: { allowCookieFallback?: boolean }
 ): Promise<CaptionCue[] | null> {
   await ensureYouTubeInnertubeHeaderRule();
-  try {
-    const endpoint = buildInnertubeUrl('/youtubei/v1/get_transcript', apiKey);
-    const res = await fetchWithTimeout(endpoint, {
-      method: 'POST',
-      credentials: 'include',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ context: context ?? getWebInnertubeContext(), params }),
-    });
-    if (!res.ok) return null;
-    const json = await res.json();
-    const cues = extractCuesFromTranscriptResponse(json);
-    return cues.length > 0 ? cues : null;
-  } catch {
-    return null;
+  const endpoint = buildInnertubeUrl('/youtubei/v1/get_transcript', apiKey);
+  const modes: readonly RequestCredentials[] =
+    options?.allowCookieFallback === true ? ['omit', 'include'] : ['omit'];
+
+  for (const credentials of modes) {
+    try {
+      const res = await fetchWithTimeout(endpoint, {
+        method: 'POST',
+        credentials,
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ context: context ?? getWebInnertubeContext(), params }),
+      });
+      if (res.status === 429 || res.status === 503) {
+        youtubeRequestLimiter.recordRateLimit(res.status, res.headers.get('retry-after'));
+        return null;
+      }
+      if (!res.ok) continue;
+      const json = await res.json();
+      const cues = extractCuesFromTranscriptResponse(json);
+      if (cues.length > 0) return cues;
+    } catch {
+      // Try next credentials mode
+    }
   }
+  return null;
 }
 
 export interface WatchCaptionsFallbackResult {
@@ -2232,57 +2409,57 @@ export interface WatchCaptionsFallbackResult {
 }
 
 /**
- * Service-worker-side fallback caption extractor for /watch pages so caption
- * filtering starts immediately even before YouTube's player fetches /api/timedtext.
+ * Service-worker-side fallback caption extractor for active `/watch` pages when passive
+ * in-page capture hasn't produced captions within the grace window.
+ * Tries cookieless first; only falls back to session cookies for the actively watched video.
  */
 export async function fetchWatchCaptionsFallback(
   videoId: string
 ): Promise<WatchCaptionsFallbackResult | null> {
   let parsed: ParsedWatchHtml | null = null;
-  try {
-    const res = await fetchWithTimeout(
-      `https://www.youtube.com/watch?v=${encodeURIComponent(videoId)}`,
-      {
-        credentials: 'include',
-      },
-      10000
-    );
-    if (res.ok) {
-      const html = await res.text();
-      parsed = parseYouTubeWatchHtml(html);
-
-      if (parsed.captionTracks.length > 0) {
-        const payload = await fetchCaptionsPayload(parsed.captionTracks, 'include');
-        if (payload) {
-          return {
-            tracks: parsed.captionTracks,
-            rawPayload: payload.rawPayload,
-            format: payload.format,
-            languageCode: payload.languageCode,
-          };
-        }
+  for (const credentials of ['omit', 'include'] as const) {
+    try {
+      const res = await fetchWithTimeout(
+        `https://www.youtube.com/watch?v=${encodeURIComponent(videoId)}`,
+        { credentials },
+        10000
+      );
+      if (res.status === 429 || res.status === 503) {
+        youtubeRequestLimiter.recordRateLimit(res.status, res.headers.get('retry-after'));
+        return null;
       }
+      if (!res.ok) continue;
+      const html = await res.text();
+      const candidate = parseYouTubeWatchHtml(html);
+      if (candidate.captionTracks.length > 0 || candidate.transcriptParams || candidate.title) {
+        parsed = candidate;
+        break;
+      }
+    } catch {
+      // Try next credentials mode
     }
-  } catch {
-    // Fall through to Innertube ANDROID player fallback
   }
 
-  // Primary reliable fallback: Innertube ANDROID player tracks work without web `pot` tokens
-  const androidBundle = await fetchAndroidPlayerCaptions(videoId, parsed?.innertubeApiKey);
-  if (androidBundle?.captions) {
-    return {
-      tracks: androidBundle.tracks,
-      rawPayload: androidBundle.captions.rawPayload,
-      format: androidBundle.captions.format,
-      languageCode: androidBundle.captions.languageCode,
-    };
+  if (parsed && parsed.captionTracks.length > 0) {
+    const payload = await fetchCaptionsPayload(parsed.captionTracks, 'omit', {
+      allowCookieFallback: true,
+    });
+    if (payload) {
+      return {
+        tracks: parsed.captionTracks,
+        rawPayload: payload.rawPayload,
+        format: payload.format,
+        languageCode: payload.languageCode,
+      };
+    }
   }
 
   if (parsed?.transcriptParams && parsed.innertubeApiKey && parsed.innertubeContext) {
     const cues = await fetchTranscriptInnertubeFromSw(
       parsed.innertubeApiKey,
       parsed.innertubeContext,
-      parsed.transcriptParams
+      parsed.transcriptParams,
+      { allowCookieFallback: true }
     );
     if (cues && cues.length > 0) {
       return {
@@ -2296,7 +2473,7 @@ export async function fetchWatchCaptionsFallback(
   if (parsed && parsed.captionTracks.length > 0) {
     return { tracks: parsed.captionTracks };
   }
-  return androidBundle && androidBundle.tracks.length > 0 ? { tracks: androidBundle.tracks } : null;
+  return null;
 }
 
 export type BundleCaptionsStatus = 'fetched' | 'no_tracks' | 'fetch_blocked';
@@ -2394,7 +2571,6 @@ export async function fetchYouTubeVideoBundle(
   let captionCues: CaptionCue[] | undefined;
   let captionLanguage: string | undefined;
   let parsedWatch: ParsedWatchHtml | null = null;
-  let androidTracks: CaptionTrackInfo[] = [];
 
   if (includeCaptions && preCap) {
     if (preCap.cues && preCap.cues.length > 0) {
@@ -2422,10 +2598,8 @@ export async function fetchYouTubeVideoBundle(
     }
   };
 
-  // 1. Primary metadata lookup shared 100% with Live Feed / Search / Sidebar (`WEB` /youtubei/v1/player + cache).
-  //    Unlike `GET /watch?v=...`, JSON Innertube POST requests never HTTP-302 redirect to `consent.youtube.com`,
-  //    ensuring Sandbox always receives descriptions, tags, and YouTube categories consistently with live pages.
-  const cardMeta = await fetchVideoMetadataForCard(videoId);
+  // 1. Primary metadata lookup shared 100% with Live Feed / Search / Sidebar (cookieless WEB /player + cache).
+  const cardMeta = await fetchVideoMetadataForCard(videoId, { priority: 'user' });
   if (cardMeta) {
     title = cardMeta.title;
     channelName = cardMeta.channelName;
@@ -2438,15 +2612,44 @@ export async function fetchYouTubeVideoBundle(
     isAgeRestricted = Boolean(cardMeta.isAgeRestricted);
   }
 
-  // 2. Fetch watch HTML only when captions are requested or metadata fields are still missing
-  if (includeCaptions || !title || !channelName || (!description && tags.length === 0)) {
-    try {
-      const res = await fetchWithTimeout(`https://www.youtube.com/watch?v=${encodeURIComponent(videoId)}`, {
-        credentials: 'include',
-      });
-      if (res.ok) {
+  // Reuse captionTracks already returned by WEB /player before fetching /watch HTML
+  let playerCaptionsBlocked = false;
+  if (includeCaptions && !rawCaptionPayload && !captionCues && cardMeta?.captionTracks?.length) {
+    const playerCapOutcome = await fetchCaptionsPayloadWithStatus(cardMeta.captionTracks, 'omit', {
+      allowCookieFallback: true,
+    });
+    if (playerCapOutcome.captions) {
+      rawCaptionPayload = playerCapOutcome.captions.rawPayload;
+      captionFormat = playerCapOutcome.captions.format;
+      captionLanguage = playerCapOutcome.captions.languageCode;
+    } else if (playerCapOutcome.blockedByRateLimit) {
+      playerCaptionsBlocked = true;
+    }
+  }
+
+  // 2. Fetch watch HTML only when captions are still missing (and not rate-limited) or metadata is incomplete.
+  //    Tries cookieless first; only falls back to session cookies for this user-initiated Sandbox lookup.
+  const needWatchForCaptions =
+    includeCaptions && !rawCaptionPayload && !captionCues?.length && !playerCaptionsBlocked;
+  if (needWatchForCaptions || !title || !channelName || (!description && tags.length === 0)) {
+    for (const credentials of ['omit', 'include'] as const) {
+      try {
+        const res = await fetchWithTimeout(
+          `https://www.youtube.com/watch?v=${encodeURIComponent(videoId)}`,
+          { credentials }
+        );
+        if (!res.ok) continue;
         const html = await res.text();
-        parsedWatch = parseYouTubeWatchHtml(html);
+        const candidate = parseYouTubeWatchHtml(html);
+        if (
+          !candidate.title &&
+          !candidate.description &&
+          candidate.captionTracks.length === 0 &&
+          !candidate.hasInitialData
+        ) {
+          continue;
+        }
+        parsedWatch = candidate;
         if (!title && parsedWatch.title) title = parsedWatch.title;
         if (!channelName && parsedWatch.channelName) channelName = parsedWatch.channelName;
         if (parsedWatch.description.length > description.length) {
@@ -2467,49 +2670,30 @@ export async function fetchYouTubeVideoBundle(
         if (parsedWatch.isAgeRestricted) isAgeRestricted = true;
 
         if (includeCaptions && !rawCaptionPayload && !captionCues && parsedWatch.captionTracks.length > 0) {
-          const fetched = await fetchCaptionsPayload(parsedWatch.captionTracks, 'include');
+          const fetched = await fetchCaptionsPayload(parsedWatch.captionTracks, 'omit', {
+            allowCookieFallback: true,
+          });
           if (fetched) {
             rawCaptionPayload = fetched.rawPayload;
             captionFormat = fetched.format;
             captionLanguage = fetched.languageCode;
           }
         }
-      }
-    } catch {
-      // Fall through to Innertube /next, ANDROID player, and oEmbed fallbacks
-    }
-  }
-
-  // 3. Innertube ANDROID / IOS player fallback for captions (or missing metadata)
-  const missingCaptionBody = includeCaptions && !rawCaptionPayload && !captionCues?.length;
-  if (missingCaptionBody || !title || !channelName || (!description && tags.length === 0)) {
-    const androidBundle = await fetchAndroidPlayerCaptions(
-      videoId,
-      parsedWatch?.innertubeApiKey,
-      Boolean(parsedWatch?.captionTracks.length),
-      missingCaptionBody
-    );
-    if (androidBundle) {
-      androidTracks = androidBundle.tracks;
-      if (!title && androidBundle.title) title = androidBundle.title;
-      if (!channelName && androidBundle.channelName) channelName = androidBundle.channelName;
-      if (!description && androidBundle.description) description = androidBundle.description;
-      if (tags.length === 0 && androidBundle.tags.length > 0) tags = androidBundle.tags;
-      if (missingCaptionBody && androidBundle.captions) {
-        rawCaptionPayload = androidBundle.captions.rawPayload;
-        captionFormat = androidBundle.captions.format;
-        captionLanguage = androidBundle.captions.languageCode;
+        break;
+      } catch {
+        // Try next credentials mode or fall through to /next and oEmbed
       }
     }
   }
 
-  // 4. Innertube /next + /search enrichment:
-  //    - Checks Content-ID Music attribution and Search♪ Music icon when upload category was generic/missing
+  // 3. Innertube /next enrichment:
+  //    - Checks Content-ID Music attribution when upload category was generic/missing
   //    - Extracts non-music structured video info (Game, Movie/Show, Podcast, Course, Location, Chapters, superTitle hashtags)
   //    - Fetches /get_transcript params if watch captions are enabled and still missing
   let transcriptParams = parsedWatch?.transcriptParams ?? null;
   const parsedWatchHasInitialData = Boolean(parsedWatch?.hasInitialData);
-  const stillMissingCaptions = includeCaptions && !rawCaptionPayload && !captionCues?.length;
+  const stillMissingCaptions =
+    includeCaptions && !rawCaptionPayload && !captionCues?.length && !playerCaptionsBlocked;
   const needNextForCaptions = Boolean(
     stillMissingCaptions && (!transcriptParams || (!title && !description))
   );
@@ -2521,7 +2705,12 @@ export async function fetchYouTubeVideoBundle(
   );
   let ranNextEnrichment = false;
   if (needNextForCaptions || needNextForCategoryOrStructured) {
-    const nextRes = await fetchWatchNextInnertube(videoId, { title, channelName, tags, category });
+    const nextRes = await fetchWatchNextInnertube(
+      videoId,
+      { title, channelName, tags, category },
+      7000,
+      { priority: 'user', allowCookieFallback: true }
+    );
     if (nextRes) {
       ranNextEnrichment = true;
       if (!title && nextRes.title) title = nextRes.title;
@@ -2545,23 +2734,18 @@ export async function fetchYouTubeVideoBundle(
       }
     }
   }
-  if (!category) {
-    const searchCategory = await fetchSearchMusicClassification(
-      videoId,
-      parsedWatch?.innertubeApiKey
-    );
-    if (searchCategory === 'Music') isOfficialMusicTrack = true;
-    applyCategoryTag(searchCategory);
-  }
   if (stillMissingCaptions && transcriptParams) {
     const cues = await fetchTranscriptInnertubeFromSw(
       parsedWatch?.innertubeApiKey ?? null,
       parsedWatch?.innertubeContext ?? getWebInnertubeContext(),
-      transcriptParams
+      transcriptParams,
+      { allowCookieFallback: true }
     );
     if (cues && cues.length > 0) {
       captionCues = cues;
-      captionLanguage = prioritizeCaptionTracks(parsedWatch?.captionTracks ?? [])[0]?.languageCode;
+      captionLanguage = prioritizeCaptionTracks(
+        parsedWatch?.captionTracks ?? cardMeta?.captionTracks ?? []
+      )[0]?.languageCode;
     }
   }
 
@@ -2591,7 +2775,7 @@ export async function fetchYouTubeVideoBundle(
     new Set(
       [
         ...(parsedWatch?.captionTracks ?? []),
-        ...androidTracks,
+        ...(cardMeta?.captionTracks ?? []),
         ...(preCap?.tracks ?? []),
       ]
         .map((t) => t.languageCode)
@@ -2655,9 +2839,7 @@ export async function fetchYouTubeVideoBundle(
     const mergedTracks =
       parsedWatch?.captionTracks && parsedWatch.captionTracks.length > 0
         ? parsedWatch.captionTracks
-        : androidTracks.length > 0
-          ? androidTracks
-          : cardMeta?.captionTracks;
+        : cardMeta?.captionTracks;
     upsertCardMetaCache(videoId, {
       title,
       channelName,

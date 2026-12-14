@@ -1061,7 +1061,7 @@ const ORGANIC_SHORTS_CHANNEL_SELECTOR = [
 
 /**
  * Returns true when `reelEl` (or its single-owner COW overlay container) renders a visible
- * organic creator channel bar outside `#ads-overlay`, `#shorts-player`, and OneTube's own
+ * organic creator channel bar outside `#ads-overlay`, `#shorts-player`, and OneVision's own
  * overlays. Used to guard ephemeral shared-`#shorts-player` `player_ad_state` and stale
  * `meta_is_ad` transitions from falsely flagging organic Shorts.
  */
@@ -1097,8 +1097,8 @@ export function detectShortsAdReason(reelEl: HTMLElement): ShortsAdDetectionReas
     return 'dom_attr';
   }
   // On unmasked reels, also treat CSS visibility:hidden / opacity:0 as hidden so inactive YouTube
-  // ad placeholders never trigger false positives. While OneTube itself masks a reel, skip the
-  // visibility/opacity check because OneTube's own stylesheet hides underlying nodes & #ads-overlay.
+  // ad placeholders never trigger false positives. While OneVision itself masks a reel, skip the
+  // visibility/opacity check because OneVision's own stylesheet hides underlying nodes & #ads-overlay.
   const checkVisualHidden = reelEl.getAttribute('data-ytai-masked') !== 'true';
   // Ignore our own mask/revealed/highlight overlays, hidden placeholders, and the shared #shorts-player so we never self-match or cross-match reels
   if (
@@ -1217,6 +1217,7 @@ export interface ShortMetaFallback {
   isLive?: boolean;
   isAd?: boolean;
   isAgeRestricted?: boolean;
+  metadataFromPage?: boolean;
 }
 
 function extractYouTubeThumbVideoId(urlOrStyle: string | null | undefined): string | null {
@@ -1519,6 +1520,7 @@ export function extractPreloadedShortInput(
         : undefined,
     isLive: metaFallback?.isLive,
     isAgeRestricted: metaFallback?.isAgeRestricted,
+    metadataFromPage: metaFallback?.metadataFromPage || undefined,
     thumbnailUrl,
     videoUrl: `https://www.youtube.com/shorts/${videoId}`,
     priority: 1,

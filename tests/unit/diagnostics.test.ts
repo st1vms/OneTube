@@ -199,7 +199,7 @@ describe('Diagnostic Logging, Sanitization & Privacy-Safe Export', () => {
     ];
 
     const baseEnv = {
-      extensionName: 'OneTube',
+      extensionName: 'OneVision',
       extensionVersion: APP_VERSION,
       buildMode: 'cws' as const,
       userAgent: 'Chrome/131',
@@ -355,7 +355,7 @@ describe('Diagnostic Logging, Sanitization & Privacy-Safe Export', () => {
     expect(full.recentActivity[0].matchedExcerpt).toBe('#privateKeyword');
 
     expect(buildDiagnosticExportFilename('redacted')).toMatch(
-      /^onetube-diagnostics-redacted-\d{8}-\d{6}\.json$/
+      /^onevision-diagnostics-redacted-\d{8}-\d{6}\.json$/
     );
   });
 
@@ -463,7 +463,7 @@ describe('Diagnostic Logging, Sanitization & Privacy-Safe Export', () => {
               const mode = String(msg.redactionMode);
               exportedModes.push(mode);
               return {
-                filename: `onetube-diagnostics-${mode}.json`,
+                filename: `onevision-diagnostics-${mode}.json`,
                 bundle: { summary: { totalEvents: 1 } },
               };
             }
@@ -610,7 +610,7 @@ describe('Diagnostic Logging, Sanitization & Privacy-Safe Export', () => {
           },
         },
         runtime: {
-          getManifest: vi.fn(() => ({ name: 'OneTube', version: '9.9.9-stale' })),
+          getManifest: vi.fn(() => ({ name: 'OneVision', version: '9.9.9-stale' })),
           sendMessage: vi.fn(async () => {
             throw new Error('SW unavailable in test');
           }),
@@ -626,7 +626,7 @@ describe('Diagnostic Logging, Sanitization & Privacy-Safe Export', () => {
 
   it('preserves Hide NSFW Content built-in metadata safely in redacted exports and factors it into diagnostic hints', () => {
     const baseEnv: DiagnosticEnvironmentSnapshot = {
-      extensionName: 'OneTube',
+      extensionName: 'OneVision',
       extensionVersion: APP_VERSION,
       buildMode: 'cws',
       userAgent: 'Chrome/134',
@@ -710,7 +710,7 @@ describe('Diagnostic Logging, Sanitization & Privacy-Safe Export', () => {
     expect(entry.data?.captionSegments).toBe('[omitted]');
 
     const baseEnv = {
-      extensionName: 'OneTube',
+      extensionName: 'OneVision',
       extensionVersion: '0.2.0',
       buildMode: 'cws' as const,
       userAgent: 'TestBrowser',
@@ -765,14 +765,46 @@ describe('Diagnostic Logging, Sanitization & Privacy-Safe Export', () => {
     expect(bundle.summary.networkHealth.cardCaptionCooldowns).toBe(1);
     expect(bundle.summary.activityCounts.byMatchSource.caption_semantic).toBe(1);
     expect(
-      bundle.summary.diagnosticHints.some((h) => h.includes('backed off card caption fetches'))
+      bundle.summary.diagnosticHints.some((h) => h.includes('backed off background requests'))
     ).toBe(true);
     expect(JSON.stringify(bundle)).not.toContain('Secret Video Title');
+
+    const pageDataBundle = buildDiagnosticExportBundle({
+      redactionMode: 'redacted',
+      environment: {
+        ...baseEnv,
+        settings: { ...DEFAULT_SETTINGS, pageDataOnlyMode: true },
+        runtimeState: {
+          offscreenReady: true,
+          hasOffscreenPort: true,
+          connectedYouTubeTabs: 1,
+          pendingOffscreenQueueDepth: 0,
+          inFlightVisualJobs: 0,
+          pass2Queues: { meta: 0, attr: 0, visual: 0, captions: 0 },
+          youtubeRateLimitBackoffActive: true,
+          youtubeRateLimitBackoffRemainingMs: 45_000,
+          pageDataOnlyMode: true,
+          lowTrafficMode: true,
+        },
+      },
+      rules: [],
+      recentActivity: [],
+      eventsNewestFirst: [],
+      saltForTests: 'cap-diag-salt',
+    });
+    expect(
+      pageDataBundle.summary.diagnosticHints.some((h) => h.includes('Page-Data-Only mode is enabled'))
+    ).toBe(true);
+    expect(
+      pageDataBundle.summary.diagnosticHints.some((h) =>
+        h.includes('YouTube rate-limit backoff is currently active')
+      )
+    ).toBe(true);
   });
 
   it('strictly redacts structured video info labels (Game, Location, Entity) while keeping safe kind and video_info matchSource', () => {
     const baseEnv = {
-      extensionName: 'OneTube',
+      extensionName: 'OneVision',
       extensionVersion: '0.2.0',
       buildMode: 'cws' as const,
       userAgent: 'TestBrowser',
@@ -896,7 +928,7 @@ describe('Diagnostic Logging, Sanitization & Privacy-Safe Export', () => {
 
   it('preserves privacy-safe Shorts reel scan and ad detection diagnostic counters in redacted exports', () => {
     const baseEnv: Omit<DiagnosticEnvironmentSnapshot, 'rules'> = {
-      extensionName: 'OneTube',
+      extensionName: 'OneVision',
       extensionVersion: APP_VERSION,
       buildMode: 'cws',
       userAgent: 'Chrome/158',

@@ -95,7 +95,7 @@ export const DASHBOARD_TAB_GUIDES: Record<DashboardTabKey, TabGuideSpec> = {
       },
       {
         id: 'what-gets-scanned',
-        title: 'What OneTube Scans',
+        title: 'What OneVision Scans',
         badge: 'Sources',
         badgeTone: 'neutral',
         defaultOpen: true,
@@ -168,7 +168,7 @@ export const DASHBOARD_TAB_GUIDES: Record<DashboardTabKey, TabGuideSpec> = {
     shortLabel: 'Built-in',
     heading: 'Using Built-in Rules',
     intro:
-      'Built-in Rules are ready-to-use filters maintained by OneTube. Toggle them here or from the collapsible Built-in Rules selector in the toolbar popup—updates apply live to open YouTube tabs.',
+      'Built-in Rules are ready-to-use filters maintained by OneVision. Toggle them here or from the collapsible Built-in Rules selector in the toolbar popup—updates apply live to open YouTube tabs.',
     sections: [
       {
         id: 'builtin-overview',
@@ -236,7 +236,7 @@ export const DASHBOARD_TAB_GUIDES: Record<DashboardTabKey, TabGuideSpec> = {
     shortLabel: 'Smart AI',
     heading: 'Choosing & Tuning Smart AI',
     intro:
-      'All AI models download once from Hugging Face Hub into local browser storage (with zero user data sent) and run 100% on your computer—never in the cloud. EmbeddingGemma-300M is subject to the Gemma Terms of Use & Prohibited Use Policy; SigLIP 2 Base is licensed under Apache 2.0.',
+      'Optional Smart AI model packs download directly from Hugging Face into local browser storage (receiving only standard download requests, never your rules or YouTube activity) and run on your device—never on developer servers. Bundled builds include the models directly without connecting to Hugging Face. EmbeddingGemma-300M is subject to the Gemma Terms of Use & Prohibited Use Policy; SigLIP 2 Base is licensed under Apache 2.0.',
     sections: [
       {
         id: 'when-you-need-ai',
@@ -289,7 +289,7 @@ export const DASHBOARD_TAB_GUIDES: Record<DashboardTabKey, TabGuideSpec> = {
           },
           {
             label: 'Works offline after download & waits cleanly on startup',
-            text: 'Weights stay cached locally in browser Cache Storage. While Smart AI is downloading, initializing, or clearing its cache, OneTube shows the yellow-dot busy toolbar icon and pauses video, Shorts, and Watch checks so every evaluation waits until full Smart AI is ready (with no partial keyword-only checks).',
+            text: 'Weights stay cached locally in browser Cache Storage. While Smart AI is downloading, initializing, or clearing its cache, OneVision shows the yellow-dot busy toolbar icon and pauses video, Shorts, and Watch checks so every evaluation waits until full Smart AI is ready (with no partial keyword-only checks).',
           },
           {
             label: 'Embedding cache',
@@ -298,6 +298,27 @@ export const DASHBOARD_TAB_GUIDES: Record<DashboardTabKey, TabGuideSpec> = {
           {
             label: 'Hardware & FPS (Advanced)',
             text: 'Auto prefers WebGPU when available and falls back to WASM. Lower Watch Frame Sampling FPS (e.g. 0.5 FPS) to save battery, or raise it (up to 2.0 FPS) for faster visual Watch pauses.',
+          },
+        ],
+      },
+      {
+        id: 'youtube-requests-privacy',
+        title: 'YouTube Requests & Privacy',
+        badge: 'Privacy',
+        badgeTone: 'success',
+        defaultOpen: true,
+        items: [
+          {
+            label: 'Page-Data-Only mode',
+            text: 'Turn On to disable all background youtube.com API and caption lookups while browsing (and automatically unregister OneVision\'s header rule)—relying strictly on passive page data (titles, channels, page snippets, Live/18+ badges, passively loaded Watch/Shorts metadata & captions) plus optional thumbnails. Turn Off when you want OneVision to fetch full descriptions, tags, categories, and card captions for visible cards.',
+          },
+          {
+            label: 'Low-Traffic mode (Recommended)',
+            text: 'On by default for minimal YouTube traffic: uses stricter rate pacing and per-page request budgets, scans 1 cover thumbnail per visible card instead of 4 keyframes, and skips secondary /next structured-info lookups. Turn Off if you want 4-frame thumbnail scanning and extra /next structured info (Games, Shows, Locations, Content-ID Music) on visible cards.',
+          },
+          {
+            label: 'Built-in safeguards (always active)',
+            text: 'OneVision always prioritizes passive page data, enriches only cards near the viewport, stops background lookups immediately once a Hide rule matches, strips cookies from background card lookups, and backs off automatically on HTTP 429/503 rate limits.',
           },
         ],
       },
@@ -331,7 +352,7 @@ export const DASHBOARD_TAB_GUIDES: Record<DashboardTabKey, TabGuideSpec> = {
           },
           {
             label: 'Automated checks',
-            text: 'OneTube highlights actionable setup or runtime notices automatically (such as un-downloaded Smart AI packs, Text-Only mode with Thumbnail rules, worker memory resets, or DRM-protected Watch frames).',
+            text: 'OneVision highlights actionable setup or runtime notices automatically (such as un-downloaded Smart AI packs, Text-Only mode with Thumbnail rules, worker memory resets, or DRM-protected Watch frames).',
           },
         ],
       },
@@ -381,18 +402,18 @@ export const DASHBOARD_TAB_GUIDES: Record<DashboardTabKey, TabGuideSpec> = {
 export const GLOBAL_QUICK_TIPS: GuideItem[] = [
   {
     label: 'Popup quick controls & toolbar icon states',
-    text: 'The OneTube toolbar icon reflects live status at a glance: blue when active, yellow-dot busy while Smart AI is downloading, loading, or clearing cache (checks pause cleanly until ready), and grey when OneTube is turned off. Click it on YouTube to see live "This page" rule-matched stats (or click "Open YouTube" from other tabs), toggle OneTube on/off, expand Built-in Rules (Hide Ads in Shorts, Hide NSFW Content), add or edit topics, or adjust sensitivity and sources.',
+    text: 'The OneVision toolbar icon reflects live status at a glance: blue when active, yellow-dot busy while Smart AI is downloading, loading, or clearing cache (checks pause cleanly until ready), and grey when OneVision is turned off. Click it on YouTube to see live "This page" rule-matched stats (or click "Open YouTube" from other tabs), toggle OneVision on/off, expand Built-in Rules (Hide Ads in Shorts, Hide NSFW Content), add or edit topics, or adjust sensitivity and sources.',
   },
   {
     label: 'Advanced mode',
     text: 'Toggle "Advanced mode" at the bottom-left sidebar to unlock the Live Rule Sandbox, exact % thresholds, per-source checkboxes, JSON export, hardware settings, and diagnostic logs.',
   },
   {
-    label: '100% private & local',
-    text: 'Your rules, watch history, embeddings, and AI inference stay strictly on this device.',
+    label: 'On-device AI & YouTube request controls',
+    text: 'Before OneVision processes any YouTube page, a first-run notice explains what it reads, requests, and stores locally. Matching and AI run on your device with no developer servers or tracking; in Smart AI → YouTube Requests & Privacy you can also enable Page-Data-Only mode or tune Low-Traffic mode (on by default).',
   },
   {
     label: 'Privacy & Legal',
-    text: 'Click "Privacy & Legal" at the bottom of the left sidebar anytime to review OneTube\'s non-affiliation disclaimer, local-only privacy summary, Gemma & SigLIP 2 model terms, and open-source licenses.',
+    text: 'Click "Privacy & Legal" at the bottom of the left sidebar anytime to review OneVision\'s non-affiliation disclaimer, privacy summary, links to the full Privacy Policy and Terms of Use, Gemma & SigLIP 2 model terms, source-available license, and third-party open-source library licenses.',
   },
 ];

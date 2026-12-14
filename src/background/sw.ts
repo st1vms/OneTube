@@ -12,6 +12,7 @@ import {
   classifyYouTubePageType,
   DiagnosticBuffer,
 } from '../shared/diagnostics';
+import { hasAcceptedConsent } from '../shared/legal';
 import {
   appendActivityLogs,
   appendDiagnosticLogs,
@@ -76,6 +77,7 @@ import { APP_VERSION } from '../shared/version';
 import { fallbackClassifyKeywordsVisual } from '../shared/visualizability';
 import {
   areYouTubeDnrRulesRegistered,
+  configureYouTubeRequestLimiter,
   ensureYouTubeInnertubeHeaderRule,
   extractVideoIdFromInput,
   fetchCaptionsPayload,
@@ -87,7 +89,10 @@ import {
   fetchWatchCaptionsFallback,
   fetchYouTubeVideoBundle,
   getCachedCardMetadata,
+  getYouTubeRateLimitState,
   isCardTimedtextCooldownActive,
+  removeYouTubeDnrRules,
+  resetTabNavigationBudget,
   setFetcherDiagnosticLogger,
   setInnertubeClientConfig,
   type CardVideoMetadata,
@@ -193,6 +198,25 @@ function removeCardFromPass2VisualQueue(
   }
 }
 
+function removeCardFromAllPass2Queues(
+  tabId: number,
+  ruleSetHash: string,
+  videoId: string
+): void {
+  for (const queue of [pass2MetaQueue, pass2AttrQueue, pass2VisualQueue, pass2CaptionQueue]) {
+    for (let i = queue.length - 1; i >= 0; i--) {
+      const item = queue[i];
+      if (
+        item.tabId === tabId &&
+        item.video.videoId === videoId &&
+        (!ruleSetHash || item.jobHash === ruleSetHash)
+      ) {
+        queue.splice(i, 1);
+      }
+    }
+  }
+}
+
 function pruneStaleInFlightVisualJobs(now = Date.now()): void {
   for (const [key, startedAt] of inFlightVisualJobs) {
     if (now - startedAt >= IN_FLIGHT_VISUAL_TIMEOUT_MS) {
@@ -245,6 +269,8 @@ function recordSwCardResult(
       maskedCardKeys.clear();
     }
     maskedCardKeys.add(key);
+    // Stop further Pass 2 background lookups once a Filter rule already hides this card.
+    removeCardFromAllPass2Queues(tabId, result.ruleSetHash, result.videoId);
   }
   if (result.allMatches.length === 0) return;
   let matchedSet = matchedCardRulesByKey.get(key);
@@ -305,6 +331,12 @@ function clearSwCardProgressForTab(tabId: number): void {
   for (const key of dispatchedWatchCaptionSigByKey.keys()) {
     if (key.startsWith(prefix)) dispatchedWatchCaptionSigByKey.delete(key);
   }
+  for (const [key, timer] of watchCaptionGraceTimers) {
+    if (key.startsWith(prefix)) {
+      clearTimeout(timer);
+      watchCaptionGraceTimers.delete(key);
+    }
+  }
 }
 
 function clearAllSwCardProgress(): void {
@@ -318,6 +350,10 @@ function clearAllSwCardProgress(): void {
   captionCompletedCardKeys.clear();
   inFlightCaptionJobs.clear();
   dispatchedWatchCaptionSigByKey.clear();
+  for (const timer of watchCaptionGraceTimers.values()) {
+    clearTimeout(timer);
+  }
+  watchCaptionGraceTimers.clear();
 }
 
 function getEffectiveActiveRules(): Rule[] {
@@ -340,6 +376,18 @@ function isSwCardFullySatisfied(
   if (!settled || settled.size === 0) return false;
   const surfaceRules = getEffectiveActiveRules().filter((r) => ruleAppliesToSurface(r, surface));
   return surfaceRules.length > 0 && surfaceRules.every((r) => settled.has(r.id));
+}
+
+function isSwCardSkipPass2(
+  tabId: number,
+  navGen: number,
+  ruleSetHash: string,
+  videoId: string,
+  surface: VideoCardInput['surface']
+): boolean {
+  const key = makeSwCardKey(tabId, navGen, ruleSetHash, videoId);
+  if (maskedCardKeys.has(key)) return true;
+  return isSwCardFullySatisfied(tabId, navGen, ruleSetHash, videoId, surface);
 }
 
 function hasUnsatisfiedCaptionRule(
@@ -368,6 +416,8 @@ interface CachedWatchCaptions {
 }
 const watchCaptionsCache = new Map<string, CachedWatchCaptions>();
 const watchCaptionFallbackInFlight = new Map<string, Promise<void>>();
+const WATCH_PASSIVE_CAPTION_GRACE_MS = 1500;
+const watchCaptionGraceTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
 function createEmptyTabStats(ruleSetHash: string): TabPageStats {
   return {
@@ -454,12 +504,14 @@ const initialModelStatusWaiters: Array<() => void> = [];
 
 function syncActionIcon(): void {
   if (typeof chrome === 'undefined' || !chrome.action) return;
+  const consented = hasAcceptedConsent(cachedSettings);
   const mode = resolveActionIconMode({
+    consentAccepted: consented,
     masterEnabled: cachedSettings.masterEnabled,
     aiEnabled: cachedSettings.aiEnabled,
     modelState: currentModelStatus.state,
   });
-  const descriptor = getActionIconDescriptor(mode, currentModelStatus.state);
+  const descriptor = getActionIconDescriptor(mode, currentModelStatus.state, consented);
   const key = `${mode}:${descriptor.title}`;
   if (key === lastAppliedActionIconKey) return;
   lastAppliedActionIconKey = key;
@@ -754,6 +806,7 @@ async function flushPersistedTotals(): Promise<void> {
 
 async function persistDiagnosticEntries(entries: Array<Omit<DiagnosticLogEntry, 'id'>>): Promise<void> {
   if (entries.length === 0) return;
+  if (!hasAcceptedConsent(cachedSettings)) return;
   if (!(cachedSettings.diagnosticLoggingEnabled ?? true)) return;
   try {
     await appendDiagnosticLogs(entries, cachedSettings.maxDiagnosticEntries ?? 4000);
@@ -770,6 +823,7 @@ const swDiag = new DiagnosticBuffer({
   flushIntervalMs: 300,
   maxBatchSize: 25,
 });
+swDiag.setEnabled(false);
 
 setFetcherDiagnosticLogger((category, level, event, message, data) => {
   swDiag.log(category, level, event, message, data);
@@ -831,6 +885,19 @@ async function inspectTransformersCache(): Promise<{
   }
 }
 
+function syncYouTubeRequestPolicy(): void {
+  configureYouTubeRequestLimiter({ lowTrafficMode: Boolean(cachedSettings.lowTrafficMode) });
+  if (
+    !hasAcceptedConsent(cachedSettings) ||
+    !cachedSettings.masterEnabled ||
+    cachedSettings.pageDataOnlyMode
+  ) {
+    void removeYouTubeDnrRules();
+  } else {
+    void ensureYouTubeInnertubeHeaderRule();
+  }
+}
+
 async function loadInitialState(): Promise<void> {
   if (!stateLoadedPromise) {
     stateLoadedPromise = (async () => {
@@ -841,27 +908,33 @@ async function loadInitialState(): Promise<void> {
       ]);
       cachedRules = rules;
       cachedSettings = settings;
-      swDiag.setEnabled(cachedSettings.diagnosticLoggingEnabled ?? true);
+      const consented = hasAcceptedConsent(cachedSettings);
+      swDiag.setEnabled(consented && (cachedSettings.diagnosticLoggingEnabled ?? true));
       currentRuleSetHash = computeEffectiveRuleSetHash(rules, settings);
+      syncYouTubeRequestPolicy();
       syncActionIcon();
       sessionCounters.videosScanned = totals.videosScanned;
       sessionCounters.videosBlocked = totals.videosBlocked;
       sessionCounters.videosHighlighted = totals.videosHighlighted;
       sessionCounters.watchPauses = totals.watchPauses;
-      swDiag.log('lifecycle', 'info', 'sw_state_loaded', 'Service worker loaded persisted state', {
-        version: APP_VERSION,
-        ruleCount: rules.length,
-        enabledRuleCount: rules.filter((r) => r.enabled).length,
-        modelPack: settings.modelPack,
-        backendPreference: settings.backendPreference,
-        aiEnabled: settings.aiEnabled,
-        masterEnabled: settings.masterEnabled,
-        hideShortsAds: settings.hideShortsAds,
-        hideNsfwContent: settings.hideNsfwContent,
-        watchSampleFps: settings.watchSampleFps,
-        advancedMode: settings.advancedMode,
-        buildMode: __BUILD_MODE__,
-      });
+      if (consented) {
+        swDiag.log('lifecycle', 'info', 'sw_state_loaded', 'Service worker loaded persisted state', {
+          version: APP_VERSION,
+          ruleCount: rules.length,
+          enabledRuleCount: rules.filter((r) => r.enabled).length,
+          modelPack: settings.modelPack,
+          backendPreference: settings.backendPreference,
+          aiEnabled: settings.aiEnabled,
+          masterEnabled: settings.masterEnabled,
+          hideShortsAds: settings.hideShortsAds,
+          hideNsfwContent: settings.hideNsfwContent,
+          pageDataOnlyMode: settings.pageDataOnlyMode,
+          lowTrafficMode: settings.lowTrafficMode,
+          watchSampleFps: settings.watchSampleFps,
+          advancedMode: settings.advancedMode,
+          buildMode: __BUILD_MODE__,
+        });
+      }
     })().catch((err) => {
       stateLoadedPromise = null;
       throw err;
@@ -1090,9 +1163,11 @@ function sendToOffscreen(msg: SwToOffscreenMessage): void {
 }
 
 async function bootOffscreen(downloadIfMissing: boolean): Promise<void> {
+  await loadInitialState();
+  if (!hasAcceptedConsent(cachedSettings)) return;
+
   if (offscreenPort && offscreenReady) {
     if (downloadIfMissing) {
-      await loadInitialState();
       offscreenPort.postMessage({
         type: 'INIT_ENGINE',
         settings: cachedSettings,
@@ -1430,7 +1505,11 @@ function mergeCardMetadata(video: VideoCardInput, meta: CardVideoMetadata): Vide
   };
 }
 
-async function dispatchCachedWatchCaptions(tabId: number, videoId: string): Promise<void> {
+async function dispatchCachedWatchCaptions(
+  tabId: number,
+  videoId: string,
+  options?: { allowFallbackAfterGrace?: boolean }
+): Promise<void> {
   if (!cachedSettings.masterEnabled || isEvaluationPausedForModelLoad()) return;
   const hasWatchCaptionRule = getEffectiveActiveRules().some(
     (r) => r.enabled && r.type === 'filter' && r.surfaces.watch && r.modalities.captions
@@ -1440,13 +1519,34 @@ async function dispatchCachedWatchCaptions(tabId: number, videoId: string): Prom
   const navGen = tabNavGeneration.get(tabId) ?? 0;
   const isStaleWatch = () =>
     (tabNavGeneration.get(tabId) ?? 0) !== navGen || !hasLiveContentPort(tabId);
+  const graceKey = `${tabId}:${navGen}:${videoId}`;
+  const clearGraceTimer = () => {
+    const existingTimer = watchCaptionGraceTimers.get(graceKey);
+    if (existingTimer) {
+      clearTimeout(existingTimer);
+      watchCaptionGraceTimers.delete(graceKey);
+    }
+  };
 
   let cached = watchCaptionsCache.get(videoId);
 
-  if (!cached || (!cached.cues && !cached.rawPayload)) {
-    // First try signed tracks if already captured from MAIN world
+  if (cached && (cached.cues || cached.rawPayload)) {
+    clearGraceTimer();
+  } else {
+    // In Page-Data-Only mode, never send background SW requests for /watch captions;
+    // rely strictly on passive MAIN-world capture and the live CC DOM observer.
+    if (cachedSettings.pageDataOnlyMode) {
+      clearGraceTimer();
+      return;
+    }
+
+    // 1. If MAIN world already captured signed caption tracks passively, fetch timedtext
+    //    directly (cookieless first) without downloading /watch HTML!
     if (cached?.tracks && cached.tracks.length > 0) {
-      const fetched = await fetchCaptionsPayload(cached.tracks);
+      clearGraceTimer();
+      const fetched = await fetchCaptionsPayload(cached.tracks, 'omit', {
+        allowCookieFallback: true,
+      });
       if (fetched) {
         cached.rawPayload = fetched.rawPayload;
         cached.format = fetched.format;
@@ -1454,9 +1554,21 @@ async function dispatchCachedWatchCaptions(tabId: number, videoId: string): Prom
       if (isStaleWatch()) return;
     }
 
-    // If still missing (e.g. brand-new /watch load before player fetched timedtext),
-    // immediately run service-worker-side fallback so watch caption filtering activates right away!
+    // 2. Give passive MAIN-world capture a ~1.5s grace window before running the SW
+    //    /watch HTML fallback so YouTube's own player data satisfies most loads with zero extra calls.
     if (!cached?.cues && !cached?.rawPayload) {
+      if (!options?.allowFallbackAfterGrace) {
+        if (!watchCaptionGraceTimers.has(graceKey)) {
+          const timer = setTimeout(() => {
+            watchCaptionGraceTimers.delete(graceKey);
+            if (isStaleWatch()) return;
+            void dispatchCachedWatchCaptions(tabId, videoId, { allowFallbackAfterGrace: true });
+          }, WATCH_PASSIVE_CAPTION_GRACE_MS);
+          watchCaptionGraceTimers.set(graceKey, timer);
+        }
+        return;
+      }
+
       let pending = watchCaptionFallbackInFlight.get(videoId);
       if (!pending) {
         pending = (async () => {
@@ -1534,14 +1646,42 @@ interface QueuedPass2Item {
   enqueuedAt: number;
 }
 
-const PASS2_META_CONCURRENCY = 6;
-const PASS2_ATTR_CONCURRENCY = 2;
-const PASS2_VISUAL_CONCURRENCY = 3;
-const PASS2_CAPTION_CONCURRENCY = 2;
-const MAX_PASS2_META_PER_TAB = 240;
-const MAX_PASS2_ATTR_PER_TAB = 80;
-const MAX_PASS2_VISUAL_PER_TAB = 300;
-const MAX_PASS2_CAPTION_PER_TAB = 120;
+function getPass2Limits() {
+  if (cachedSettings.pageDataOnlyMode) {
+    return {
+      metaConcurrency: 0,
+      attrConcurrency: 0,
+      visualConcurrency: 2,
+      captionConcurrency: 0,
+      maxMetaPerTab: 0,
+      maxAttrPerTab: 0,
+      maxVisualPerTab: 50,
+      maxCaptionPerTab: 0,
+    };
+  }
+  if (cachedSettings.lowTrafficMode) {
+    return {
+      metaConcurrency: 1,
+      attrConcurrency: 0,
+      visualConcurrency: 2,
+      captionConcurrency: 1,
+      maxMetaPerTab: 24,
+      maxAttrPerTab: 0,
+      maxVisualPerTab: 40,
+      maxCaptionPerTab: 16,
+    };
+  }
+  return {
+    metaConcurrency: 2,
+    attrConcurrency: 1,
+    visualConcurrency: 2,
+    captionConcurrency: 1,
+    maxMetaPerTab: 40,
+    maxAttrPerTab: 20,
+    maxVisualPerTab: 50,
+    maxCaptionPerTab: 25,
+  };
+}
 
 const pass2MetaQueue: QueuedPass2Item[] = [];
 const pass2AttrQueue: QueuedPass2Item[] = [];
@@ -1733,7 +1873,7 @@ function popBestPass2Item(
     const cardKey = makeSwCardKey(cand.tabId, cand.navGen, cand.jobHash, cand.video.videoId);
     if (
       isPass2ItemStale(cand) ||
-      isSwCardFullySatisfied(
+      isSwCardSkipPass2(
         cand.tabId,
         cand.navGen,
         cand.jobHash,
@@ -1844,14 +1984,18 @@ function upsertQueueItems(
 }
 
 async function processPass2MetaItem(item: QueuedPass2Item): Promise<void> {
-  if (isPass2ItemStale(item) || !item.fetchVid) return;
+  if (isPass2ItemStale(item) || !item.fetchVid || cachedSettings.pageDataOnlyMode) return;
   const { tabId, navGen, jobHash } = item;
-  if (isSwCardFullySatisfied(tabId, navGen, jobHash, item.video.videoId, item.video.surface)) {
+  if (isSwCardSkipPass2(tabId, navGen, jobHash, item.video.videoId, item.video.surface)) {
     return;
   }
 
   let latestVideo = item.video;
-  const meta = await fetchVideoMetadataForCard(item.fetchVid);
+  const tabBudgetKey = `${tabId}:${navGen}`;
+  const meta = await fetchVideoMetadataForCard(item.fetchVid, {
+    priority: 'background',
+    tabBudgetKey,
+  });
   if (isPass2ItemStale(item)) return;
 
   swDiag.log(
@@ -1941,16 +2085,21 @@ async function processPass2MetaItem(item: QueuedPass2Item): Promise<void> {
   }
 
   if (isPass2ItemStale(item)) return;
-  if (isSwCardFullySatisfied(tabId, navGen, jobHash, latestVideo.videoId, latestVideo.surface)) {
+  if (isSwCardSkipPass2(tabId, navGen, jobHash, latestVideo.videoId, latestVideo.surface)) {
     return;
   }
 
-  // Queue background `/youtubei/v1/next` attribution in its own decoupled pool:
+  const limits = getPass2Limits();
+
+  // Queue background `/youtubei/v1/next` attribution in its own decoupled pool (disabled in Page-Data-Only and Low-Traffic modes):
   // - Generic ("People & Blogs" / "Entertainment") cards check Content-ID Music + structured video info.
   // - Rich-entity categories (Gaming, Film & Animation, Movies, Shows, Sports, Education, Travel & Events)
   //   check structured video info (e.g. attached Game like "Grand Theft Auto V", Location, Chapters).
   const shouldCheckMusicAttr = Boolean(
-    item.fetchVid &&
+    !cachedSettings.pageDataOnlyMode &&
+      !cachedSettings.lowTrafficMode &&
+      limits.maxAttrPerTab > 0 &&
+      item.fetchVid &&
       needsDescriptionForSurface(latestVideo.surface) &&
       ((!latestVideo.category && (!meta || (!meta.category && !meta.musicAttributionChecked))) ||
         (isRichStructuredInfoCategory(latestVideo.category) &&
@@ -1970,7 +2119,7 @@ async function processPass2MetaItem(item: QueuedPass2Item): Promise<void> {
           enqueuedAt: Date.now(),
         },
       ],
-      MAX_PASS2_ATTR_PER_TAB
+      limits.maxAttrPerTab
     );
     drainPass2AttrQueue();
   }
@@ -1997,7 +2146,7 @@ async function processPass2MetaItem(item: QueuedPass2Item): Promise<void> {
           enqueuedAt: Date.now(),
         },
       ],
-      MAX_PASS2_VISUAL_PER_TAB
+      limits.maxVisualPerTab
     );
     drainPass2VisualQueue();
   }
@@ -2009,6 +2158,8 @@ async function processPass2MetaItem(item: QueuedPass2Item): Promise<void> {
       (item.fetchVid && watchCaptionsCache.has(item.fetchVid))
   );
   if (
+    !cachedSettings.pageDataOnlyMode &&
+    limits.maxCaptionPerTab > 0 &&
     item.fetchVid &&
     hasTracksOrPreCaptured &&
     needsCaptionsForSurface(latestVideo.surface) &&
@@ -2031,16 +2182,23 @@ async function processPass2MetaItem(item: QueuedPass2Item): Promise<void> {
           enqueuedAt: Date.now(),
         },
       ],
-      MAX_PASS2_CAPTION_PER_TAB
+      limits.maxCaptionPerTab
     );
     drainPass2CaptionQueue();
   }
 }
 
 async function processPass2AttrItem(item: QueuedPass2Item): Promise<void> {
-  if (isPass2ItemStale(item) || !item.fetchVid) return;
+  if (
+    isPass2ItemStale(item) ||
+    !item.fetchVid ||
+    cachedSettings.pageDataOnlyMode ||
+    cachedSettings.lowTrafficMode
+  ) {
+    return;
+  }
   const { tabId, navGen, jobHash } = item;
-  if (isSwCardFullySatisfied(tabId, navGen, jobHash, item.video.videoId, item.video.surface)) {
+  if (isSwCardSkipPass2(tabId, navGen, jobHash, item.video.videoId, item.video.surface)) {
     return;
   }
   const wantsMusic = !item.video.category;
@@ -2065,11 +2223,13 @@ async function processPass2AttrItem(item: QueuedPass2Item): Promise<void> {
           isAgeRestricted: item.video.isAgeRestricted,
         }
       : null);
-  const attrRes = await fetchCardStructuredAttribution(item.fetchVid, baseMeta);
+  const attrRes = await fetchCardStructuredAttribution(item.fetchVid, baseMeta, {
+    tabBudgetKey: `${tabId}:${navGen}`,
+  });
   if (
     !attrRes ||
     isPass2ItemStale(item) ||
-    isSwCardFullySatisfied(tabId, navGen, jobHash, item.video.videoId, item.video.surface)
+    isSwCardSkipPass2(tabId, navGen, jobHash, item.video.videoId, item.video.surface)
   ) {
     return;
   }
@@ -2153,7 +2313,7 @@ async function processPass2VisualItem(item: QueuedPass2Item): Promise<void> {
   const { tabId, navGen, jobHash } = item;
   const cardKey = makeSwCardKey(tabId, navGen, jobHash, item.video.videoId);
   if (
-    isSwCardFullySatisfied(tabId, navGen, jobHash, item.video.videoId, item.video.surface) ||
+    isSwCardSkipPass2(tabId, navGen, jobHash, item.video.videoId, item.video.surface) ||
     visualCompletedCardKeys.has(cardKey) ||
     inFlightVisualJobs.has(cardKey)
   ) {
@@ -2165,7 +2325,9 @@ async function processPass2VisualItem(item: QueuedPass2Item): Promise<void> {
       ? await fetchThumbnailAsBase64(item.video.thumbnailUrl, item.fetchVid ?? undefined).then((f) =>
           f ? [f] : []
         )
-      : await fetchVideoThumbnailsAsBase64(item.video.thumbnailUrl, item.fetchVid ?? undefined);
+      : await fetchVideoThumbnailsAsBase64(item.video.thumbnailUrl, item.fetchVid ?? undefined, {
+          singleCoverOnly: Boolean(cachedSettings.lowTrafficMode),
+        });
   const thumb = thumbFrames[0];
   if (!thumb) {
     if (!isPass2ItemStale(item)) {
@@ -2185,7 +2347,7 @@ async function processPass2VisualItem(item: QueuedPass2Item): Promise<void> {
   }
   if (isPass2ItemStale(item)) return;
   if (
-    isSwCardFullySatisfied(tabId, navGen, jobHash, item.video.videoId, item.video.surface) ||
+    isSwCardSkipPass2(tabId, navGen, jobHash, item.video.videoId, item.video.surface) ||
     visualCompletedCardKeys.has(cardKey) ||
     inFlightVisualJobs.has(cardKey)
   ) {
@@ -2219,8 +2381,9 @@ async function processPass2VisualItem(item: QueuedPass2Item): Promise<void> {
 }
 
 function drainPass2MetaQueue(): void {
-  if (isEvaluationPausedForModelLoad()) return;
-  while (activePass2MetaWorkers < PASS2_META_CONCURRENCY && pass2MetaQueue.length > 0) {
+  if (isEvaluationPausedForModelLoad() || cachedSettings.pageDataOnlyMode) return;
+  const { metaConcurrency } = getPass2Limits();
+  while (activePass2MetaWorkers < metaConcurrency && pass2MetaQueue.length > 0) {
     const next = popBestPass2Item(pass2MetaQueue);
     if (!next) break;
     activePass2MetaWorkers++;
@@ -2234,8 +2397,15 @@ function drainPass2MetaQueue(): void {
 }
 
 function drainPass2AttrQueue(): void {
-  if (isEvaluationPausedForModelLoad()) return;
-  while (activePass2AttrWorkers < PASS2_ATTR_CONCURRENCY && pass2AttrQueue.length > 0) {
+  if (
+    isEvaluationPausedForModelLoad() ||
+    cachedSettings.pageDataOnlyMode ||
+    cachedSettings.lowTrafficMode
+  ) {
+    return;
+  }
+  const { attrConcurrency } = getPass2Limits();
+  while (activePass2AttrWorkers < attrConcurrency && pass2AttrQueue.length > 0) {
     const next = popBestPass2Item(pass2AttrQueue);
     if (!next) break;
     activePass2AttrWorkers++;
@@ -2249,10 +2419,11 @@ function drainPass2AttrQueue(): void {
 }
 
 async function processPass2CaptionItem(item: QueuedPass2Item): Promise<void> {
-  if (isPass2ItemStale(item) || !item.fetchVid) return;
+  if (isPass2ItemStale(item) || !item.fetchVid || cachedSettings.pageDataOnlyMode) return;
   const { tabId, navGen, jobHash } = item;
   const cardKey = makeSwCardKey(tabId, navGen, jobHash, item.video.videoId);
   if (
+    isSwCardSkipPass2(tabId, navGen, jobHash, item.video.videoId, item.video.surface) ||
     captionCompletedCardKeys.has(cardKey) ||
     inFlightCaptionJobs.has(cardKey) ||
     !hasUnsatisfiedCaptionRule(tabId, navGen, jobHash, item.video.videoId, item.video.surface)
@@ -2269,7 +2440,9 @@ async function processPass2CaptionItem(item: QueuedPass2Item): Promise<void> {
     return;
   }
 
-  const captionData = await fetchCardCaptionsForVideo(item.fetchVid, tracks, preCaptured);
+  const captionData = await fetchCardCaptionsForVideo(item.fetchVid, tracks, preCaptured, {
+    tabBudgetKey: `${tabId}:${navGen}`,
+  });
   if (isPass2ItemStale(item)) return;
 
   if (!captionData || captionData.segments.length === 0) {
@@ -2286,6 +2459,7 @@ async function processPass2CaptionItem(item: QueuedPass2Item): Promise<void> {
   }
 
   if (
+    isSwCardSkipPass2(tabId, navGen, jobHash, item.video.videoId, item.video.surface) ||
     captionCompletedCardKeys.has(cardKey) ||
     inFlightCaptionJobs.has(cardKey) ||
     !hasUnsatisfiedCaptionRule(tabId, navGen, jobHash, item.video.videoId, item.video.surface)
@@ -2321,8 +2495,9 @@ async function processPass2CaptionItem(item: QueuedPass2Item): Promise<void> {
 function drainPass2VisualQueue(): void {
   if (isEvaluationPausedForModelLoad()) return;
   pruneStaleInFlightVisualJobs();
+  const { visualConcurrency } = getPass2Limits();
   while (
-    activePass2VisualWorkers < PASS2_VISUAL_CONCURRENCY &&
+    activePass2VisualWorkers < visualConcurrency &&
     activePass2VisualWorkers + inFlightVisualJobs.size < MAX_IN_FLIGHT_VISUAL_JOBS &&
     pass2VisualQueue.length > 0
   ) {
@@ -2339,11 +2514,12 @@ function drainPass2VisualQueue(): void {
 }
 
 function drainPass2CaptionQueue(): void {
-  if (isEvaluationPausedForModelLoad()) return;
+  if (isEvaluationPausedForModelLoad() || cachedSettings.pageDataOnlyMode) return;
   pruneStaleInFlightCaptionJobs();
   if (isCardTimedtextCooldownActive()) return;
+  const { captionConcurrency } = getPass2Limits();
   while (
-    activePass2CaptionWorkers < PASS2_CAPTION_CONCURRENCY &&
+    activePass2CaptionWorkers < captionConcurrency &&
     activePass2CaptionWorkers + inFlightCaptionJobs.size < MAX_IN_FLIGHT_CAPTION_JOBS &&
     pass2CaptionQueue.length > 0
   ) {
@@ -2361,51 +2537,54 @@ function drainPass2CaptionQueue(): void {
 
 function enqueuePass2Items(items: QueuedPass2Item[]): void {
   if (items.length === 0) return;
+  const limits = getPass2Limits();
   const metaItems: QueuedPass2Item[] = [];
   const attrItems: QueuedPass2Item[] = [];
   const visualItems: QueuedPass2Item[] = [];
   const captionItems: QueuedPass2Item[] = [];
 
   for (const item of items) {
-    if (item.needDesc && item.fetchVid) {
+    if (item.needDesc && item.fetchVid && limits.maxMetaPerTab > 0) {
       metaItems.push(item);
     } else {
-      if (item.needMusicAttr && item.fetchVid) {
+      if (item.needMusicAttr && item.fetchVid && limits.maxAttrPerTab > 0) {
         attrItems.push(item);
       }
-      if (item.needVisual) {
+      if (item.needVisual && limits.maxVisualPerTab > 0) {
         visualItems.push(item);
       }
-      if (item.needCaptions && item.fetchVid) {
+      if (item.needCaptions && item.fetchVid && limits.maxCaptionPerTab > 0) {
         captionItems.push(item);
       }
     }
   }
 
   if (metaItems.length > 0) {
-    upsertQueueItems(pass2MetaQueue, metaItems, MAX_PASS2_META_PER_TAB);
+    upsertQueueItems(pass2MetaQueue, metaItems, limits.maxMetaPerTab);
     drainPass2MetaQueue();
   }
   if (attrItems.length > 0) {
-    upsertQueueItems(pass2AttrQueue, attrItems, MAX_PASS2_ATTR_PER_TAB);
+    upsertQueueItems(pass2AttrQueue, attrItems, limits.maxAttrPerTab);
     drainPass2AttrQueue();
   }
   if (visualItems.length > 0) {
-    upsertQueueItems(pass2VisualQueue, visualItems, MAX_PASS2_VISUAL_PER_TAB);
+    upsertQueueItems(pass2VisualQueue, visualItems, limits.maxVisualPerTab);
     drainPass2VisualQueue();
   }
   if (captionItems.length > 0) {
-    upsertQueueItems(pass2CaptionQueue, captionItems, MAX_PASS2_CAPTION_PER_TAB);
+    upsertQueueItems(pass2CaptionQueue, captionItems, limits.maxCaptionPerTab);
     drainPass2CaptionQueue();
   }
 }
 
 async function handleContentMessage(tabId: number, msg: ContentToSwMessage): Promise<void> {
   await loadInitialState();
+  if (!hasAcceptedConsent(cachedSettings)) return;
 
   switch (msg.type) {
     case 'PAGE_NAVIGATED': {
       tabNavGeneration.set(tabId, (tabNavGeneration.get(tabId) ?? 0) + 1);
+      resetTabNavigationBudget(tabId);
       resetTabStats(tabId);
       clearSwCardProgressForTab(tabId);
       clearPass2QueueForTab(tabId);
@@ -2434,6 +2613,7 @@ async function handleContentMessage(tabId: number, msg: ContentToSwMessage): Pro
     case 'FEED_VIEW_RESET': {
       if (msg.surface !== 'feed') break;
       tabNavGeneration.set(tabId, (tabNavGeneration.get(tabId) ?? 0) + 1);
+      resetTabNavigationBudget(tabId);
       resetTabStats(tabId);
       clearSwCardProgressForTab(tabId);
       clearPass2QueueForTab(tabId);
@@ -2524,19 +2704,14 @@ async function handleContentMessage(tabId: number, msg: ContentToSwMessage): Pro
       for (const video of msg.videos) {
         const fetchVid = resolveCardFetchVideoId(video);
         const hasAuthoritativeMeta =
-          video.surface === 'watch'
+          Boolean(video.metadataFromPage) ||
+          (video.surface === 'watch'
             ? Boolean(
                 video.category ||
                   (video.description && video.tags && video.tags.length > 0)
               )
             : video.surface === 'shorts' &&
-              Boolean(
-                video.category &&
-                  video.tags &&
-                  video.tags.length > 0 &&
-                  video.description &&
-                  video.description.length >= 120
-              );
+              Boolean(video.category && video.tags && video.tags.length > 0 && video.description));
         const isUnhydratedShort =
           video.surface === 'shorts' &&
           (!video.title.trim() || video.title.trim() === video.videoId);
@@ -2605,24 +2780,37 @@ async function handleContentMessage(tabId: number, msg: ContentToSwMessage): Pro
           pass1Video.channelUrl
         );
 
+        // Viewport-only Pass 2 gating: off-screen feed/sidebar cards (priority > 2) stay on Pass 1
+        // passive page data until scrolled near the viewport. Also skip Pass 2 once a Filter hides the card.
+        const isViewportEligibleForPass2 =
+          video.priority <= 2 || video.surface === 'shorts' || video.surface === 'watch';
+        const allowBackgroundYouTubeApi = !cachedSettings.pageDataOnlyMode;
+        const skipAllPass2ForCard =
+          !isViewportEligibleForPass2 ||
+          isSwCardSkipPass2(tabId, navGen, jobHash, video.videoId, video.surface);
+
         const needVisual =
+          !skipAllPass2ForCard &&
           needsVisualForSurface(video.surface) &&
           !visualCompletedCardKeys.has(cardKey) &&
           !inFlightVisualJobs.has(cardKey);
-        const needDesc = wantsPlayerMeta && cachedMeta === undefined;
+        const needDesc =
+          !skipAllPass2ForCard &&
+          allowBackgroundYouTubeApi &&
+          wantsPlayerMeta &&
+          cachedMeta === undefined;
         const deferPass1ForShortMeta =
           isUnhydratedShort &&
           needDesc &&
           !pass1Video.title.trim() &&
           !pass1Video.channelName.trim();
 
-        const isVisualPromotionOnly =
+        const isAlreadyPass1Evaluated =
           !inputMetadataChanged &&
           prevInputSig === inputSig &&
-          pass1DispatchedCardKeys.has(cardKey) &&
-          !visualCompletedCardKeys.has(cardKey);
+          pass1DispatchedCardKeys.has(cardKey);
 
-        if (!isVisualPromotionOnly && !deferPass1ForShortMeta) {
+        if (!isAlreadyPass1Evaluated && !deferPass1ForShortMeta) {
           if (
             pass1DispatchedCardKeys.size >= MAX_SETTLED_CARD_TRACK &&
             !pass1DispatchedCardKeys.has(cardKey)
@@ -2640,7 +2828,10 @@ async function handleContentMessage(tabId: number, msg: ContentToSwMessage): Pro
         }
 
         const needMusicAttr = Boolean(
-          fetchVid &&
+          !skipAllPass2ForCard &&
+            allowBackgroundYouTubeApi &&
+            !cachedSettings.lowTrafficMode &&
+            fetchVid &&
             needsDescriptionForSurface(video.surface) &&
             !needDesc &&
             ((wantsDesc &&
@@ -2653,7 +2844,9 @@ async function handleContentMessage(tabId: number, msg: ContentToSwMessage): Pro
                 !cachedMeta?.structuredAttrChecked))
         );
         const needCaptions = Boolean(
-          wantsCaptions &&
+          !skipAllPass2ForCard &&
+            allowBackgroundYouTubeApi &&
+            wantsCaptions &&
             !needDesc &&
             fetchVid &&
             ((cachedMeta?.captionTracks && cachedMeta.captionTracks.length > 0) ||
@@ -3342,6 +3535,22 @@ chrome.runtime.onConnect.addListener((port) => {
 
     void loadInitialState().then(async () => {
       syncActionIcon();
+      if (!hasAcceptedConsent(cachedSettings)) {
+        if (!contentPorts.get(tabId)?.has(port)) return;
+        try {
+          port.postMessage({
+            type: 'RULES_OR_SETTINGS_UPDATED',
+            rules: [],
+            settings: cachedSettings,
+            ruleSetHash: '',
+            reason: 'init',
+            modelLoading: false,
+          } satisfies SwToContentMessage);
+        } catch {
+          removeContentPort(tabId, port);
+        }
+        return;
+      }
       if (
         cachedSettings.masterEnabled &&
         cachedSettings.aiEnabled &&
@@ -3414,6 +3623,7 @@ chrome.storage.onChanged.addListener((changes, areaName) => {
     let modelSettingsChanged = false;
     let engineConfigChanged = false;
     let masterToggled = false;
+    let consentNewlyAccepted = false;
 
     if (changes[STORAGE_KEYS.RULES]) {
       cachedRules = normalizeRules(changes[STORAGE_KEYS.RULES].newValue);
@@ -3428,28 +3638,38 @@ chrome.storage.onChanged.addListener((changes, areaName) => {
       });
     }
     if (changes[STORAGE_KEYS.SETTINGS]) {
+      const prevConsent = hasAcceptedConsent(cachedSettings);
       const prevPack = cachedSettings.modelPack;
       const prevBackend = cachedSettings.backendPreference;
       const prevAi = cachedSettings.aiEnabled;
       const prevMaster = cachedSettings.masterEnabled;
       const prevHideShortsAds = cachedSettings.hideShortsAds;
       const prevHideNsfwContent = cachedSettings.hideNsfwContent;
+      const prevPageDataOnly = cachedSettings.pageDataOnlyMode;
+      const prevLowTraffic = cachedSettings.lowTrafficMode;
       const prevDiag = cachedSettings.diagnosticLoggingEnabled;
       cachedSettings = {
         ...DEFAULT_SETTINGS,
         ...((changes[STORAGE_KEYS.SETTINGS].newValue as Partial<ExtensionSettings>) ?? {}),
       };
-      swDiag.setEnabled(cachedSettings.diagnosticLoggingEnabled ?? true);
+      const nextConsent = hasAcceptedConsent(cachedSettings);
+      consentNewlyAccepted = !prevConsent && nextConsent;
+      swDiag.setEnabled(nextConsent && (cachedSettings.diagnosticLoggingEnabled ?? true));
       anySettingsChanged = true;
       const builtInEngineToggled = cachedSettings.hideNsfwContent !== prevHideNsfwContent;
+      const requestModeToggled =
+        cachedSettings.pageDataOnlyMode !== prevPageDataOnly ||
+        cachedSettings.lowTrafficMode !== prevLowTraffic;
       if (builtInEngineToggled) {
         currentRuleSetHash = computeEffectiveRuleSetHash(cachedRules, cachedSettings);
         rulesChanged = true;
       }
       masterToggled =
+        consentNewlyAccepted ||
         cachedSettings.masterEnabled !== prevMaster ||
         cachedSettings.hideShortsAds !== prevHideShortsAds ||
-        builtInEngineToggled;
+        builtInEngineToggled ||
+        requestModeToggled;
       engineConfigChanged =
         cachedSettings.modelPack !== prevPack ||
         cachedSettings.backendPreference !== prevBackend ||
@@ -3457,20 +3677,51 @@ chrome.storage.onChanged.addListener((changes, areaName) => {
       modelSettingsChanged =
         engineConfigChanged ||
         cachedSettings.diagnosticLoggingEnabled !== prevDiag;
-      swDiag.log('settings', 'info', 'settings_updated', 'Extension settings updated', {
-        masterEnabled: cachedSettings.masterEnabled,
-        hideShortsAds: cachedSettings.hideShortsAds,
-        hideNsfwContent: cachedSettings.hideNsfwContent,
-        aiEnabled: cachedSettings.aiEnabled,
-        modelPack: cachedSettings.modelPack,
-        backendPreference: cachedSettings.backendPreference,
-        diagnosticLoggingEnabled: cachedSettings.diagnosticLoggingEnabled,
-        watchSampleFps: cachedSettings.watchSampleFps,
-        advancedMode: cachedSettings.advancedMode,
-      });
+      syncYouTubeRequestPolicy();
+      if (cachedSettings.pageDataOnlyMode) {
+        pass2MetaQueue.length = 0;
+        pass2AttrQueue.length = 0;
+        pass2CaptionQueue.length = 0;
+      } else if (cachedSettings.lowTrafficMode) {
+        pass2AttrQueue.length = 0;
+      }
+      if (nextConsent) {
+        swDiag.log('settings', 'info', 'settings_updated', 'Extension settings updated', {
+          consentAccepted: nextConsent,
+          masterEnabled: cachedSettings.masterEnabled,
+          hideShortsAds: cachedSettings.hideShortsAds,
+          hideNsfwContent: cachedSettings.hideNsfwContent,
+          pageDataOnlyMode: cachedSettings.pageDataOnlyMode,
+          lowTrafficMode: cachedSettings.lowTrafficMode,
+          aiEnabled: cachedSettings.aiEnabled,
+          modelPack: cachedSettings.modelPack,
+          backendPreference: cachedSettings.backendPreference,
+          diagnosticLoggingEnabled: cachedSettings.diagnosticLoggingEnabled,
+          watchSampleFps: cachedSettings.watchSampleFps,
+          advancedMode: cachedSettings.advancedMode,
+        });
+      }
     }
 
     if (rulesChanged || anySettingsChanged) {
+      const consented = hasAcceptedConsent(cachedSettings);
+      if (!consented) {
+        syncYouTubeRequestPolicy();
+        syncActionIcon();
+        broadcastToAllTabs({
+          type: 'RULES_OR_SETTINGS_UPDATED',
+          rules: [],
+          settings: cachedSettings,
+          ruleSetHash: '',
+          reason: 'settings_changed',
+          modelLoading: false,
+        });
+        return;
+      }
+      if (consentNewlyAccepted) {
+        syncYouTubeRequestPolicy();
+        void bootOffscreen(false);
+      }
       if (anySettingsChanged) {
         if (!cachedSettings.aiEnabled) {
           modelInitSyncPending = false;
@@ -3680,26 +3931,29 @@ chrome.runtime.onMessage.addListener(
         await loadInitialState();
         switch (msg.type) {
         case 'UI_GET_SNAPSHOT': {
-          const [freshRules, freshSettings, cacheStats, activeTab, cacheInventory] =
-            await Promise.all([
-              getRules(),
-              getSettings(),
-              getCacheStats(),
-              getActiveTabInfo(),
-              currentModelStatus.state === 'deleting' || currentModelStatus.state === 'downloading'
-                ? Promise.resolve(null)
-                : inspectTransformersCache(),
-            ]);
+          const [freshRules, freshSettings, cacheStats, cacheInventory] = await Promise.all([
+            getRules(),
+            getSettings(),
+            getCacheStats(),
+            currentModelStatus.state === 'deleting' || currentModelStatus.state === 'downloading'
+              ? Promise.resolve(null)
+              : inspectTransformersCache(),
+          ]);
           cachedRules = freshRules;
           cachedSettings = freshSettings;
           currentRuleSetHash = computeEffectiveRuleSetHash(freshRules, freshSettings);
+          const consented = hasAcceptedConsent(freshSettings);
 
-          const activeWatchContext = getActiveTabWatchContext(activeTab);
-          const pageStats = await resolveActiveTabPageStats(activeTab);
-
-          await ensureOffscreenDocument();
-          if (currentModelStatus.state !== 'deleting') {
-            sendToOffscreen({ type: 'GET_STATUS' });
+          let activeWatchContext: WatchContext | null = null;
+          let pageStats: PageStats | null = null;
+          if (consented) {
+            const activeTab = await getActiveTabInfo();
+            activeWatchContext = getActiveTabWatchContext(activeTab);
+            pageStats = await resolveActiveTabPageStats(activeTab);
+            await ensureOffscreenDocument();
+            if (currentModelStatus.state !== 'deleting') {
+              sendToOffscreen({ type: 'GET_STATUS' });
+            }
           }
 
           let enrichedModelStatus = currentModelStatus;
@@ -3815,6 +4069,7 @@ chrome.runtime.onMessage.addListener(
             });
           }
 
+          const rateLimitState = getYouTubeRateLimitState();
           const runtimeState: DiagnosticRuntimeState = {
             offscreenReady,
             hasOffscreenPort: Boolean(offscreenPort),
@@ -3824,6 +4079,10 @@ chrome.runtime.onMessage.addListener(
             inFlightVisualJobs: inFlightVisualJobs.size,
             inFlightCaptionJobs: inFlightCaptionJobs.size,
             timedtextCooldownActive: isCardTimedtextCooldownActive(),
+            youtubeRateLimitBackoffActive: rateLimitState.backoffActive,
+            youtubeRateLimitBackoffRemainingMs: rateLimitState.backoffRemainingMs,
+            pageDataOnlyMode: Boolean(settings.pageDataOnlyMode),
+            lowTrafficMode: Boolean(settings.lowTrafficMode),
             pass2Queues: {
               meta: pass2MetaQueue.length,
               attr: pass2AttrQueue.length,
@@ -3841,7 +4100,7 @@ chrome.runtime.onMessage.addListener(
             recentActivity,
             eventsNewestFirst: events,
             environment: {
-              extensionName: manifest?.name ?? 'OneTube',
+              extensionName: manifest?.name ?? 'OneVision',
               extensionVersion: APP_VERSION,
               buildMode: __BUILD_MODE__,
               userAgent: clientEnv?.userAgent ?? navigator.userAgent ?? 'unknown',
@@ -3889,6 +4148,10 @@ chrome.runtime.onMessage.addListener(
         }
 
         case 'UI_DOWNLOAD_MODELS': {
+          if (!hasAcceptedConsent(cachedSettings)) {
+            sendResponse({ ok: false, error: 'Please accept the OneVision privacy notice first.' });
+            break;
+          }
           const targetPack = getModelPack(msg.modelPack);
           const isBundledPack =
             currentModelStatus.bundledModels.includes(targetPack.textRepoId) &&
@@ -3960,6 +4223,10 @@ chrome.runtime.onMessage.addListener(
         }
 
         case 'UI_RESUME_MODEL_DOWNLOAD': {
+          if (!hasAcceptedConsent(cachedSettings)) {
+            sendResponse({ ok: false, error: 'Please accept the OneVision privacy notice first.' });
+            break;
+          }
           const packId = msg.modelPack ?? currentModelStatus.modelPack ?? cachedSettings.modelPack;
           const targetPack = getModelPack(packId);
           cachedSettings = {
@@ -4073,8 +4340,25 @@ chrome.runtime.onMessage.addListener(
         }
 
         case 'UI_TEST_RULE': {
-          await ensureOffscreenDocument();
           const requestId = crypto.randomUUID();
+          if (!hasAcceptedConsent(cachedSettings)) {
+            sendResponse({
+              type: 'TEST_RULE_RESULT',
+              requestId,
+              match: null,
+              textScore: 0,
+              titleScore: null,
+              channelScore: null,
+              categoryScore: null,
+              descriptionScore: null,
+              imageScore: null,
+              captionsScore: null,
+              error: 'Please accept the OneVision privacy notice before testing rules.',
+              inferenceMs: 0,
+            } satisfies TestRuleResultPayload);
+            break;
+          }
+          await ensureOffscreenDocument();
 
           let sampleText = msg.sampleText;
           let sampleTitle: string | undefined;
@@ -4109,10 +4393,17 @@ chrome.runtime.onMessage.addListener(
                 includeCaptions && parsedSampleId
                   ? watchCaptionsCache.get(parsedSampleId)
                   : undefined;
-              fetched = await fetchYouTubeVideoBundle(msg.sampleUrl.trim(), {
-                includeCaptions,
-                preCapturedCaptions: preCaptured,
-              });
+              try {
+                fetched = await fetchYouTubeVideoBundle(msg.sampleUrl.trim(), {
+                  includeCaptions,
+                  preCapturedCaptions: preCaptured,
+                });
+              } finally {
+                // Immediately clean up temporary DNR header rules if paused or in Page-Data-Only mode
+                if (cachedSettings.pageDataOnlyMode || !cachedSettings.masterEnabled) {
+                  void removeYouTubeDnrRules();
+                }
+              }
               if (!('error' in fetched)) {
                 if (sandboxVideoBundleCache.size >= SANDBOX_BUNDLE_CACHE_MAX) {
                   const oldestKey = sandboxVideoBundleCache.keys().next().value;
@@ -4310,16 +4601,33 @@ chrome.runtime.onMessage.addListener(
 );
 
 chrome.runtime.onInstalled.addListener((details) => {
-  void ensureYouTubeInnertubeHeaderRule();
-  swDiag.log('lifecycle', 'info', 'sw_installed', `Extension installed/updated (${details.reason})`, {
-    reason: details.reason,
-    previousVersion: details.previousVersion ?? null,
+  void loadInitialState().then(async () => {
+    syncActionIcon();
+    syncYouTubeRequestPolicy();
+    if (!hasAcceptedConsent(cachedSettings)) {
+      if (details.reason === 'install' && chrome.tabs?.create) {
+        try {
+          await chrome.tabs.create({ url: chrome.runtime.getURL('ui/dashboard/index.html') });
+        } catch {
+          // Ignore tab-open failures in restricted browser contexts
+        }
+      }
+      return;
+    }
+    swDiag.log('lifecycle', 'info', 'sw_installed', `Extension installed/updated (${details.reason})`, {
+      reason: details.reason,
+      previousVersion: details.previousVersion ?? null,
+    });
+    await ensureOffscreenDocument();
   });
-  void loadInitialState().then(() => ensureOffscreenDocument());
 });
 
 chrome.runtime.onStartup.addListener(() => {
-  void ensureYouTubeInnertubeHeaderRule();
-  swDiag.log('lifecycle', 'info', 'sw_startup', 'Browser started; booting service worker');
-  void loadInitialState().then(() => ensureOffscreenDocument());
+  void loadInitialState().then(async () => {
+    syncActionIcon();
+    syncYouTubeRequestPolicy();
+    if (!hasAcceptedConsent(cachedSettings)) return;
+    swDiag.log('lifecycle', 'info', 'sw_startup', 'Browser started; booting service worker');
+    await ensureOffscreenDocument();
+  });
 });

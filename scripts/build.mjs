@@ -21,11 +21,11 @@ if (!APP_VERSION) {
   process.exit(1);
 }
 const APP_NAME =
-  String(PACKAGE_JSON.name ?? 'onetube')
+  String(PACKAGE_JSON.name ?? 'onevision')
     .trim()
     .toLowerCase()
     .replace(/[^a-z0-9-]+/g, '-')
-    .replace(/^-+|-+$/g, '') || 'onetube';
+    .replace(/^-+|-+$/g, '') || 'onevision';
 const MANIFEST_VERSION = APP_VERSION.split('-')[0].split('+')[0];
 const VERSION_SLUG = APP_VERSION.replace(/\./g, '_')
   .replace(/[^a-zA-Z0-9_-]+/g, '-')
@@ -102,15 +102,15 @@ function writeManifest(outDir, mode) {
   }
 
   const description =
-    'OneTube — Privacy-first on-device AI filter and highlighter for YouTube feeds, Shorts, and playback. Runs 100% locally.';
+    'Filter and highlight YouTube videos with your own rules. AI runs on your device, with no developer servers or tracking.';
   if (description.length > 132) {
     throw new Error(`Manifest description exceeds 132 characters (${description.length})`);
   }
 
   const manifest = {
     manifest_version: 3,
-    name: 'OneTube',
-    short_name: 'OneTube',
+    name: 'OneVision',
+    short_name: 'OneVision',
     version: MANIFEST_VERSION,
     ...(MANIFEST_VERSION !== APP_VERSION ? { version_name: APP_VERSION } : {}),
     minimum_chrome_version: '116',
@@ -122,7 +122,7 @@ function writeManifest(outDir, mode) {
       128: 'icons/icon128.png',
     },
     action: {
-      default_title: 'OneTube',
+      default_title: 'OneVision',
       default_popup: 'ui/popup/index.html',
       default_icon: {
         16: 'icons/icon16.png',
@@ -160,7 +160,7 @@ function writeManifest(outDir, mode) {
         matches: ['https://www.youtube.com/*'],
         js: ['content/isolated.js'],
         css: ['content/styles.css'],
-        run_at: 'document_idle',
+        run_at: 'document_start',
         world: 'ISOLATED',
       },
     ],
@@ -261,7 +261,7 @@ async function runBuild() {
       target: 'es2022',
       lib: {
         entry: path.join(SRC, 'content/isolated.ts'),
-        name: 'OneTubeIsolated',
+        name: 'OneVisionIsolated',
         formats: ['iife'],
         fileName: () => 'content/isolated.js',
       },
@@ -285,7 +285,7 @@ async function runBuild() {
       target: 'es2022',
       lib: {
         entry: path.join(SRC, 'content/main-world.ts'),
-        name: 'OneTubeMainWorld',
+        name: 'OneVisionMainWorld',
         formats: ['iife'],
         fileName: () => 'content/main-world.js',
       },
@@ -323,8 +323,14 @@ async function runBuild() {
     }
   }
 
-  // Copy mandatory legal notices & third-party license attributions into every distribution
-  for (const legalFile of ['NOTICE', 'THIRD_PARTY_LICENSES.txt']) {
+  // Copy mandatory legal notices & third-party license attributions into every distribution.
+  // Bundled builds distribute EmbeddingGemma-300M weights and therefore also ship a full copy of
+  // the Gemma Terms of Use (required by Gemma Terms of Use Section 3.1).
+  const legalFiles =
+    modeArg === 'bundled'
+      ? ['NOTICE', 'THIRD_PARTY_LICENSES.txt', 'GEMMA_TERMS_OF_USE.txt']
+      : ['NOTICE', 'THIRD_PARTY_LICENSES.txt'];
+  for (const legalFile of legalFiles) {
     const srcPath = path.join(ROOT, legalFile);
     if (!fs.existsSync(srcPath)) {
       throw new Error(`[build] Missing required legal file at ${srcPath}`);

@@ -37,7 +37,7 @@ function createMockPopupChrome(
 ) {
   const store: Record<string, unknown> = {
     [STORAGE_KEYS.RULES]: [] as Rule[],
-    [STORAGE_KEYS.SETTINGS]: { ...DEFAULT_SETTINGS, ...initialSettings },
+    [STORAGE_KEYS.SETTINGS]: { ...DEFAULT_SETTINGS, consentAccepted: true, ...initialSettings },
   };
 
   const buildSnapshot = (): UiSnapshotResponse => ({

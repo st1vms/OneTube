@@ -1,14 +1,16 @@
 <p align="center">
-  <img src="assets/banner_one.jpeg" alt="OneTube — On-Device AI Feed Filter & Highlighter (100% Local · Private)" width="100%" />
+  <img src="assets/banner_one.jpeg" alt="OneVision — On-Device AI Feed Filter & Highlighter (On-Device AI · No Tracking)" width="100%" />
 </p>
 
-# OneTube
+# OneVision
 
-**OneTube** is a privacy-first Chromium Extension (Manifest V3) that runs **100% local on-device AI** (WebGPU with WASM SIMD fallback) to filter, highlight, deduplicate, and monitor YouTube videos across feeds, search, Up Next sidebars, preloaded Shorts, and `/watch` playback.
+**OneVision** is a **source-available**, privacy-first Chromium Extension (Manifest V3) that runs **on-device AI** (WebGPU with WASM SIMD fallback) with no developer servers or tracking to filter, highlight, deduplicate, and monitor YouTube videos across feeds, search, Up Next sidebars, preloaded Shorts, and `/watch` playback.
 
-> **Disclaimer:** OneTube is an independent project and is not affiliated with, endorsed by, or sponsored by Google LLC or YouTube. YouTube™ is a trademark of Google LLC.
+> **Disclaimer:** OneVision is an independent extension and is not affiliated with, endorsed by, or sponsored by Google LLC or YouTube. YouTube is a trademark of Google LLC.
 
 ## Features
+
+* **First-Run Disclosure & Consent Gate:** Shown before any YouTube page is read or processed, explaining what OneVision reads on YouTube, the requests it sends, what it stores locally in your browser profile, and how to review the Privacy Policy and Terms of Use.
 * **Hybrid Multilingual Rules:** Instant Unicode-normalized exact/fuzzy keyword matching combined with on-device multilingual semantic text embeddings (`EmbeddingGemma-300M`) and visual matching (`SigLIP 2 Base` on thumbnails & sampled `<video>` frames).
 * **Dedicated Highlighted Shelves (Native Cards, Excluding Shorts):**
   * Horizontal Highlighted Shelf at the top of `Home`, `Subscriptions`, and `Search` (single-column native list on `/results`), relocating the original YouTube video cards into glowing slots so native hover previews, timeline scrubbing, Watch Later / Queue buttons, and three-dot menus work identically; Shorts cards in feeds stay compact with a **Short** indicator badge.
@@ -16,59 +18,79 @@
 * **Non-Destructive Filtering & Conflict Handling:**
   * Blocked videos are masked in place with the rule name, modality, score, and a **Reveal anyway** button.
   * Videos matching both a Filter and a Highlighter are never placed in the Highlighted Shelf (or Highlighted Shorts queue) and stay masked in their original position; if a highlighted video later gets hidden, it returns to its original position masked in place.
-* **Preloaded Shorts Blocking & Optional Shorts Ad Masking:**
+* **Preloaded Shorts Blocking & Optional Built-in Rules:**
   * Evaluates preloaded, not-yet-visible Shorts so matched Shorts are paused behind a masked overlay with **Reveal / Continue** when scrolled into view.
   * Optional built-in **Hide Ads in Shorts** (off by default) does not block ad network requests; it detects Sponsored Shorts in the page and pauses, mutes, and covers them with a dismissible mask overlay.
-* **Watch Page Multimodal Monitoring (`/watch`):** Analyzes video metadata, captions, and low-FPS sampled `<video>` frames. Matches **pause and blur** the player with a reason and **Continue** button (dismissing that rule for the rest of the current video).
-* **Popup & Full-Tab Dashboard:** Quick toggles, in-place rule editing, live page stats, full rule editor with Live Rule Sandbox, resumable parallel model/cache manager, local IndexedDB activity logs, redacted-by-default diagnostic exports, and an in-app **Privacy & Legal** dialog.
+  * Optional built-in **Hide NSFW Content** (off by default) screens age-restricted flags, explicit text, and (when visual Smart AI is active) imagery; it is not a parental-control tool.
+* **Watch Page Multimodal Monitoring (`/watch`):** Analyzes video metadata, captions, and low-FPS sampled `<video>` frames (in memory only, never saved). Matches **pause and blur** the player with a reason and **Continue** button (dismissing that rule for the rest of the current video).
+* **Popup & Full-Tab Dashboard:** Quick toggles, in-place rule editing, live page stats, full rule editor with Live Rule Sandbox, resumable parallel model/cache manager, local IndexedDB activity logs, redacted-by-default diagnostic exports, and an in-app **Privacy & Legal** dialog linking directly to the Privacy Policy and Terms of Use.
 
-## Privacy & Local-Only Architecture
-* **Zero developer servers or tracking:** Rules, watch history, embeddings, activity logs, and AI inference remain 100% on your device (`chrome.storage.local`, IndexedDB, and Browser Cache Storage).
-* **Opt-in model downloads:** In the Chrome Web Store slim build, Smart AI packs download public ONNX weights directly from Hugging Face Hub (`huggingface.co`) into local storage with zero user data transmitted.
+## Privacy & On-Device Architecture
+
+* **On-device matching with no developer servers or tracking:** Keyword matching and AI analysis run on your device. OneVision operates no developer servers, contains no analytics, telemetry, or advertising code, and sends nothing to the developer.
+* **Local storage in your browser profile:** Your rules, settings, cumulative counts (`chrome.storage.local`), cached embeddings, local **Activity history** of videos hidden/highlighted/paused, toggleable diagnostic logs (IndexedDB), downloaded AI model files (Cache Storage), and minor UI state (`localStorage`) are stored on your device until cleared or uninstalled. Video frames sampled during watch-page playback are analyzed in memory and never saved.
+* **Network connections (YouTube and optional Hugging Face only):**
+  * **YouTube (`youtube.com`, `i.ytimg.com`):** OneVision relies on passive YouTube page data first and, when needed for visible cards, sends cookieless, rate-limited background HTTPS requests for public video details, captions/transcripts, and thumbnails (some active `/watch` or Live Rule Sandbox fallback requests may include your browser's YouTube cookies; thumbnail requests never include cookies). Under **Smart AI → YouTube Requests & Privacy**, **Low-Traffic mode** is enabled by default and **Page-Data-Only mode** disables background `youtube.com` lookups altogether. Scoped browser header rules set YouTube's Origin/Referer strictly on OneVision's own requests to four specific endpoints (`player`, `next`, `get_transcript`, `timedtext`), never alter user-tab requests, and are unregistered automatically when paused or in Page-Data-Only mode.
+  * **Hugging Face (`huggingface.co`, `*.huggingface.co`, `*.hf.co` — Chrome Web Store build only, opt-in):** Only if you choose to download a Smart AI model pack (about 209 MB to 796 MB), OneVision downloads public ONNX model files directly from Hugging Face. Hugging Face receives your IP address and standard browser request headers, never your rules, YouTube data, or activity. Bundled builds do not connect to Hugging Face.
+* **Manual exports only:** Rule JSON exports and diagnostic reports (pseudonymized by default; optional unredacted checkbox off by default) are created only when you click Export or Copy and are never sent anywhere automatically.
 * See [PRIVACY_POLICY.md](PRIVACY_POLICY.md) and [TERMS_OF_USE.md](TERMS_OF_USE.md) for full details.
 
 ## Build & Installation
 
+> **Prebuilt Releases:** Prebuilt `onevision-cws-v<version_slug>` and `onevision-bundled-v<version_slug>` archives can also be downloaded directly in `.zip` or `.tar.gz` format from the [GitHub Releases](https://github.com/st1vms/OneVision/releases) page. Extract the downloaded archive and load the unpacked folder using [Step 4](#4-load-in-any-chromium-browser).
+
 ### 1. Install Dependencies
+
 ```bash
 npm install
 npm run icons
 ```
 
-### 2. Chrome Web Store Slim Build (`dist/onetube-cws-v<version_slug>/`) & Release Zip
-Creates a compact package bundling the local ONNX Runtime WASM binaries and instant multilingual keyword matcher. Opening the Dashboard downloads & caches the selected quantized multilingual model pack locally on first use.
+### 2. Chrome Web Store Slim Build (`dist/onevision-cws-v<version_slug>/`) & Release Zip
+
+Creates a compact package bundling the local ONNX Runtime WASM binaries and instant multilingual keyword matcher. After accepting the first-run notice, you can stay in Basic keyword mode or download a quantized Smart AI model pack from Hugging Face into local browser storage.
+
 ```bash
 npm run build:cws
-# Or build + create dist/onetube-cws-v<version_slug>.zip (e.g. dist/onetube-cws-v0_4_1.zip):
+# Or build + create dist/onevision-cws-v<version_slug>.zip (e.g. dist/onevision-cws-v0_5_0.zip):
 npm run package:cws
 ```
 
-### 3. Fully Offline Bundled Local Build (`dist/onetube-bundled-v<version_slug>/`)
-Downloads the quantized multilingual ONNX model weights into `./models/` and embeds them directly into `dist/onetube-bundled-v<version_slug>/` (e.g. `dist/onetube-bundled-v0_4_1/`) so the extension runs 100% offline immediately upon installation with zero external model host permissions.
+### 3. Bundled Local-Models Build (`dist/onevision-bundled-v<version_slug>/`)
+
+Downloads the quantized multilingual ONNX model weights into `./models/` and embeds them directly into `dist/onevision-bundled-v<version_slug>/` (along with a full copy of the Gemma Terms of Use in `GEMMA_TERMS_OF_USE.txt`) so Smart AI works without downloading models from Hugging Face and with no Hugging Face host permissions.
+
 ```bash
 npm run fetch-models
 npm run build:bundled
-# Or build + create dist/onetube-bundled-v<version_slug>.zip:
+# Or build + create dist/onevision-bundled-v<version_slug>.zip:
 npm run package:bundled
 ```
 
 ### 4. Load in Any Chromium Browser
+
 1. Open `chrome://extensions` (or `edge://extensions`, `brave://extensions`, `vivaldi://extensions`).
 2. Enable **Developer mode**.
-3. Click **Load unpacked** and select `dist/onetube-cws-v<version_slug>` (or `dist/onetube-bundled-v<version_slug>`).
+3. Click **Load unpacked** and select `dist/onevision-cws-v<version_slug>` (or `dist/onevision-bundled-v<version_slug>`, or the folder extracted from a [GitHub Releases](https://github.com/st1vms/OneVision/releases) `.zip` / `.tar.gz` archive).
 
 ## Testing & Verification
+
 ```bash
+npm audit --audit-level=low
 npm run typecheck
 npm test
 ```
 
 ## License & Contributing
-* **Source Repository License:** [LICENSE.md](LICENSE.md) — **PolyForm Noncommercial License 1.0.0** (`Copyright 2026 Stefano Raneri`). Anyone may review, audit, build, run for noncommercial purposes, and contribute; third-party commercial use is prohibited without a separate commercial license.
-* **Chrome Web Store Release:** Published commercially by the copyright holder under [TERMS_OF_USE.md](TERMS_OF_USE.md).
-* **Contributions:** Pull requests are welcome! See [CONTRIBUTING.md](CONTRIBUTING.md) (includes the Contributor License Agreement).
+
+OneVision is **source-available** (not open source): this repository is made available under the **PolyForm Noncommercial License 1.0.0** ([LICENSE.md](LICENSE.md)) so that anyone may inspect, audit, build, run for noncommercial purposes, and submit contributions (subject to [CONTRIBUTING.md](CONTRIBUTING.md)). Third-party commercial use, distribution, or monetization requires a separate written commercial license from Stefano Raneri.
+
+Official Chrome Web Store distributions of OneVision are published commercially by the copyright holder (Stefano Raneri) and governed for end users by [TERMS_OF_USE.md](TERMS_OF_USE.md) and [PRIVACY_POLICY.md](PRIVACY_POLICY.md).
+
+**Contributions:** Pull requests (including AI-assisted contributions following [AGENTS.md](AGENTS.md)) are welcome! See [CONTRIBUTING.md](CONTRIBUTING.md) (includes the Contributor License Agreement).
 
 ## Third-Party AI Models & Attribution
-* **EmbeddingGemma-300M** (`onnx-community/embeddinggemma-300m-ONNX`): *Gemma is provided under and subject to the Gemma Terms of Use found at `ai.google.dev/gemma/terms`* (including Section 3.2 and the Gemma Prohibited Use Policy).
+
+* **EmbeddingGemma-300M** (`onnx-community/embeddinggemma-300m-ONNX`): *Gemma is provided under and subject to the Gemma Terms of Use found at `ai.google.dev/gemma/terms`* (including Section 3.2 and the Gemma Prohibited Use Policy). Bundled builds that distribute model weights include a full copy in [GEMMA_TERMS_OF_USE.txt](GEMMA_TERMS_OF_USE.txt).
 * **SigLIP 2 Base** (`onnx-community/siglip2-base-patch16-224-ONNX`): Licensed under Apache License 2.0.
-* See [NOTICE](NOTICE) and [THIRD_PARTY_LICENSES.txt](THIRD_PARTY_LICENSES.txt) for complete notices and bundled open-source library licenses.
+* See [NOTICE](NOTICE) and [THIRD_PARTY_LICENSES.txt](THIRD_PARTY_LICENSES.txt) for complete notices and bundled third-party open-source library licenses.

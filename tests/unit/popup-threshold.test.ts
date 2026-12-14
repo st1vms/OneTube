@@ -34,6 +34,7 @@ function createMockChrome(
     [STORAGE_KEYS.RULES]: initialRules,
     [STORAGE_KEYS.SETTINGS]: {
       ...DEFAULT_SETTINGS,
+      consentAccepted: true,
       advancedMode,
       ...(options.settings ?? {}),
     },
@@ -769,6 +770,7 @@ describe('Popup Rule Threshold Picker', () => {
     // Case 2: Smart AI disabled (aiEnabled: false) also disables Thumbnails
     store[STORAGE_KEYS.SETTINGS] = {
       ...DEFAULT_SETTINGS,
+      consentAccepted: true,
       aiEnabled: false,
       modelPack: 'multilingual-lite',
     };

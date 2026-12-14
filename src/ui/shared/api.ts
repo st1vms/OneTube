@@ -214,7 +214,7 @@ export async function requestExportDiagnostics(
     recentActivity,
     eventsNewestFirst: fallbackEvents,
     environment: {
-      extensionName: manifest?.name ?? 'OneTube',
+      extensionName: manifest?.name ?? 'OneVision',
       extensionVersion: APP_VERSION,
       buildMode: snap?.modelStatus.buildMode ?? __BUILD_MODE__,
       userAgent: clientEnvironment?.userAgent ?? navigator.userAgent ?? 'unknown',

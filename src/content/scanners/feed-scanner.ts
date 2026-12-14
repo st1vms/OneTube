@@ -1,3 +1,4 @@
+import { extractHashtagsFromText } from '../../shared/description-utils';
 import { classifyYouTubePageType } from '../../shared/diagnostics';
 import { formatMatchReason } from '../../shared/match-reason';
 import type { CardInteractionMetaItem } from '../../shared/messages';
@@ -352,13 +353,29 @@ export class CardSurfaceScanner {
   }
 
   public ingestCardInteractionMeta(items: CardInteractionMetaItem[]): void {
+    let shouldRescan = false;
     for (const item of items) {
-      if (!item?.videoId || (!item.channelUrl && !item.animatedPreviewUrl)) continue;
+      if (
+        !item?.videoId ||
+        (!item.channelUrl &&
+          !item.animatedPreviewUrl &&
+          !item.descriptionSnippet &&
+          !item.isLive &&
+          !item.isAgeRestricted)
+      ) {
+        continue;
+      }
       const prev = this.interactionMetaByVideoId.get(item.videoId);
       const merged: CardInteractionMetaItem = {
         videoId: item.videoId,
         channelUrl: preferChannelUrl(prev?.channelUrl, item.channelUrl),
         animatedPreviewUrl: item.animatedPreviewUrl || prev?.animatedPreviewUrl,
+        descriptionSnippet:
+          (item.descriptionSnippet?.length ?? 0) > (prev?.descriptionSnippet?.length ?? 0)
+            ? item.descriptionSnippet
+            : prev?.descriptionSnippet,
+        isLive: Boolean(prev?.isLive || item.isLive) || undefined,
+        isAgeRestricted: Boolean(prev?.isAgeRestricted || item.isAgeRestricted) || undefined,
       };
       if (
         this.interactionMetaByVideoId.size >= 1500 &&
@@ -389,7 +406,17 @@ export class CardSurfaceScanner {
             animatedPreviewUrl: nextPreviewUrl,
           });
         }
+        const enrichesEvalInput =
+          ((merged.descriptionSnippet?.length ?? 0) > (tracked.input.snippet?.length ?? 0)) ||
+          (Boolean(merged.isLive) && !tracked.input.isLive) ||
+          (Boolean(merged.isAgeRestricted) && !tracked.input.isAgeRestricted);
+        if (enrichesEvalInput && this.active && this.masterEnabled) {
+          shouldRescan = true;
+        }
       }
+    }
+    if (shouldRescan) {
+      this.scheduleScan(60);
     }
   }
 
@@ -546,17 +573,7 @@ export class CardSurfaceScanner {
               if (entry.target instanceof HTMLElement) {
                 const vid = this.elementToVideoId.get(entry.target);
                 const rec = vid ? this.trackedByVideoId.get(vid) : undefined;
-                const needsVisualPending = Boolean(
-                  rec?.lastResult &&
-                    !rec.lastResult.visualEvaluated &&
-                    !rec.lastResult.topFilter &&
-                    !rec.lastResult.topHighlighter
-                );
-                if (
-                  !vid ||
-                  !rec ||
-                  ((!rec.lastResult || needsVisualPending) && rec.input.priority > 2)
-                ) {
+                if (!vid || !rec || (rec.input.priority > 2 && !rec.lastResult?.topFilter)) {
                   needsViewportScan = true;
                 }
               }
@@ -1472,9 +1489,30 @@ export class CardSurfaceScanner {
         (rawInput.seedVideoId
           ? this.interactionMetaByVideoId.get(rawInput.seedVideoId)
           : undefined);
+      const mergedSnippet =
+        cachedInteraction?.descriptionSnippet &&
+        cachedInteraction.descriptionSnippet.length > (rawInput.snippet?.length ?? 0)
+          ? cachedInteraction.descriptionSnippet
+          : rawInput.snippet;
+      const mergedTags = (() => {
+        const base = rawInput.tags ? [...rawInput.tags] : [];
+        if (cachedInteraction?.descriptionSnippet) {
+          for (const ht of extractHashtagsFromText(cachedInteraction.descriptionSnippet)) {
+            if (!base.some((t) => t.toLocaleLowerCase() === ht.toLocaleLowerCase())) {
+              base.push(ht);
+            }
+          }
+        }
+        return base.length > 0 ? base : undefined;
+      })();
       const input: VideoCardInput = cachedInteraction
         ? {
             ...rawInput,
+            snippet: mergedSnippet,
+            tags: mergedTags,
+            isLive: Boolean(rawInput.isLive || cachedInteraction.isLive) || undefined,
+            isAgeRestricted:
+              Boolean(rawInput.isAgeRestricted || cachedInteraction.isAgeRestricted) || undefined,
             channelUrl: rawInput.isMix
               ? undefined
               : preferChannelUrl(rawInput.channelUrl, cachedInteraction.channelUrl),
@@ -1541,23 +1579,26 @@ export class CardSurfaceScanner {
           (existing.input.category ?? '') !== (input.category ?? '') ||
           Boolean(existing.input.isMix) !== Boolean(input.isMix) ||
           Boolean(existing.input.isOfficialMusicTrack) !== Boolean(input.isOfficialMusicTrack) ||
+          Boolean(existing.input.isLive) !== Boolean(input.isLive) ||
+          Boolean(existing.input.isAgeRestricted) !== Boolean(input.isAgeRestricted) ||
           (existing.input.tags?.join('|') ?? '') !== (input.tags?.join('|') ?? '');
         const hydratedOrChanged =
           metadataChanged || (!existing.input.thumbnailUrl && Boolean(input.thumbnailUrl));
 
-        const needsVisualPending = Boolean(
-          existing.lastResult &&
-            !existing.lastResult.visualEvaluated &&
-            !existing.lastResult.topFilter &&
-            !existing.lastResult.topHighlighter
-        );
+        // Promote a previously off-screen card (priority 3 -> 2) exactly once when it enters the
+        // viewport so SW can run viewport-gated Pass 2 enrichment unless a Filter rule already hid it.
         const promotedToViewport =
-          input.priority < existing.input.priority &&
-          (!existing.lastResult || (needsVisualPending && now - existing.inFlightAt >= 4000));
+          input.priority <= 2 &&
+          existing.input.priority > 2 &&
+          !existing.lastResult?.topFilter &&
+          (!existing.lastResult || now - existing.inFlightAt >= 1200);
 
         existing.element = el;
         existing.input = {
           ...input,
+          priority: hydratedOrChanged
+            ? input.priority
+            : Math.min(existing.input.priority, input.priority),
           durationText: input.durationText || existing.input.durationText,
           metaText: input.metaText || existing.input.metaText,
           channelUrl: input.isMix

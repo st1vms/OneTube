@@ -108,6 +108,8 @@ export interface VideoCardInput {
   isOfficialMusicTrack?: boolean;
   /** True when YouTube flags the video as age-restricted / not family-safe (18+) */
   isAgeRestricted?: boolean;
+  /** True when authoritative metadata (e.g. playerResponse / reel_item_watch) was already observed passively on the page */
+  metadataFromPage?: boolean;
   thumbnailUrl: string;
   videoUrl: string;
   durationText?: string;
@@ -180,9 +182,17 @@ export interface WatchContext {
 }
 
 export interface ExtensionSettings {
+  /** Whether the user has accepted the first-run disclosure before any YouTube page is processed */
+  consentAccepted: boolean;
+  consentAcceptedAt?: number;
+  consentVersion?: number;
   masterEnabled: boolean;
   hideShortsAds: boolean;
   hideNsfwContent: boolean;
+  /** When true, skips background youtube.com API/HTML/caption lookups on feeds and relies solely on passive page data (plus optional thumbnail AI) */
+  pageDataOnlyMode: boolean;
+  /** When true (default), enforces stricter pacing, single cover thumbnail (no extra keyframes), and skips secondary /next lookups on feed cards */
+  lowTrafficMode: boolean;
   advancedMode: boolean;
   backendPreference: HardwareBackend;
   watchSampleFps: number; // 0.25 - 2.0
@@ -356,6 +366,10 @@ export interface DiagnosticRuntimeState {
   inFlightVisualJobs: number;
   inFlightCaptionJobs?: number;
   timedtextCooldownActive?: boolean;
+  youtubeRateLimitBackoffActive?: boolean;
+  youtubeRateLimitBackoffRemainingMs?: number;
+  pageDataOnlyMode?: boolean;
+  lowTrafficMode?: boolean;
   pass2Queues: {
     meta: number;
     attr: number;
@@ -468,7 +482,7 @@ export interface DiagnosticExportSummary {
 
 export interface DiagnosticExportBundle {
   schemaVersion: '1.0' | '1.1';
-  app: 'OneTube';
+  app: 'OneVision';
   exportedAt: string;
   redactionMode: DiagnosticRedactionMode;
   disclaimer: string;
@@ -488,9 +502,12 @@ export const DEFAULT_GLOW_PRESETS: readonly string[] = [
 ];
 
 export const DEFAULT_SETTINGS: ExtensionSettings = {
+  consentAccepted: false,
   masterEnabled: true,
   hideShortsAds: false,
   hideNsfwContent: false,
+  pageDataOnlyMode: false,
+  lowTrafficMode: true,
   advancedMode: false,
   backendPreference: 'auto',
   watchSampleFps: 0.5,

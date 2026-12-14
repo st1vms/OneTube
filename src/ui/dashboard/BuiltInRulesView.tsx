@@ -60,7 +60,7 @@ export function BuiltInRulesView({
           </div>
         </div>
         <p className="section-subtitle">
-          Ready-to-use filters maintained by OneTube. Toggle them on or off anytime—updates
+          Ready-to-use filters maintained by OneVision. Toggle them on or off anytime—updates
           apply live to open YouTube tabs without cluttering My Topics.
         </p>
       </div>
@@ -70,7 +70,8 @@ export function BuiltInRulesView({
           <div>
             <strong style={{ fontSize: 14 }}>Built-in Rule Selector</strong>
             <div className="muted" style={{ fontSize: 12, marginTop: 2 }}>
-              All built-in rules run 100% locally and can also be toggled from the toolbar popup.
+              All built-in rules evaluate on your device and can also be toggled from the toolbar
+              popup.
             </div>
           </div>
 

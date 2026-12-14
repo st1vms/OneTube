@@ -2,6 +2,7 @@ import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import packageJson from '../../package.json';
+import { PRIVACY_POLICY_URL, TERMS_OF_USE_URL } from '../../src/shared/legal';
 import type { UiSnapshotResponse } from '../../src/shared/messages';
 import { STORAGE_KEYS } from '../../src/shared/storage';
 import {
@@ -20,7 +21,7 @@ function createMockChrome(
 ) {
   const store: Record<string, unknown> = {
     [STORAGE_KEYS.RULES]: [] as Rule[],
-    [STORAGE_KEYS.SETTINGS]: { ...DEFAULT_SETTINGS, ...initialSettings },
+    [STORAGE_KEYS.SETTINGS]: { ...DEFAULT_SETTINGS, consentAccepted: true, ...initialSettings },
   };
 
   const buildSnapshot = (): UiSnapshotResponse => ({
@@ -112,7 +113,7 @@ describe('Dashboard Right-Hand Guide & Tips Side Panel', () => {
     });
 
     const sidebar = container.querySelector('.dash-sidebar')!;
-    expect(sidebar.textContent).toContain('OneTube');
+    expect(sidebar.textContent).toContain('OneVision');
     expect(sidebar.textContent).toContain(`v${packageJson.version}`);
     expect(sidebar.textContent).toContain('Not affiliated with Google LLC or YouTube.');
 
@@ -229,7 +230,7 @@ describe('Dashboard Right-Hand Guide & Tips Side Panel', () => {
         if (msg.type === 'UI_GET_SNAPSHOT') {
           return {
             rules: [],
-            settings: { ...DEFAULT_SETTINGS, advancedMode: true },
+            settings: { ...DEFAULT_SETTINGS, consentAccepted: true, advancedMode: true },
             stats: {
               videosScanned: 0,
               videosBlocked: 0,
@@ -473,6 +474,17 @@ describe('Dashboard Right-Hand Guide & Tips Side Panel', () => {
     );
     expect(dialog.textContent).toContain('Apache License, Version 2.0');
     expect(dialog.textContent).toContain('not affiliated with, endorsed by, or sponsored by Google LLC or YouTube');
+    expect(dialog.textContent).toContain('YouTube is a trademark of Google LLC.');
+    expect(dialog.textContent).not.toContain('registered trademark');
+    expect(dialog.textContent).not.toMatch(/100%\s*local/i);
+    expect(dialog.textContent).toContain('source-available');
+    expect(dialog.textContent).toContain('scheduler');
+    expect(dialog.textContent).toContain('YouTube cookies');
+    expect(dialog.textContent).toContain('Activity history');
+
+    const links = [...dialog.querySelectorAll<HTMLAnchorElement>('a[href]')];
+    expect(links.some((a) => a.href === PRIVACY_POLICY_URL && a.target === '_blank')).toBe(true);
+    expect(links.some((a) => a.href === TERMS_OF_USE_URL && a.target === '_blank')).toBe(true);
 
     const closeBtn = dialog.querySelector<HTMLButtonElement>(
       'button[aria-label="Close Privacy and Legal dialog"]'
@@ -988,5 +1000,88 @@ describe('Dashboard Right-Hand Guide & Tips Side Panel', () => {
     expect(container.querySelector('.download-panel')!.textContent).toContain(
       'Initializing SigLIP 2 vision engine...'
     );
+  });
+
+  it('renders YouTube Requests & Privacy toggles with On/Off guidance in Smart AI (Easy & Advanced) and syncs Guide & Tips', async () => {
+    const { chromeMock, store } = createMockChrome({ advancedMode: false });
+
+    root = createRoot(container);
+    await act(async () => {
+      root!.render(React.createElement(DashboardApp));
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    // Switch to Smart AI tab in Easy mode
+    const smartAiNavBtn = [...container.querySelectorAll<HTMLButtonElement>('.dash-nav-btn')].find(
+      (b) => b.textContent?.includes('Smart AI')
+    )!;
+    await act(async () => {
+      smartAiNavBtn.click();
+      await Promise.resolve();
+    });
+
+    // Card renders in Easy mode with both toggles and clear Turn On / Turn Off explanations
+    const cardText = container.querySelector('.request-policy-card')?.textContent ?? '';
+    expect(cardText).toContain('YouTube Requests & Privacy');
+    expect(cardText).toContain('Low-Traffic (Recommended)');
+    expect(cardText).toContain('Page-Data-Only mode');
+    expect(cardText).toContain('Low-Traffic mode');
+    expect(cardText).toContain('Turn On when');
+    expect(cardText).toContain('Turn Off when');
+
+    // Guide & Tips panel on Smart AI tab includes synchronized YouTube Requests & Privacy section
+    const guideText = container.querySelector('#dash-guide-panel')?.textContent ?? '';
+    expect(guideText).toContain('YouTube Requests & Privacy');
+    expect(guideText).toContain('Page-Data-Only mode');
+    expect(guideText).toContain('Low-Traffic mode (Recommended)');
+
+    const pageDataToggle = container.querySelector<HTMLInputElement>(
+      'input[aria-label="Page-Data-Only mode"]'
+    )!;
+    const lowTrafficToggle = container.querySelector<HTMLInputElement>(
+      'input[aria-label="Low-Traffic mode"]'
+    )!;
+    expect(pageDataToggle.checked).toBe(false);
+    expect(lowTrafficToggle.checked).toBe(true);
+
+    // Toggle Page-Data-Only mode ON
+    await act(async () => {
+      pageDataToggle.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect((store[STORAGE_KEYS.SETTINGS] as ExtensionSettings).pageDataOnlyMode).toBe(true);
+    expect(container.querySelector('.request-policy-card')?.textContent).toContain(
+      'Page-Data Only'
+    );
+    expect(container.querySelector('.request-policy-note')?.textContent).toContain(
+      'i.ytimg.com'
+    );
+
+    // Toggle Page-Data-Only OFF and Low-Traffic OFF
+    await act(async () => {
+      pageDataToggle.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    await act(async () => {
+      lowTrafficToggle.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect((store[STORAGE_KEYS.SETTINGS] as ExtensionSettings).pageDataOnlyMode).toBe(false);
+    expect((store[STORAGE_KEYS.SETTINGS] as ExtensionSettings).lowTrafficMode).toBe(false);
+    expect(container.querySelector('.request-policy-card')?.textContent).toContain(
+      'Standard (Rate-Limited)'
+    );
+    expect(chromeMock.storage.local.set).toHaveBeenCalled();
+
+    // Every button on the Smart AI tab still has an inline decorative UiIcon SVG
+    const buttons = [...container.querySelectorAll<HTMLButtonElement>('button')];
+    for (const btn of buttons) {
+      expect(btn.querySelector('svg[data-ui-icon]')).not.toBeNull();
+    }
   });
 });
