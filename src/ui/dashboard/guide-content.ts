@@ -410,7 +410,7 @@ export const GLOBAL_QUICK_TIPS: GuideItem[] = [
   },
   {
     label: 'Light/Dark theme & GitHub links',
-    text: 'The Popup and Dashboard follow your browser\'s Light or Dark mode automatically. Click the Sun/Moon button (in the Popup footer or Dashboard sidebar header) to override it anytime. Use the GitHub and Bug buttons in the bottom-left Dashboard sidebar to visit the repository or report an issue.',
+    text: 'The Popup and Dashboard follow your browser\'s Light or Dark mode automatically. Click the Sun/Moon button (in the Popup footer or Dashboard sidebar header) to override it anytime. Use the GitHub and Bug buttons in the Popup footer or bottom-left Dashboard sidebar to visit the repository or report an issue.',
   },
   {
     label: 'Advanced mode',

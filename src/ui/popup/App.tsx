@@ -5,7 +5,12 @@ import {
   isBuiltInRuleEnabled,
   type BuiltInRuleSettingKey,
 } from '../../shared/builtin-rules';
-import { createConsentAcceptedPatch, hasAcceptedConsent } from '../../shared/legal';
+import {
+  createConsentAcceptedPatch,
+  hasAcceptedConsent,
+  ISSUES_URL,
+  REPO_URL,
+} from '../../shared/legal';
 import type { UiSnapshotResponse } from '../../shared/messages';
 import { getVisionAvailability } from '../../shared/model-catalog';
 import { APP_VERSION } from '../../shared/version';
@@ -1629,6 +1634,26 @@ export function PopupApp(): React.JSX.Element {
           <span>Advanced mode</span>
         </label>
         <div className="popup-footer-meta">
+          <a
+            href={REPO_URL}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="btn btn-sm btn-ghost btn-icon"
+            title="Open OneVision GitHub repository"
+            aria-label="Open OneVision GitHub repository"
+          >
+            <UiIcon name="github" size={14} />
+          </a>
+          <a
+            href={ISSUES_URL}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="btn btn-sm btn-ghost btn-icon"
+            title="Report a bug on GitHub Issues"
+            aria-label="Report a bug on GitHub Issues"
+          >
+            <UiIcon name="bug" size={14} />
+          </a>
           <button
             type="button"
             className="btn btn-sm btn-ghost btn-icon"

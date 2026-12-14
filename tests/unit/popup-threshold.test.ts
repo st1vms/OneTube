@@ -2,6 +2,7 @@ import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import packageJson from '../../package.json';
+import { ISSUES_URL, REPO_URL } from '../../src/shared/legal';
 import type { UiSnapshotResponse } from '../../src/shared/messages';
 import {
   createNewRule,
@@ -1124,6 +1125,24 @@ describe('Popup Rule Threshold Picker', () => {
     )!;
     expect(toDarkBtn).not.toBeNull();
     expect(toDarkBtn.querySelector('svg[data-ui-icon="moon"]')).not.toBeNull();
+
+    // GitHub & Bug icon links sit alongside the theme toggle in .popup-footer-meta
+    const githubLink = container.querySelector<HTMLAnchorElement>(
+      '.popup-footer .popup-footer-meta a[aria-label="Open OneVision GitHub repository"]'
+    )!;
+    const bugLink = container.querySelector<HTMLAnchorElement>(
+      '.popup-footer .popup-footer-meta a[aria-label="Report a bug on GitHub Issues"]'
+    )!;
+    expect(githubLink).not.toBeNull();
+    expect(githubLink.getAttribute('href')).toBe(REPO_URL);
+    expect(githubLink.getAttribute('target')).toBe('_blank');
+    expect(githubLink.getAttribute('rel')).toBe('noopener noreferrer');
+    expect(githubLink.querySelector('svg[data-ui-icon="github"]')).not.toBeNull();
+    expect(bugLink).not.toBeNull();
+    expect(bugLink.getAttribute('href')).toBe(ISSUES_URL);
+    expect(bugLink.getAttribute('target')).toBe('_blank');
+    expect(bugLink.getAttribute('rel')).toBe('noopener noreferrer');
+    expect(bugLink.querySelector('svg[data-ui-icon="bug"]')).not.toBeNull();
 
     // Click toggle -> overrides to dark and persists in localStorage
     await act(async () => {
