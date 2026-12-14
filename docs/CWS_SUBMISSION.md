@@ -70,7 +70,7 @@ KEY FEATURES
 PRIVACY, NETWORK ACCESS & MODEL TERMS
 • First-run disclosure: Before processing any YouTube page, OneVision shows a first-run notice explaining what it reads, requests, and stores locally.
 • On-device processing: Rules, settings, cached embeddings, Activity history, and diagnostic logs are stored in your browser profile on your device. Nothing is sent to the developer.
-• Network connections: OneVision connects only to YouTube (youtube.com, i.ytimg.com) to read pages and retrieve public video details, captions, and thumbnails (some youtube.com requests include your browser's YouTube cookies; thumbnail requests do not) and, only if you choose to download a Smart AI pack, to Hugging Face (huggingface.co / hf.co) for public model files.
+• Network connections: OneVision connects only to YouTube (youtube.com, i.ytimg.com) to read pages and retrieve public video details, captions, and thumbnails (requests are cookieless by default; cookies are used only to retry caption or Sandbox lookups that YouTube rejects; thumbnail requests do not use cookies) and, only if you choose to download a Smart AI pack, to Hugging Face (huggingface.co / hf.co) for public model files.
 • Privacy Policy: https://github.com/st1vms/OneVision/blob/main/PRIVACY_POLICY.md
 • Terms of Use: https://github.com/st1vms/OneVision/blob/main/TERMS_OF_USE.md
 • Source code (source-available under PolyForm Noncommercial License 1.0.0): https://github.com/st1vms/OneVision

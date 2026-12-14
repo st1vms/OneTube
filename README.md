@@ -83,7 +83,7 @@ npm test
 
 ## License & Contributing
 
-OneVision is **source-available** (not open source): this repository is made available under the **PolyForm Noncommercial License 1.0.0** ([LICENSE.md](LICENSE.md)) so that anyone may inspect, audit, build, run for noncommercial purposes, and submit contributions (subject to [CONTRIBUTING.md](CONTRIBUTING.md)). Third-party commercial use, distribution, or monetization requires a separate written commercial license from Stefano Raneri.
+OneVision is **source-available** (not open source): this repository is made available under the **PolyForm Noncommercial License 1.0.0** ([LICENSE.md](LICENSE.md)) so that anyone may inspect, audit, build, run, and distribute it for noncommercial purposes, and submit contributions (subject to [CONTRIBUTING.md](CONTRIBUTING.md)). Third-party commercial use, commercial distribution, or monetization requires a separate written commercial license from Stefano Raneri. Forks and noncommercial redistributions must use a different name and icon so they are not confused with official OneVision releases.
 
 Official Chrome Web Store distributions of OneVision are published commercially by the copyright holder (Stefano Raneri) and governed for end users by [TERMS_OF_USE.md](TERMS_OF_USE.md) and [PRIVACY_POLICY.md](PRIVACY_POLICY.md).
 
