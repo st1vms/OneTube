@@ -487,22 +487,49 @@ const cardInteractionMetaByVideoId = new Map<string, CardInteractionMetaItem>();
 const postedCardInteractionSigByVideoId = new Map<string, string>();
 
 function rememberAndEmitCardInteractionMeta(
-  extracted: Map<string, { channelUrl?: string; animatedPreviewUrl?: string }>
+  extracted: Map<
+    string,
+    {
+      channelUrl?: string;
+      animatedPreviewUrl?: string;
+      descriptionSnippet?: string;
+      isLive?: boolean;
+      isAgeRestricted?: boolean;
+    }
+  >
 ): void {
   if (extracted.size === 0) return;
   const toEmit: CardInteractionMetaItem[] = [];
   for (const [videoId, incoming] of extracted) {
-    if (!incoming.channelUrl && !incoming.animatedPreviewUrl) continue;
+    if (
+      !incoming.channelUrl &&
+      !incoming.animatedPreviewUrl &&
+      !incoming.descriptionSnippet &&
+      !incoming.isLive &&
+      !incoming.isAgeRestricted
+    ) {
+      continue;
+    }
     const prev = cardInteractionMetaByVideoId.get(videoId);
     const nextChannelUrl =
       incoming.channelUrl?.includes('/@')
         ? incoming.channelUrl
         : prev?.channelUrl || incoming.channelUrl;
     const nextPreviewUrl = incoming.animatedPreviewUrl || prev?.animatedPreviewUrl;
+    const nextSnippet =
+      (incoming.descriptionSnippet?.length ?? 0) > (prev?.descriptionSnippet?.length ?? 0)
+        ? incoming.descriptionSnippet
+        : prev?.descriptionSnippet;
+    const nextIsLive = Boolean(prev?.isLive || incoming.isLive) || undefined;
+    const nextIsAgeRestricted =
+      Boolean(prev?.isAgeRestricted || incoming.isAgeRestricted) || undefined;
     const merged: CardInteractionMetaItem = {
       videoId,
       channelUrl: nextChannelUrl,
       animatedPreviewUrl: nextPreviewUrl,
+      descriptionSnippet: nextSnippet,
+      isLive: nextIsLive,
+      isAgeRestricted: nextIsAgeRestricted,
     };
     if (
       cardInteractionMetaByVideoId.size >= MAX_TRACKED_CARD_INTERACTION_META &&
@@ -515,7 +542,7 @@ function rememberAndEmitCardInteractionMeta(
       }
     }
     cardInteractionMetaByVideoId.set(videoId, merged);
-    const sig = `${merged.channelUrl ?? ''}|${merged.animatedPreviewUrl ?? ''}`;
+    const sig = `${merged.channelUrl ?? ''}|${merged.animatedPreviewUrl ?? ''}|${merged.descriptionSnippet ?? ''}|${merged.isLive ? '1' : '0'}|${merged.isAgeRestricted ? '1' : '0'}`;
     if (postedCardInteractionSigByVideoId.get(videoId) !== sig) {
       postedCardInteractionSigByVideoId.set(videoId, sig);
       toEmit.push(merged);
@@ -672,7 +699,8 @@ function inspectNextData(
       resolvedCategory,
       undefined,
       undefined,
-      structured.items.length > 0 ? structured.items : undefined
+      structured.items.length > 0 ? structured.items : undefined,
+      Boolean(mergedDesc || resolvedCategory || structured.items.length > 0)
     );
   }
 }
@@ -690,31 +718,32 @@ async function fetchTranscriptViaInnertube(videoId: string): Promise<CaptionCue[
   const context = ytcfg?.get?.('INNERTUBE_CONTEXT');
   if (typeof apiKey !== 'string' || !context) return null;
 
-  try {
-    const res = await originalFetch(
-      `https://www.youtube.com/youtubei/v1/get_transcript?key=${encodeURIComponent(apiKey)}&prettyPrint=false`,
-      {
+  const endpoint = `https://www.youtube.com/youtubei/v1/get_transcript?key=${encodeURIComponent(apiKey)}&prettyPrint=false`;
+  // Prefer cookieless first; only fall back to session cookies for the actively watched video.
+  for (const credentials of ['omit', 'include'] as const) {
+    try {
+      const res = await originalFetch(endpoint, {
         method: 'POST',
-        credentials: 'include',
+        credentials,
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ context, params }),
-      }
-    );
-    if (!res.ok) return null;
-    const json = await res.json();
-    const cues = extractCuesFromTranscriptResponse(json);
-    if (cues.length > 0) {
-      cuesByVideoId.set(videoId, cues);
-      postToIsolated({
-        channel: MAIN_WORLD_CHANNEL,
-        type: 'CAPTION_CUES',
-        videoId,
-        cues,
       });
-      return cues;
+      if (!res.ok) continue;
+      const json = await res.json();
+      const cues = extractCuesFromTranscriptResponse(json);
+      if (cues.length > 0) {
+        cuesByVideoId.set(videoId, cues);
+        postToIsolated({
+          channel: MAIN_WORLD_CHANNEL,
+          type: 'CAPTION_CUES',
+          videoId,
+          cues,
+        });
+        return cues;
+      }
+    } catch {
+      // Try next credentials mode
     }
-  } catch {
-    // Ignore transcript API errors
   }
   return null;
 }
@@ -732,16 +761,19 @@ async function fetchTimedtextInPage(
       : [`${track.baseUrl}&fmt=json3`, track.baseUrl];
 
     for (const url of candidates) {
-      try {
-        const res = await originalFetch(url, { credentials: 'include' });
-        if (!res.ok) continue;
-        const text = (await res.text()).trim();
-        if (text.startsWith('{') || text.startsWith('<')) {
-          handleTimedtextBody(videoId, text);
-          return true;
+      // Prefer cookieless first; only fall back to session cookies on active /watch if needed.
+      for (const credentials of ['omit', 'include'] as const) {
+        try {
+          const res = await originalFetch(url, { credentials });
+          if (!res.ok) continue;
+          const text = (await res.text()).trim();
+          if (text.startsWith('{') || text.startsWith('<')) {
+            handleTimedtextBody(videoId, text);
+            return true;
+          }
+        } catch {
+          // Try next credentials mode or candidate
         }
-      } catch {
-        // Try next candidate
       }
     }
   }
@@ -914,7 +946,8 @@ function emitShortsVideoMeta(
   category?: string,
   isLive?: boolean,
   isAgeRestricted?: boolean,
-  structuredInfo?: StructuredVideoInfoItem[]
+  structuredInfo?: StructuredVideoInfoItem[],
+  metadataFromPage?: boolean
 ): void {
   const cleanDesc = (description ?? '').trim();
   const cleanTags = Array.isArray(tags) ? tags.filter(Boolean) : [];
@@ -964,12 +997,13 @@ function emitShortsVideoMeta(
     isLive: Boolean(isLive || prevCached?.isLive) || undefined,
     isAd: resolvedIsAd,
     isAgeRestricted: Boolean(isAgeRestricted || prevCached?.isAgeRestricted) || undefined,
+    metadataFromPage: Boolean(metadataFromPage || prevCached?.metadataFromPage) || undefined,
   };
   const mergedStructuredSig = (mergedPayload.structuredInfo ?? [])
     .map((s) => `${s.kind}:${s.label}`)
     .join(',');
   const adSig = mergedPayload.isAd === true ? '1' : mergedPayload.isAd === false ? '0' : 'u';
-  const sig = `${mergedPayload.title}|${mergedPayload.channelName}|${adSig}|${(mergedPayload.description ?? '').slice(0, 120)}|${(mergedPayload.tags ?? []).join(',')}|${mergedPayload.category ?? ''}|${mergedPayload.isLive ? '1' : '0'}|${mergedPayload.isAgeRestricted ? '1' : '0'}|${mergedStructuredSig}`;
+  const sig = `${mergedPayload.title}|${mergedPayload.channelName}|${adSig}|${(mergedPayload.description ?? '').slice(0, 120)}|${(mergedPayload.tags ?? []).join(',')}|${mergedPayload.category ?? ''}|${mergedPayload.isLive ? '1' : '0'}|${mergedPayload.isAgeRestricted ? '1' : '0'}|${mergedPayload.metadataFromPage ? '1' : '0'}|${mergedStructuredSig}`;
   if (postedMetaSignatures.get(videoId) === sig) return;
   if (postedMetaSignatures.size > 400) {
     const oldest = postedMetaSignatures.keys().next().value;
@@ -1184,7 +1218,8 @@ function inspectReelItemWatchResponse(
     mergedCategory,
     isLive,
     isAgeRestricted,
-    structured.items.length > 0 ? structured.items : undefined
+    structured.items.length > 0 ? structured.items : undefined,
+    Boolean(pr?.videoDetails || mergedDesc || mergedCategory || mergedTags.length > 0 || structured.items.length > 0)
   );
   scheduleShortsReelSync();
 }
@@ -1642,7 +1677,9 @@ function inspectPlayerResponse(resp: unknown): void {
       tags,
       category,
       isLive,
-      isAgeRestricted
+      isAgeRestricted,
+      undefined,
+      true
     );
   }
   const rawTracks = pr.captions?.playerCaptionsTracklistRenderer?.captionTracks;
@@ -2130,7 +2167,12 @@ function syncShortsReelAttributes(): void {
         info.channelName,
         authoritativeIsAd,
         info.description,
-        info.tags
+        info.tags,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        Boolean(info.description || info.tags.length > 0)
       );
     }
   }

@@ -108,6 +108,8 @@ export interface VideoCardInput {
   isOfficialMusicTrack?: boolean;
   /** True when YouTube flags the video as age-restricted / not family-safe (18+) */
   isAgeRestricted?: boolean;
+  /** True when authoritative metadata (e.g. playerResponse / reel_item_watch) was already observed passively on the page */
+  metadataFromPage?: boolean;
   thumbnailUrl: string;
   videoUrl: string;
   durationText?: string;
@@ -187,6 +189,10 @@ export interface ExtensionSettings {
   masterEnabled: boolean;
   hideShortsAds: boolean;
   hideNsfwContent: boolean;
+  /** When true, skips background youtube.com API/HTML/caption lookups on feeds and relies solely on passive page data (plus optional thumbnail AI) */
+  pageDataOnlyMode: boolean;
+  /** When true (default), enforces stricter pacing, single cover thumbnail (no extra keyframes), and skips secondary /next lookups on feed cards */
+  lowTrafficMode: boolean;
   advancedMode: boolean;
   backendPreference: HardwareBackend;
   watchSampleFps: number; // 0.25 - 2.0
@@ -360,6 +366,10 @@ export interface DiagnosticRuntimeState {
   inFlightVisualJobs: number;
   inFlightCaptionJobs?: number;
   timedtextCooldownActive?: boolean;
+  youtubeRateLimitBackoffActive?: boolean;
+  youtubeRateLimitBackoffRemainingMs?: number;
+  pageDataOnlyMode?: boolean;
+  lowTrafficMode?: boolean;
   pass2Queues: {
     meta: number;
     attr: number;
@@ -496,6 +506,8 @@ export const DEFAULT_SETTINGS: ExtensionSettings = {
   masterEnabled: true,
   hideShortsAds: false,
   hideNsfwContent: false,
+  pageDataOnlyMode: false,
+  lowTrafficMode: true,
   advancedMode: false,
   backendPreference: 'auto',
   watchSampleFps: 0.5,

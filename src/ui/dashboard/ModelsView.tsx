@@ -1014,6 +1014,177 @@ export function ModelsView({
         </div>
       </div>
 
+      <div className="card request-policy-card">
+        <div className="request-policy-header">
+          <div style={{ flex: '1 1 280px' }}>
+            <div className="request-policy-title">
+              <UiIcon name="shield-check" size={16} />
+              <span>YouTube Requests &amp; Privacy</span>
+            </div>
+            <div className="muted" style={{ fontSize: 12, marginTop: 4, lineHeight: 1.45 }}>
+              OneTube relies on passive YouTube page data first, sends background card lookups
+              without cookies, only enriches visible cards, and applies automatic rate limits.
+              Tune how much background enrichment OneTube performs while you browse.
+            </div>
+          </div>
+          <span
+            className={`badge ${
+              settings.pageDataOnlyMode
+                ? 'badge-success'
+                : settings.lowTrafficMode
+                  ? 'badge-highlight'
+                  : 'badge-neutral'
+            }`}
+          >
+            {settings.pageDataOnlyMode
+              ? 'Page-Data Only'
+              : settings.lowTrafficMode
+                ? 'Low-Traffic (Recommended)'
+                : 'Standard (Rate-Limited)'}
+          </span>
+        </div>
+
+        <div className="request-toggle-list">
+          <div
+            className={`card-soft request-toggle-card ${
+              settings.pageDataOnlyMode ? 'request-toggle-card--active' : ''
+            }`}
+          >
+            <div className="request-toggle-top">
+              <div style={{ flex: 1, minWidth: 0 }}>
+                <div className="request-toggle-heading">
+                  <span>Page-Data-Only mode</span>
+                  <span
+                    className={`badge ${
+                      settings.pageDataOnlyMode ? 'badge-success' : 'badge-neutral'
+                    }`}
+                  >
+                    {settings.pageDataOnlyMode ? 'Zero youtube.com API calls' : 'Off by default'}
+                  </span>
+                </div>
+                <div className="muted" style={{ fontSize: 12, marginTop: 4, lineHeight: 1.45 }}>
+                  Stops all background <code>www.youtube.com</code> metadata and caption requests
+                  while browsing Feed, Search, Up Next, Shorts, and Watch, and automatically
+                  unregisters OneTube&apos;s header rule while enabled.
+                </div>
+              </div>
+              <label
+                className="switch"
+                title={
+                  settings.pageDataOnlyMode
+                    ? 'Disable Page-Data-Only mode'
+                    : 'Enable Page-Data-Only mode'
+                }
+              >
+                <input
+                  type="checkbox"
+                  aria-label="Page-Data-Only mode"
+                  checked={Boolean(settings.pageDataOnlyMode)}
+                  onChange={(e) => void updateSetting({ pageDataOnlyMode: e.target.checked })}
+                />
+                <span className="switch-track" />
+              </label>
+            </div>
+
+            <div className="request-tradeoff-grid">
+              <div className="request-tradeoff-col">
+                <span className="request-tradeoff-label request-tradeoff-label--on">
+                  <UiIcon name="check" size={11} />
+                  <span>Turn On when</span>
+                </span>
+                <span>
+                  You want zero background <code>youtube.com</code> API or caption lookups, the
+                  lowest possible network footprint and rate-limit risk, and fastest scrolling.
+                  OneTube still evaluates titles, channels, page snippets, Live &amp; 18+ badges,
+                  passively loaded Watch/Shorts metadata &amp; captions, and optional thumbnails.
+                </span>
+              </div>
+              <div className="request-tradeoff-col">
+                <span className="request-tradeoff-label request-tradeoff-label--off">
+                  <UiIcon name="sliders" size={11} />
+                  <span>Turn Off when</span>
+                </span>
+                <span>
+                  You want OneTube to look up full video descriptions, uploader tags, YouTube
+                  categories, and card captions for visible cards whenever YouTube&apos;s feed HTML
+                  does not include them.
+                </span>
+              </div>
+            </div>
+          </div>
+
+          <div
+            className={`card-soft request-toggle-card ${
+              settings.lowTrafficMode ? 'request-toggle-card--active' : ''
+            }`}
+          >
+            <div className="request-toggle-top">
+              <div style={{ flex: 1, minWidth: 0 }}>
+                <div className="request-toggle-heading">
+                  <span>Low-Traffic mode</span>
+                  <span className="badge badge-highlight">Recommended</span>
+                </div>
+                <div className="muted" style={{ fontSize: 12, marginTop: 4, lineHeight: 1.45 }}>
+                  Applies stricter pacing &amp; per-page budgets, scans 1 cover thumbnail per
+                  visible card instead of 4 keyframes, and skips secondary <code>/next</code>{' '}
+                  structured-info lookups on feed cards.
+                </div>
+              </div>
+              <label
+                className="switch"
+                title={
+                  settings.lowTrafficMode
+                    ? 'Disable Low-Traffic mode'
+                    : 'Enable Low-Traffic mode'
+                }
+              >
+                <input
+                  type="checkbox"
+                  aria-label="Low-Traffic mode"
+                  checked={Boolean(settings.lowTrafficMode)}
+                  onChange={(e) => void updateSetting({ lowTrafficMode: e.target.checked })}
+                />
+                <span className="switch-track" />
+              </label>
+            </div>
+
+            <div className="request-tradeoff-grid">
+              <div className="request-tradeoff-col">
+                <span className="request-tradeoff-label request-tradeoff-label--on">
+                  <UiIcon name="check" size={11} />
+                  <span>Turn On when</span>
+                </span>
+                <span>
+                  You want the recommended balance of accuracy and minimal YouTube traffic—gentler
+                  background request pacing, lower bandwidth, and single-cover thumbnail scanning
+                  (<code>mqdefault.jpg</code>).
+                </span>
+              </div>
+              <div className="request-tradeoff-col">
+                <span className="request-tradeoff-label request-tradeoff-label--off">
+                  <UiIcon name="sliders" size={11} />
+                  <span>Turn Off when</span>
+                </span>
+                <span>
+                  You want multi-frame thumbnail scanning (cover + 3 mid-video keyframes) and extra{' '}
+                  <code>/next</code> structured video info (attached Games, Shows, Locations, and
+                  Content-ID Music) on visible cards—still cookieless and rate-limited.
+                </span>
+              </div>
+            </div>
+
+            {settings.pageDataOnlyMode && (
+              <div className="request-policy-note muted">
+                While <strong>Page-Data-Only mode</strong> is On, background{' '}
+                <code>www.youtube.com</code> lookups are already disabled;{' '}
+                <strong>Low-Traffic mode</strong> still controls whether visual Smart AI scans 1
+                cover thumbnail or 4 keyframes from <code>i.ytimg.com</code>.
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+
       {advancedMode && (
         <div className="grid-2">
           <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>

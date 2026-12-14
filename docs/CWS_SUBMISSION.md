@@ -96,7 +96,7 @@ Use these concise, accurate justifications in the Chrome Web Store Developer Das
 > Hosts the on-device AI engine (WebGPU/WASM inference Web Worker) inside a single hidden MV3 offscreen document.
 
 ### `declarativeNetRequestWithHostAccess`
-> Sets `Origin` and `Referer` headers on the extension's own background requests to YouTube only (`initiatorDomains: [chrome.runtime.id]`), so YouTube accepts metadata and caption lookups initiated by the extension without altering any request made by user tabs.
+> Sets `Origin` and `Referer` headers strictly on the extension's own background requests to four specific YouTube endpoints (`youtubei/v1/player`, `youtubei/v1/next`, `youtubei/v1/get_transcript`, and `api/timedtext`, scoped to `initiatorDomains: [chrome.runtime.id]`), and automatically unregisters those rules whenever OneTube is paused, unconsented, or in Page-Data-Only mode. Never blocks requests or alters any request made by user tabs.
 
 ### Host Permissions
 - **YouTube hosts (`https://www.youtube.com/*`, `https://i.ytimg.com/*`):** Read YouTube pages and retrieve public video data (titles, descriptions, tags, categories, captions/transcripts, and thumbnails).

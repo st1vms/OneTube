@@ -765,9 +765,41 @@ describe('Diagnostic Logging, Sanitization & Privacy-Safe Export', () => {
     expect(bundle.summary.networkHealth.cardCaptionCooldowns).toBe(1);
     expect(bundle.summary.activityCounts.byMatchSource.caption_semantic).toBe(1);
     expect(
-      bundle.summary.diagnosticHints.some((h) => h.includes('backed off card caption fetches'))
+      bundle.summary.diagnosticHints.some((h) => h.includes('backed off background requests'))
     ).toBe(true);
     expect(JSON.stringify(bundle)).not.toContain('Secret Video Title');
+
+    const pageDataBundle = buildDiagnosticExportBundle({
+      redactionMode: 'redacted',
+      environment: {
+        ...baseEnv,
+        settings: { ...DEFAULT_SETTINGS, pageDataOnlyMode: true },
+        runtimeState: {
+          offscreenReady: true,
+          hasOffscreenPort: true,
+          connectedYouTubeTabs: 1,
+          pendingOffscreenQueueDepth: 0,
+          inFlightVisualJobs: 0,
+          pass2Queues: { meta: 0, attr: 0, visual: 0, captions: 0 },
+          youtubeRateLimitBackoffActive: true,
+          youtubeRateLimitBackoffRemainingMs: 45_000,
+          pageDataOnlyMode: true,
+          lowTrafficMode: true,
+        },
+      },
+      rules: [],
+      recentActivity: [],
+      eventsNewestFirst: [],
+      saltForTests: 'cap-diag-salt',
+    });
+    expect(
+      pageDataBundle.summary.diagnosticHints.some((h) => h.includes('Page-Data-Only mode is enabled'))
+    ).toBe(true);
+    expect(
+      pageDataBundle.summary.diagnosticHints.some((h) =>
+        h.includes('YouTube rate-limit backoff is currently active')
+      )
+    ).toBe(true);
   });
 
   it('strictly redacts structured video info labels (Game, Location, Entity) while keeping safe kind and video_info matchSource', () => {

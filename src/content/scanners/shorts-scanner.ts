@@ -480,6 +480,7 @@ export class PreloadedShortsScanner {
         meta?.structuredInfo && meta.structuredInfo.length > 0 ? meta.structuredInfo : undefined,
       isLive: meta?.isLive || undefined,
       isAgeRestricted: meta?.isAgeRestricted || undefined,
+      metadataFromPage: meta?.metadataFromPage || undefined,
       thumbnailUrl,
       videoUrl: `https://www.youtube.com/shorts/${videoId}`,
       priority: 2,
@@ -1130,6 +1131,7 @@ export class PreloadedShortsScanner {
       isLive: Boolean(meta.isLive || prev?.isLive) || undefined,
       isAd: meta.isAd !== undefined ? Boolean(meta.isAd) : prev?.isAd,
       isAgeRestricted: Boolean(meta.isAgeRestricted || prev?.isAgeRestricted) || undefined,
+      metadataFromPage: Boolean(meta.metadataFromPage || prev?.metadataFromPage) || undefined,
     };
     if (this.metaByVideoId.size >= MAX_CACHED_META && !this.metaByVideoId.has(videoId)) {
       const oldest = this.metaByVideoId.keys().next().value;
@@ -3357,6 +3359,9 @@ export class PreloadedShortsScanner {
           category: prioritizedInput.category || existing.input.category,
           tags: prioritizedInput.tags ?? existing.input.tags,
           structuredInfo: prioritizedInput.structuredInfo ?? existing.input.structuredInfo,
+          metadataFromPage:
+            Boolean(prioritizedInput.metadataFromPage || existing.input.metadataFromPage) ||
+            undefined,
         };
         this.highlightQueue.updateMeta(
           prioritizedInput.videoId,

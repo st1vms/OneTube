@@ -391,6 +391,9 @@ export interface CardInteractionMetaItem {
   videoId: string;
   channelUrl?: string;
   animatedPreviewUrl?: string;
+  descriptionSnippet?: string;
+  isLive?: boolean;
+  isAgeRestricted?: boolean;
 }
 
 export type MainWorldBridgePayload =
@@ -426,6 +429,7 @@ export type MainWorldBridgePayload =
       isLive?: boolean;
       isAd?: boolean;
       isAgeRestricted?: boolean;
+      metadataFromPage?: boolean;
     }
   | {
       channel: typeof MAIN_WORLD_CHANNEL;

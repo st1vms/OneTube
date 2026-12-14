@@ -2270,10 +2270,12 @@ describe('Descriptions & Tags Sanitization and Scoring', () => {
     expect(detected.has('lockMusic01')).toBe(true);
     expect(detected.has('n53gUiJDmXo')).toBe(false);
 
-    // 3. Server-side /youtubei/v1/search fallback promotes generic "Entertainment" music videos in Sandbox & cards
+    // 3. Synthetic /youtubei/v1/search background lookups are removed (passive page-data badges remain active)
+    const calledUrls: string[] = [];
     const mockFetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       const url = String(input);
       const body = String(init?.body ?? '');
+      calledUrls.push(url);
       if (isYtImgUrl(url)) {
         return new Response(new Uint8Array([255, 216, 255]), {
           status: 200,
@@ -2297,37 +2299,6 @@ describe('Descriptions & Tags Sanitization and Scoring', () => {
           { status: 200, headers: { 'content-type': 'application/json' } }
         );
       }
-      if (url.includes('/youtubei/v1/search') && body.includes('pmanD_s7G3U')) {
-        return new Response(
-          JSON.stringify({
-            contents: {
-              twoColumnSearchResultsRenderer: {
-                primaryContents: {
-                  sectionListRenderer: {
-                    contents: [
-                      {
-                        itemSectionRenderer: {
-                          contents: [
-                            {
-                              videoRenderer: {
-                                videoId: 'pmanD_s7G3U',
-                                thumbnailOverlays: [
-                                  { thumbnailOverlayTimeStatusRenderer: { icon: { iconType: 'MUSIC' } } },
-                                ],
-                              },
-                            },
-                          ],
-                        },
-                      },
-                    ],
-                  },
-                },
-              },
-            },
-          }),
-          { status: 200, headers: { 'content-type': 'application/json' } }
-        );
-      }
       return new Response('', { status: 404 });
     });
 
@@ -2337,15 +2308,14 @@ describe('Descriptions & Tags Sanitization and Scoring', () => {
       });
       expect('error' in bundle).toBe(false);
       if (!('error' in bundle)) {
-        expect(bundle.category).toBe('Music');
-        expect(bundle.tags).toContain('Music');
         expect(bundle.captionsStatus).toBe('no_tracks');
       }
 
-      const promoted = await fetchCardMusicAttribution('pmanD_s7G3U');
-      expect(promoted).toBe('Music');
+      await fetchCardMusicAttribution('pmanD_s7G3U');
+      expect(calledUrls.some((u) => u.includes('/youtubei/v1/search'))).toBe(false);
     } finally {
       mockFetch.mockRestore();
+      resetCardCaptionCachesForTests();
     }
   });
 
@@ -2427,6 +2397,7 @@ describe('Descriptions & Tags Sanitization and Scoring', () => {
       }
     } finally {
       mockBlocked.mockRestore();
+      resetCardCaptionCachesForTests();
     }
   });
 
@@ -3820,21 +3791,17 @@ describe('Card-Level Captions & Transcript Scoring (Hide & Highlight)', () => {
       expect(cap2?.segments).toHaveLength(2);
       expect(fetchMock.mock.calls.length).toBe(callsAfterFirst); // 100% RAM cache hit
 
-      // 3. Repeated 429 blocks trigger the 90s card timedtext cooldown circuit breaker
+      // 3. First HTTP 429 immediately triggers backoff & cooldown circuit breaker (zero extra retries)
       expect(isCardTimedtextCooldownActive()).toBe(false);
       await fetchCardCaptionsForVideo('rateLimit01', [
         { baseUrl: 'https://www.youtube.com/api/timedtext?v=rateLimit01&lang=en', languageCode: 'en', name: 'English' },
-      ]);
-      expect(isCardTimedtextCooldownActive()).toBe(false);
-      await fetchCardCaptionsForVideo('rateLimit02', [
-        { baseUrl: 'https://www.youtube.com/api/timedtext?v=rateLimit02&lang=en', languageCode: 'en', name: 'English' },
       ]);
       expect(isCardTimedtextCooldownActive()).toBe(true);
 
       // While cooldown is active, subsequent card caption requests make zero network calls
       const callsBeforeCooldownSkip = fetchMock.mock.calls.length;
-      const skipped = await fetchCardCaptionsForVideo('rateLimit03', [
-        { baseUrl: 'https://www.youtube.com/api/timedtext?v=rateLimit03&lang=en', languageCode: 'en', name: 'English' },
+      const skipped = await fetchCardCaptionsForVideo('rateLimit02', [
+        { baseUrl: 'https://www.youtube.com/api/timedtext?v=rateLimit02&lang=en', languageCode: 'en', name: 'English' },
       ]);
       expect(skipped).toBeNull();
       expect(fetchMock.mock.calls.length).toBe(callsBeforeCooldownSkip);

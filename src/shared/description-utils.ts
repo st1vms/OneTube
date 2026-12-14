@@ -2129,6 +2129,9 @@ export function normalizeYouTubeAnimatedPreviewUrl(rawUrl?: string | null): stri
 export interface ExtractedCardInteractionMeta {
   channelUrl?: string;
   animatedPreviewUrl?: string;
+  descriptionSnippet?: string;
+  isLive?: boolean;
+  isAgeRestricted?: boolean;
 }
 
 function preferChannelUrl(
@@ -2245,10 +2248,115 @@ const CARD_INTERACTION_RENDERER_KEYS = new Set([
   'playlistPanelVideoRenderer',
 ]);
 
+const LIVE_BADGE_LABEL_RE =
+  /^(?:live|live now|dal vivo|en direct|en vivo|ao vivo|прямой эфир|ライブ|라이브)$/i;
+const AGE_RESTRICTED_BADGE_LABEL_RE = /^(?:18\+|age[- ]restricted|vm18|18\s*y\+)$/i;
+
+function readDescriptionSnippetFromCardNode(cardObj: Record<string, unknown>): string | undefined {
+  const detailed = cardObj.detailedMetadataSnippets;
+  if (Array.isArray(detailed)) {
+    for (const item of detailed) {
+      if (!item || typeof item !== 'object') continue;
+      const snippetObj = item as { snippetText?: unknown };
+      const text = readYtTextNode(snippetObj.snippetText ?? item);
+      if (text) return text.slice(0, 500);
+    }
+  }
+  const direct = readYtTextNode(cardObj.descriptionSnippet);
+  if (direct) return direct.slice(0, 500);
+  return undefined;
+}
+
+function readCardBadgesFromCardNode(cardObj: Record<string, unknown>): {
+  isLive?: boolean;
+  isAgeRestricted?: boolean;
+} {
+  let isLive = false;
+  let isAgeRestricted = false;
+
+  const inspectBadgeMeta = (style?: unknown, label?: unknown, iconType?: unknown) => {
+    const s = typeof style === 'string' ? style.toUpperCase() : '';
+    const icon = typeof iconType === 'string' ? iconType.toUpperCase() : '';
+    const text = readYtTextNode(label);
+    if (
+      s === 'BADGE_STYLE_TYPE_LIVE_NOW' ||
+      s === 'LIVE' ||
+      s === 'THUMBNAIL_OVERLAY_BADGE_STYLE_LIVE' ||
+      icon === 'LIVE' ||
+      (text && LIVE_BADGE_LABEL_RE.test(text))
+    ) {
+      isLive = true;
+    }
+    if (
+      s === 'BADGE_STYLE_TYPE_AGE_RESTRICTED' ||
+      (text && AGE_RESTRICTED_BADGE_LABEL_RE.test(text))
+    ) {
+      isAgeRestricted = true;
+    }
+  };
+
+  const badges = cardObj.badges;
+  if (Array.isArray(badges)) {
+    for (const b of badges) {
+      if (!b || typeof b !== 'object') continue;
+      const mbr = (b as { metadataBadgeRenderer?: Record<string, unknown> }).metadataBadgeRenderer;
+      if (!mbr) continue;
+      const iconObj = mbr.icon as { iconType?: unknown } | undefined;
+      inspectBadgeMeta(mbr.style, mbr.label, iconObj?.iconType);
+    }
+  }
+
+  const overlays = cardObj.thumbnailOverlays;
+  if (Array.isArray(overlays)) {
+    for (const ov of overlays) {
+      if (!ov || typeof ov !== 'object') continue;
+      const tsr = (ov as { thumbnailOverlayTimeStatusRenderer?: Record<string, unknown> })
+        .thumbnailOverlayTimeStatusRenderer;
+      if (!tsr) continue;
+      inspectBadgeMeta(tsr.style, tsr.text, undefined);
+    }
+  }
+
+  const contentImage = cardObj.contentImage as
+    | {
+        thumbnailViewModel?: {
+          overlays?: Array<{
+            thumbnailOverlayBadgeViewModel?: {
+              thumbnailBadges?: Array<{
+                thumbnailBadgeViewModel?: {
+                  badgeStyle?: unknown;
+                  text?: unknown;
+                  icon?: { sources?: Array<{ clientResource?: { imageName?: unknown } }> };
+                };
+              }>;
+            };
+          }>;
+        };
+      }
+    | undefined;
+  const vmOverlays = contentImage?.thumbnailViewModel?.overlays;
+  if (Array.isArray(vmOverlays)) {
+    for (const ov of vmOverlays) {
+      const tbList = ov?.thumbnailOverlayBadgeViewModel?.thumbnailBadges;
+      if (!Array.isArray(tbList)) continue;
+      for (const tb of tbList) {
+        const vm = tb?.thumbnailBadgeViewModel;
+        if (!vm) continue;
+        inspectBadgeMeta(vm.badgeStyle, vm.text, undefined);
+      }
+    }
+  }
+
+  return {
+    isLive: isLive || undefined,
+    isAgeRestricted: isAgeRestricted || undefined,
+  };
+}
+
 /**
- * Extracts per-`videoId` interactive card metadata (`channelUrl` and `animatedPreviewUrl`)
- * directly from YouTube `ytInitialData`, `/browse`, `/search`, `/next`, or Polymer card data
- * with zero additional network requests.
+ * Extracts per-`videoId` interactive card metadata (`channelUrl`, `animatedPreviewUrl`,
+ * `descriptionSnippet`, `isLive`, `isAgeRestricted`) directly from YouTube `ytInitialData`,
+ * `/browse`, `/search`, `/next`, or Polymer card data with zero additional network requests.
  */
 export function extractCardInteractionMetaFromYouTubeData(
   root: unknown,
@@ -2257,15 +2365,33 @@ export function extractCardInteractionMetaFromYouTubeData(
   const out = new Map<string, ExtractedCardInteractionMeta>();
   if (!root || typeof root !== 'object') return out;
 
-  const mergeEntry = (videoId: string, channelUrl?: string, animatedPreviewUrl?: string) => {
+  const mergeEntry = (videoId: string, incoming: ExtractedCardInteractionMeta) => {
     if (!YT_VIDEO_ID_RE.test(videoId)) return;
-    if (!channelUrl && !animatedPreviewUrl) return;
+    if (
+      !incoming.channelUrl &&
+      !incoming.animatedPreviewUrl &&
+      !incoming.descriptionSnippet &&
+      !incoming.isLive &&
+      !incoming.isAgeRestricted
+    ) {
+      return;
+    }
     const prev = out.get(videoId);
-    const nextChannel = preferChannelUrl(prev?.channelUrl, channelUrl);
-    const nextPreview = animatedPreviewUrl ?? prev?.animatedPreviewUrl;
+    const nextChannel = preferChannelUrl(prev?.channelUrl, incoming.channelUrl);
+    const nextPreview = incoming.animatedPreviewUrl ?? prev?.animatedPreviewUrl;
+    const nextSnippet =
+      (incoming.descriptionSnippet?.length ?? 0) > (prev?.descriptionSnippet?.length ?? 0)
+        ? incoming.descriptionSnippet
+        : prev?.descriptionSnippet;
+    const nextIsLive = Boolean(prev?.isLive || incoming.isLive) || undefined;
+    const nextIsAgeRestricted =
+      Boolean(prev?.isAgeRestricted || incoming.isAgeRestricted) || undefined;
     out.set(videoId, {
       channelUrl: nextChannel,
       animatedPreviewUrl: nextPreview,
+      descriptionSnippet: nextSnippet,
+      isLive: nextIsLive,
+      isAgeRestricted: nextIsAgeRestricted,
     });
   };
 
@@ -2281,6 +2407,8 @@ export function extractCardInteractionMetaFromYouTubeData(
     if (!rawVid) return;
 
     const animatedPreviewUrl = readAnimatedPreviewFromCardNode(cardObj);
+    const descriptionSnippet = readDescriptionSnippetFromCardNode(cardObj);
+    const badgeFlags = readCardBadgesFromCardNode(cardObj);
     const lockupMeta = (
       cardObj.metadata as { lockupMetadataViewModel?: Record<string, unknown> } | undefined
     )?.lockupMetadataViewModel;
@@ -2292,7 +2420,13 @@ export function extractCardInteractionMetaFromYouTubeData(
       readChannelUrlFromEndpointNode(cardObj.shortBylineText) ??
       readChannelUrlFromEndpointNode(cardObj.channelThumbnailSupportedRenderers);
 
-    mergeEntry(rawVid, channelUrl, animatedPreviewUrl);
+    mergeEntry(rawVid, {
+      channelUrl,
+      animatedPreviewUrl,
+      descriptionSnippet,
+      isLive: badgeFlags.isLive,
+      isAgeRestricted: badgeFlags.isAgeRestricted,
+    });
   };
 
   const visited = new Set<object>();

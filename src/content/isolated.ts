@@ -85,6 +85,7 @@ const pendingVideoMetaByVideo = new Map<
     isLive?: boolean;
     isAd?: boolean;
     isAgeRestricted?: boolean;
+    metadataFromPage?: boolean;
   }
 >();
 
@@ -635,6 +636,7 @@ function handleMainWorldMessage(event: MessageEvent): void {
       isLive: Boolean(data.isLive || prev?.isLive) || undefined,
       isAd: data.isAd !== undefined ? Boolean(data.isAd) : Boolean(prev?.isAd),
       isAgeRestricted: Boolean(data.isAgeRestricted || prev?.isAgeRestricted) || undefined,
+      metadataFromPage: Boolean(data.metadataFromPage || prev?.metadataFromPage) || undefined,
     };
     if (pendingVideoMetaByVideo.size >= 250 && !pendingVideoMetaByVideo.has(data.videoId)) {
       const oldest = pendingVideoMetaByVideo.keys().next().value;
@@ -683,6 +685,12 @@ function handleMainWorldMessage(event: MessageEvent): void {
             ? item.channelUrl
             : prev?.channelUrl || item.channelUrl,
         animatedPreviewUrl: item.animatedPreviewUrl || prev?.animatedPreviewUrl,
+        descriptionSnippet:
+          (item.descriptionSnippet?.length ?? 0) > (prev?.descriptionSnippet?.length ?? 0)
+            ? item.descriptionSnippet
+            : prev?.descriptionSnippet,
+        isLive: Boolean(prev?.isLive || item.isLive) || undefined,
+        isAgeRestricted: Boolean(prev?.isAgeRestricted || item.isAgeRestricted) || undefined,
       };
       if (
         pendingCardInteractionMetaByVideo.size >= 1500 &&

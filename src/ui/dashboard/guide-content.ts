@@ -301,6 +301,27 @@ export const DASHBOARD_TAB_GUIDES: Record<DashboardTabKey, TabGuideSpec> = {
           },
         ],
       },
+      {
+        id: 'youtube-requests-privacy',
+        title: 'YouTube Requests & Privacy',
+        badge: 'Privacy',
+        badgeTone: 'success',
+        defaultOpen: true,
+        items: [
+          {
+            label: 'Page-Data-Only mode',
+            text: 'Turn On to disable all background youtube.com API and caption lookups while browsing (and automatically unregister OneTube\'s header rule)—relying strictly on passive page data (titles, channels, page snippets, Live/18+ badges, passively loaded Watch/Shorts metadata & captions) plus optional thumbnails. Turn Off when you want OneTube to fetch full descriptions, tags, categories, and card captions for visible cards.',
+          },
+          {
+            label: 'Low-Traffic mode (Recommended)',
+            text: 'On by default for minimal YouTube traffic: uses stricter rate pacing and per-page request budgets, scans 1 cover thumbnail per visible card instead of 4 keyframes, and skips secondary /next structured-info lookups. Turn Off if you want 4-frame thumbnail scanning and extra /next structured info (Games, Shows, Locations, Content-ID Music) on visible cards.',
+          },
+          {
+            label: 'Built-in safeguards (always active)',
+            text: 'OneTube always prioritizes passive page data, enriches only cards near the viewport, stops background lookups immediately once a Hide rule matches, strips cookies from background card lookups, and backs off automatically on HTTP 429/503 rate limits.',
+          },
+        ],
+      },
     ],
   },
   logs: {
@@ -388,8 +409,8 @@ export const GLOBAL_QUICK_TIPS: GuideItem[] = [
     text: 'Toggle "Advanced mode" at the bottom-left sidebar to unlock the Live Rule Sandbox, exact % thresholds, per-source checkboxes, JSON export, hardware settings, and diagnostic logs.',
   },
   {
-    label: 'On-device AI & privacy',
-    text: 'Before OneTube processes any YouTube page, a first-run notice explains what it reads, requests, and stores locally. Matching and AI run on your device with no developer servers or tracking; network requests go only to YouTube for video data and, if you choose, to Hugging Face to download Smart AI packs.',
+    label: 'On-device AI & YouTube request controls',
+    text: 'Before OneTube processes any YouTube page, a first-run notice explains what it reads, requests, and stores locally. Matching and AI run on your device with no developer servers or tracking; in Smart AI → YouTube Requests & Privacy you can also enable Page-Data-Only mode or tune Low-Traffic mode (on by default).',
   },
   {
     label: 'Privacy & Legal',

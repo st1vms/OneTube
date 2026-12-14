@@ -1001,4 +1001,87 @@ describe('Dashboard Right-Hand Guide & Tips Side Panel', () => {
       'Initializing SigLIP 2 vision engine...'
     );
   });
+
+  it('renders YouTube Requests & Privacy toggles with On/Off guidance in Smart AI (Easy & Advanced) and syncs Guide & Tips', async () => {
+    const { chromeMock, store } = createMockChrome({ advancedMode: false });
+
+    root = createRoot(container);
+    await act(async () => {
+      root!.render(React.createElement(DashboardApp));
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    // Switch to Smart AI tab in Easy mode
+    const smartAiNavBtn = [...container.querySelectorAll<HTMLButtonElement>('.dash-nav-btn')].find(
+      (b) => b.textContent?.includes('Smart AI')
+    )!;
+    await act(async () => {
+      smartAiNavBtn.click();
+      await Promise.resolve();
+    });
+
+    // Card renders in Easy mode with both toggles and clear Turn On / Turn Off explanations
+    const cardText = container.querySelector('.request-policy-card')?.textContent ?? '';
+    expect(cardText).toContain('YouTube Requests & Privacy');
+    expect(cardText).toContain('Low-Traffic (Recommended)');
+    expect(cardText).toContain('Page-Data-Only mode');
+    expect(cardText).toContain('Low-Traffic mode');
+    expect(cardText).toContain('Turn On when');
+    expect(cardText).toContain('Turn Off when');
+
+    // Guide & Tips panel on Smart AI tab includes synchronized YouTube Requests & Privacy section
+    const guideText = container.querySelector('#dash-guide-panel')?.textContent ?? '';
+    expect(guideText).toContain('YouTube Requests & Privacy');
+    expect(guideText).toContain('Page-Data-Only mode');
+    expect(guideText).toContain('Low-Traffic mode (Recommended)');
+
+    const pageDataToggle = container.querySelector<HTMLInputElement>(
+      'input[aria-label="Page-Data-Only mode"]'
+    )!;
+    const lowTrafficToggle = container.querySelector<HTMLInputElement>(
+      'input[aria-label="Low-Traffic mode"]'
+    )!;
+    expect(pageDataToggle.checked).toBe(false);
+    expect(lowTrafficToggle.checked).toBe(true);
+
+    // Toggle Page-Data-Only mode ON
+    await act(async () => {
+      pageDataToggle.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect((store[STORAGE_KEYS.SETTINGS] as ExtensionSettings).pageDataOnlyMode).toBe(true);
+    expect(container.querySelector('.request-policy-card')?.textContent).toContain(
+      'Page-Data Only'
+    );
+    expect(container.querySelector('.request-policy-note')?.textContent).toContain(
+      'i.ytimg.com'
+    );
+
+    // Toggle Page-Data-Only OFF and Low-Traffic OFF
+    await act(async () => {
+      pageDataToggle.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    await act(async () => {
+      lowTrafficToggle.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect((store[STORAGE_KEYS.SETTINGS] as ExtensionSettings).pageDataOnlyMode).toBe(false);
+    expect((store[STORAGE_KEYS.SETTINGS] as ExtensionSettings).lowTrafficMode).toBe(false);
+    expect(container.querySelector('.request-policy-card')?.textContent).toContain(
+      'Standard (Rate-Limited)'
+    );
+    expect(chromeMock.storage.local.set).toHaveBeenCalled();
+
+    // Every button on the Smart AI tab still has an inline decorative UiIcon SVG
+    const buttons = [...container.querySelectorAll<HTMLButtonElement>('button')];
+    for (const btn of buttons) {
+      expect(btn.querySelector('svg[data-ui-icon]')).not.toBeNull();
+    }
+  });
 });

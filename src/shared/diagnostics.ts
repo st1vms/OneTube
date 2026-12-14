@@ -706,6 +706,22 @@ export function computeDiagnosticHints(params: {
     );
   }
 
+  if (settings.pageDataOnlyMode) {
+    hints.push(
+      'Page-Data-Only mode is enabled: OneTube relies strictly on passive YouTube page data and optional thumbnails without making background youtube.com API or caption requests.'
+    );
+  }
+
+  if (runtimeState?.youtubeRateLimitBackoffActive) {
+    const remainingSec = Math.max(
+      1,
+      Math.ceil((runtimeState.youtubeRateLimitBackoffRemainingMs ?? 0) / 1000)
+    );
+    hints.push(
+      `YouTube rate-limit backoff is currently active (~${remainingSec}s remaining). Background metadata/caption lookups are temporarily paused while passive page-data matching continues normally.`
+    );
+  }
+
   if (networkHealth) {
     if (
       networkHealth.playerBotCooldowns > 0 ||
@@ -713,7 +729,7 @@ export function computeDiagnosticHints(params: {
       (networkHealth.cardCaptionCooldowns ?? 0) > 0
     ) {
       hints.push(
-        'YouTube temporarily rate-limited or bot-gated one or more background metadata/caption requests (HTTP 403/429); OneTube automatically backed off card caption fetches and fell back to watch-HTML / in-page caption extraction.'
+        'YouTube temporarily rate-limited or bot-gated one or more background metadata/caption requests (HTTP 403/429/503); OneTube automatically backed off background requests and continued using passive page data.'
       );
     }
     if (networkHealth.drmFrameBlocks > 0) {
@@ -790,7 +806,13 @@ export function buildDiagnosticExportBundle(params: {
       networkHealth.cardCaptionCooldowns = (networkHealth.cardCaptionCooldowns ?? 0) + 1;
     }
     if (ev.event === 'caption_android_player_http_error') networkHealth.playerHttpErrors++;
-    if (ev.event === 'innertube_player_bot_cooldown') networkHealth.playerBotCooldowns++;
+    if (
+      ev.event === 'innertube_player_bot_cooldown' ||
+      ev.event === 'youtube_rate_limit_backoff' ||
+      ev.event === 'youtube_auth_block_backoff'
+    ) {
+      networkHealth.playerBotCooldowns++;
+    }
     if (ev.event === 'card_meta_fetch_empty') networkHealth.emptyCardMetaLookups++;
     if (ev.event === 'pass2_thumbnail_fetch_empty') networkHealth.emptyThumbnailFetches++;
     if (ev.event === 'watch_drm_or_blank_frames_blocked') networkHealth.drmFrameBlocks++;
