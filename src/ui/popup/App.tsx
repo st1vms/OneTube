@@ -977,9 +977,6 @@ export function PopupApp(): React.JSX.Element {
           >
             <UiIcon name="shield-check" size={12} />
             <span>Built-in Rules</span>
-            <span className="popup-tab-count">
-              {enabledBuiltInCount}/{BUILT_IN_RULES.length}
-            </span>
           </button>
         </div>
       </div>
@@ -1444,7 +1441,7 @@ export function PopupApp(): React.JSX.Element {
             id="popup-panel-new-rule"
             role="tabpanel"
             aria-labelledby="popup-tab-new-rule"
-            className="popup-tab-panel"
+            className="popup-tab-panel popup-tab-panel--fill"
           >
             <form
               className="card popup-new-rule-form"

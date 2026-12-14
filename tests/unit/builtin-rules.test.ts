@@ -290,12 +290,12 @@ describe('Popup Built-in Rules Tab', () => {
       await Promise.resolve();
     });
 
-    // My Rules is active by default; Built-in Rules tab shows 0/2 count
+    // My Rules is active by default; Built-in Rules tab button has no counter pill
     const builtInTabBtn = container.querySelector<HTMLButtonElement>('#popup-tab-builtin')!;
     expect(builtInTabBtn).not.toBeNull();
     expect(builtInTabBtn.getAttribute('aria-selected')).toBe('false');
-    expect(builtInTabBtn.textContent).toContain('Built-in Rules');
-    expect(builtInTabBtn.textContent).toContain('0/2');
+    expect(builtInTabBtn.textContent).toBe('Built-in Rules');
+    expect(builtInTabBtn.querySelector('.popup-tab-count')).toBeNull();
     expect(container.querySelector('#popup-builtin-rules')).toBeNull();
 
     // Switch to Built-in Rules tab
@@ -303,12 +303,14 @@ describe('Popup Built-in Rules Tab', () => {
       builtInTabBtn.click();
     });
     expect(builtInTabBtn.getAttribute('aria-selected')).toBe('true');
+    const panel = container.querySelector('#popup-panel-builtin')!;
     const body = container.querySelector('#popup-builtin-rules')!;
     expect(body).not.toBeNull();
+    expect(panel.textContent).toContain('0/2 active');
     expect(body.textContent).toContain('Hide Ads in Shorts');
     expect(body.textContent).toContain('Hide NSFW Content');
 
-    // Toggle Hide Ads in Shorts ON -> persists hideShortsAds=true & updates count to 1/2
+    // Toggle Hide Ads in Shorts ON -> persists hideShortsAds=true & updates panel badge to 1/2 active
     const shortsToggle = body.querySelector<HTMLInputElement>(
       'input[aria-label="Hide Ads in Shorts"]'
     )!;
@@ -324,16 +326,16 @@ describe('Popup Built-in Rules Tab', () => {
       await Promise.resolve();
     });
     expect((store[STORAGE_KEYS.SETTINGS] as ExtensionSettings).hideShortsAds).toBe(true);
-    expect(builtInTabBtn.textContent).toContain('1/2');
+    expect(panel.textContent).toContain('1/2 active');
 
-    // Toggle Hide NSFW Content ON -> persists hideNsfwContent=true, shows 2/2 & Visual Smart AI hint
+    // Toggle Hide NSFW Content ON -> persists hideNsfwContent=true, shows 2/2 active & Visual Smart AI hint
     await act(async () => {
       nsfwToggle.click();
       await Promise.resolve();
       await Promise.resolve();
     });
     expect((store[STORAGE_KEYS.SETTINGS] as ExtensionSettings).hideNsfwContent).toBe(true);
-    expect(builtInTabBtn.textContent).toContain('2/2');
+    expect(panel.textContent).toContain('2/2 active');
     expect(body.textContent).toContain('18+ flags & text active now');
   });
 });

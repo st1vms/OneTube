@@ -777,7 +777,7 @@ body:has(.popup-root) {
   background: var(--bg);
 }
 
-.popup-setup-banner {
+.banner.popup-setup-banner {
   flex-direction: row;
   align-items: center;
   justify-content: space-between;
@@ -787,7 +787,7 @@ body:has(.popup-root) {
   line-height: 1.35;
 }
 
-.popup-setup-banner .btn {
+.banner.popup-setup-banner .btn {
   flex-shrink: 0;
   white-space: nowrap;
 }
@@ -855,10 +855,10 @@ body:has(.popup-root) {
   min-height: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
-  padding: 10px 14px;
+  padding: 14px;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 10px;
   scrollbar-width: thin;
   scrollbar-color: var(--border-hover) transparent;
 }
@@ -866,14 +866,20 @@ body:has(.popup-root) {
 .popup-tab-panel {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 10px;
   min-height: 0;
 }
 
+.popup-tab-panel--fill {
+  flex: 1 0 auto;
+}
+
 .popup-new-rule-form {
+  flex: 1 0 auto;
   padding: 11px 12px;
   display: flex;
   flex-direction: column;
+  justify-content: space-between;
   gap: 7px;
 }
 
