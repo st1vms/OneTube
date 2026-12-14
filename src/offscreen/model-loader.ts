@@ -39,7 +39,7 @@ import {
   type KeywordVisualizabilityItem,
   type VisualizabilityAnchors,
 } from '../shared/visualizability';
-import { l2Normalize } from './scorer';
+import { cosineSimilarity, l2Normalize } from './scorer';
 
 const TRANSFORMERS_CACHE_NAME = 'transformers-cache';
 
@@ -261,6 +261,153 @@ export function buildLengthSortedChunks(
     chunks.push(indices.slice(offset, offset + step));
   }
   return chunks;
+}
+
+export function isValidUnitEmbedding(vec: Float32Array | undefined): boolean {
+  if (!vec || vec.length === 0) return false;
+  let normSq = 0;
+  for (let i = 0; i < vec.length; i++) {
+    const v = vec[i];
+    if (!Number.isFinite(v)) return false;
+    normSq += v * v;
+  }
+  return normSq >= 0.98 && normSq <= 1.02;
+}
+
+export const TEXT_WEBGPU_PARITY_PROBES = {
+  qFood: 'task: search result | query: food',
+  qNews: 'task: search result | query: breaking news',
+  dFood: 'title: Street Food Cooking Recipe | text: Street Food Cooking Recipe',
+  dNews: 'title: BBC News | text: BBC News',
+  dBrand: 'title: Paramount Plus | text: Paramount Plus',
+  dDrama:
+    "title: The Twilight Zone | Man Discovers He's Not Actually in Heaven (S1, E28) | Paramount+ | text: The Twilight Zone | Man Discovers He's Not Actually in Heaven (S1, E28) | Paramount+",
+} as const;
+
+export type TextParityProbeKey = keyof typeof TEXT_WEBGPU_PARITY_PROBES;
+
+export const TEXT_Q4_WASM_PARITY_REFS: ReadonlyArray<
+  readonly [TextParityProbeKey, TextParityProbeKey, number, 'pos' | 'neg']
+> = [
+  ['qFood', 'dFood', 0.307, 'pos'],
+  ['qNews', 'dNews', 0.2677, 'pos'],
+  ['qFood', 'dBrand', 0.088, 'neg'],
+  ['qFood', 'dDrama', 0.0752, 'neg'],
+  ['qFood', 'dNews', 0.0778, 'neg'],
+  ['qNews', 'dFood', 0.0249, 'neg'],
+  ['qNews', 'dBrand', 0.0402, 'neg'],
+];
+
+export interface TextParityCheckResult {
+  ok: boolean;
+  reason?: 'non_finite' | 'max_drift' | 'low_margin' | 'padded_batch_drift';
+  maxDrift: number;
+  paddedSelfSim: number;
+  minPositive: number;
+  maxNegative: number;
+}
+
+/**
+ * Verifies WebGPU text embeddings against reference EmbeddingGemma parity invariants
+ * (unit norm, positive-vs-negative topical separation, q4 WASM cosine parity, and
+ * mixed-length padded-batch invariance) so degraded GPU shader kernels fall back to WASM.
+ */
+export function verifyTextEmbeddingParity(params: {
+  vectors: Record<TextParityProbeKey, Float32Array>;
+  batchedDramaVec?: Float32Array;
+  batchedBrandVec?: Float32Array;
+  dtype: string;
+}): TextParityCheckResult {
+  const { vectors, batchedDramaVec, batchedBrandVec, dtype } = params;
+  const probeKeys = Object.keys(TEXT_WEBGPU_PARITY_PROBES) as TextParityProbeKey[];
+  for (const key of probeKeys) {
+    if (!isValidUnitEmbedding(vectors[key])) {
+      return {
+        ok: false,
+        reason: 'non_finite',
+        maxDrift: 1,
+        paddedSelfSim: 0,
+        minPositive: 0,
+        maxNegative: 1,
+      };
+    }
+  }
+  if (
+    (batchedDramaVec !== undefined && !isValidUnitEmbedding(batchedDramaVec)) ||
+    (batchedBrandVec !== undefined && !isValidUnitEmbedding(batchedBrandVec))
+  ) {
+    return {
+      ok: false,
+      reason: 'non_finite',
+      maxDrift: 1,
+      paddedSelfSim: 0,
+      minPositive: 0,
+      maxNegative: 1,
+    };
+  }
+
+  let maxDrift = 0;
+  let minPositive = Infinity;
+  let maxNegative = -Infinity;
+  for (const [kA, kB, refCos, polarity] of TEXT_Q4_WASM_PARITY_REFS) {
+    const sim = cosineSimilarity(vectors[kA], vectors[kB]);
+    const drift = Math.abs(sim - refCos);
+    if (drift > maxDrift) maxDrift = drift;
+    if (polarity === 'pos') {
+      if (sim < minPositive) minPositive = sim;
+    } else {
+      if (sim > maxNegative) maxNegative = sim;
+    }
+  }
+
+  const paddedSelfSim =
+    batchedDramaVec && batchedBrandVec
+      ? Math.min(
+          cosineSimilarity(vectors.dBrand, batchedBrandVec),
+          cosineSimilarity(vectors.dDrama, batchedDramaVec)
+        )
+      : 1;
+
+  if (dtype === 'q4' && maxDrift > 0.045) {
+    return {
+      ok: false,
+      reason: 'max_drift',
+      maxDrift,
+      paddedSelfSim,
+      minPositive,
+      maxNegative,
+    };
+  }
+
+  if (minPositive < 0.2 || maxNegative > 0.16 || minPositive - maxNegative < 0.12) {
+    return {
+      ok: false,
+      reason: 'low_margin',
+      maxDrift,
+      paddedSelfSim,
+      minPositive,
+      maxNegative,
+    };
+  }
+
+  if (paddedSelfSim < 0.985) {
+    return {
+      ok: false,
+      reason: 'padded_batch_drift',
+      maxDrift,
+      paddedSelfSim,
+      minPositive,
+      maxNegative,
+    };
+  }
+
+  return {
+    ok: true,
+    maxDrift,
+    paddedSelfSim,
+    minPositive,
+    maxNegative,
+  };
 }
 
 function isDynamicQuantizedDtype(dtype: string): boolean {
@@ -977,16 +1124,110 @@ export async function loadInferenceEngine(options: {
         cand.device,
         'initializing_text'
       );
-      const warmupOut = (await withTimeout(
-        (candidateModel as unknown as (inp: unknown) => Promise<Record<string, unknown>>)(
-          dummyTextInputs
-        ),
-        30000,
-        `EmbeddingGemma warmup (${cand.device})`
-      )) as Record<string, unknown>;
-      if (!pickEmbeddingTensor(warmupOut)) {
-        await (candidateModel as unknown as { dispose?: () => Promise<void> }).dispose?.();
-        throw new Error('Text warmup returned empty tensor');
+      if (cand.device === 'webgpu') {
+        const disposeCandidate = async () => {
+          await (candidateModel as unknown as { dispose?: () => Promise<void> }).dispose?.();
+        };
+        const runProbeSingle = async (prompt: string): Promise<Float32Array> => {
+          const inputs = textTokenizer([prompt], {
+            padding: true,
+            truncation: true,
+            max_length: 96,
+          });
+          const out = (await (
+            candidateModel as unknown as (inp: unknown) => Promise<Record<string, unknown>>
+          )(inputs)) as Record<string, unknown>;
+          const tensor = pickEmbeddingTensor(out);
+          const rows = tensor ? extractRowsFromTensor(tensor) : [];
+          return rows[0] ?? new Float32Array(0);
+        };
+
+        let parity: TextParityCheckResult;
+        try {
+          parity = await withTimeout(
+            (async () => {
+              const probeEntries = Object.entries(TEXT_WEBGPU_PARITY_PROBES) as Array<
+                [TextParityProbeKey, string]
+              >;
+              const vectors = {} as Record<TextParityProbeKey, Float32Array>;
+              for (const [key, prompt] of probeEntries) {
+                if (isCancelled?.()) {
+                  return null;
+                }
+                vectors[key] = await runProbeSingle(prompt);
+              }
+              if (isCancelled?.()) {
+                return null;
+              }
+              const batchInputs = textTokenizer(
+                [TEXT_WEBGPU_PARITY_PROBES.dDrama, TEXT_WEBGPU_PARITY_PROBES.dBrand],
+                { padding: true, truncation: true, max_length: 96 }
+              );
+              const batchOut = (await (
+                candidateModel as unknown as (inp: unknown) => Promise<Record<string, unknown>>
+              )(batchInputs)) as Record<string, unknown>;
+              const batchTensor = pickEmbeddingTensor(batchOut);
+              const batchRows = batchTensor ? extractRowsFromTensor(batchTensor) : [];
+              return verifyTextEmbeddingParity({
+                vectors,
+                batchedDramaVec: batchRows[0],
+                batchedBrandVec: batchRows[1],
+                dtype: cand.dtype,
+              });
+            })(),
+            30000,
+            'EmbeddingGemma WebGPU accuracy check'
+          ).then((res) => {
+            if (!res) {
+              throw new Error('Cancelled during WebGPU text accuracy check');
+            }
+            return res;
+          });
+        } catch (err) {
+          await disposeCandidate();
+          if (isCancelled?.()) return null;
+          throw err;
+        }
+
+        if (isCancelled?.()) {
+          await disposeCandidate();
+          return null;
+        }
+
+        if (!parity.ok) {
+          await disposeCandidate();
+          onDiagnostic?.(
+            'warn',
+            'model_text_webgpu_parity_failed',
+            'WebGPU text embeddings failed accuracy verification; falling back to CPU (WASM)',
+            {
+              device: cand.device,
+              dtype: cand.dtype,
+              maxDrift: Number(parity.maxDrift.toFixed(4)),
+              paddedSelfSim: Number(parity.paddedSelfSim.toFixed(4)),
+              minPositive: Number(parity.minPositive.toFixed(4)),
+              maxNegative: Number(parity.maxNegative.toFixed(4)),
+              reason: parity.reason,
+            }
+          );
+          throw new Error(
+            `WebGPU text accuracy check failed (${parity.reason}, maxDrift=${parity.maxDrift.toFixed(3)})`
+          );
+        }
+      } else {
+        const warmupOut = (await withTimeout(
+          (candidateModel as unknown as (inp: unknown) => Promise<Record<string, unknown>>)(
+            dummyTextInputs
+          ),
+          30000,
+          `EmbeddingGemma warmup (${cand.device})`
+        )) as Record<string, unknown>;
+        const warmupTensor = pickEmbeddingTensor(warmupOut);
+        const warmupRows = warmupTensor ? extractRowsFromTensor(warmupTensor) : [];
+        if (!isValidUnitEmbedding(warmupRows[0])) {
+          await (candidateModel as unknown as { dispose?: () => Promise<void> }).dispose?.();
+          throw new Error('Text warmup returned invalid or empty embedding');
+        }
       }
       return candidateModel;
     };
@@ -1278,7 +1519,7 @@ export async function loadInferenceEngine(options: {
 
     const engine: LoadedEngine = {
       pack,
-      cacheModelId: `${pack.id}:${pack.cacheVersion}`,
+      cacheModelId: `${pack.id}:${pack.cacheVersion}:${activeTextBackend}`,
       backend: activeBackend,
       textBackend: activeTextBackend,
       wasmThreads: activeWasmThreads,
@@ -1591,9 +1832,11 @@ export async function loadInferenceEngine(options: {
             30000,
             `SigLIP 2 vision warmup (${cand.device})`
           )) as Record<string, unknown>;
-          if (!pickEmbeddingTensor(warmupOut)) {
+          const visionWarmupTensor = pickEmbeddingTensor(warmupOut);
+          const visionWarmupRows = visionWarmupTensor ? extractRowsFromTensor(visionWarmupTensor) : [];
+          if (!isValidUnitEmbedding(visionWarmupRows[0])) {
             await (candidateModel as unknown as { dispose?: () => Promise<void> }).dispose?.();
-            throw new Error('Vision warmup returned empty tensor');
+            throw new Error('Vision warmup returned invalid or empty embedding');
           }
 
           siglipVisionModel = candidateModel;

@@ -179,32 +179,49 @@ export function calibrateTextWithContext(
   }
 
   if (
-    fieldKind !== 'channel' &&
     metrics.geoSiblingMax === null &&
     metrics.hubBaseline !== null &&
     metrics.hubBaseline >= 0.14
   ) {
-    const hubMid =
-      fieldKind === 'caption' || fieldKind === 'description' || fieldKind === 'tags' ? 0.035 : 0.02;
-    const hubMargin = effectiveRaw - metrics.hubBaseline;
-    const hubConf = Math.min(0.95, 1 / (1 + Math.exp(-(hubMargin - hubMid) * 15)));
-    conf = Math.min(conf, hubConf);
+    if (fieldKind === 'channel') {
+      const hubMargin = rawCosine - metrics.hubBaseline;
+      const hubConf = Math.min(0.92, 1 / (1 + Math.exp(-(hubMargin - 0.05) * 20)));
+      conf = Math.min(conf, hubConf);
+    } else {
+      const hubMid =
+        fieldKind === 'caption' || fieldKind === 'description' || fieldKind === 'tags' ? 0.035 : 0.02;
+      const hubMargin = effectiveRaw - metrics.hubBaseline;
+      const hubConf = Math.min(0.95, 1 / (1 + Math.exp(-(hubMargin - hubMid) * 15)));
+      conf = Math.min(conf, hubConf);
+    }
   }
 
   if (fieldKind === 'channel') {
     if (
       metrics.geoSiblingMax === null &&
-      metrics.homeTopicSim !== undefined &&
-      metrics.homeTopicSim !== null &&
       metrics.topicSiblingMax !== undefined &&
-      metrics.topicSiblingMax !== null &&
-      metrics.topicSiblingMax >= 0.26
+      metrics.topicSiblingMax !== null
     ) {
-      const homeChannelConf = Math.min(
-        0.92,
-        1 / (1 + Math.exp(-(metrics.homeTopicSim - metrics.topicSiblingMax - 0.01) * 16))
-      );
-      conf = Math.min(conf, homeChannelConf);
+      if (
+        metrics.homeTopicSim !== undefined &&
+        metrics.homeTopicSim !== null &&
+        metrics.topicSiblingMax >= 0.16
+      ) {
+        const homeChannelConf = Math.min(
+          0.92,
+          1 / (1 + Math.exp(-(metrics.homeTopicSim - metrics.topicSiblingMax + 0.015) * 22))
+        );
+        conf = Math.min(conf, homeChannelConf);
+      } else if (
+        (metrics.homeTopicSim === undefined || metrics.homeTopicSim === null) &&
+        metrics.topicSiblingMax >= 0.2
+      ) {
+        const channelSibConf = Math.min(
+          0.92,
+          1 / (1 + Math.exp(-(rawCosine - metrics.topicSiblingMax - 0.025) * 16))
+        );
+        conf = Math.min(conf, channelSibConf);
+      }
     }
   } else if (
     metrics.geoSiblingMax === null &&

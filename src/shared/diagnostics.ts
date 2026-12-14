@@ -630,6 +630,7 @@ export function computeDiagnosticHints(params: {
   rules: Rule[];
   runtimeState?: DiagnosticRuntimeState;
   workerCrashes?: number;
+  webgpuTextFallbacks?: number;
   p95LatencyMs?: number;
   networkHealth?: DiagnosticExportSummary['networkHealth'];
 }): string[] {
@@ -639,6 +640,7 @@ export function computeDiagnosticHints(params: {
     rules,
     runtimeState,
     workerCrashes = 0,
+    webgpuTextFallbacks = 0,
     p95LatencyMs = 0,
     networkHealth,
   } = params;
@@ -697,6 +699,12 @@ export function computeDiagnosticHints(params: {
   ) {
     hints.push(
       'No active YouTube tab is currently connected to OneVision. Open YouTube—or reload an already-open YouTube tab if OneVision was just installed or updated.'
+    );
+  }
+
+  if (webgpuTextFallbacks > 0) {
+    hints.push(
+      'WebGPU text embeddings failed accuracy verification on this GPU/driver, so OneVision automatically switched EmbeddingGemma text AI to CPU (WASM SIMD) while keeping WebGPU available for visual scanning.'
     );
   }
 
@@ -781,6 +789,7 @@ export function buildDiagnosticExportBundle(params: {
   };
 
   let workerCrashes = 0;
+  let webgpuTextFallbacks = 0;
   const latencies: number[] = [];
   const recentErrors: DiagnosticExportSummary['recentErrors'] = [];
   const networkHealth: DiagnosticExportSummary['networkHealth'] = {
@@ -800,6 +809,9 @@ export function buildDiagnosticExportBundle(params: {
 
     if (ev.event === 'worker_crash' || ev.event === 'worker_unhandled_rejection') {
       workerCrashes++;
+    }
+    if (ev.event === 'model_text_webgpu_parity_failed') {
+      webgpuTextFallbacks++;
     }
     if (ev.event === 'caption_timedtext_http_blocked') networkHealth.timedtextBlocks++;
     if (ev.event === 'card_caption_timedtext_cooldown') {
@@ -914,6 +926,7 @@ export function buildDiagnosticExportBundle(params: {
     rules,
     runtimeState: environment.runtimeState,
     workerCrashes,
+    webgpuTextFallbacks,
     p95LatencyMs: p95Latency,
     networkHealth,
   });

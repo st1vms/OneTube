@@ -1043,4 +1043,73 @@ describe('Diagnostic Logging, Sanitization & Privacy-Safe Export', () => {
     expect(redacted.events[2].data?.videoId).toMatch(/^vid_/);
     expect(JSON.stringify(redacted)).not.toContain('adVideo1234');
   });
+
+  it('surfaces an actionable troubleshooting hint when WebGPU text embeddings fall back to WASM', () => {
+    const baseEnv: Omit<DiagnosticEnvironmentSnapshot, 'rules'> = {
+      extensionName: 'OneVision',
+      extensionVersion: APP_VERSION,
+      buildMode: 'cws',
+      userAgent: 'Chrome/134',
+      platform: 'Linux',
+      language: 'en-US',
+      hardwareConcurrency: 8,
+      deviceMemoryGb: 16,
+      crossOriginIsolated: true,
+      webgpu: { available: true },
+      modelStatus: {
+        state: 'ready',
+        buildMode: 'cws',
+        modelPack: 'multilingual-lite',
+        modelId: 'onnx-community/embeddinggemma-300m-ONNX + onnx-community/siglip2-base-patch16-224-ONNX',
+        activeBackend: 'webgpu',
+        textBackend: 'wasm',
+        wasmThreads: 4,
+        visionReady: true,
+        webgpuAvailable: true,
+        downloadProgress: 100,
+        bundledModels: [],
+      },
+      settings: { ...DEFAULT_SETTINGS },
+      cacheStats: { cachedVideos: 0, cachedRules: 0, logEntries: 0, diagnosticLogEntries: 1 },
+      transformersCache: { fileCount: 0, totalBytes: 0, files: [] },
+    };
+
+    const bundle = buildDiagnosticExportBundle({
+      redactionMode: 'redacted',
+      environment: baseEnv,
+      rules: [],
+      recentActivity: [],
+      eventsNewestFirst: [
+        {
+          ...createDiagnosticEntry(
+            'offscreen',
+            'model',
+            'warn',
+            'model_text_webgpu_parity_failed',
+            'WebGPU text embeddings failed accuracy verification; falling back to CPU (WASM)',
+            {
+              device: 'webgpu',
+              dtype: 'q4',
+              maxDrift: 0.187,
+              paddedSelfSim: 0.9999,
+              minPositive: 0.251,
+              maxNegative: 0.275,
+              reason: 'max_drift',
+            }
+          ),
+          id: 1,
+          timestamp: 5000,
+        },
+      ],
+      saltForTests: 'webgpu-fallback-salt',
+    });
+
+    expect(
+      bundle.summary.diagnosticHints.some((hint) =>
+        hint.includes('WebGPU text embeddings failed accuracy verification')
+      )
+    ).toBe(true);
+    expect(bundle.events[0].event).toBe('model_text_webgpu_parity_failed');
+    expect(bundle.events[0].data?.reason).toBe('max_drift');
+  });
 });

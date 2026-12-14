@@ -3,9 +3,12 @@ import {
   buildLengthSortedChunks,
   clearTransformersBrowserCache,
   inspectCachedModelPacks,
+  isValidUnitEmbedding,
   resolveVisionCandidates,
   resolveWasmThreadCount,
+  verifyTextEmbeddingParity,
   type CacheDeleteProgress,
+  type TextParityProbeKey,
 } from '../../src/offscreen/model-loader';
 import { hasNovelTagTerms } from '../../src/shared/description-utils';
 import {
@@ -322,5 +325,88 @@ describe('Model Cache Inspection, Switching & Progressive Deletion', () => {
 
     expect(hasNovelTagTerms('gaming, speedrun', '', '')).toBe(true);
     expect(hasNovelTagTerms('', 'Some Title', 'Some Summary')).toBe(false);
+  });
+
+  it('validates unit embeddings and detects WebGPU text parity drift for WASM fallback', () => {
+    const makeUnit = (x: number, y: number, orthoIdx: number): Float32Array => {
+      const vec = new Float32Array(8);
+      vec[0] = x;
+      vec[1] = y;
+      vec[orthoIdx] = Math.sqrt(Math.max(0, 1 - x * x - y * y));
+      return vec;
+    };
+
+    expect(isValidUnitEmbedding(undefined)).toBe(false);
+    expect(isValidUnitEmbedding(new Float32Array(0))).toBe(false);
+    expect(isValidUnitEmbedding(new Float32Array(8))).toBe(false);
+    expect(isValidUnitEmbedding(new Float32Array([NaN, 0, 0, 1]))).toBe(false);
+    expect(isValidUnitEmbedding(new Float32Array([2, 0, 0, 0]))).toBe(false);
+
+    const healthyVectors: Record<TextParityProbeKey, Float32Array> = {
+      qFood: makeUnit(1, 0, 2),
+      qNews: makeUnit(0, 1, 2),
+      dFood: makeUnit(0.307, 0.0249, 3),
+      dNews: makeUnit(0.0778, 0.2677, 4),
+      dBrand: makeUnit(0.088, 0.0402, 5),
+      dDrama: makeUnit(0.0752, 0, 6),
+    };
+    expect(isValidUnitEmbedding(healthyVectors.dBrand)).toBe(true);
+
+    const healthy = verifyTextEmbeddingParity({
+      vectors: healthyVectors,
+      batchedDramaVec: healthyVectors.dDrama,
+      batchedBrandVec: healthyVectors.dBrand,
+      dtype: 'q4',
+    });
+    expect(healthy.ok).toBe(true);
+    expect(healthy.maxDrift).toBeLessThan(0.001);
+    expect(healthy.paddedSelfSim).toBeGreaterThanOrEqual(0.999);
+
+    // Reproduces WebGPU Paramount Plus -> food (~77% / cosine 0.275 vs WASM 0.088) corruption
+    const corruptedBrand = verifyTextEmbeddingParity({
+      vectors: {
+        ...healthyVectors,
+        dBrand: makeUnit(0.275, 0.0402, 5),
+      },
+      batchedDramaVec: healthyVectors.dDrama,
+      batchedBrandVec: makeUnit(0.275, 0.0402, 5),
+      dtype: 'q4',
+    });
+    expect(corruptedBrand.ok).toBe(false);
+    expect(corruptedBrand.reason).toBe('max_drift');
+    expect(corruptedBrand.maxDrift).toBeGreaterThan(0.18);
+
+    // Detects non-finite / zero embeddings
+    const nonFinite = verifyTextEmbeddingParity({
+      vectors: {
+        ...healthyVectors,
+        dDrama: new Float32Array(8),
+      },
+      dtype: 'q4',
+    });
+    expect(nonFinite.ok).toBe(false);
+    expect(nonFinite.reason).toBe('non_finite');
+
+    // Detects mixed-length padded batch divergence relative to batch_size=1
+    const tiltedBrand = makeUnit(0.088, 0.0402, 7);
+    const paddedDrift = verifyTextEmbeddingParity({
+      vectors: healthyVectors,
+      batchedDramaVec: healthyVectors.dDrama,
+      batchedBrandVec: tiltedBrand,
+      dtype: 'q4',
+    });
+    expect(paddedDrift.ok).toBe(false);
+    expect(paddedDrift.reason).toBe('padded_batch_drift');
+
+    // Detects collapsed positive-vs-negative topical separation
+    const lowMargin = verifyTextEmbeddingParity({
+      vectors: {
+        ...healthyVectors,
+        dFood: makeUnit(0.15, 0.0249, 3),
+      },
+      dtype: 'q8',
+    });
+    expect(lowMargin.ok).toBe(false);
+    expect(lowMargin.reason).toBe('low_margin');
   });
 });
