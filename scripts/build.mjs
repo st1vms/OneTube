@@ -102,7 +102,7 @@ function writeManifest(outDir, mode) {
   }
 
   const description =
-    'OneTube — Privacy-first on-device AI filter and highlighter for YouTube feeds, Shorts, and playback. Runs 100% locally.';
+    'Filter and highlight YouTube videos with your own rules. AI runs on your device, with no developer servers or tracking.';
   if (description.length > 132) {
     throw new Error(`Manifest description exceeds 132 characters (${description.length})`);
   }
@@ -160,7 +160,7 @@ function writeManifest(outDir, mode) {
         matches: ['https://www.youtube.com/*'],
         js: ['content/isolated.js'],
         css: ['content/styles.css'],
-        run_at: 'document_idle',
+        run_at: 'document_start',
         world: 'ISOLATED',
       },
     ],
@@ -323,8 +323,14 @@ async function runBuild() {
     }
   }
 
-  // Copy mandatory legal notices & third-party license attributions into every distribution
-  for (const legalFile of ['NOTICE', 'THIRD_PARTY_LICENSES.txt']) {
+  // Copy mandatory legal notices & third-party license attributions into every distribution.
+  // Bundled builds distribute EmbeddingGemma-300M weights and therefore also ship a full copy of
+  // the Gemma Terms of Use (required by Gemma Terms of Use Section 3.1).
+  const legalFiles =
+    modeArg === 'bundled'
+      ? ['NOTICE', 'THIRD_PARTY_LICENSES.txt', 'GEMMA_TERMS_OF_USE.txt']
+      : ['NOTICE', 'THIRD_PARTY_LICENSES.txt'];
+  for (const legalFile of legalFiles) {
     const srcPath = path.join(ROOT, legalFile);
     if (!fs.existsSync(srcPath)) {
       throw new Error(`[build] Missing required legal file at ${srcPath}`);

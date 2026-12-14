@@ -10,9 +10,12 @@ Gemma is provided under and subject to the Gemma Terms of Use found at ai.google
 OneTube uses Google's EmbeddingGemma-300M model (ONNX conversion:
 onnx-community/embeddinggemma-300m-ONNX, derived from google/embeddinggemma-300m).
 Use of EmbeddingGemma-300M (or any Gemma model weights downloaded or bundled by
-OneTube) is subject to the Gemma Terms of Use (https://ai.google.dev/gemma/terms)
-and the use restrictions in Section 3.2 and the Gemma Prohibited Use Policy
-(https://ai.google.dev/gemma/prohibited_use_policy).
+OneTube) is subject to the Gemma Terms of Use (https://ai.google.dev/gemma/terms
+/ https://gemma.ai/resources/terms) and the use restrictions in Section 3.2 and
+the Gemma Prohibited Use Policy (https://ai.google.dev/gemma/prohibited_use_policy).
+
+Bundled builds of OneTube that distribute EmbeddingGemma-300M model weights
+include a full copy of the Gemma Terms of Use in GEMMA_TERMS_OF_USE.txt.
 
 -------------------------------------------------------------------------------
 2. Google SigLIP 2 Notice
@@ -27,15 +30,15 @@ google/siglip2-base-patch16-224), licensed under the Apache License, Version 2.0
 3. Third-Party Software Notice
 -------------------------------------------------------------------------------
 
-OneTube bundles open-source runtime libraries including @huggingface/transformers
-(Apache-2.0), onnxruntime-web & onnxruntime-common (MIT), React & ReactDOM (MIT),
-and @huggingface/jinja (MIT). Full license texts are provided in
-THIRD_PARTY_LICENSES.txt.
+OneTube bundles third-party open-source runtime libraries including
+@huggingface/transformers (Apache-2.0), onnxruntime-web & onnxruntime-common
+(MIT, with WebGPU operator helpers under Apache-2.0), React, ReactDOM &
+scheduler (MIT), and @huggingface/jinja (MIT). Full license texts and notices
+are provided in THIRD_PARTY_LICENSES.txt.
 
 -------------------------------------------------------------------------------
 4. Trademark & Non-Affiliation Disclaimer
 -------------------------------------------------------------------------------
 
-OneTube is an independent third-party browser extension and is not affiliated
-with, endorsed by, or sponsored by Google LLC or YouTube. YouTube™ is a
-registered trademark of Google LLC.
+OneTube is an independent extension and is not affiliated with, endorsed by, or
+sponsored by Google LLC or YouTube. YouTube is a trademark of Google LLC.

@@ -2,6 +2,7 @@ import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import packageJson from '../../package.json';
+import { PRIVACY_POLICY_URL, TERMS_OF_USE_URL } from '../../src/shared/legal';
 import type { UiSnapshotResponse } from '../../src/shared/messages';
 import { STORAGE_KEYS } from '../../src/shared/storage';
 import {
@@ -20,7 +21,7 @@ function createMockChrome(
 ) {
   const store: Record<string, unknown> = {
     [STORAGE_KEYS.RULES]: [] as Rule[],
-    [STORAGE_KEYS.SETTINGS]: { ...DEFAULT_SETTINGS, ...initialSettings },
+    [STORAGE_KEYS.SETTINGS]: { ...DEFAULT_SETTINGS, consentAccepted: true, ...initialSettings },
   };
 
   const buildSnapshot = (): UiSnapshotResponse => ({
@@ -229,7 +230,7 @@ describe('Dashboard Right-Hand Guide & Tips Side Panel', () => {
         if (msg.type === 'UI_GET_SNAPSHOT') {
           return {
             rules: [],
-            settings: { ...DEFAULT_SETTINGS, advancedMode: true },
+            settings: { ...DEFAULT_SETTINGS, consentAccepted: true, advancedMode: true },
             stats: {
               videosScanned: 0,
               videosBlocked: 0,
@@ -473,6 +474,17 @@ describe('Dashboard Right-Hand Guide & Tips Side Panel', () => {
     );
     expect(dialog.textContent).toContain('Apache License, Version 2.0');
     expect(dialog.textContent).toContain('not affiliated with, endorsed by, or sponsored by Google LLC or YouTube');
+    expect(dialog.textContent).toContain('YouTube is a trademark of Google LLC.');
+    expect(dialog.textContent).not.toContain('registered trademark');
+    expect(dialog.textContent).not.toMatch(/100%\s*local/i);
+    expect(dialog.textContent).toContain('source-available');
+    expect(dialog.textContent).toContain('scheduler');
+    expect(dialog.textContent).toContain('YouTube cookies');
+    expect(dialog.textContent).toContain('Activity history');
+
+    const links = [...dialog.querySelectorAll<HTMLAnchorElement>('a[href]')];
+    expect(links.some((a) => a.href === PRIVACY_POLICY_URL && a.target === '_blank')).toBe(true);
+    expect(links.some((a) => a.href === TERMS_OF_USE_URL && a.target === '_blank')).toBe(true);
 
     const closeBtn = dialog.querySelector<HTMLButtonElement>(
       'button[aria-label="Close Privacy and Legal dialog"]'

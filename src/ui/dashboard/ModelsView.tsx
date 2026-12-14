@@ -154,7 +154,7 @@ function friendlyStatusCopy(status: ModelStatus, aiEnabled: boolean): {
           : 'Smart AI is ready (Text Only)',
         detail: status.warning
           ? `Text AI is active, but visual scanning could not load: ${status.warning}`
-          : 'Everything runs privately on your computer with no data sent anywhere.',
+          : 'AI analysis runs on your device with no developer servers or tracking.',
         badgeText: status.visionReady ? 'Text + Visual' : 'Ready',
         badgeClass: 'badge-success',
       };
@@ -413,7 +413,8 @@ export function ModelsView({
           )}
         </div>
         <p className="section-subtitle">
-          Runs 100% locally on your computer. Your watch history and topics never leave your device.
+          AI analysis runs on your device with no developer servers or tracking. Your rules and
+          activity history are never sent to the developer.
         </p>
       </div>
 
@@ -999,12 +1000,17 @@ export function ModelsView({
             borderTop: '1px solid var(--border)',
           }}
         >
-          Downloading a Smart AI pack connects directly to Hugging Face Hub (
-          <code>huggingface.co</code>) solely to fetch public ONNX weights into local browser
-          storage—no watch history or rules are transmitted. EmbeddingGemma-300M is provided under
-          Google&apos;s Gemma Terms of Use (<code>ai.google.dev/gemma/terms</code>) and Prohibited
-          Use Policy (<code>ai.google.dev/gemma/prohibited_use_policy</code>); SigLIP 2 Base is
-          licensed under Apache License 2.0.
+          {modelStatus.buildMode === 'bundled'
+            ? 'This bundled build includes Smart AI model files locally and does not connect to Hugging Face. '
+            : <>Downloading a Smart AI pack connects directly to Hugging Face (
+                <code>huggingface.co</code> / <code>hf.co</code>) to fetch public ONNX model files
+                into browser storage. Hugging Face receives your IP address and standard browser
+                request headers—never your rules, YouTube data, or activity.{' '}
+              </>}
+          EmbeddingGemma-300M is provided under Google&apos;s Gemma Terms of Use (
+          <code>ai.google.dev/gemma/terms</code>) and Prohibited Use Policy (
+          <code>ai.google.dev/gemma/prohibited_use_policy</code>); SigLIP 2 Base is licensed under
+          Apache License 2.0.
         </div>
       </div>
 

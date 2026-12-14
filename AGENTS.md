@@ -44,11 +44,12 @@ OneTube's legal, licensing, privacy, and Chrome Web Store compliance documents l
 - `LICENSE.md` (PolyForm Noncommercial License 1.0.0 + copyright/commercial-rights notice)
 - `CONTRIBUTING.md` (contribution workflow & Contributor License Agreement)
 - `NOTICE` (mandatory Gemma Terms of Use §3.1 notice, SigLIP 2 notice, and YouTube non-affiliation disclaimer — packaged into `dist/onetube-cws-v<version_slug>/` and `dist/onetube-bundled-v<version_slug>/`)
-- `THIRD_PARTY_LICENSES.txt` (full license texts & attributions for bundled npm packages and AI models — packaged into `dist/onetube-cws-v<version_slug>/` and `dist/onetube-bundled-v<version_slug>/`)
+- `GEMMA_TERMS_OF_USE.txt` (full copy of the Gemma Terms of Use & Prohibited Use Policy — packaged into `dist/onetube-bundled-v<version_slug>/`, which distributes model weights)
+- `THIRD_PARTY_LICENSES.txt` (full license texts & attributions generated from the built package via `npm run licenses:generate` — packaged into `dist/onetube-cws-v<version_slug>/` and `dist/onetube-bundled-v<version_slug>/`)
 - `PRIVACY_POLICY.md` (Chrome Web Store Limited Use privacy policy)
 - `TERMS_OF_USE.md` (commercial end-user terms & Gemma Terms of Use §3.2 / Prohibited Use Policy flow-down)
-- `docs/CWS_SUBMISSION.md` (Chrome Web Store listing copy, permission justifications, and Remotely Hosted Code declaration)
-- In-app disclosures in `src/ui/dashboard/App.tsx` (**Privacy & Legal** modal + sidebar disclaimer) and `src/ui/dashboard/ModelsView.tsx` (Smart AI pre-download notice)
+- `docs/CWS_SUBMISSION.md` (Chrome Web Store listing copy, data usage declarations, permission justifications, and Remotely Hosted Code declaration)
+- In-app disclosures in `src/ui/shared/ConsentGate.tsx` (first-run disclosure & consent gate shown before any YouTube page is processed), `src/ui/dashboard/App.tsx` (**Privacy & Legal** modal + sidebar disclaimer), and `src/ui/dashboard/ModelsView.tsx` (Smart AI pre-download notice)
 
 **Required whenever any of the following changes:**
 Review and update the affected legal, licensing, and CWS submission files (plus `src/ui/dashboard/guide-content.ts` if UI notices change) in the same task before finishing:
@@ -61,10 +62,11 @@ Review and update the affected legal, licensing, and CWS submission files (plus 
 6. **Branding, copyright ownership, monetization, or distribution terms**: update `LICENSE.md`, `CONTRIBUTING.md`, `NOTICE`, `PRIVACY_POLICY.md`, `TERMS_OF_USE.md`, and `docs/CWS_SUBMISSION.md`.
 
 ### Maintenance Checklist
-- Ensure `scripts/build.mjs` copies `NOTICE` and `THIRD_PARTY_LICENSES.txt` into both `dist/onetube-cws-v<version_slug>/` and `dist/onetube-bundled-v<version_slug>/`.
-- Keep `manifest.description` in `scripts/build.mjs` at 132 characters or fewer and avoid YouTube/Google trademarks in the extension title or icon.
+- Ensure `scripts/build.mjs` copies `NOTICE` and `THIRD_PARTY_LICENSES.txt` into both `dist/onetube-cws-v<version_slug>/` and `dist/onetube-bundled-v<version_slug>/`, and copies `GEMMA_TERMS_OF_USE.txt` into `dist/onetube-bundled-v<version_slug>/`.
+- Regenerate `THIRD_PARTY_LICENSES.txt` from the built package via `npm run licenses:generate` whenever runtime dependencies change.
+- Keep `manifest.description` in `scripts/build.mjs` at 132 characters or fewer, avoid `"100% local"` / `"no data sent anywhere"` claims, describe OneTube as **source-available** (not open source), use `"YouTube is a trademark of Google LLC."` consistently, and avoid YouTube/Google trademarks in the extension title or icon.
 - Preserve the mandatory verbatim Gemma §3.1 notice (`Gemma is provided under and subject to the Gemma Terms of Use found at ai.google.dev/gemma/terms`) and §3.2 Prohibited Use Policy flow-down in `NOTICE`, `THIRD_PARTY_LICENSES.txt`, `TERMS_OF_USE.md`, and the in-app **Privacy & Legal** modal.
-- Keep `tests/unit/dashboard-guide.test.ts` verifying the in-app **Privacy & Legal** modal and model attribution notices.
+- Keep `tests/unit/dashboard-guide.test.ts` and `tests/unit/legal-and-consent.test.ts` verifying the first-run consent gate, in-app **Privacy & Legal** modal, model attribution notices, and compliance invariants.
 
 ## Enforce Zero Dependency Vulnerabilities and Passing Verification Before Committing
 

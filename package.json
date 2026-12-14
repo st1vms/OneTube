@@ -10,6 +10,7 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "icons": "node scripts/generate-icons.mjs",
+    "licenses:generate": "node scripts/generate-third-party-licenses.mjs",
     "fetch-models": "node scripts/fetch-models.mjs",
     "build": "node scripts/build.mjs --mode=cws",
     "build:cws": "node scripts/build.mjs --mode=cws",

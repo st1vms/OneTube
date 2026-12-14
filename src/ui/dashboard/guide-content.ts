@@ -236,7 +236,7 @@ export const DASHBOARD_TAB_GUIDES: Record<DashboardTabKey, TabGuideSpec> = {
     shortLabel: 'Smart AI',
     heading: 'Choosing & Tuning Smart AI',
     intro:
-      'All AI models download once from Hugging Face Hub into local browser storage (with zero user data sent) and run 100% on your computer—never in the cloud. EmbeddingGemma-300M is subject to the Gemma Terms of Use & Prohibited Use Policy; SigLIP 2 Base is licensed under Apache 2.0.',
+      'Optional Smart AI model packs download directly from Hugging Face into local browser storage (receiving only standard download requests, never your rules or YouTube activity) and run on your device—never on developer servers. Bundled builds include the models directly without connecting to Hugging Face. EmbeddingGemma-300M is subject to the Gemma Terms of Use & Prohibited Use Policy; SigLIP 2 Base is licensed under Apache 2.0.',
     sections: [
       {
         id: 'when-you-need-ai',
@@ -388,11 +388,11 @@ export const GLOBAL_QUICK_TIPS: GuideItem[] = [
     text: 'Toggle "Advanced mode" at the bottom-left sidebar to unlock the Live Rule Sandbox, exact % thresholds, per-source checkboxes, JSON export, hardware settings, and diagnostic logs.',
   },
   {
-    label: '100% private & local',
-    text: 'Your rules, watch history, embeddings, and AI inference stay strictly on this device.',
+    label: 'On-device AI & privacy',
+    text: 'Before OneTube processes any YouTube page, a first-run notice explains what it reads, requests, and stores locally. Matching and AI run on your device with no developer servers or tracking; network requests go only to YouTube for video data and, if you choose, to Hugging Face to download Smart AI packs.',
   },
   {
     label: 'Privacy & Legal',
-    text: 'Click "Privacy & Legal" at the bottom of the left sidebar anytime to review OneTube\'s non-affiliation disclaimer, local-only privacy summary, Gemma & SigLIP 2 model terms, and open-source licenses.',
+    text: 'Click "Privacy & Legal" at the bottom of the left sidebar anytime to review OneTube\'s non-affiliation disclaimer, privacy summary, links to the full Privacy Policy and Terms of Use, Gemma & SigLIP 2 model terms, source-available license, and third-party open-source library licenses.',
   },
 ];

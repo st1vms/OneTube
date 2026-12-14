@@ -4,10 +4,21 @@ import {
   countEnabledBuiltInRules,
   type BuiltInRuleSettingKey,
 } from '../../shared/builtin-rules';
+import {
+  createConsentAcceptedPatch,
+  GEMMA_PROHIBITED_USE_URL,
+  GEMMA_REQUIRED_NOTICE,
+  GEMMA_TERMS_URL,
+  hasAcceptedConsent,
+  NON_AFFILIATION_DISCLAIMER,
+  PRIVACY_POLICY_URL,
+  TERMS_OF_USE_URL,
+} from '../../shared/legal';
 import type { UiSnapshotResponse } from '../../shared/messages';
 import { saveSettings } from '../../shared/storage';
 import { APP_VERSION } from '../../shared/version';
 import { fetchUiSnapshot } from '../shared/api';
+import { ConsentGate } from '../shared/ConsentGate';
 import { UiIcon } from '../shared/Icons';
 import { BuiltInRulesView } from './BuiltInRulesView';
 import { GuidePanel } from './GuidePanel';
@@ -31,6 +42,7 @@ export function DashboardApp(): React.JSX.Element {
   const [snapshot, setSnapshot] = useState<UiSnapshotResponse | null>(null);
   const [guideCollapsed, setGuideCollapsed] = useState<boolean>(readInitialGuideCollapsed);
   const [legalModalOpen, setLegalModalOpen] = useState<boolean>(false);
+  const [acceptingConsent, setAcceptingConsent] = useState<boolean>(false);
 
   const handleToggleGuideCollapsed = useCallback((collapsed: boolean) => {
     setGuideCollapsed(collapsed);
@@ -92,9 +104,38 @@ export function DashboardApp(): React.JSX.Element {
     await refresh();
   };
 
-  const advancedMode = snapshot?.settings.advancedMode ?? false;
-  const masterEnabled = snapshot?.settings.masterEnabled ?? true;
-  const enabledBuiltInCount = snapshot ? countEnabledBuiltInRules(snapshot.settings) : 0;
+  const handleAcceptConsent = async () => {
+    setAcceptingConsent(true);
+    try {
+      await saveSettings(createConsentAcceptedPatch());
+      await refresh();
+    } finally {
+      setAcceptingConsent(false);
+    }
+  };
+
+  if (!snapshot) {
+    return (
+      <div className="consent-screen">
+        <div className="card muted">Getting everything ready...</div>
+      </div>
+    );
+  }
+
+  if (!hasAcceptedConsent(snapshot.settings)) {
+    return (
+      <ConsentGate
+        variant="full"
+        buildMode={snapshot.modelStatus.buildMode}
+        busy={acceptingConsent}
+        onAgree={handleAcceptConsent}
+      />
+    );
+  }
+
+  const advancedMode = snapshot.settings.advancedMode ?? false;
+  const masterEnabled = snapshot.settings.masterEnabled ?? true;
+  const enabledBuiltInCount = countEnabledBuiltInRules(snapshot.settings);
 
   return (
     <div className={`dash-shell ${guideCollapsed ? 'dash-shell--guide-collapsed' : ''}`}>
@@ -364,44 +405,75 @@ export function DashboardApp(): React.JSX.Element {
             <div className="legal-modal-body">
               <section className="legal-modal-section">
                 <h3>Independent Extension Disclaimer</h3>
-                <p>
-                  OneTube is an independent third-party browser extension and is not affiliated
-                  with, endorsed by, or sponsored by Google LLC or YouTube. YouTube™ is a
-                  registered trademark of Google LLC.
-                </p>
+                <p>{NON_AFFILIATION_DISCLAIMER}</p>
               </section>
 
               <section className="legal-modal-section">
-                <h3>Privacy &amp; Local Processing</h3>
+                <h3>Privacy &amp; Data Handling</h3>
                 <ul>
                   <li>
-                    All rules, activity logs, embeddings, and AI inference run 100% locally on your
-                    device in browser storage (<code>chrome.storage.local</code>, IndexedDB, and
-                    Cache Storage). OneTube has zero developer telemetry or remote analytics.
+                    Keyword matching and AI analysis run on your device. OneTube operates no
+                    developer servers, contains no analytics, telemetry, or advertising, and sends
+                    nothing to the developer.
                   </li>
                   <li>
-                    Network requests are limited strictly to YouTube metadata/thumbnails (
-                    <code>youtube.com</code>, <code>i.ytimg.com</code>) and opt-in public AI model
-                    weight downloads from Hugging Face Hub (<code>huggingface.co</code>) with no
-                    user data sent.
+                    When you browse <code>www.youtube.com</code>, OneTube reads YouTube pages
+                    (titles, channels, descriptions, tags, categories, captions/transcripts,
+                    thumbnails, and—when watch-page visual filtering is active—downscaled video
+                    frames analyzed in memory and never saved). Your rules, settings, cached
+                    embeddings, local Activity history of videos acted on, and toggleable diagnostic
+                    logs are stored in your browser profile (<code>chrome.storage.local</code>,
+                    IndexedDB, Cache Storage, and minor UI state in <code>localStorage</code>).
                   </li>
                   <li>
-                    Diagnostic exports replace video IDs, titles, channels, and rule keywords with
-                    pseudonyms by default. Optional <strong>Hide Ads in Shorts</strong> does not
-                    block ad network requests; it only pauses, mutes, and masks Sponsored Shorts in
-                    the page.
+                    OneTube connects only to <strong>YouTube</strong> (<code>youtube.com</code>,{' '}
+                    <code>i.ytimg.com</code>) to fetch public video info, captions, and thumbnails
+                    (some <code>youtube.com</code> requests include your browser&apos;s YouTube
+                    cookies; thumbnail requests do not; a browser network rule sets YouTube&apos;s
+                    Origin/Referer on OneTube&apos;s own background requests only) and, if you
+                    choose to download a Smart AI model pack in the Chrome Web Store build, to{' '}
+                    <strong>Hugging Face</strong> (<code>huggingface.co</code>,{' '}
+                    <code>*.huggingface.co</code>, <code>*.hf.co</code>), which receives your IP
+                    address and standard request headers—never your rules, YouTube data, or
+                    activity. Bundled builds do not connect to Hugging Face.
+                  </li>
+                  <li>
+                    Rule backups and diagnostic reports are exported only when you click Export or
+                    Copy and are never sent automatically. Diagnostic reports pseudonymize video
+                    IDs, titles, channels, excerpts, and rule keywords by default. Optional{' '}
+                    <strong>Hide Ads in Shorts</strong> (off by default) does not block ad network
+                    requests; it pauses, mutes, and masks Sponsored Shorts in the page. Optional{' '}
+                    <strong>Hide NSFW Content</strong> (off by default) is not a parental-control
+                    tool.
                   </li>
                 </ul>
+                <div className="legal-modal-links">
+                  <a href={PRIVACY_POLICY_URL} target="_blank" rel="noopener noreferrer">
+                    Read Privacy Policy
+                  </a>
+                  <span className="muted" aria-hidden="true">
+                    ·
+                  </span>
+                  <a href={TERMS_OF_USE_URL} target="_blank" rel="noopener noreferrer">
+                    Read Terms of Use
+                  </a>
+                </div>
               </section>
 
               <section className="legal-modal-section">
                 <h3>AI Model Licenses &amp; Use Terms</h3>
                 <ul>
                   <li>
-                    <strong>EmbeddingGemma-300M:</strong> Gemma is provided under and subject to
-                    the Gemma Terms of Use found at <code>ai.google.dev/gemma/terms</code>. Use is
-                    also subject to Section 3.2 and the Gemma Prohibited Use Policy (
-                    <code>ai.google.dev/gemma/prohibited_use_policy</code>).
+                    <strong>EmbeddingGemma-300M:</strong> {GEMMA_REQUIRED_NOTICE}. Use is also
+                    subject to Section 3.2 of the{' '}
+                    <a href={GEMMA_TERMS_URL} target="_blank" rel="noopener noreferrer">
+                      Gemma Terms of Use
+                    </a>{' '}
+                    and the{' '}
+                    <a href={GEMMA_PROHIBITED_USE_URL} target="_blank" rel="noopener noreferrer">
+                      Gemma Prohibited Use Policy
+                    </a>
+                    .
                   </li>
                   <li>
                     <strong>SigLIP 2 Base:</strong> Licensed under the Apache License, Version 2.0.
@@ -410,15 +482,17 @@ export function DashboardApp(): React.JSX.Element {
               </section>
 
               <section className="legal-modal-section">
-                <h3>Open-Source Libraries &amp; Software License</h3>
+                <h3>Source-Available License &amp; Third-Party Open-Source Libraries</h3>
                 <p>
-                  OneTube bundles <code>@huggingface/transformers</code> (Apache-2.0),{' '}
-                  <code>onnxruntime-web</code> &amp; <code>onnxruntime-common</code> (MIT),{' '}
-                  <code>React</code> &amp; <code>ReactDOM</code> (MIT), and{' '}
-                  <code>@huggingface/jinja</code> (MIT). The source repository is licensed under
-                  PolyForm Noncommercial 1.0.0; Chrome Web Store distributions are governed by the
-                  OneTube Terms of Use. Complete notices are included in <code>NOTICE</code> and{' '}
-                  <code>THIRD_PARTY_LICENSES.txt</code>.
+                  OneTube is source-available (not open source) under the PolyForm Noncommercial
+                  License 1.0.0; packaged Chrome Web Store distributions are governed by the OneTube
+                  Terms of Use. OneTube bundles third-party open-source runtime libraries including{' '}
+                  <code>@huggingface/transformers</code> (Apache-2.0), <code>onnxruntime-web</code>{' '}
+                  &amp; <code>onnxruntime-common</code> (MIT), <code>React</code>,{' '}
+                  <code>ReactDOM</code> &amp; <code>scheduler</code> (MIT), and{' '}
+                  <code>@huggingface/jinja</code> (MIT). Complete notices and licenses are included
+                  in <code>NOTICE</code> and <code>THIRD_PARTY_LICENSES.txt</code> (plus{' '}
+                  <code>GEMMA_TERMS_OF_USE.txt</code> in bundled builds).
                 </p>
               </section>
             </div>

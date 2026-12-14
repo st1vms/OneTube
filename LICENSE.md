@@ -4,10 +4,6 @@ Required Notice: Copyright 2026 Stefano Raneri (OneTube)
 
 SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 
-This source repository is made available under the PolyForm Noncommercial License 1.0.0 so that anyone may inspect, audit, build, run for noncommercial purposes, and submit contributions (subject to `CONTRIBUTING.md`). Third-party commercial use, distribution, or monetization requires a separate written commercial license from Stefano Raneri.
-
-Official Chrome Web Store distributions of OneTube are published commercially by the copyright holder (Stefano Raneri) and governed for end users by `TERMS_OF_USE.md` and `PRIVACY_POLICY.md`.
-
 ---
 
 # PolyForm Noncommercial License 1.0.0

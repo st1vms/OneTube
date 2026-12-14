@@ -90,5 +90,18 @@ describe('Model Lifecycle & Toolbar Icon State', () => {
     expect(activeDesc.path[16]).toBe('/icons/icon16.png');
     expect(activeDesc.path[128]).toBe('/icons/icon128.png');
     expect(activeDesc.title).toBe('OneTube');
+
+    // Before first-run consent is accepted, the toolbar icon stays inactive with a setup prompt
+    expect(
+      resolveActionIconMode({
+        consentAccepted: false,
+        masterEnabled: true,
+        aiEnabled: true,
+        modelState: 'ready',
+      })
+    ).toBe('disabled');
+    const unconsentedDesc = getActionIconDescriptor('disabled', 'ready', false);
+    expect(unconsentedDesc.path[16]).toBe('/icons/icon_disabled16.png');
+    expect(unconsentedDesc.title).toContain('privacy notice');
   });
 });

@@ -5,6 +5,7 @@ import {
   isBuiltInRuleEnabled,
   type BuiltInRuleSettingKey,
 } from '../../shared/builtin-rules';
+import { createConsentAcceptedPatch, hasAcceptedConsent } from '../../shared/legal';
 import type { UiSnapshotResponse } from '../../shared/messages';
 import { getVisionAvailability } from '../../shared/model-catalog';
 import { APP_VERSION } from '../../shared/version';
@@ -36,6 +37,7 @@ import {
   requestPauseModelDownload,
   requestResumeModelDownload,
 } from '../shared/api';
+import { ConsentGate } from '../shared/ConsentGate';
 import { UiIcon, type UiIconName } from '../shared/Icons';
 
 function formatCompactBytes(bytes: number): string {
@@ -409,6 +411,7 @@ function ThresholdPicker({
 
 export function PopupApp(): React.JSX.Element {
   const [snapshot, setSnapshot] = useState<UiSnapshotResponse | null>(null);
+  const [acceptingConsent, setAcceptingConsent] = useState(false);
   const [builtInOpen, setBuiltInOpen] = useState(false);
   const [quickType, setQuickType] = useState<RuleType>('filter');
   const [quickName, setQuickName] = useState('');
@@ -755,9 +758,41 @@ export function PopupApp(): React.JSX.Element {
     await refresh();
   };
 
-  const pageStats = snapshot?.pageStats ?? null;
-  const modelStatus = snapshot?.modelStatus;
-  const settings = snapshot?.settings ?? DEFAULT_SETTINGS;
+  const handleAcceptConsent = async () => {
+    setAcceptingConsent(true);
+    try {
+      await saveSettings(createConsentAcceptedPatch());
+      await refresh();
+    } finally {
+      setAcceptingConsent(false);
+    }
+  };
+
+  if (!snapshot) {
+    return (
+      <div className="popup-root">
+        <div className="card-soft muted" style={{ fontSize: 12, textAlign: 'center' }}>
+          Getting everything ready...
+        </div>
+      </div>
+    );
+  }
+
+  if (!hasAcceptedConsent(snapshot.settings)) {
+    return (
+      <ConsentGate
+        variant="compact"
+        buildMode={snapshot.modelStatus.buildMode}
+        busy={acceptingConsent}
+        onAgree={handleAcceptConsent}
+        onOpenFullScreen={openDashboardTab}
+      />
+    );
+  }
+
+  const pageStats = snapshot.pageStats ?? null;
+  const modelStatus = snapshot.modelStatus;
+  const settings = snapshot.settings ?? DEFAULT_SETTINGS;
   const masterEnabled = settings.masterEnabled;
   const advancedMode = settings.advancedMode;
   const enabledBuiltInCount = countEnabledBuiltInRules(settings);

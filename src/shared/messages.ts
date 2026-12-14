@@ -461,6 +461,10 @@ export type MainWorldBridgePayload =
 export type MainWorldRequestPayload =
   | {
       channel: typeof MAIN_WORLD_CHANNEL;
+      type: 'BRIDGE_ACTIVATE';
+    }
+  | {
+      channel: typeof MAIN_WORLD_CHANNEL;
       type: 'BRIDGE_READY';
     }
   | {

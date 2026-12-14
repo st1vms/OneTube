@@ -12,6 +12,7 @@ import {
   classifyYouTubePageType,
   DiagnosticBuffer,
 } from '../shared/diagnostics';
+import { hasAcceptedConsent } from '../shared/legal';
 import {
   appendActivityLogs,
   appendDiagnosticLogs,
@@ -454,12 +455,14 @@ const initialModelStatusWaiters: Array<() => void> = [];
 
 function syncActionIcon(): void {
   if (typeof chrome === 'undefined' || !chrome.action) return;
+  const consented = hasAcceptedConsent(cachedSettings);
   const mode = resolveActionIconMode({
+    consentAccepted: consented,
     masterEnabled: cachedSettings.masterEnabled,
     aiEnabled: cachedSettings.aiEnabled,
     modelState: currentModelStatus.state,
   });
-  const descriptor = getActionIconDescriptor(mode, currentModelStatus.state);
+  const descriptor = getActionIconDescriptor(mode, currentModelStatus.state, consented);
   const key = `${mode}:${descriptor.title}`;
   if (key === lastAppliedActionIconKey) return;
   lastAppliedActionIconKey = key;
@@ -754,6 +757,7 @@ async function flushPersistedTotals(): Promise<void> {
 
 async function persistDiagnosticEntries(entries: Array<Omit<DiagnosticLogEntry, 'id'>>): Promise<void> {
   if (entries.length === 0) return;
+  if (!hasAcceptedConsent(cachedSettings)) return;
   if (!(cachedSettings.diagnosticLoggingEnabled ?? true)) return;
   try {
     await appendDiagnosticLogs(entries, cachedSettings.maxDiagnosticEntries ?? 4000);
@@ -770,6 +774,7 @@ const swDiag = new DiagnosticBuffer({
   flushIntervalMs: 300,
   maxBatchSize: 25,
 });
+swDiag.setEnabled(false);
 
 setFetcherDiagnosticLogger((category, level, event, message, data) => {
   swDiag.log(category, level, event, message, data);
@@ -841,27 +846,30 @@ async function loadInitialState(): Promise<void> {
       ]);
       cachedRules = rules;
       cachedSettings = settings;
-      swDiag.setEnabled(cachedSettings.diagnosticLoggingEnabled ?? true);
+      const consented = hasAcceptedConsent(cachedSettings);
+      swDiag.setEnabled(consented && (cachedSettings.diagnosticLoggingEnabled ?? true));
       currentRuleSetHash = computeEffectiveRuleSetHash(rules, settings);
       syncActionIcon();
       sessionCounters.videosScanned = totals.videosScanned;
       sessionCounters.videosBlocked = totals.videosBlocked;
       sessionCounters.videosHighlighted = totals.videosHighlighted;
       sessionCounters.watchPauses = totals.watchPauses;
-      swDiag.log('lifecycle', 'info', 'sw_state_loaded', 'Service worker loaded persisted state', {
-        version: APP_VERSION,
-        ruleCount: rules.length,
-        enabledRuleCount: rules.filter((r) => r.enabled).length,
-        modelPack: settings.modelPack,
-        backendPreference: settings.backendPreference,
-        aiEnabled: settings.aiEnabled,
-        masterEnabled: settings.masterEnabled,
-        hideShortsAds: settings.hideShortsAds,
-        hideNsfwContent: settings.hideNsfwContent,
-        watchSampleFps: settings.watchSampleFps,
-        advancedMode: settings.advancedMode,
-        buildMode: __BUILD_MODE__,
-      });
+      if (consented) {
+        swDiag.log('lifecycle', 'info', 'sw_state_loaded', 'Service worker loaded persisted state', {
+          version: APP_VERSION,
+          ruleCount: rules.length,
+          enabledRuleCount: rules.filter((r) => r.enabled).length,
+          modelPack: settings.modelPack,
+          backendPreference: settings.backendPreference,
+          aiEnabled: settings.aiEnabled,
+          masterEnabled: settings.masterEnabled,
+          hideShortsAds: settings.hideShortsAds,
+          hideNsfwContent: settings.hideNsfwContent,
+          watchSampleFps: settings.watchSampleFps,
+          advancedMode: settings.advancedMode,
+          buildMode: __BUILD_MODE__,
+        });
+      }
     })().catch((err) => {
       stateLoadedPromise = null;
       throw err;
@@ -1090,9 +1098,11 @@ function sendToOffscreen(msg: SwToOffscreenMessage): void {
 }
 
 async function bootOffscreen(downloadIfMissing: boolean): Promise<void> {
+  await loadInitialState();
+  if (!hasAcceptedConsent(cachedSettings)) return;
+
   if (offscreenPort && offscreenReady) {
     if (downloadIfMissing) {
-      await loadInitialState();
       offscreenPort.postMessage({
         type: 'INIT_ENGINE',
         settings: cachedSettings,
@@ -2402,6 +2412,7 @@ function enqueuePass2Items(items: QueuedPass2Item[]): void {
 
 async function handleContentMessage(tabId: number, msg: ContentToSwMessage): Promise<void> {
   await loadInitialState();
+  if (!hasAcceptedConsent(cachedSettings)) return;
 
   switch (msg.type) {
     case 'PAGE_NAVIGATED': {
@@ -3342,6 +3353,22 @@ chrome.runtime.onConnect.addListener((port) => {
 
     void loadInitialState().then(async () => {
       syncActionIcon();
+      if (!hasAcceptedConsent(cachedSettings)) {
+        if (!contentPorts.get(tabId)?.has(port)) return;
+        try {
+          port.postMessage({
+            type: 'RULES_OR_SETTINGS_UPDATED',
+            rules: [],
+            settings: cachedSettings,
+            ruleSetHash: '',
+            reason: 'init',
+            modelLoading: false,
+          } satisfies SwToContentMessage);
+        } catch {
+          removeContentPort(tabId, port);
+        }
+        return;
+      }
       if (
         cachedSettings.masterEnabled &&
         cachedSettings.aiEnabled &&
@@ -3414,6 +3441,7 @@ chrome.storage.onChanged.addListener((changes, areaName) => {
     let modelSettingsChanged = false;
     let engineConfigChanged = false;
     let masterToggled = false;
+    let consentNewlyAccepted = false;
 
     if (changes[STORAGE_KEYS.RULES]) {
       cachedRules = normalizeRules(changes[STORAGE_KEYS.RULES].newValue);
@@ -3428,6 +3456,7 @@ chrome.storage.onChanged.addListener((changes, areaName) => {
       });
     }
     if (changes[STORAGE_KEYS.SETTINGS]) {
+      const prevConsent = hasAcceptedConsent(cachedSettings);
       const prevPack = cachedSettings.modelPack;
       const prevBackend = cachedSettings.backendPreference;
       const prevAi = cachedSettings.aiEnabled;
@@ -3439,7 +3468,9 @@ chrome.storage.onChanged.addListener((changes, areaName) => {
         ...DEFAULT_SETTINGS,
         ...((changes[STORAGE_KEYS.SETTINGS].newValue as Partial<ExtensionSettings>) ?? {}),
       };
-      swDiag.setEnabled(cachedSettings.diagnosticLoggingEnabled ?? true);
+      const nextConsent = hasAcceptedConsent(cachedSettings);
+      consentNewlyAccepted = !prevConsent && nextConsent;
+      swDiag.setEnabled(nextConsent && (cachedSettings.diagnosticLoggingEnabled ?? true));
       anySettingsChanged = true;
       const builtInEngineToggled = cachedSettings.hideNsfwContent !== prevHideNsfwContent;
       if (builtInEngineToggled) {
@@ -3447,6 +3478,7 @@ chrome.storage.onChanged.addListener((changes, areaName) => {
         rulesChanged = true;
       }
       masterToggled =
+        consentNewlyAccepted ||
         cachedSettings.masterEnabled !== prevMaster ||
         cachedSettings.hideShortsAds !== prevHideShortsAds ||
         builtInEngineToggled;
@@ -3457,20 +3489,40 @@ chrome.storage.onChanged.addListener((changes, areaName) => {
       modelSettingsChanged =
         engineConfigChanged ||
         cachedSettings.diagnosticLoggingEnabled !== prevDiag;
-      swDiag.log('settings', 'info', 'settings_updated', 'Extension settings updated', {
-        masterEnabled: cachedSettings.masterEnabled,
-        hideShortsAds: cachedSettings.hideShortsAds,
-        hideNsfwContent: cachedSettings.hideNsfwContent,
-        aiEnabled: cachedSettings.aiEnabled,
-        modelPack: cachedSettings.modelPack,
-        backendPreference: cachedSettings.backendPreference,
-        diagnosticLoggingEnabled: cachedSettings.diagnosticLoggingEnabled,
-        watchSampleFps: cachedSettings.watchSampleFps,
-        advancedMode: cachedSettings.advancedMode,
-      });
+      if (nextConsent) {
+        swDiag.log('settings', 'info', 'settings_updated', 'Extension settings updated', {
+          consentAccepted: nextConsent,
+          masterEnabled: cachedSettings.masterEnabled,
+          hideShortsAds: cachedSettings.hideShortsAds,
+          hideNsfwContent: cachedSettings.hideNsfwContent,
+          aiEnabled: cachedSettings.aiEnabled,
+          modelPack: cachedSettings.modelPack,
+          backendPreference: cachedSettings.backendPreference,
+          diagnosticLoggingEnabled: cachedSettings.diagnosticLoggingEnabled,
+          watchSampleFps: cachedSettings.watchSampleFps,
+          advancedMode: cachedSettings.advancedMode,
+        });
+      }
     }
 
     if (rulesChanged || anySettingsChanged) {
+      const consented = hasAcceptedConsent(cachedSettings);
+      if (!consented) {
+        syncActionIcon();
+        broadcastToAllTabs({
+          type: 'RULES_OR_SETTINGS_UPDATED',
+          rules: [],
+          settings: cachedSettings,
+          ruleSetHash: '',
+          reason: 'settings_changed',
+          modelLoading: false,
+        });
+        return;
+      }
+      if (consentNewlyAccepted) {
+        void ensureYouTubeInnertubeHeaderRule();
+        void bootOffscreen(false);
+      }
       if (anySettingsChanged) {
         if (!cachedSettings.aiEnabled) {
           modelInitSyncPending = false;
@@ -3680,26 +3732,29 @@ chrome.runtime.onMessage.addListener(
         await loadInitialState();
         switch (msg.type) {
         case 'UI_GET_SNAPSHOT': {
-          const [freshRules, freshSettings, cacheStats, activeTab, cacheInventory] =
-            await Promise.all([
-              getRules(),
-              getSettings(),
-              getCacheStats(),
-              getActiveTabInfo(),
-              currentModelStatus.state === 'deleting' || currentModelStatus.state === 'downloading'
-                ? Promise.resolve(null)
-                : inspectTransformersCache(),
-            ]);
+          const [freshRules, freshSettings, cacheStats, cacheInventory] = await Promise.all([
+            getRules(),
+            getSettings(),
+            getCacheStats(),
+            currentModelStatus.state === 'deleting' || currentModelStatus.state === 'downloading'
+              ? Promise.resolve(null)
+              : inspectTransformersCache(),
+          ]);
           cachedRules = freshRules;
           cachedSettings = freshSettings;
           currentRuleSetHash = computeEffectiveRuleSetHash(freshRules, freshSettings);
+          const consented = hasAcceptedConsent(freshSettings);
 
-          const activeWatchContext = getActiveTabWatchContext(activeTab);
-          const pageStats = await resolveActiveTabPageStats(activeTab);
-
-          await ensureOffscreenDocument();
-          if (currentModelStatus.state !== 'deleting') {
-            sendToOffscreen({ type: 'GET_STATUS' });
+          let activeWatchContext: WatchContext | null = null;
+          let pageStats: PageStats | null = null;
+          if (consented) {
+            const activeTab = await getActiveTabInfo();
+            activeWatchContext = getActiveTabWatchContext(activeTab);
+            pageStats = await resolveActiveTabPageStats(activeTab);
+            await ensureOffscreenDocument();
+            if (currentModelStatus.state !== 'deleting') {
+              sendToOffscreen({ type: 'GET_STATUS' });
+            }
           }
 
           let enrichedModelStatus = currentModelStatus;
@@ -3889,6 +3944,10 @@ chrome.runtime.onMessage.addListener(
         }
 
         case 'UI_DOWNLOAD_MODELS': {
+          if (!hasAcceptedConsent(cachedSettings)) {
+            sendResponse({ ok: false, error: 'Please accept the OneTube privacy notice first.' });
+            break;
+          }
           const targetPack = getModelPack(msg.modelPack);
           const isBundledPack =
             currentModelStatus.bundledModels.includes(targetPack.textRepoId) &&
@@ -3960,6 +4019,10 @@ chrome.runtime.onMessage.addListener(
         }
 
         case 'UI_RESUME_MODEL_DOWNLOAD': {
+          if (!hasAcceptedConsent(cachedSettings)) {
+            sendResponse({ ok: false, error: 'Please accept the OneTube privacy notice first.' });
+            break;
+          }
           const packId = msg.modelPack ?? currentModelStatus.modelPack ?? cachedSettings.modelPack;
           const targetPack = getModelPack(packId);
           cachedSettings = {
@@ -4073,8 +4136,25 @@ chrome.runtime.onMessage.addListener(
         }
 
         case 'UI_TEST_RULE': {
-          await ensureOffscreenDocument();
           const requestId = crypto.randomUUID();
+          if (!hasAcceptedConsent(cachedSettings)) {
+            sendResponse({
+              type: 'TEST_RULE_RESULT',
+              requestId,
+              match: null,
+              textScore: 0,
+              titleScore: null,
+              channelScore: null,
+              categoryScore: null,
+              descriptionScore: null,
+              imageScore: null,
+              captionsScore: null,
+              error: 'Please accept the OneTube privacy notice before testing rules.',
+              inferenceMs: 0,
+            } satisfies TestRuleResultPayload);
+            break;
+          }
+          await ensureOffscreenDocument();
 
           let sampleText = msg.sampleText;
           let sampleTitle: string | undefined;
@@ -4310,16 +4390,33 @@ chrome.runtime.onMessage.addListener(
 );
 
 chrome.runtime.onInstalled.addListener((details) => {
-  void ensureYouTubeInnertubeHeaderRule();
-  swDiag.log('lifecycle', 'info', 'sw_installed', `Extension installed/updated (${details.reason})`, {
-    reason: details.reason,
-    previousVersion: details.previousVersion ?? null,
+  void loadInitialState().then(async () => {
+    syncActionIcon();
+    if (!hasAcceptedConsent(cachedSettings)) {
+      if (details.reason === 'install' && chrome.tabs?.create) {
+        try {
+          await chrome.tabs.create({ url: chrome.runtime.getURL('ui/dashboard/index.html') });
+        } catch {
+          // Ignore tab-open failures in restricted browser contexts
+        }
+      }
+      return;
+    }
+    void ensureYouTubeInnertubeHeaderRule();
+    swDiag.log('lifecycle', 'info', 'sw_installed', `Extension installed/updated (${details.reason})`, {
+      reason: details.reason,
+      previousVersion: details.previousVersion ?? null,
+    });
+    await ensureOffscreenDocument();
   });
-  void loadInitialState().then(() => ensureOffscreenDocument());
 });
 
 chrome.runtime.onStartup.addListener(() => {
-  void ensureYouTubeInnertubeHeaderRule();
-  swDiag.log('lifecycle', 'info', 'sw_startup', 'Browser started; booting service worker');
-  void loadInitialState().then(() => ensureOffscreenDocument());
+  void loadInitialState().then(async () => {
+    syncActionIcon();
+    if (!hasAcceptedConsent(cachedSettings)) return;
+    void ensureYouTubeInnertubeHeaderRule();
+    swDiag.log('lifecycle', 'info', 'sw_startup', 'Browser started; booting service worker');
+    await ensureOffscreenDocument();
+  });
 });

@@ -180,6 +180,10 @@ export interface WatchContext {
 }
 
 export interface ExtensionSettings {
+  /** Whether the user has accepted the first-run disclosure before any YouTube page is processed */
+  consentAccepted: boolean;
+  consentAcceptedAt?: number;
+  consentVersion?: number;
   masterEnabled: boolean;
   hideShortsAds: boolean;
   hideNsfwContent: boolean;
@@ -488,6 +492,7 @@ export const DEFAULT_GLOW_PRESETS: readonly string[] = [
 ];
 
 export const DEFAULT_SETTINGS: ExtensionSettings = {
+  consentAccepted: false,
   masterEnabled: true,
   hideShortsAds: false,
   hideNsfwContent: false,

@@ -1,6 +1,7 @@
 import { computeEffectiveRuleSetHash, getEffectiveRules } from '../shared/builtin-rules';
 import { mergeStructuredVideoInfo } from '../shared/description-utils';
 import { classifyYouTubePageType, DiagnosticBuffer } from '../shared/diagnostics';
+import { hasAcceptedConsent } from '../shared/legal';
 import {
   MAIN_WORLD_CHANNEL,
   PORT_NAMES,
@@ -43,12 +44,21 @@ let currentHref = '';
 let currentRuleSetHash = '';
 let currentUserRules: Rule[] = [];
 let currentEffectiveRules: Rule[] = [];
+let consentAccepted = false;
+let isolatedRuntimeStarted = false;
+let mainWorldActivationRequested = false;
 let hasReceivedInitialRules = false;
 let modelLoading = false;
 let currentSettings: ExtensionSettings = { ...DEFAULT_SETTINGS };
 
 function isScannerExecutionEnabled(): boolean {
-  return hasReceivedInitialRules && currentSettings.masterEnabled && !modelLoading;
+  return (
+    consentAccepted &&
+    hasAcceptedConsent(currentSettings) &&
+    hasReceivedInitialRules &&
+    currentSettings.masterEnabled &&
+    !modelLoading
+  );
 }
 let pageInferences = 0;
 let pageInferenceMsTotal = 0;
@@ -356,9 +366,12 @@ function applyRulesOrSettingsUpdate(
   const prevSettings = currentSettings;
   const prevModelLoading = modelLoading;
   const resolvedModelLoading = nextModelLoading ?? modelLoading;
+  const nextConsented = hasAcceptedConsent(nextSettings);
+  const prevConsented = hasAcceptedConsent(prevSettings);
   const isReconnectNoop =
     hasReceivedInitialRules &&
     reason === 'init' &&
+    nextConsented === prevConsented &&
     resolvedModelLoading === prevModelLoading &&
     nextRuleSetHash === prevRuleSetHash &&
     nextSettings.masterEnabled === prevSettings.masterEnabled &&
@@ -370,21 +383,24 @@ function applyRulesOrSettingsUpdate(
     nextSettings.watchSampleFps === prevSettings.watchSampleFps;
 
   hasReceivedInitialRules = true;
+  consentAccepted = nextConsented;
   modelLoading = resolvedModelLoading;
   currentSettings = nextSettings;
   currentRuleSetHash = nextRuleSetHash;
-  contentDiag.setEnabled(currentSettings.diagnosticLoggingEnabled ?? true);
+  contentDiag.setEnabled(nextConsented && (currentSettings.diagnosticLoggingEnabled ?? true));
 
   if (isReconnectNoop) {
     // Port reconnected after MV3 service worker idle sleep with unchanged rules/settings:
     // avoid resetting already-evaluated masks/shelves (prevents periodic unhide flicker),
     // re-push live current-page stats to the freshly woken SW, and scan any newly hydrated cards.
-    publishLivePageStatsNow(true);
-    rescanActiveRoute();
+    if (nextConsented) {
+      publishLivePageStatsNow(true);
+      rescanActiveRoute();
+    }
     return;
   }
 
-  const effectiveEnabled = currentSettings.masterEnabled && !modelLoading;
+  const effectiveEnabled = nextConsented && currentSettings.masterEnabled && !modelLoading;
   resetPageInferenceStats();
   feedScanner.onRulesOrSettingsUpdated(currentRuleSetHash, effectiveEnabled);
   sidebarScanner.onRulesOrSettingsUpdated(currentRuleSetHash, effectiveEnabled);
@@ -396,9 +412,11 @@ function applyRulesOrSettingsUpdate(
   watchMonitor.onRulesOrSettingsUpdated(
     { ...currentSettings, masterEnabled: effectiveEnabled },
     currentRuleSetHash,
-    hasReceivedInitialRules ? currentEffectiveRules : []
+    hasReceivedInitialRules && nextConsented ? currentEffectiveRules : []
   );
-  publishLivePageStatsNow(true);
+  if (nextConsented) {
+    publishLivePageStatsNow(true);
+  }
 }
 
 function handleSwMessage(msg: SwToContentMessage): void {
@@ -574,8 +592,8 @@ function activateRoute(force = false): void {
   publishLivePageStatsNow(true);
 }
 
-// Listen for caption tracks, payloads & transcripts posted from MAIN world bridge
-window.addEventListener('message', (event: MessageEvent) => {
+function handleMainWorldMessage(event: MessageEvent): void {
+  if (!consentAccepted) return;
   if (event.source !== window || event.origin !== window.location.origin) return;
   const data = event.data as Partial<MainWorldBridgePayload> | null;
   if (!data || data.channel !== MAIN_WORLD_CHANNEL) return;
@@ -687,10 +705,11 @@ window.addEventListener('message', (event: MessageEvent) => {
     feedScanner.dismissVideoOrChannel(dismissal);
     sidebarScanner.dismissVideoOrChannel(dismissal);
   }
-});
+}
 
 // Listen for YouTube SPA navigation lifecycle (including Back/Forward history transitions)
 function handleSpaNavigation(triggerRescanIfUnchanged = false, delayMs = 30): void {
+  if (!consentAccepted) return;
   // Inside /shorts/*, react synchronously (0ms) so Shorts scroll transitions are silky smooth
   if (currentRoute === 'shorts' && classifyYouTubeRoute(window.location.pathname) === 'shorts') {
     const prevHref = currentHref;
@@ -724,69 +743,138 @@ function handleSpaNavigation(triggerRescanIfUnchanged = false, delayMs = 30): vo
   }, delayMs);
 }
 
-window.addEventListener('yt-navigate-start', (event) => {
-  const detail = (
-    event as CustomEvent<{
-      url?: string;
-      endpoint?: { commandMetadata?: { webCommandMetadata?: { url?: string } } };
-    }>
-  ).detail;
-  const rawNextUrl =
-    detail?.url ?? detail?.endpoint?.commandMetadata?.webCommandMetadata?.url ?? '';
-  if (rawNextUrl) {
-    try {
-      const nextUrl = new URL(rawNextUrl, window.location.origin);
-      if (nextUrl.href !== currentHref && classifyYouTubeRoute(nextUrl.pathname) === currentRoute) {
-        if (currentRoute === 'feed') {
-          feedScanner.restoreRelocatedCards();
-        } else if (currentRoute === 'watch') {
-          sidebarScanner.restoreRelocatedCards();
+function requestMainWorldActivate(): void {
+  if (mainWorldActivationRequested) return;
+  mainWorldActivationRequested = true;
+  window.postMessage(
+    {
+      channel: MAIN_WORLD_CHANNEL,
+      type: 'BRIDGE_ACTIVATE',
+    } satisfies MainWorldRequestPayload,
+    window.location.origin
+  );
+}
+
+function startIsolatedRuntime(): void {
+  if (isolatedRuntimeStarted || !consentAccepted) return;
+  isolatedRuntimeStarted = true;
+
+  // Listen for caption tracks, payloads & transcripts posted from MAIN world bridge
+  window.addEventListener('message', handleMainWorldMessage);
+
+  window.addEventListener('yt-navigate-start', (event) => {
+    const detail = (
+      event as CustomEvent<{
+        url?: string;
+        endpoint?: { commandMetadata?: { webCommandMetadata?: { url?: string } } };
+      }>
+    ).detail;
+    const rawNextUrl =
+      detail?.url ?? detail?.endpoint?.commandMetadata?.webCommandMetadata?.url ?? '';
+    if (rawNextUrl) {
+      try {
+        const nextUrl = new URL(rawNextUrl, window.location.origin);
+        if (nextUrl.href !== currentHref && classifyYouTubeRoute(nextUrl.pathname) === currentRoute) {
+          if (currentRoute === 'feed') {
+            feedScanner.restoreRelocatedCards();
+          } else if (currentRoute === 'watch') {
+            sidebarScanner.restoreRelocatedCards();
+          }
         }
+      } catch {
+        // Ignore malformed navigation URLs
       }
-    } catch {
-      // Ignore malformed navigation URLs
     }
-  }
-});
-window.addEventListener('yt-navigate-finish', () => handleSpaNavigation(true, 0));
-window.addEventListener('yt-page-data-updated', () => handleSpaNavigation(true, 0));
-window.addEventListener('popstate', () => handleSpaNavigation(true, 0));
-
-// Handle Chrome BFCache (Back/Forward Cache) restore when navigating Back/Forward across pages
-window.addEventListener('pagehide', () => {
-  clearReconnectTimer();
-  clearSpaNavTimer();
-});
-
-window.addEventListener('pageshow', (event: PageTransitionEvent) => {
-  if (!event.persisted) return;
-  const pageType = classifyYouTubePageType(window.location.pathname);
-  contentDiag.log('dom', 'info', 'bfcache_pageshow', `Page restored from BFCache (${pageType}); reconnecting port & reactivating route`, {
-    pageType,
-    pathname: window.location.pathname,
   });
-  // Force a fresh runtime Port because Chrome disconnects ports upon entering BFCache
-  const stalePort = port;
-  port = null;
-  try {
-    stalePort?.disconnect();
-  } catch {
-    // Ignore already-disconnected port
+  window.addEventListener('yt-navigate-finish', () => handleSpaNavigation(true, 0));
+  window.addEventListener('yt-page-data-updated', () => handleSpaNavigation(true, 0));
+  window.addEventListener('popstate', () => handleSpaNavigation(true, 0));
+
+  // Handle Chrome BFCache (Back/Forward Cache) restore when navigating Back/Forward across pages
+  window.addEventListener('pagehide', () => {
+    clearReconnectTimer();
+    clearSpaNavTimer();
+  });
+
+  window.addEventListener('pageshow', (event: PageTransitionEvent) => {
+    if (!event.persisted || !consentAccepted) return;
+    const pageType = classifyYouTubePageType(window.location.pathname);
+    contentDiag.log('dom', 'info', 'bfcache_pageshow', `Page restored from BFCache (${pageType}); reconnecting port & reactivating route`, {
+      pageType,
+      pathname: window.location.pathname,
+    });
+    // Force a fresh runtime Port because Chrome disconnects ports upon entering BFCache
+    const stalePort = port;
+    port = null;
+    try {
+      stalePort?.disconnect();
+    } catch {
+      // Ignore already-disconnected port
+    }
+    connectPort();
+    activateRoute(true);
+  });
+
+  // Lightweight URL change guard in case YouTube updates history silently
+  window.setInterval(() => {
+    if (!consentAccepted) return;
+    if (window.location.href !== currentHref) {
+      activateRoute();
+    }
+  }, 250);
+
+  document.addEventListener('visibilitychange', () => {
+    if (!consentAccepted) return;
+    if (!document.hidden) {
+      if (!port) {
+        connectPort();
+      }
+      rescanActiveRoute();
+    }
+  });
+
+  if (typeof chrome !== 'undefined' && chrome.runtime?.onMessage) {
+    chrome.runtime.onMessage.addListener(
+      (msg: { type?: string } | null, _sender, sendResponse: (res: unknown) => void) => {
+        if (msg?.type === 'YTAI_GET_PAGE_STATS') {
+          sendResponse(consentAccepted ? collectLivePageStats() : null);
+          return false;
+        }
+        return undefined;
+      }
+    );
   }
+
   connectPort();
-  activateRoute(true);
-});
+  activateRoute();
+  // Ask MAIN world to replay any Shorts sequence, video metadata, captions, or Innertube config
+  // intercepted after BRIDGE_ACTIVATE while waiting for DOM readiness.
+  window.postMessage(
+    {
+      channel: MAIN_WORLD_CHANNEL,
+      type: 'BRIDGE_READY',
+    } satisfies MainWorldRequestPayload,
+    window.location.origin
+  );
+}
 
-// Lightweight URL change guard in case YouTube updates history silently
-window.setInterval(() => {
-  if (window.location.href !== currentHref) {
-    activateRoute();
+function activateAfterConsent(): void {
+  consentAccepted = true;
+  // Activate MAIN-world bridge immediately at document_start so post-consent fetch/XHR hooks are ready
+  requestMainWorldActivate();
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', () => startIsolatedRuntime(), { once: true });
+  } else {
+    startIsolatedRuntime();
   }
-}, 250);
+}
 
-// Direct chrome.storage.onChanged resilience: if the MV3 service worker slept or disconnected
-// while the user was viewing YouTube (or editing rules in the Dashboard tab), reconnect and
-// apply the updated rules/settings immediately without requiring a page reload.
+// Keep diagnostic buffer disabled until consent is confirmed from chrome.storage.local
+contentDiag.setEnabled(false);
+
+// Direct chrome.storage.onChanged listener:
+// - Before consent: waits passively with zero DOM/YouTube activity until consentAccepted becomes true.
+// - After consent: provides MV3 service-worker wake resilience so rule/setting edits apply live.
 if (typeof chrome !== 'undefined' && chrome.storage?.onChanged) {
   chrome.storage.onChanged.addListener((changes, areaName) => {
     if (areaName !== 'local') return;
@@ -794,25 +882,38 @@ if (typeof chrome !== 'undefined' && chrome.storage?.onChanged) {
     const settingsChange = changes[STORAGE_KEYS.SETTINGS];
     if (!rulesChange && !settingsChange) return;
 
-    const nextUserRules = rulesChange
-      ? normalizeRules(rulesChange.newValue)
-      : currentUserRules;
-    if (rulesChange) {
-      currentUserRules = nextUserRules;
-    }
     const nextSettings: ExtensionSettings = settingsChange
       ? {
           ...DEFAULT_SETTINGS,
           ...((settingsChange.newValue as Partial<ExtensionSettings>) ?? {}),
         }
       : currentSettings;
+    const nextConsented = hasAcceptedConsent(nextSettings);
+
+    if (!consentAccepted) {
+      if (nextConsented) {
+        currentSettings = nextSettings;
+        if (rulesChange) {
+          currentUserRules = normalizeRules(rulesChange.newValue);
+        }
+        activateAfterConsent();
+      }
+      return;
+    }
+
+    const nextUserRules = rulesChange
+      ? normalizeRules(rulesChange.newValue)
+      : currentUserRules;
+    if (rulesChange) {
+      currentUserRules = nextUserRules;
+    }
     const nextHash =
       rulesChange ||
       (settingsChange && nextSettings.hideNsfwContent !== currentSettings.hideNsfwContent)
         ? computeEffectiveRuleSetHash(nextUserRules, nextSettings)
         : currentRuleSetHash;
 
-    if (!port) {
+    if (nextConsented && !port) {
       connectPort();
     }
 
@@ -821,6 +922,7 @@ if (typeof chrome !== 'undefined' && chrome.storage?.onChanged) {
       storageFallbackTimer = null;
       const hashDiffers = nextHash !== currentRuleSetHash;
       const settingsDiffer =
+        nextConsented !== hasAcceptedConsent(currentSettings) ||
         nextSettings.masterEnabled !== currentSettings.masterEnabled ||
         nextSettings.hideShortsAds !== currentSettings.hideShortsAds ||
         nextSettings.hideNsfwContent !== currentSettings.hideNsfwContent ||
@@ -831,6 +933,7 @@ if (typeof chrome !== 'undefined' && chrome.storage?.onChanged) {
       if (hashDiffers || settingsDiffer) {
         currentEffectiveRules = getEffectiveRules(nextUserRules, nextSettings);
         const triggersModelLoad =
+          nextConsented &&
           nextSettings.aiEnabled &&
           (!currentSettings.aiEnabled ||
             nextSettings.modelPack !== currentSettings.modelPack ||
@@ -846,35 +949,19 @@ if (typeof chrome !== 'undefined' && chrome.storage?.onChanged) {
   });
 }
 
-document.addEventListener('visibilitychange', () => {
-  if (!document.hidden) {
-    if (!port) {
-      connectPort();
-    }
-    rescanActiveRoute();
-  }
-});
-
-if (typeof chrome !== 'undefined' && chrome.runtime?.onMessage) {
-  chrome.runtime.onMessage.addListener(
-    (msg: { type?: string } | null, _sender, sendResponse: (res: unknown) => void) => {
-      if (msg?.type === 'YTAI_GET_PAGE_STATS') {
-        sendResponse(collectLivePageStats());
-        return false;
+// Fail-closed first-run consent check before reading or touching any YouTube page
+if (typeof chrome !== 'undefined' && chrome.storage?.local?.get) {
+  void chrome.storage.local
+    .get(STORAGE_KEYS.SETTINGS)
+    .then((data) => {
+      const raw = data?.[STORAGE_KEYS.SETTINGS] as Partial<ExtensionSettings> | undefined;
+      const loadedSettings: ExtensionSettings = { ...DEFAULT_SETTINGS, ...(raw ?? {}) };
+      currentSettings = loadedSettings;
+      if (hasAcceptedConsent(loadedSettings)) {
+        activateAfterConsent();
       }
-      return undefined;
-    }
-  );
+    })
+    .catch(() => {
+      // Fail closed if storage cannot be read
+    });
 }
-
-connectPort();
-activateRoute();
-// Ask MAIN world (running since document_start) to replay any Shorts sequence, video metadata,
-// captions, or Innertube config intercepted before isolated.js finished loading at document_idle.
-window.postMessage(
-  {
-    channel: MAIN_WORLD_CHANNEL,
-    type: 'BRIDGE_READY',
-  } satisfies MainWorldRequestPayload,
-  window.location.origin
-);

@@ -63,7 +63,9 @@ export function resolveActionIconMode(opts: {
   masterEnabled: boolean;
   aiEnabled: boolean;
   modelState: ModelStatus['state'];
+  consentAccepted?: boolean;
 }): ActionIconMode {
+  if (opts.consentAccepted === false) return 'disabled';
   if (!opts.masterEnabled) return 'disabled';
   if (isModelBusyState(opts.modelState, opts.aiEnabled)) return 'busy';
   return 'active';
@@ -74,12 +76,13 @@ export function resolveActionIconMode(opts: {
  */
 export function getActionIconDescriptor(
   mode: ActionIconMode,
-  modelState?: ModelStatus['state']
+  modelState?: ModelStatus['state'],
+  consentAccepted = true
 ): ActionIconDescriptor {
   if (mode === 'disabled') {
     return {
       path: DISABLED_ICON_PATHS,
-      title: 'OneTube (Paused)',
+      title: consentAccepted ? 'OneTube (Paused)' : 'OneTube — Review privacy notice to start',
     };
   }
   if (mode === 'busy') {
