@@ -27,6 +27,7 @@ export type UiIconName =
   | 'pencil'
   | 'play'
   | 'plus'
+  | 'power'
   | 'radio'
   | 'refresh-cw'
   | 'shield-check'
@@ -231,6 +232,13 @@ function renderIconGeometry(name: UiIconName): React.ReactNode {
         <>
           <path d="M5 12h14" />
           <path d="M12 5v14" />
+        </>
+      );
+    case 'power':
+      return (
+        <>
+          <path d="M12 2v10" />
+          <path d="M18.4 6.6a9 9 0 1 1-12.77.04" />
         </>
       );
     case 'radio':

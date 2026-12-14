@@ -1015,6 +1015,11 @@ describe('Popup Rule Threshold Picker', () => {
     expect(brandIcon.getAttribute('src')).toContain('icon48.png');
     expect(brandIcon.getAttribute('data-brand-icon-mode')).toBe('active');
 
+    // Extension enable/disable switch displays power on/off icon
+    const powerSwitch = container.querySelector('.popup-header .switch--power')!;
+    expect(powerSwitch).not.toBeNull();
+    expect(powerSwitch.querySelector('svg[data-ui-icon="power"]')).not.toBeNull();
+
     // Empty My Rules tab offers "+ Create a rule" shortcut into New Rule tab
     expect(container.querySelector('#popup-panel-my-rules')).not.toBeNull();
     expect(container.querySelector('#popup-panel-new-rule')).toBeNull();
@@ -1108,11 +1113,14 @@ describe('Popup Rule Threshold Picker', () => {
       await Promise.resolve();
     });
 
-    // No manual override -> data-theme unset (CSS prefers-color-scheme: light applies), button offers switching to dark
+    // No manual override -> data-theme unset (CSS prefers-color-scheme: light applies), button sits in footer beside version
     expect(document.documentElement.dataset.theme).toBeUndefined();
     expect(window.localStorage.getItem(THEME_STORAGE_KEY)).toBeNull();
+    expect(
+      container.querySelector('.popup-header button[aria-label="Switch to dark mode"]')
+    ).toBeNull();
     const toDarkBtn = container.querySelector<HTMLButtonElement>(
-      'button[aria-label="Switch to dark mode"]'
+      '.popup-footer .popup-footer-meta button[aria-label="Switch to dark mode"]'
     )!;
     expect(toDarkBtn).not.toBeNull();
     expect(toDarkBtn.querySelector('svg[data-ui-icon="moon"]')).not.toBeNull();

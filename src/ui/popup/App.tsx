@@ -846,22 +846,21 @@ export function PopupApp(): React.JSX.Element {
           </div>
 
           <div className="popup-header-actions">
-            <button
-              type="button"
-              className="btn btn-ghost btn-icon"
-              onClick={toggleTheme}
-              title={themeToggleLabel}
-              aria-label={themeToggleLabel}
+            <label
+              className="switch switch--power"
+              title={masterEnabled ? 'Pause OneVision' : 'Turn OneVision on'}
             >
-              <UiIcon name={resolvedTheme === 'dark' ? 'sun' : 'moon'} size={14} />
-            </button>
-            <label className="switch" title={masterEnabled ? 'Pause OneVision' : 'Turn OneVision on'}>
               <input
                 type="checkbox"
+                aria-label={masterEnabled ? 'Disable OneVision' : 'Enable OneVision'}
                 checked={masterEnabled}
                 onChange={(e) => void toggleMaster(e.target.checked)}
               />
-              <span className="switch-track" />
+              <span className="switch-track">
+                <span className="switch-thumb" aria-hidden="true">
+                  <UiIcon name="power" size={11} />
+                </span>
+              </span>
             </label>
             <button type="button" className="btn btn-sm" onClick={openDashboardTab}>
               <UiIcon name="layout-dashboard" size={13} />
@@ -1629,9 +1628,20 @@ export function PopupApp(): React.JSX.Element {
           </span>
           <span>Advanced mode</span>
         </label>
-        <span className="muted" style={{ fontSize: 11 }}>
-          v{APP_VERSION}
-        </span>
+        <div className="popup-footer-meta">
+          <button
+            type="button"
+            className="btn btn-sm btn-ghost btn-icon"
+            onClick={toggleTheme}
+            title={themeToggleLabel}
+            aria-label={themeToggleLabel}
+          >
+            <UiIcon name={resolvedTheme === 'dark' ? 'sun' : 'moon'} size={14} />
+          </button>
+          <span className="muted" style={{ fontSize: 11 }}>
+            v{APP_VERSION}
+          </span>
+        </div>
       </div>
     </div>
   );

@@ -718,6 +718,38 @@ a.btn:hover {
   transform: translateX(14px);
 }
 
+.switch--power {
+  width: 42px;
+  height: 24px;
+}
+
+.switch--power .switch-track::after {
+  content: none;
+  display: none;
+}
+
+.switch--power .switch-thumb {
+  position: absolute;
+  left: 3px;
+  top: 3px;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: var(--switch-thumb);
+  color: #64748b;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.22);
+  transition: transform 0.18s ease, color 0.18s ease;
+  pointer-events: none;
+}
+
+.switch--power input:checked + .switch-track .switch-thumb {
+  transform: translateX(18px);
+  color: #0284c7;
+}
+
 /* Brand Extension Icon */
 .brand-icon {
   display: block;
@@ -962,6 +994,13 @@ body:has(.popup-root) {
 
 .popup-footer-toggle:hover {
   color: var(--text);
+}
+
+.popup-footer-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
 }
 
 .popup-stats-section,

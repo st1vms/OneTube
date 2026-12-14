@@ -194,13 +194,21 @@ export function DashboardApp(): React.JSX.Element {
           <span style={{ fontWeight: 600, fontSize: 13 }}>
             {masterEnabled ? 'OneVision is On' : 'Paused'}
           </span>
-          <label className="switch">
+          <label
+            className="switch switch--power"
+            title={masterEnabled ? 'Pause OneVision' : 'Turn OneVision on'}
+          >
             <input
               type="checkbox"
+              aria-label={masterEnabled ? 'Disable OneVision' : 'Enable OneVision'}
               checked={masterEnabled}
               onChange={(e) => void toggleMaster(e.target.checked)}
             />
-            <span className="switch-track" />
+            <span className="switch-track">
+              <span className="switch-thumb" aria-hidden="true">
+                <UiIcon name="power" size={11} />
+              </span>
+            </span>
           </label>
         </div>
 
