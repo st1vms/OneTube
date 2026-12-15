@@ -533,18 +533,55 @@ export function resolveVisionCandidates(options: {
   return candidates;
 }
 
+export function isPoisonedWebGpuSessionError(
+  webgpuSessionError: string | null,
+  wasmError: string
+): boolean {
+  if (!webgpuSessionError) return false;
+  const cleanWasm = wasmError.trim();
+  if (!cleanWasm) return false;
+  if (/\[webgpu\]|GPUAdapter|requestDevice|requestAdapter/i.test(cleanWasm)) {
+    return true;
+  }
+  return cleanWasm === webgpuSessionError.trim();
+}
+
 export async function detectWebGpuCapabilities(): Promise<WebGpuCapabilities> {
   try {
     const gpu = (
       navigator as Navigator & {
         gpu?: {
-          requestAdapter: () => Promise<{ features?: { has?: (name: string) => boolean } } | null>;
+          requestAdapter: () => Promise<{
+            features?: { has?: (name: string) => boolean };
+            requestDevice?: () => Promise<{
+              lost?: Promise<unknown>;
+              destroy?: () => void;
+            } | null>;
+          } | null>;
         };
       }
     ).gpu;
     if (!gpu) return { available: false, hasF16: false };
-    const adapter = await gpu.requestAdapter();
+    const adapter = await withTimeout(
+      gpu.requestAdapter(),
+      5000,
+      'WebGPU adapter probe'
+    );
     if (!adapter) return { available: false, hasF16: false };
+    if (typeof adapter.requestDevice === 'function') {
+      const device = await withTimeout(
+        adapter.requestDevice(),
+        5000,
+        'WebGPU device probe'
+      );
+      if (!device) return { available: false, hasF16: false };
+      void device.lost?.catch?.(() => {});
+      try {
+        device.destroy?.();
+      } catch {
+        // Ignore probe device cleanup failures
+      }
+    }
     const hasF16 = Boolean(adapter.features?.has?.('shader-f16'));
     return { available: true, hasF16 };
   } catch {
@@ -887,6 +924,7 @@ export async function loadInferenceEngine(options: {
   backendPreference: HardwareBackend;
   paths: LoaderPaths;
   downloadIfMissing: boolean;
+  webgpuCaps?: WebGpuCapabilities;
   completedDownloadDetails?: ModelDownloadDetails;
   initialVisualKeywords?: string[];
   deferReadyStatus?: boolean;
@@ -899,12 +937,17 @@ export async function loadInferenceEngine(options: {
     message: string,
     data?: Record<string, unknown>
   ) => void;
-}): Promise<{ engine: LoadedEngine | null; status: ModelStatus }> {
+}): Promise<{
+  engine: LoadedEngine | null;
+  status: ModelStatus;
+  retryInFreshWasmWorker?: boolean;
+}> {
   const {
     packId,
     backendPreference,
     paths,
     downloadIfMissing,
+    webgpuCaps: providedWebgpuCaps,
     completedDownloadDetails,
     initialVisualKeywords = [],
     deferReadyStatus = false,
@@ -917,7 +960,7 @@ export async function loadInferenceEngine(options: {
   const initStartedAt = performance.now();
   const pack = getModelPack(packId);
   const meta = await readBuildMeta(paths.buildMetaUrl);
-  const webgpuCaps = await detectWebGpuCapabilities();
+  const webgpuCaps = providedWebgpuCaps ?? (await detectWebGpuCapabilities());
   const webgpuAvailable = webgpuCaps.available;
   const preferWebGpuFp16 = backendPreference !== 'wasm' && webgpuCaps.available && webgpuCaps.hasF16;
   const bundled = isPackBundled(pack, meta.bundledModels);
@@ -931,12 +974,28 @@ export async function loadInferenceEngine(options: {
     isolated,
     typeof navigator !== 'undefined' ? navigator.hardwareConcurrency : undefined
   );
-  if (env.backends?.onnx?.wasm) {
-    env.backends.onnx.wasm.wasmPaths = paths.ortUrl;
-    env.backends.onnx.wasm.numThreads = activeWasmThreads;
-    env.backends.onnx.wasm.proxy = false;
+  const onnxBackend = env.backends?.onnx as
+    | {
+        logLevel?: 'verbose' | 'info' | 'warning' | 'error' | 'fatal';
+        wasm?: { wasmPaths?: unknown; numThreads?: number; proxy?: boolean };
+        webgpu?: { powerPreference?: string };
+      }
+    | undefined;
+  if (onnxBackend) {
+    // Suppress benign ORT C++ node-assignment warnings (stderr triggers Chrome's Errors badge).
+    onnxBackend.logLevel = 'error';
+    if (onnxBackend.wasm) {
+      onnxBackend.wasm.wasmPaths = paths.ortUrl;
+      onnxBackend.wasm.numThreads = activeWasmThreads;
+      onnxBackend.wasm.proxy = false;
+    }
+    if (onnxBackend.webgpu) {
+      // Clear Transformers.js's default powerPreference so Windows Chrome does not warn on requestAdapter().
+      onnxBackend.webgpu.powerPreference = undefined;
+    }
   }
-  env.useBrowserCache = true;
+  const onnxSessionOptions = { logSeverityLevel: 3 as const };
+  env.useBrowserCache = !bundled;
 
   if (bundled) {
     env.allowLocalModels = true;
@@ -1092,6 +1151,19 @@ export async function loadInferenceEngine(options: {
       }
     };
 
+  const maybeProgress = (
+    stageLabel: string,
+    basePct: number,
+    spanPct: number,
+    backend: ActiveBackend,
+    phase: ModelDownloadPhase
+  ) =>
+    bundled
+      ? {}
+      : {
+          progress_callback: makeProgress(stageLabel, basePct, spanPct, backend, phase),
+        };
+
   let textModel: PreTrainedModel | null = null;
   let textDisposed = false;
   let siglipTextModel: PreTrainedModel | null = null;
@@ -1145,7 +1217,7 @@ export async function loadInferenceEngine(options: {
     );
 
     const textTokenizer = (await AutoTokenizer.from_pretrained(pack.textRepoId, {
-      progress_callback: makeProgress(
+      ...maybeProgress(
         `Step 1/${totalSteps}: Text tokenizer`,
         2,
         4,
@@ -1167,6 +1239,8 @@ export async function loadInferenceEngine(options: {
       : [{ device: 'wasm', dtype: pack.textDtype }];
 
     let activeTextBackend: ActiveBackend = 'wasm';
+    let webgpuSessionCreateError: string | null = null;
+    let poisonedWasmInit = false;
     const textErrors: string[] = [];
     const dummyTextInputs = textTokenizer(['task: search result | query: test'], {
       padding: true,
@@ -1177,17 +1251,27 @@ export async function loadInferenceEngine(options: {
       device: 'webgpu' | 'wasm';
       dtype: string;
     }): Promise<PreTrainedModel | null> => {
-      const candidateModel = (await AutoModel.from_pretrained(pack.textRepoId, {
-        device: cand.device,
-        dtype: cand.dtype as never,
-        progress_callback: makeProgress(
-          `Step 1/${totalSteps}: Text AI (${cand.device.toUpperCase()})`,
-          6,
-          Math.max(8, textSpan - 4),
-          cand.device,
-          'initializing_text'
-        ),
-      })) as PreTrainedModel;
+      let candidateModel: PreTrainedModel;
+      try {
+        candidateModel = (await AutoModel.from_pretrained(pack.textRepoId, {
+          device: cand.device,
+          dtype: cand.dtype as never,
+          session_options: onnxSessionOptions,
+          ...maybeProgress(
+            `Step 1/${totalSteps}: Text AI (${cand.device.toUpperCase()})`,
+            6,
+            Math.max(8, textSpan - 4),
+            cand.device,
+            'initializing_text'
+          ),
+        })) as PreTrainedModel;
+      } catch (sessionErr) {
+        if (cand.device === 'webgpu') {
+          webgpuSessionCreateError =
+            sessionErr instanceof Error ? sessionErr.message : String(sessionErr);
+        }
+        throw sessionErr;
+      }
 
       if (isCancelled?.()) {
         await (candidateModel as unknown as { dispose?: () => Promise<void> }).dispose?.();
@@ -1330,8 +1414,27 @@ export async function loadInferenceEngine(options: {
         activeTextBackend = cand.device;
         break;
       } catch (tErr) {
+        const msg = tErr instanceof Error ? tErr.message : String(tErr);
+        if (cand.device === 'wasm' && isPoisonedWebGpuSessionError(webgpuSessionCreateError, msg)) {
+          poisonedWasmInit = true;
+          textErrors.push(`${cand.device}/${cand.dtype}: ${msg}`);
+          onDiagnostic?.(
+            'warn',
+            'model_webgpu_session_poisoned',
+            'WebGPU session initialization failed and poisoned the ONNX worker runtime; respawning a fresh CPU (WASM) worker',
+            {
+              packId,
+              webgpuError: webgpuSessionCreateError,
+              wasmError: msg,
+            }
+          );
+          console.info(
+            `[ytai-loader] WebGPU session init poisoned ORT runtime; switching to a fresh CPU (WASM) worker:`,
+            tErr
+          );
+          break;
+        }
         if (cand.device === 'wasm' && activeWasmThreads > 1) {
-          const msg = tErr instanceof Error ? tErr.message : String(tErr);
           onDiagnostic?.(
             'warn',
             'model_wasm_threads_fallback',
@@ -1358,19 +1461,35 @@ export async function loadInferenceEngine(options: {
               dtype: cand.dtype,
               error: fbMsg,
             });
-            console.warn(`[ytai-loader] EmbeddingGemma failed on ${cand.device} (${cand.dtype}):`, fallbackErr);
+            console.info(`[ytai-loader] EmbeddingGemma fallback failed on ${cand.device} (${cand.dtype}):`, fallbackErr);
             continue;
           }
         }
-        const msg = tErr instanceof Error ? tErr.message : String(tErr);
         textErrors.push(`${cand.device}/${cand.dtype}: ${msg}`);
         onDiagnostic?.('warn', 'model_text_candidate_failed', `Text model candidate failed on ${cand.device}/${cand.dtype}`, {
           device: cand.device,
           dtype: cand.dtype,
           error: msg,
         });
-        console.warn(`[ytai-loader] EmbeddingGemma failed on ${cand.device} (${cand.dtype}):`, tErr);
+        console.info(`[ytai-loader] EmbeddingGemma candidate skipped on ${cand.device} (${cand.dtype}):`, tErr);
       }
+    }
+
+    if (!textModel && poisonedWasmInit) {
+      return {
+        engine: null,
+        status: {
+          ...baseStatus,
+          state: 'loading',
+          activeBackend: 'keyword-only',
+          textBackend: 'keyword-only',
+          visionReady: false,
+          downloadProgress: 10,
+          downloadFile: 'Switching to CPU (WASM) fallback...',
+          loadPhase: 'initializing_text',
+        },
+        retryInFreshWasmWorker: true,
+      };
     }
 
     if (!textModel) {
@@ -1803,7 +1922,7 @@ export async function loadInferenceEngine(options: {
       );
 
       const siglipTokenizer = (await AutoTokenizer.from_pretrained(visionRepo, {
-        progress_callback: makeProgress(
+        ...maybeProgress(
           'Step 2/3: SigLIP 2 tokenizer',
           38,
           4,
@@ -1817,7 +1936,8 @@ export async function loadInferenceEngine(options: {
         {
           device: 'wasm',
           dtype: visionTextDtype as never,
-          progress_callback: makeProgress(
+          session_options: onnxSessionOptions,
+          ...maybeProgress(
             'Step 2/3: Visual prompts AI',
             42,
             24,
@@ -2057,7 +2177,7 @@ export async function loadInferenceEngine(options: {
               error: visProtoErr instanceof Error ? visProtoErr : String(visProtoErr),
             }
           );
-          console.warn('[ytai-loader] SigLIP 2 visualizability anchors skipped:', visProtoErr);
+          console.info('[ytai-loader] SigLIP 2 visualizability anchors skipped:', visProtoErr);
         }
       }
 
@@ -2119,7 +2239,7 @@ export async function loadInferenceEngine(options: {
       );
 
       const siglipImageProcessor = (await AutoImageProcessor.from_pretrained(visionRepo, {
-        progress_callback: makeProgress(
+        ...maybeProgress(
           'Step 3/3: Image processor',
           70,
           3,
@@ -2147,7 +2267,8 @@ export async function loadInferenceEngine(options: {
           const candidateModel = (await SiglipVisionModel.from_pretrained(visionRepo, {
             device: cand.device,
             dtype: cand.dtype as never,
-            progress_callback: makeProgress(
+            session_options: onnxSessionOptions,
+            ...maybeProgress(
               `Step 3/3: Vision AI (${cand.device.toUpperCase()})`,
               73,
               23,
@@ -2194,7 +2315,7 @@ export async function loadInferenceEngine(options: {
             dtype: cand.dtype,
             error: msg,
           });
-          console.warn(`[ytai-loader] SigLIP 2 vision failed on ${cand.device} (${cand.dtype}):`, vErr);
+          console.info(`[ytai-loader] SigLIP 2 vision candidate skipped on ${cand.device} (${cand.dtype}):`, vErr);
         }
       }
 
@@ -2322,7 +2443,7 @@ export async function loadInferenceEngine(options: {
         packId,
         error: visionErr instanceof Error ? visionErr : visionWarning,
       });
-      console.warn('[ytai-loader] Vision stage skipped; EmbeddingGemma text AI remains active:', visionErr);
+      console.info('[ytai-loader] Vision stage skipped; EmbeddingGemma text AI remains active:', visionErr);
     }
 
     if (isCancelled?.()) {

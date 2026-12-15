@@ -87,6 +87,7 @@ type WorkerBootMessage = {
   type: 'WORKER_BOOT';
   paths: LoaderPaths;
   silent?: boolean;
+  forceWasmBackend?: boolean;
 };
 
 type WorkerInbound = WorkerBootMessage | SwToOffscreenMessage;
@@ -163,6 +164,7 @@ let activeInitPromise: Promise<void> | null = null;
 let isEngineInitializing = false;
 let activeDownloader: ModelPackDownloader | null = null;
 let previousReadyPackId: ModelPackId | null = null;
+let forcedWasmForWorkerSession = false;
 
 let currentSettings: ExtensionSettings = { ...DEFAULT_SETTINGS };
 let currentRules: Rule[] = [];
@@ -665,9 +667,12 @@ async function initEngine(downloadIfMissing: boolean): Promise<void> {
     ruleEmbeddingsMemory.clear();
 
     const pack = getModelPack(currentSettings.modelPack);
+    const effectiveBackendPreference = forcedWasmForWorkerSession
+      ? 'wasm'
+      : currentSettings.backendPreference;
     const webgpuCaps = await detectWebGpuCapabilities();
     const preferWebGpuFp16 =
-      currentSettings.backendPreference !== 'wasm' && webgpuCaps.available && webgpuCaps.hasF16;
+      effectiveBackendPreference !== 'wasm' && webgpuCaps.available && webgpuCaps.hasF16;
     const [buildMeta, preInventory] = await Promise.all([
       readBuildMeta(loaderPaths.buildMetaUrl),
       inspectCachedModelPacks({ preferWebGpuFp16 }),
@@ -778,11 +783,12 @@ async function initEngine(downloadIfMissing: boolean): Promise<void> {
       .filter((r) => r.enabled)
       .flatMap((r) => r.keywords);
 
-    const { engine: loaded, status } = await loadInferenceEngine({
+    const { engine: loaded, status, retryInFreshWasmWorker } = await loadInferenceEngine({
       packId: currentSettings.modelPack,
-      backendPreference: currentSettings.backendPreference,
+      backendPreference: effectiveBackendPreference,
       paths: loaderPaths,
       downloadIfMissing,
+      webgpuCaps,
       completedDownloadDetails,
       initialVisualKeywords: activeKeywords,
       deferReadyStatus: true,
@@ -806,6 +812,28 @@ async function initEngine(downloadIfMissing: boolean): Promise<void> {
 
     if (myGen !== loadGeneration) {
       await loaded?.dispose();
+      return;
+    }
+
+    if (retryInFreshWasmWorker) {
+      if (!forcedWasmForWorkerSession) {
+        workerDiag.flush();
+        self.postMessage({
+          type: 'WORKER_RESPAWN_WASM',
+          downloadIfMissing,
+        });
+        return;
+      }
+      isEngineInitializing = false;
+      updateStatus({
+        ...status,
+        state: 'error',
+        activeBackend: 'keyword-only',
+        textBackend: 'keyword-only',
+        visionReady: false,
+        loadPhase: undefined,
+        error: 'Unable to initialize CPU (WASM) fallback after WebGPU session failure.',
+      });
       return;
     }
 
@@ -3623,8 +3651,10 @@ self.onmessage = (event: MessageEvent<WorkerInbound>) => {
   switch (msg.type) {
     case 'WORKER_BOOT': {
       loaderPaths = msg.paths;
+      forcedWasmForWorkerSession = Boolean(msg.forceWasmBackend);
       workerDiag.log('lifecycle', 'info', 'worker_boot', 'Inference worker booted', {
         silent: Boolean(msg.silent),
+        forcedWasmBackend: forcedWasmForWorkerSession,
       });
       if (!msg.silent) {
         emit({ type: 'OFFSCREEN_READY' });
@@ -3775,8 +3805,11 @@ self.onmessage = (event: MessageEvent<WorkerInbound>) => {
           }
         }
         const webgpuCaps = await detectWebGpuCapabilities();
+        const effectiveBackendPref = forcedWasmForWorkerSession
+          ? 'wasm'
+          : currentSettings.backendPreference;
         const preferWebGpuFp16 =
-          currentSettings.backendPreference !== 'wasm' && webgpuCaps.available && webgpuCaps.hasF16;
+          effectiveBackendPref !== 'wasm' && webgpuCaps.available && webgpuCaps.hasF16;
         const assets = getPackDownloadFiles(getModelPack(targetPackId), { preferWebGpuFp16 });
         await clearPartialDownloadsForUrls(assets.map((a) => a.url));
         if (cancelGen !== loadGeneration) return;
