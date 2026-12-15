@@ -120,10 +120,51 @@ function announceReadyOnPort(): boolean {
   }
 }
 
+type WorkerInboundFromWorker =
+  | OffscreenToSwMessage
+  | { type: 'WORKER_RESPAWN_WASM'; downloadIfMissing: boolean };
+
 function spawnWorker(): Worker {
   const w = new Worker(workerUrl, { type: 'module' });
-  w.onmessage = (event: MessageEvent<OffscreenToSwMessage>) => {
+  w.onmessage = (event: MessageEvent<WorkerInboundFromWorker>) => {
+    if (w !== worker) return;
     const msg = event.data;
+    if (msg.type === 'WORKER_RESPAWN_WASM') {
+      emitOffscreenDiag(
+        'lifecycle',
+        'warn',
+        'worker_respawn_wasm',
+        'Respawning inference worker in CPU (WASM) mode after WebGPU session failure',
+        {
+          modelPack: lastKnownSettingsMsg?.settings.modelPack ?? DEFAULT_SETTINGS.modelPack,
+        }
+      );
+      try {
+        w.terminate();
+      } catch {
+        // Ignore
+      }
+      worker = spawnWorker();
+      worker.postMessage({
+        type: 'WORKER_BOOT',
+        paths: bootPaths,
+        silent: true,
+        forceWasmBackend: true,
+      });
+      if (lastKnownRulesMsg) {
+        worker.postMessage(lastKnownRulesMsg);
+      }
+      if (lastKnownSettingsMsg) {
+        worker.postMessage({
+          type: 'INIT_ENGINE',
+          settings: lastKnownSettingsMsg.settings,
+          rules: lastKnownRulesMsg?.rules ?? [],
+          downloadIfMissing: msg.downloadIfMissing,
+        } satisfies SwToOffscreenMessage);
+      }
+      workerReady = true;
+      return;
+    }
     if (msg.type === 'OFFSCREEN_READY') {
       workerReady = true;
     } else if (msg.type === 'MODEL_STATUS') {
@@ -162,6 +203,7 @@ function spawnWorker(): Worker {
     connectToServiceWorker();
   };
   w.onerror = (err) => {
+    if (w !== worker) return;
     console.error('[ytai-offscreen] Inference worker error:', err);
     workerReady = false;
     const crashDetail =

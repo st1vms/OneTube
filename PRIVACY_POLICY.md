@@ -1,6 +1,6 @@
 # Picalu Privacy Policy
 
-**Effective date:** December 14, 2026  
+**Effective date:** December 15, 2026  
 **Last updated:** December 15, 2026  
 **Publisher:** Stefano Raneri  
 **Contact:** stefano.maria.salvatore@gmail.com  

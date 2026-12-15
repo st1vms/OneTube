@@ -1202,4 +1202,89 @@ describe('Diagnostic Logging, Sanitization & Privacy-Safe Export', () => {
     expect(bundle.events[0].data?.anchorsFromCache).toBe(true);
     expect(bundle.events[0].data?.uniqueAnchorCount).toBe(130);
   });
+
+  it('surfaces a CPU (WASM) recovery hint when WebGPU session initialization fails and respawns the worker', () => {
+    const bundle = buildDiagnosticExportBundle({
+      redactionMode: 'redacted',
+      environment: {
+        extensionName: 'Picalu',
+        extensionVersion: '0.6.1',
+        buildMode: 'bundled',
+        userAgent: 'TestBrowser',
+        platform: 'Win32',
+        language: 'en-US',
+        hardwareConcurrency: 8,
+        deviceMemoryGb: 16,
+        crossOriginIsolated: true,
+        webgpu: { available: false },
+        settings: {
+          ...DEFAULT_SETTINGS,
+          consentAccepted: true,
+          aiEnabled: true,
+          modelPack: 'multilingual-lite',
+        },
+        modelStatus: {
+          state: 'ready',
+          buildMode: 'bundled',
+          modelPack: 'multilingual-lite',
+          modelId: 'onnx-community/embeddinggemma-300m-ONNX',
+          activeBackend: 'wasm',
+          textBackend: 'wasm',
+          visionReady: true,
+          webgpuAvailable: false,
+          downloadProgress: 100,
+          bundledModels: ['onnx-community/embeddinggemma-300m-ONNX'],
+        },
+        cacheStats: {
+          cachedVideos: 0,
+          cachedRules: 0,
+          logEntries: 0,
+          diagnosticLogEntries: 2,
+        },
+        transformersCache: { fileCount: 0, totalBytes: 0, files: [] },
+      },
+      rules: [],
+      recentActivity: [],
+      eventsNewestFirst: [
+        {
+          ...createDiagnosticEntry(
+            'offscreen',
+            'lifecycle',
+            'warn',
+            'worker_respawn_wasm',
+            'Respawning inference worker in CPU (WASM) mode after WebGPU session failure',
+            { modelPack: 'multilingual-lite' }
+          ),
+          id: 2,
+          timestamp: 7000,
+        },
+        {
+          ...createDiagnosticEntry(
+            'worker',
+            'model',
+            'warn',
+            'model_webgpu_session_poisoned',
+            'WebGPU session initialization failed and poisoned the ONNX worker runtime; respawning a fresh CPU (WASM) worker',
+            {
+              packId: 'multilingual-lite',
+              webgpuError: "ERR: [webgpu] OperationError: Failed to execute 'requestDevice'",
+              wasmError: "ERR: [webgpu] OperationError: Failed to execute 'requestDevice'",
+            }
+          ),
+          id: 1,
+          timestamp: 6000,
+        },
+      ],
+      saltForTests: 'webgpu-recovery-salt',
+    });
+
+    expect(
+      bundle.summary.diagnosticHints.some((hint) =>
+        hint.includes('respawned the inference worker in CPU (WASM SIMD) mode')
+      )
+    ).toBe(true);
+    expect(bundle.events).toHaveLength(2);
+    expect(bundle.events[0].event).toBe('model_webgpu_session_poisoned');
+    expect(bundle.events[1].event).toBe('worker_respawn_wasm');
+  });
 });

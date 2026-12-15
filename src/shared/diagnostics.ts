@@ -631,6 +631,7 @@ export function computeDiagnosticHints(params: {
   runtimeState?: DiagnosticRuntimeState;
   workerCrashes?: number;
   webgpuTextFallbacks?: number;
+  webgpuSessionRecoveries?: number;
   p95LatencyMs?: number;
   networkHealth?: DiagnosticExportSummary['networkHealth'];
 }): string[] {
@@ -641,6 +642,7 @@ export function computeDiagnosticHints(params: {
     runtimeState,
     workerCrashes = 0,
     webgpuTextFallbacks = 0,
+    webgpuSessionRecoveries = 0,
     p95LatencyMs = 0,
     networkHealth,
   } = params;
@@ -711,6 +713,12 @@ export function computeDiagnosticHints(params: {
   if (webgpuTextFallbacks > 0) {
     hints.push(
       'WebGPU text embeddings failed accuracy verification on this GPU/driver, so Picalu automatically switched EmbeddingGemma text AI to CPU (WASM SIMD) while keeping WebGPU available for visual scanning.'
+    );
+  }
+
+  if (webgpuSessionRecoveries > 0) {
+    hints.push(
+      'WebGPU failed to initialize a GPU device/session on this system, so Picalu automatically respawned the inference worker in CPU (WASM SIMD) mode.'
     );
   }
 
@@ -796,6 +804,7 @@ export function buildDiagnosticExportBundle(params: {
 
   let workerCrashes = 0;
   let webgpuTextFallbacks = 0;
+  let webgpuSessionRecoveries = 0;
   const latencies: number[] = [];
   const recentErrors: DiagnosticExportSummary['recentErrors'] = [];
   const networkHealth: DiagnosticExportSummary['networkHealth'] = {
@@ -818,6 +827,9 @@ export function buildDiagnosticExportBundle(params: {
     }
     if (ev.event === 'model_text_webgpu_parity_failed') {
       webgpuTextFallbacks++;
+    }
+    if (ev.event === 'model_webgpu_session_poisoned' || ev.event === 'worker_respawn_wasm') {
+      webgpuSessionRecoveries++;
     }
     if (ev.event === 'caption_timedtext_http_blocked') networkHealth.timedtextBlocks++;
     if (ev.event === 'card_caption_timedtext_cooldown') {
@@ -933,6 +945,7 @@ export function buildDiagnosticExportBundle(params: {
     runtimeState: environment.runtimeState,
     workerCrashes,
     webgpuTextFallbacks,
+    webgpuSessionRecoveries,
     p95LatencyMs: p95Latency,
     networkHealth,
   });

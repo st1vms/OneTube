@@ -1,10 +1,12 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   buildLengthSortedChunks,
   clearTransformersBrowserCache,
   computeAnchorBankHash,
   deduplicatePrompts,
+  detectWebGpuCapabilities,
   inspectCachedModelPacks,
+  isPoisonedWebGpuSessionError,
   isValidUnitEmbedding,
   resolveVisionCandidates,
   resolveWasmThreadCount,
@@ -538,5 +540,91 @@ describe('Model Cache Inspection, Switching & Progressive Deletion', () => {
     expect(readyRec.buttonLabel).toBe('Active');
     expect(readyRec.statusBadge).toBe('Active');
     expect(readyRec.buttonDisabled).toBe(true);
+  });
+
+  describe('WebGPU capability probing & poisoned session detection', () => {
+    const originalGpuDescriptor = Object.getOwnPropertyDescriptor(navigator, 'gpu');
+
+    afterEach(() => {
+      if (originalGpuDescriptor) {
+        Object.defineProperty(navigator, 'gpu', originalGpuDescriptor);
+      } else {
+        delete (navigator as { gpu?: unknown }).gpu;
+      }
+    });
+
+    it('detectWebGpuCapabilities verifies requestDevice() and cleans up the probe device', async () => {
+      const destroy = vi.fn();
+      Object.defineProperty(navigator, 'gpu', {
+        configurable: true,
+        value: {
+          requestAdapter: async () => ({
+            features: { has: (name: string) => name === 'shader-f16' },
+            requestDevice: async () => ({
+              lost: Promise.resolve({}),
+              destroy,
+            }),
+          }),
+        },
+      });
+
+      await expect(detectWebGpuCapabilities()).resolves.toEqual({
+        available: true,
+        hasF16: true,
+      });
+      expect(destroy).toHaveBeenCalledTimes(1);
+    });
+
+    it('detectWebGpuCapabilities returns unavailable when requestDevice() throws or returns null', async () => {
+      Object.defineProperty(navigator, 'gpu', {
+        configurable: true,
+        value: {
+          requestAdapter: async () => ({
+            features: { has: () => true },
+            requestDevice: async () => {
+              throw new Error(
+                "OperationError: Failed to execute 'requestDevice' on 'GPUAdapter': A valid external Instance reference no longer exists."
+              );
+            },
+          }),
+        },
+      });
+
+      await expect(detectWebGpuCapabilities()).resolves.toEqual({
+        available: false,
+        hasF16: false,
+      });
+
+      Object.defineProperty(navigator, 'gpu', {
+        configurable: true,
+        value: {
+          requestAdapter: async () => ({
+            features: { has: () => true },
+            requestDevice: async () => null,
+          }),
+        },
+      });
+
+      await expect(detectWebGpuCapabilities()).resolves.toEqual({
+        available: false,
+        hasF16: false,
+      });
+    });
+
+    it('isPoisonedWebGpuSessionError detects poisoned WebGPU errors propagated into WASM fallback', () => {
+      const webgpuErr =
+        "no available backend found. ERR: [webgpu] OperationError: Failed to execute 'requestDevice' on 'GPUAdapter': A valid external Instance reference no longer exists.";
+      expect(isPoisonedWebGpuSessionError(null, webgpuErr)).toBe(false);
+      expect(isPoisonedWebGpuSessionError(webgpuErr, webgpuErr)).toBe(true);
+      expect(
+        isPoisonedWebGpuSessionError(
+          'WebGPU session init failed',
+          'ERR: [webgpu] Failed to get GPU adapter'
+        )
+      ).toBe(true);
+      expect(
+        isPoisonedWebGpuSessionError(webgpuErr, 'Out of memory compiling WASM module')
+      ).toBe(false);
+    });
   });
 });
