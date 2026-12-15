@@ -153,7 +153,7 @@ export const DASHBOARD_TAB_GUIDES: Record<DashboardTabKey, TabGuideSpec> = {
         items: [
           {
             label: 'Live Rule Sandbox',
-            text: 'Paste any YouTube /watch or /shorts URL to inspect exact per-source scores (Title, Channel Name, YouTube Category, Description & Tags, Thumbnail, Captions) before saving. Toggling Match Modalities checkboxes or Active Sandbox Sources re-evaluates live immediately. Captions evaluate for both Hide and Highlight rules using the same sustained-topic card scoring (plus /watch single-cue pause checks for Hide rules with Watch Playback enabled).',
+            text: 'Type any topics or keywords into the rule editor on the left (no need to save first), then paste a YouTube /watch or /shorts URL (or manual text/image) into the Live Rule Sandbox on the right to inspect exact per-source scores (Title, Channel Name, YouTube Category, Description & Tags, Thumbnail, Captions) before saving. Toggling Match Modalities checkboxes or Active Sandbox Sources re-evaluates live immediately. Captions evaluate for both Hide and Highlight rules using the same sustained-topic card scoring (plus /watch single-cue pause checks for Hide rules with Watch Playback enabled).',
           },
           {
             label: 'Per-rule modalities & surfaces',

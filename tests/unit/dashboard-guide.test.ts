@@ -1154,4 +1154,50 @@ describe('Dashboard Right-Hand Guide & Tips Side Panel', () => {
     expect(guideText).toContain('Light/Dark theme');
     expect(guideText).toContain('GitHub and Bug buttons');
   });
+
+  it('clearly links Live Rule Sandbox to the left rule editor without requiring saving first', async () => {
+    createMockChrome({ advancedMode: true }, { state: 'ready', visionReady: true });
+
+    root = createRoot(container);
+    await act(async () => {
+      root!.render(React.createElement(DashboardApp));
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    const getSandboxCard = () =>
+      [...container.querySelectorAll<HTMLElement>('.card')].find((c) =>
+        c.textContent?.includes('Live Rule Sandbox')
+      )!;
+
+    // 1. Before typing any keywords on the left, Sandbox explains left-panel linkage & Step 1/Step 2 without saving
+    const initialSandboxText = getSandboxCard().textContent ?? '';
+    expect(initialSandboxText).toContain('Add a New Topic on the left');
+    expect(initialSandboxText).toContain('no need to save it first');
+    expect(initialSandboxText).toContain('Step 1:');
+    expect(initialSandboxText).toContain('Type at least one topic or keyword in the left panel first');
+
+    const guideText = container.querySelector('#dash-guide-panel')?.textContent ?? '';
+    expect(guideText).toContain('Type any topics or keywords into the rule editor on the left (no need to save first)');
+
+    // 2. Typing keywords into the left textarea updates Sandbox live to show the unsaved draft keywords
+    const kwTextarea = container.querySelector<HTMLTextAreaElement>(
+      'textarea[placeholder*="spiders"]'
+    )!;
+    const nativeTextAreaSetter = Object.getOwnPropertyDescriptor(
+      window.HTMLTextAreaElement.prototype,
+      'value'
+    )?.set;
+    await act(async () => {
+      nativeTextAreaSetter?.call(kwTextarea, 'food, ramen');
+      kwTextarea.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+
+    const liveSandboxText = getSandboxCard().textContent ?? '';
+    expect(liveSandboxText).toContain('Testing live draft from left panel (unsaved):');
+    expect(liveSandboxText).toContain('food, ramen');
+    expect(liveSandboxText).not.toContain('Step 1:');
+    expect(liveSandboxText).not.toContain('Type at least one topic or keyword in the left panel first');
+  });
 });
