@@ -314,7 +314,7 @@ export const DASHBOARD_TAB_GUIDES: Record<DashboardTabKey, TabGuideSpec> = {
         items: [
           {
             label: 'Page-Data-Only mode',
-            text: 'Turn On to disable all background youtube.com API and caption lookups while browsing (and automatically unregister OneVision\'s header rule)—relying strictly on passive page data (titles, channels, page snippets, Live/18+ badges, passively loaded Watch/Shorts metadata & captions) plus optional thumbnails. Turn Off when you want OneVision to fetch full descriptions, tags, categories, and card captions for visible cards.',
+            text: 'Turn On to stop background youtube.com metadata and caption requests while browsing (and automatically unregister OneVision\'s header rule) so OneVision relies on data already loaded in the YouTube page (titles, channels, page snippets, Live/18+ badges, and Watch/Shorts metadata). In this mode, OneVision may still fetch thumbnails from i.ytimg.com, request captions for the video you are watching from within the YouTube page, and run Live Rule Sandbox lookups you start. Turn Off when you want OneVision to fetch full descriptions, tags, categories, and card captions for visible cards.',
           },
           {
             label: 'Low-Traffic mode (Recommended)',

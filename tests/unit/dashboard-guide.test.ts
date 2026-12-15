@@ -1034,12 +1034,17 @@ describe('Dashboard Right-Hand Guide & Tips Side Panel', () => {
     expect(cardText).toContain('Low-Traffic mode');
     expect(cardText).toContain('Turn On when');
     expect(cardText).toContain('Turn Off when');
+    expect(cardText).toContain('request captions for the video you are watching from within the YouTube page');
+    expect(cardText).toContain('Live Rule Sandbox lookups you start');
+    expect(cardText).not.toContain('zero background youtube.com API or caption lookups');
 
     // Guide & Tips panel on Smart AI tab includes synchronized YouTube Requests & Privacy section
     const guideText = container.querySelector('#dash-guide-panel')?.textContent ?? '';
     expect(guideText).toContain('YouTube Requests & Privacy');
     expect(guideText).toContain('Page-Data-Only mode');
     expect(guideText).toContain('Low-Traffic mode (Recommended)');
+    expect(guideText).toContain('request captions for the video you are watching from within the YouTube page');
+    expect(guideText).toContain('Live Rule Sandbox lookups you start');
 
     const pageDataToggle = container.querySelector<HTMLInputElement>(
       'input[aria-label="Page-Data-Only mode"]'
@@ -1057,9 +1062,10 @@ describe('Dashboard Right-Hand Guide & Tips Side Panel', () => {
       await Promise.resolve();
     });
     expect((store[STORAGE_KEYS.SETTINGS] as ExtensionSettings).pageDataOnlyMode).toBe(true);
-    expect(container.querySelector('.request-policy-card')?.textContent).toContain(
-      'Page-Data Only'
-    );
+    const updatedCardText = container.querySelector('.request-policy-card')?.textContent ?? '';
+    expect(updatedCardText).toContain('Page-Data Only');
+    expect(updatedCardText).toContain('No background lookups');
+    expect(updatedCardText).not.toContain('Zero youtube.com API calls');
     expect(container.querySelector('.request-policy-note')?.textContent).toContain(
       'i.ytimg.com'
     );

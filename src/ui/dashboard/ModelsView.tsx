@@ -1059,7 +1059,7 @@ export function ModelsView({
                       settings.pageDataOnlyMode ? 'badge-success' : 'badge-neutral'
                     }`}
                   >
-                    {settings.pageDataOnlyMode ? 'Zero youtube.com API calls' : 'Off by default'}
+                    {settings.pageDataOnlyMode ? 'No background lookups' : 'Off by default'}
                   </span>
                 </div>
                 <div className="muted" style={{ fontSize: 12, marginTop: 4, lineHeight: 1.45 }}>
@@ -1093,10 +1093,12 @@ export function ModelsView({
                   <span>Turn On when</span>
                 </span>
                 <span>
-                  You want zero background <code>youtube.com</code> API or caption lookups, the
-                  lowest possible network footprint and rate-limit risk, and fastest scrolling.
-                  OneVision still evaluates titles, channels, page snippets, Live &amp; 18+ badges,
-                  passively loaded Watch/Shorts metadata &amp; captions, and optional thumbnails.
+                  You want to stop background <code>www.youtube.com</code> lookups while browsing for
+                  the lowest network footprint, lowest rate-limit risk, and fastest scrolling.
+                  OneVision relies on data already loaded in the YouTube page (titles, channels, page
+                  snippets, Live &amp; 18+ badges, and Watch/Shorts metadata) and may still fetch
+                  thumbnails from <code>i.ytimg.com</code>, request captions for the video you are
+                  watching from within the YouTube page, and run Live Rule Sandbox lookups you start.
                 </span>
               </div>
               <div className="request-tradeoff-col">

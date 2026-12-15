@@ -716,7 +716,7 @@ export function computeDiagnosticHints(params: {
 
   if (settings.pageDataOnlyMode) {
     hints.push(
-      'Page-Data-Only mode is enabled: OneVision relies strictly on passive YouTube page data and optional thumbnails without making background youtube.com API or caption requests.'
+      'Page-Data-Only mode is enabled: background youtube.com metadata and caption requests while browsing are stopped, so OneVision relies on data already loaded in the YouTube page (while still allowing i.ytimg.com thumbnails, in-page captions for the video being watched, and Live Rule Sandbox lookups you start).'
     );
   }
 
