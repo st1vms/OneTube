@@ -1014,9 +1014,9 @@ export function ModelsView({
               <span>YouTube Requests &amp; Privacy</span>
             </div>
             <div className="muted" style={{ fontSize: 12, marginTop: 4, lineHeight: 1.45 }}>
-              OneVision relies on passive YouTube page data first, sends background card lookups
+              Picalu relies on passive YouTube page data first, sends background card lookups
               without cookies, only enriches visible cards, and applies automatic rate limits.
-              Tune how much background enrichment OneVision performs while you browse.
+              Tune how much background enrichment Picalu performs while you browse.
             </div>
           </div>
           <span
@@ -1057,7 +1057,7 @@ export function ModelsView({
                 <div className="muted" style={{ fontSize: 12, marginTop: 4, lineHeight: 1.45 }}>
                   Stops all background <code>www.youtube.com</code> metadata and caption requests
                   while browsing Feed, Search, Up Next, Shorts, and Watch, and automatically
-                  unregisters OneVision&apos;s header rule while enabled.
+                  unregisters Picalu&apos;s header rule while enabled.
                 </div>
               </div>
               <label
@@ -1087,7 +1087,7 @@ export function ModelsView({
                 <span>
                   You want to stop background <code>www.youtube.com</code> lookups while browsing for
                   the lowest network footprint, lowest rate-limit risk, and fastest scrolling.
-                  OneVision relies on data already loaded in the YouTube page (titles, channels, page
+                  Picalu relies on data already loaded in the YouTube page (titles, channels, page
                   snippets, Live &amp; 18+ badges, and Watch/Shorts metadata) and may still fetch
                   thumbnails from <code>i.ytimg.com</code>, request captions for the video you are
                   watching from within the YouTube page, and run Live Rule Sandbox lookups you start.
@@ -1099,7 +1099,7 @@ export function ModelsView({
                   <span>Turn Off when</span>
                 </span>
                 <span>
-                  You want OneVision to look up full video descriptions, uploader tags, YouTube
+                  You want Picalu to look up full video descriptions, uploader tags, YouTube
                   categories, and card captions for visible cards whenever YouTube&apos;s feed HTML
                   does not include them.
                 </span>

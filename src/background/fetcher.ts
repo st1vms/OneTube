@@ -529,7 +529,7 @@ function upsertCardMetaCache(videoId: string, incoming: CardVideoMetadata): Card
  * Chrome automatically attaches `Origin: chrome-extension://<id>` to POST fetches from
  * the extension service worker, which YouTube's Innertube endpoints reject with HTTP 403.
  * Register dynamic declarativeNetRequest header rules narrowed to ONLY the exact endpoints
- * OneVision uses (`player`, `next`, `get_transcript`, `timedtext`) and strictly scoped to our
+ * Picalu uses (`player`, `next`, `get_transcript`, `timedtext`) and strictly scoped to our
  * own extension (`initiatorDomains: [chrome.runtime.id]`) so user tabs are never affected.
  */
 export function ensureYouTubeInnertubeHeaderRule(): Promise<void> {
@@ -667,7 +667,7 @@ export function ensureYouTubeInnertubeHeaderRule(): Promise<void> {
 }
 
 /**
- * Unregisters all dynamic YouTube DNR header rules when OneVision is paused,
+ * Unregisters all dynamic YouTube DNR header rules when Picalu is paused,
  * before first-run consent, or while Page-Data-Only mode is active.
  */
 export async function removeYouTubeDnrRules(): Promise<void> {

@@ -1128,7 +1128,7 @@ describe('Popup Rule Threshold Picker', () => {
 
     // GitHub & Bug icon links sit alongside the theme toggle in .popup-footer-meta
     const githubLink = container.querySelector<HTMLAnchorElement>(
-      '.popup-footer .popup-footer-meta a[aria-label="Open OneVision GitHub repository"]'
+      '.popup-footer .popup-footer-meta a[aria-label="Open Picalu GitHub repository"]'
     )!;
     const bugLink = container.querySelector<HTMLAnchorElement>(
       '.popup-footer .popup-footer-meta a[aria-label="Report a bug on GitHub Issues"]'

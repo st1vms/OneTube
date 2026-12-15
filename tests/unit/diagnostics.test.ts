@@ -199,7 +199,7 @@ describe('Diagnostic Logging, Sanitization & Privacy-Safe Export', () => {
     ];
 
     const baseEnv = {
-      extensionName: 'OneVision',
+      extensionName: 'Picalu',
       extensionVersion: APP_VERSION,
       buildMode: 'cws' as const,
       userAgent: 'Chrome/131',
@@ -355,7 +355,7 @@ describe('Diagnostic Logging, Sanitization & Privacy-Safe Export', () => {
     expect(full.recentActivity[0].matchedExcerpt).toBe('#privateKeyword');
 
     expect(buildDiagnosticExportFilename('redacted')).toMatch(
-      /^onevision-diagnostics-redacted-\d{8}-\d{6}\.json$/
+      /^picalu-diagnostics-redacted-\d{8}-\d{6}\.json$/
     );
   });
 
@@ -463,7 +463,7 @@ describe('Diagnostic Logging, Sanitization & Privacy-Safe Export', () => {
               const mode = String(msg.redactionMode);
               exportedModes.push(mode);
               return {
-                filename: `onevision-diagnostics-${mode}.json`,
+                filename: `picalu-diagnostics-${mode}.json`,
                 bundle: { summary: { totalEvents: 1 } },
               };
             }
@@ -610,7 +610,7 @@ describe('Diagnostic Logging, Sanitization & Privacy-Safe Export', () => {
           },
         },
         runtime: {
-          getManifest: vi.fn(() => ({ name: 'OneVision', version: '9.9.9-stale' })),
+          getManifest: vi.fn(() => ({ name: 'Picalu', version: '9.9.9-stale' })),
           sendMessage: vi.fn(async () => {
             throw new Error('SW unavailable in test');
           }),
@@ -626,7 +626,7 @@ describe('Diagnostic Logging, Sanitization & Privacy-Safe Export', () => {
 
   it('preserves Hide NSFW Content built-in metadata safely in redacted exports and factors it into diagnostic hints', () => {
     const baseEnv: DiagnosticEnvironmentSnapshot = {
-      extensionName: 'OneVision',
+      extensionName: 'Picalu',
       extensionVersion: APP_VERSION,
       buildMode: 'cws',
       userAgent: 'Chrome/134',
@@ -710,7 +710,7 @@ describe('Diagnostic Logging, Sanitization & Privacy-Safe Export', () => {
     expect(entry.data?.captionSegments).toBe('[omitted]');
 
     const baseEnv = {
-      extensionName: 'OneVision',
+      extensionName: 'Picalu',
       extensionVersion: '0.2.0',
       buildMode: 'cws' as const,
       userAgent: 'TestBrowser',
@@ -804,7 +804,7 @@ describe('Diagnostic Logging, Sanitization & Privacy-Safe Export', () => {
 
   it('strictly redacts structured video info labels (Game, Location, Entity) while keeping safe kind and video_info matchSource', () => {
     const baseEnv = {
-      extensionName: 'OneVision',
+      extensionName: 'Picalu',
       extensionVersion: '0.2.0',
       buildMode: 'cws' as const,
       userAgent: 'TestBrowser',
@@ -928,7 +928,7 @@ describe('Diagnostic Logging, Sanitization & Privacy-Safe Export', () => {
 
   it('preserves privacy-safe Shorts reel scan and ad detection diagnostic counters in redacted exports', () => {
     const baseEnv: Omit<DiagnosticEnvironmentSnapshot, 'rules'> = {
-      extensionName: 'OneVision',
+      extensionName: 'Picalu',
       extensionVersion: APP_VERSION,
       buildMode: 'cws',
       userAgent: 'Chrome/158',
@@ -1046,7 +1046,7 @@ describe('Diagnostic Logging, Sanitization & Privacy-Safe Export', () => {
 
   it('surfaces an actionable troubleshooting hint when WebGPU text embeddings fall back to WASM', () => {
     const baseEnv: Omit<DiagnosticEnvironmentSnapshot, 'rules'> = {
-      extensionName: 'OneVision',
+      extensionName: 'Picalu',
       extensionVersion: APP_VERSION,
       buildMode: 'cws',
       userAgent: 'Chrome/134',
@@ -1117,7 +1117,7 @@ describe('Diagnostic Logging, Sanitization & Privacy-Safe Export', () => {
     const bundle = buildDiagnosticExportBundle({
       redactionMode: 'redacted',
       environment: {
-        extensionName: 'OneVision',
+        extensionName: 'Picalu',
         extensionVersion: '0.6.0',
         buildMode: 'cws',
         userAgent: 'TestBrowser',

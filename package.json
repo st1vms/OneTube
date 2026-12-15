@@ -1,10 +1,10 @@
 {
-  "name": "onevision",
+  "name": "picalu",
   "version": "0.6.0",
   "private": true,
   "license": "PolyForm-Noncommercial-1.0.0",
   "type": "module",
-  "description": "OneVision — Privacy-first on-device AI filter and highlighter for YouTube (Chromium MV3)",
+  "description": "Picalu — Privacy-first on-device AI filter and highlighter for YouTube (Chromium MV3)",
   "scripts": {
     "typecheck": "tsc --noEmit",
     "test": "vitest run",

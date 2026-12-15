@@ -95,7 +95,7 @@ export const DASHBOARD_TAB_GUIDES: Record<DashboardTabKey, TabGuideSpec> = {
       },
       {
         id: 'what-gets-scanned',
-        title: 'What OneVision Scans',
+        title: 'What Picalu Scans',
         badge: 'Sources',
         badgeTone: 'neutral',
         defaultOpen: true,
@@ -172,7 +172,7 @@ export const DASHBOARD_TAB_GUIDES: Record<DashboardTabKey, TabGuideSpec> = {
     shortLabel: 'Built-in',
     heading: 'Using Built-in Rules',
     intro:
-      'Built-in Rules are ready-to-use filters maintained by OneVision. Toggle them here or from the Built-in Rules tab in the toolbar popup—updates apply live to open YouTube tabs.',
+      'Built-in Rules are ready-to-use filters maintained by Picalu. Toggle them here or from the Built-in Rules tab in the toolbar popup—updates apply live to open YouTube tabs.',
     sections: [
       {
         id: 'builtin-overview',
@@ -293,7 +293,7 @@ export const DASHBOARD_TAB_GUIDES: Record<DashboardTabKey, TabGuideSpec> = {
           },
           {
             label: 'Works offline after download & waits cleanly on startup',
-            text: 'Weights stay cached locally in browser Cache Storage. While Smart AI is downloading, initializing, or clearing its cache, OneVision shows the yellow-dot busy toolbar icon and pauses video, Shorts, and Watch checks so every evaluation waits until full Smart AI is ready (with no partial keyword-only checks).',
+            text: 'Weights stay cached locally in browser Cache Storage. While Smart AI is downloading, initializing, or clearing its cache, Picalu shows the yellow-dot busy toolbar icon and pauses video, Shorts, and Watch checks so every evaluation waits until full Smart AI is ready (with no partial keyword-only checks).',
           },
           {
             label: 'Embedding cache & Retry Loading',
@@ -314,7 +314,7 @@ export const DASHBOARD_TAB_GUIDES: Record<DashboardTabKey, TabGuideSpec> = {
         items: [
           {
             label: 'Page-Data-Only mode',
-            text: 'Turn On to stop background youtube.com metadata and caption requests while browsing (and automatically unregister OneVision\'s header rule) so OneVision relies on data already loaded in the YouTube page (titles, channels, page snippets, Live/18+ badges, and Watch/Shorts metadata). In this mode, OneVision may still fetch thumbnails from i.ytimg.com, request captions for the video you are watching from within the YouTube page, and run Live Rule Sandbox lookups you start. Turn Off when you want OneVision to fetch full descriptions, tags, categories, and card captions for visible cards.',
+            text: 'Turn On to stop background youtube.com metadata and caption requests while browsing (and automatically unregister Picalu\'s header rule) so Picalu relies on data already loaded in the YouTube page (titles, channels, page snippets, Live/18+ badges, and Watch/Shorts metadata). In this mode, Picalu may still fetch thumbnails from i.ytimg.com, request captions for the video you are watching from within the YouTube page, and run Live Rule Sandbox lookups you start. Turn Off when you want Picalu to fetch full descriptions, tags, categories, and card captions for visible cards.',
           },
           {
             label: 'Low-Traffic mode (Recommended)',
@@ -322,7 +322,7 @@ export const DASHBOARD_TAB_GUIDES: Record<DashboardTabKey, TabGuideSpec> = {
           },
           {
             label: 'Built-in safeguards (always active)',
-            text: 'OneVision always prioritizes passive page data, enriches only cards near the viewport, stops background lookups immediately once a Hide rule matches, strips cookies from background card lookups, and backs off automatically on HTTP 429/503 rate limits.',
+            text: 'Picalu always prioritizes passive page data, enriches only cards near the viewport, stops background lookups immediately once a Hide rule matches, strips cookies from background card lookups, and backs off automatically on HTTP 429/503 rate limits.',
           },
         ],
       },
@@ -356,7 +356,7 @@ export const DASHBOARD_TAB_GUIDES: Record<DashboardTabKey, TabGuideSpec> = {
           },
           {
             label: 'Automated checks',
-            text: 'OneVision highlights actionable setup or runtime notices automatically (such as un-downloaded Smart AI packs, Text-Only mode with Thumbnail rules, worker memory resets, or DRM-protected Watch frames).',
+            text: 'Picalu highlights actionable setup or runtime notices automatically (such as un-downloaded Smart AI packs, Text-Only mode with Thumbnail rules, worker memory resets, or DRM-protected Watch frames).',
           },
         ],
       },
@@ -406,7 +406,7 @@ export const DASHBOARD_TAB_GUIDES: Record<DashboardTabKey, TabGuideSpec> = {
 export const GLOBAL_QUICK_TIPS: GuideItem[] = [
   {
     label: 'Popup tabs, theme & icon states',
-    text: 'The OneVision icon in the toolbar and UI header reflects live status at a glance: blue when active, yellow-dot busy while Smart AI is downloading, loading, or clearing cache (checks pause cleanly until ready), and grey when OneVision is turned off. Click the toolbar icon to see live "This page" counts (or "Open YouTube" from other tabs), switch across the My Rules, New Rule, and Built-in Rules tabs, or toggle OneVision, Light/Dark theme, and Advanced mode in the pinned footer.',
+    text: 'The Picalu icon in the toolbar and UI header reflects live status at a glance: blue when active, yellow-dot busy while Smart AI is downloading, loading, or clearing cache (checks pause cleanly until ready), and grey when Picalu is turned off. Click the toolbar icon to see live "This page" counts (or "Open YouTube" from other tabs), switch across the My Rules, New Rule, and Built-in Rules tabs, or toggle Picalu, Light/Dark theme, and Advanced mode in the pinned footer.',
   },
   {
     label: 'Light/Dark theme & GitHub links',
@@ -418,10 +418,10 @@ export const GLOBAL_QUICK_TIPS: GuideItem[] = [
   },
   {
     label: 'On-device AI & YouTube request controls',
-    text: 'Before OneVision processes any YouTube page, a first-run notice explains what it reads, requests, and stores locally. Matching and AI run on your device with no developer servers or tracking; in Smart AI → YouTube Requests & Privacy you can also enable Page-Data-Only mode or tune Low-Traffic mode (on by default).',
+    text: 'Before Picalu processes any YouTube page, a first-run notice explains what it reads, requests, and stores locally. Matching and AI run on your device with no developer servers or tracking; in Smart AI → YouTube Requests & Privacy you can also enable Page-Data-Only mode or tune Low-Traffic mode (on by default).',
   },
   {
     label: 'Privacy & Legal',
-    text: 'Click "Privacy & Legal" at the bottom of the left sidebar anytime to review OneVision\'s non-affiliation disclaimer, privacy summary, links to the full Privacy Policy and Terms of Use, Gemma & SigLIP 2 model terms, source-available license, and third-party open-source library licenses.',
+    text: 'Click "Privacy & Legal" at the bottom of the left sidebar anytime to review Picalu\'s non-affiliation disclaimer, privacy summary, links to the full Privacy Policy and Terms of Use, Gemma & SigLIP 2 model terms, source-available license, and third-party open-source library licenses.',
   },
 ];

@@ -19,7 +19,7 @@ function resolveExtensionAssetUrl(assetPath: string): string {
 }
 
 /**
- * Renders the state-aware OneVision extension icon (active, busy, or disabled)
+ * Renders the state-aware Picalu extension icon (active, busy, or disabled)
  * matching the toolbar action icon state.
  */
 export function BrandIcon({

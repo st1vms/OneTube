@@ -4199,7 +4199,7 @@ chrome.runtime.onMessage.addListener(
             recentActivity,
             eventsNewestFirst: events,
             environment: {
-              extensionName: manifest?.name ?? 'OneVision',
+              extensionName: manifest?.name ?? 'Picalu',
               extensionVersion: APP_VERSION,
               buildMode: __BUILD_MODE__,
               userAgent: clientEnv?.userAgent ?? navigator.userAgent ?? 'unknown',
@@ -4248,7 +4248,7 @@ chrome.runtime.onMessage.addListener(
 
         case 'UI_DOWNLOAD_MODELS': {
           if (!hasAcceptedConsent(cachedSettings)) {
-            sendResponse({ ok: false, error: 'Please accept the OneVision privacy notice first.' });
+            sendResponse({ ok: false, error: 'Please accept the Picalu privacy notice first.' });
             break;
           }
           const targetPack = getModelPack(msg.modelPack);
@@ -4323,7 +4323,7 @@ chrome.runtime.onMessage.addListener(
 
         case 'UI_RESUME_MODEL_DOWNLOAD': {
           if (!hasAcceptedConsent(cachedSettings)) {
-            sendResponse({ ok: false, error: 'Please accept the OneVision privacy notice first.' });
+            sendResponse({ ok: false, error: 'Please accept the Picalu privacy notice first.' });
             break;
           }
           const packId = msg.modelPack ?? currentModelStatus.modelPack ?? cachedSettings.modelPack;
@@ -4452,7 +4452,7 @@ chrome.runtime.onMessage.addListener(
               descriptionScore: null,
               imageScore: null,
               captionsScore: null,
-              error: 'Please accept the OneVision privacy notice before testing rules.',
+              error: 'Please accept the Picalu privacy notice before testing rules.',
               inferenceMs: 0,
             } satisfies TestRuleResultPayload);
             break;

@@ -28,7 +28,7 @@ export function ConsentGate({
     <div
       className={isCompact ? 'popup-root consent-popup' : 'consent-screen'}
       role="region"
-      aria-labelledby="onevision-consent-title"
+      aria-labelledby="picalu-consent-title"
     >
       <div className={isCompact ? 'consent-card consent-card--compact' : 'consent-card'}>
         <div className="consent-header">
@@ -37,11 +37,11 @@ export function ConsentGate({
               <UiIcon name="shield-check" size={isCompact ? 16 : 20} />
             </span>
             <div>
-              <h1 id="onevision-consent-title" className="consent-title">
-                Welcome to OneVision
+              <h1 id="picalu-consent-title" className="consent-title">
+                Welcome to Picalu
               </h1>
               <div className="muted" style={{ fontSize: isCompact ? 11.5 : 13 }}>
-                Before OneVision processes any YouTube page, please review how it works.
+                Before Picalu processes any YouTube page, please review how it works.
               </div>
             </div>
             <span className="badge badge-neutral" style={{ marginLeft: 'auto', fontSize: 11 }}>
@@ -53,29 +53,29 @@ export function ConsentGate({
         <ul className="consent-list">
           <li>
             <strong>Reads YouTube pages:</strong> When you browse <code>www.youtube.com</code>,
-            OneVision reads video titles, channel names, descriptions, tags, categories, captions and
+            Picalu reads video titles, channel names, descriptions, tags, categories, captions and
             transcripts, thumbnails, and—when watch-page visual filtering is enabled—downscaled
             video frames sampled in memory (never saved).
           </li>
           <li>
-            <strong>Sends its own requests to YouTube:</strong> OneVision sends requests to{' '}
+            <strong>Sends its own requests to YouTube:</strong> Picalu sends requests to{' '}
             <code>youtube.com</code> and <code>i.ytimg.com</code> to retrieve public video details,
             captions, and thumbnails. Some requests to <code>youtube.com</code> include your
             browser&apos;s YouTube cookies (thumbnail requests do not).{' '}
             {buildMode === 'bundled'
               ? 'This bundled build includes Smart AI models locally and does not connect to Hugging Face.'
-              : 'If you later choose to download an optional Smart AI model pack, OneVision downloads public model files directly from Hugging Face.'}
+              : 'If you later choose to download an optional Smart AI model pack, Picalu downloads public model files directly from Hugging Face.'}
           </li>
           <li>
-            <strong>Keeps local history &amp; caches on your device:</strong> OneVision stores your
+            <strong>Keeps local history &amp; caches on your device:</strong> Picalu stores your
             rules, settings, cached embeddings, toggleable diagnostic logs, and a local{' '}
             <strong>Activity history</strong> of the videos it hides, highlights, or pauses inside
-            your browser profile. You can view or clear them anytime, or uninstall OneVision to remove
+            your browser profile. You can view or clear them anytime, or uninstall Picalu to remove
             all stored data.
           </li>
           <li>
             <strong>Sends nothing to the developer:</strong> Keyword matching and AI analysis run on
-            your device. OneVision has no developer servers, analytics, telemetry, or advertising, and
+            your device. Picalu has no developer servers, analytics, telemetry, or advertising, and
             sends nothing to the developer.
           </li>
         </ul>
@@ -111,8 +111,8 @@ export function ConsentGate({
         </div>
 
         <p className="consent-footnote muted">
-          OneVision stays inactive and does not process YouTube pages until you select{' '}
-          <strong>Agree and continue</strong>. By continuing, you agree to the OneVision Terms of Use
+          Picalu stays inactive and does not process YouTube pages until you select{' '}
+          <strong>Agree and continue</strong>. By continuing, you agree to the Picalu Terms of Use
           and acknowledge the Privacy Policy. {NON_AFFILIATION_DISCLAIMER}
         </p>
       </div>

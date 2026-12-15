@@ -283,7 +283,7 @@ describe('YouTube Request Minimization, Cookie Hygiene, Rate Limits & DNR Policy
   it('registers narrowed per-endpoint DNR header rules strictly for chrome.runtime.id (zero BLOCK rules) and unregisters cleanly', async () => {
     let dynamicRules: chrome.declarativeNetRequest.Rule[] = [];
     (globalThis as unknown as { chrome: unknown }).chrome = {
-      runtime: { id: 'test-onevision-ext-id' },
+      runtime: { id: 'test-picalu-ext-id' },
       declarativeNetRequest: {
         RuleActionType: { MODIFY_HEADERS: 'modifyHeaders', BLOCK: 'block' },
         HeaderOperation: { SET: 'set', REMOVE: 'remove' },
@@ -335,7 +335,7 @@ describe('YouTube Request Minimization, Cookie Hygiene, Rate Limits & DNR Policy
     expect(urlFilters).not.toContain('||www.youtube.com/youtubei/v1/');
     for (const rule of dynamicRules) {
       expect(rule.action.type).toBe('modifyHeaders');
-      expect(rule.condition.initiatorDomains).toEqual(['test-onevision-ext-id']);
+      expect(rule.condition.initiatorDomains).toEqual(['test-picalu-ext-id']);
     }
 
     // Unregistering cleans up all 4 rules (used when paused, unconsented, or in Page-Data-Only mode)

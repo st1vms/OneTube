@@ -179,13 +179,13 @@ export function DashboardApp(): React.JSX.Element {
               modelState={snapshot.modelStatus.state}
             />
             <span style={{ fontSize: 17, fontWeight: 800, letterSpacing: '-0.02em' }}>
-              OneVision
+              Picalu
             </span>
             <div className="dash-brand-actions">
               <span
                 className="badge badge-neutral"
                 style={{ fontSize: 11 }}
-                title={`OneVision v${APP_VERSION}`}
+                title={`Picalu v${APP_VERSION}`}
               >
                 v{APP_VERSION}
               </span>
@@ -215,15 +215,15 @@ export function DashboardApp(): React.JSX.Element {
           }}
         >
           <span style={{ fontWeight: 600, fontSize: 13 }}>
-            {masterEnabled ? 'OneVision is On' : 'Paused'}
+            {masterEnabled ? 'Picalu is On' : 'Paused'}
           </span>
           <label
             className="switch switch--power"
-            title={masterEnabled ? 'Pause OneVision' : 'Turn OneVision on'}
+            title={masterEnabled ? 'Pause Picalu' : 'Turn Picalu on'}
           >
             <input
               type="checkbox"
-              aria-label={masterEnabled ? 'Disable OneVision' : 'Enable OneVision'}
+              aria-label={masterEnabled ? 'Disable Picalu' : 'Enable Picalu'}
               checked={masterEnabled}
               onChange={(e) => void toggleMaster(e.target.checked)}
             />
@@ -359,7 +359,7 @@ export function DashboardApp(): React.JSX.Element {
                 target="_blank"
                 rel="noopener noreferrer"
                 className="btn btn-sm btn-ghost dash-repo-btn"
-                title="Open OneVision GitHub repository"
+                title="Open Picalu GitHub repository"
               >
                 <UiIcon name="github" size={14} />
                 <span>GitHub</span>
@@ -486,12 +486,12 @@ export function DashboardApp(): React.JSX.Element {
                 <h3>Privacy &amp; Data Handling</h3>
                 <ul>
                   <li>
-                    Keyword matching and AI analysis run on your device. OneVision operates no
+                    Keyword matching and AI analysis run on your device. Picalu operates no
                     developer servers, contains no analytics, telemetry, or advertising, and sends
                     nothing to the developer.
                   </li>
                   <li>
-                    When you browse <code>www.youtube.com</code>, OneVision reads YouTube pages
+                    When you browse <code>www.youtube.com</code>, Picalu reads YouTube pages
                     (titles, channels, descriptions, tags, categories, captions/transcripts,
                     thumbnails, and—when watch-page visual filtering is active—downscaled video
                     frames analyzed in memory and never saved). Your rules, settings, cached
@@ -500,11 +500,11 @@ export function DashboardApp(): React.JSX.Element {
                     IndexedDB, Cache Storage, and minor UI state in <code>localStorage</code>).
                   </li>
                   <li>
-                    OneVision connects only to <strong>YouTube</strong> (<code>youtube.com</code>,{' '}
+                    Picalu connects only to <strong>YouTube</strong> (<code>youtube.com</code>,{' '}
                     <code>i.ytimg.com</code>) to fetch public video info, captions, and thumbnails
                     (some <code>youtube.com</code> requests include your browser&apos;s YouTube
                     cookies; thumbnail requests do not; a browser network rule sets YouTube&apos;s
-                    Origin/Referer on OneVision&apos;s own background requests only) and, if you
+                    Origin/Referer on Picalu&apos;s own background requests only) and, if you
                     choose to download a Smart AI model pack in the Chrome Web Store build, to{' '}
                     <strong>Hugging Face</strong> (<code>huggingface.co</code>,{' '}
                     <code>*.huggingface.co</code>, <code>*.hf.co</code>), which receives your IP
@@ -558,9 +558,9 @@ export function DashboardApp(): React.JSX.Element {
               <section className="legal-modal-section">
                 <h3>Source-Available License &amp; Third-Party Open-Source Libraries</h3>
                 <p>
-                  OneVision is source-available (not open source) under the PolyForm Noncommercial
-                  License 1.0.0; packaged Chrome Web Store distributions are governed by the OneVision
-                  Terms of Use. OneVision bundles third-party open-source runtime libraries including{' '}
+                  Picalu is source-available (not open source) under the PolyForm Noncommercial
+                  License 1.0.0; packaged Chrome Web Store distributions are governed by the Picalu
+                  Terms of Use. Picalu bundles third-party open-source runtime libraries including{' '}
                   <code>@huggingface/transformers</code> (Apache-2.0), <code>onnxruntime-web</code>{' '}
                   &amp; <code>onnxruntime-common</code> (MIT), <code>React</code>,{' '}
                   <code>ReactDOM</code> &amp; <code>scheduler</code> (MIT), and{' '}

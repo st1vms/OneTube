@@ -82,16 +82,16 @@ export function getActionIconDescriptor(
   if (mode === 'disabled') {
     return {
       path: DISABLED_ICON_PATHS,
-      title: consentAccepted ? 'OneVision (Paused)' : 'OneVision — Review privacy notice to start',
+      title: consentAccepted ? 'Picalu (Paused)' : 'Picalu — Review privacy notice to start',
     };
   }
   if (mode === 'busy') {
     const title =
       modelState === 'downloading'
-        ? 'OneVision — Downloading Smart AI…'
+        ? 'Picalu — Downloading Smart AI…'
         : modelState === 'deleting'
-          ? 'OneVision — Clearing Smart AI cache…'
-          : 'OneVision — Loading Smart AI…';
+          ? 'Picalu — Clearing Smart AI cache…'
+          : 'Picalu — Loading Smart AI…';
     return {
       path: BUSY_ICON_PATHS,
       title,
@@ -99,6 +99,6 @@ export function getActionIconDescriptor(
   }
   return {
     path: ACTIVE_ICON_PATHS,
-    title: 'OneVision',
+    title: 'Picalu',
   };
 }

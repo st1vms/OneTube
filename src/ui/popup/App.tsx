@@ -830,7 +830,7 @@ export function PopupApp(): React.JSX.Element {
               aiEnabled={settings.aiEnabled}
               modelState={modelStatus.state}
             />
-            <span>OneVision</span>
+            <span>Picalu</span>
             {advancedMode && modelStatus && (
               <span
                 className={`badge ${
@@ -853,11 +853,11 @@ export function PopupApp(): React.JSX.Element {
           <div className="popup-header-actions">
             <label
               className="switch switch--power"
-              title={masterEnabled ? 'Pause OneVision' : 'Turn OneVision on'}
+              title={masterEnabled ? 'Pause Picalu' : 'Turn Picalu on'}
             >
               <input
                 type="checkbox"
-                aria-label={masterEnabled ? 'Disable OneVision' : 'Enable OneVision'}
+                aria-label={masterEnabled ? 'Disable Picalu' : 'Enable Picalu'}
                 checked={masterEnabled}
                 onChange={(e) => void toggleMaster(e.target.checked)}
               />
@@ -1639,8 +1639,8 @@ export function PopupApp(): React.JSX.Element {
             target="_blank"
             rel="noopener noreferrer"
             className="btn btn-sm btn-ghost btn-icon"
-            title="Open OneVision GitHub repository"
-            aria-label="Open OneVision GitHub repository"
+            title="Open Picalu GitHub repository"
+            aria-label="Open Picalu GitHub repository"
           >
             <UiIcon name="github" size={14} />
           </a>

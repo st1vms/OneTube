@@ -487,7 +487,7 @@ export interface DiagnosticExportSummary {
 
 export interface DiagnosticExportBundle {
   schemaVersion: '1.0' | '1.1';
-  app: 'OneVision';
+  app: 'Picalu';
   exportedAt: string;
   redactionMode: DiagnosticRedactionMode;
   disclaimer: string;
