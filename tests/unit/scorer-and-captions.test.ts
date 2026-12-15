@@ -3810,6 +3810,143 @@ describe('Card-Level Captions & Transcript Scoring (Hide & Highlight)', () => {
       resetCardCaptionCachesForTests();
     }
   });
+
+  it('suppresses generic streaming and brand channel false positives while preserving genuine topical channels', () => {
+    // 1. Short brand / streaming channels with sub-0.26 competing topics and moderate hubness
+    //    (e.g. "paramount plus" -> "tech"/"food", "Max" -> "food"/"tech", "Red Bull" -> "food")
+    //    must stay well below Broad (52%) and Balanced (70%).
+    expect(
+      calibrateTextWithContext(
+        0.254,
+        {
+          uiMax: 0.45,
+          hubBaseline: 0.201,
+          homeTopicSim: 0.145,
+          topicSiblingMax: 0.241,
+          topicSiblingSecond: 0.229,
+          geoSiblingMax: null,
+          geoSiblingSecond: null,
+        },
+        'channel'
+      )
+    ).toBeLessThan(0.25); // "Max" -> "food" (~14%)
+
+    expect(
+      calibrateTextWithContext(
+        0.287,
+        {
+          uiMax: 0.5,
+          hubBaseline: 0.182,
+          homeTopicSim: 0.168,
+          topicSiblingMax: 0.241,
+          topicSiblingSecond: 0.221,
+          geoSiblingMax: null,
+          geoSiblingSecond: null,
+        },
+        'channel'
+      )
+    ).toBeLessThan(0.3); // "paramount plus" -> "tech" (~20%)
+
+    expect(
+      calibrateTextWithContext(
+        0.233,
+        {
+          uiMax: 0.42,
+          hubBaseline: 0.113,
+          homeTopicSim: 0.152,
+          topicSiblingMax: 0.224,
+          topicSiblingSecond: 0.195,
+          geoSiblingMax: null,
+          geoSiblingSecond: null,
+        },
+        'channel'
+      )
+    ).toBeLessThan(0.3); // "Red Bull" -> "food" (~20%)
+
+    // 2. Niche non-home-topic keywords (homeTopicSim: null) on multi-topic channels ("TLC", "Netflix", "Showtime")
+    //    still compete against the channel's winning topic anchor + hubness baseline.
+    expect(
+      calibrateTextWithContext(
+        0.255,
+        {
+          uiMax: 0.45,
+          hubBaseline: 0.201,
+          homeTopicSim: null,
+          topicSiblingMax: 0.261,
+          topicSiblingSecond: 0.249,
+          geoSiblingMax: null,
+          geoSiblingSecond: null,
+        },
+        'channel'
+      )
+    ).toBeLessThan(0.45); // "Netflix" -> "minecraft" (~38%)
+
+    // 3. Genuine topical channels ("Food Network" -> "food", "Bon Appétit" -> "food",
+    //    "IGN" -> "gaming", "Chess.com" -> "chess") clear Balanced (>= 70%) cleanly.
+    expect(
+      calibrateTextWithContext(
+        0.309,
+        {
+          uiMax: 0.4,
+          hubBaseline: 0.112,
+          homeTopicSim: 0.284,
+          topicSiblingMax: 0.147,
+          topicSiblingSecond: 0.14,
+          geoSiblingMax: null,
+          geoSiblingSecond: null,
+        },
+        'channel'
+      )
+    ).toBeGreaterThanOrEqual(0.84); // "Food Network" -> "food" (~85%)
+
+    expect(
+      calibrateTextWithContext(
+        0.275,
+        {
+          uiMax: 0.38,
+          hubBaseline: 0.088,
+          homeTopicSim: 0.287,
+          topicSiblingMax: 0.121,
+          topicSiblingSecond: 0.11,
+          geoSiblingMax: null,
+          geoSiblingSecond: null,
+        },
+        'channel'
+      )
+    ).toBeGreaterThanOrEqual(0.75); // "Bon Appétit" -> "food" (~77%)
+
+    expect(
+      calibrateTextWithContext(
+        0.409,
+        {
+          uiMax: 0.45,
+          hubBaseline: 0.196,
+          homeTopicSim: 0.331,
+          topicSiblingMax: 0.271,
+          topicSiblingSecond: 0.24,
+          geoSiblingMax: null,
+          geoSiblingSecond: null,
+        },
+        'channel'
+      )
+    ).toBeGreaterThanOrEqual(0.75); // "IGN" -> "gaming" (~78%)
+
+    expect(
+      calibrateTextWithContext(
+        0.391,
+        {
+          uiMax: 0.42,
+          hubBaseline: 0.117,
+          homeTopicSim: null,
+          topicSiblingMax: 0.207,
+          topicSiblingSecond: 0.18,
+          geoSiblingMax: null,
+          geoSiblingSecond: null,
+        },
+        'channel'
+      )
+    ).toBeGreaterThanOrEqual(0.88); // "Chess.com" -> "chess" (~92%)
+  });
 });
 
 describe('Structured YouTube Video Info (Game, Entities, Location, Chapters)', () => {

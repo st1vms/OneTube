@@ -271,7 +271,7 @@ export function RulesView({
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = 'onevision-rules.json';
+    a.download = 'picalu-rules.json';
     a.click();
     URL.revokeObjectURL(url);
   };
@@ -411,6 +411,12 @@ export function RulesView({
   };
 
   const activePresetKey = getSensitivityPresetKey(draft.threshold);
+
+  const trimmedDraftKeywords = draft.keywordsText.trim();
+  const draftKeywordPreview =
+    trimmedDraftKeywords.length > 64
+      ? `${trimmedDraftKeywords.slice(0, 61)}...`
+      : trimmedDraftKeywords;
 
   return (
     <>
@@ -817,11 +823,44 @@ export function RulesView({
               <strong>Live Rule Sandbox</strong>
               <span className="badge badge-neutral">Advanced</span>
             </div>
-            <p className="muted" style={{ margin: 0, fontSize: 12 }}>
-              Paste any YouTube video or Short URL to fetch and score its title, channel name,
-              category, description &amp; tags, thumbnail, and captions locally — or test manual text
-              and images below.
+            <p className="muted" style={{ margin: 0, fontSize: 12, lineHeight: 1.45 }}>
+              Tests the rule you&apos;re typing in{' '}
+              <strong>{draft.id ? 'Edit Topic' : 'Add a New Topic'}</strong> on the left —{' '}
+              <strong>no need to save it first</strong>. Enter topics or keywords on the left, then
+              paste a YouTube video or Short URL (or manual text/image) below to preview exact
+              per-source scores locally.
             </p>
+            <div
+              className="banner banner-soft"
+              style={{
+                flexDirection: 'row',
+                alignItems: 'flex-start',
+                gap: 8,
+                padding: '8px 10px',
+                lineHeight: 1.4,
+              }}
+            >
+              <span style={{ flexShrink: 0, display: 'inline-flex', marginTop: 2 }}>
+                <UiIcon name="arrow-left-right" size={14} />
+              </span>
+              {trimmedDraftKeywords ? (
+                <span>
+                  <strong>
+                    Testing live draft from left panel{draft.id ? '' : ' (unsaved)'}:
+                  </strong>{' '}
+                  <code>{draftKeywordPreview}</code> ·{' '}
+                  {draft.type === 'filter' ? 'Hide' : 'Highlight'} ·{' '}
+                  {Math.round(draft.threshold * 100)}%
+                </span>
+              ) : (
+                <span>
+                  <strong>Step 1:</strong> Type a topic or keyword in{' '}
+                  <strong>{draft.id ? 'Edit Topic' : 'Add a New Topic'}</strong> on the left (no
+                  need to click Save). <strong>Step 2:</strong> Paste a YouTube URL or sample text
+                  below and click Test.
+                </span>
+              )}
+            </div>
 
             <div className="field">
               <label className="field-label">YouTube Video URL (recommended)</label>
@@ -919,9 +958,14 @@ export function RulesView({
             <button
               type="button"
               className="btn btn-primary"
+              title={
+                !trimmedDraftKeywords
+                  ? 'Type at least one topic or keyword in the left panel first (no need to save).'
+                  : undefined
+              }
               disabled={
                 testing ||
-                !draft.keywordsText.trim() ||
+                !trimmedDraftKeywords ||
                 (!testUrl.trim() && !testText.trim() && !testImageBase64)
               }
               onClick={() => void handleRunTest()}
@@ -937,6 +981,12 @@ export function RulesView({
                     : 'Test Draft Rule'}
               </span>
             </button>
+            {!trimmedDraftKeywords && (
+              <span className="field-hint">
+                Type at least one topic or keyword in the left panel first — no need to save the
+                rule before testing.
+              </span>
+            )}
 
             {testResult && (
               <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>

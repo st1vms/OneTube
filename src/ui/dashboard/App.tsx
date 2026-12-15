@@ -10,16 +10,20 @@ import {
   GEMMA_REQUIRED_NOTICE,
   GEMMA_TERMS_URL,
   hasAcceptedConsent,
+  ISSUES_URL,
   NON_AFFILIATION_DISCLAIMER,
   PRIVACY_POLICY_URL,
+  REPO_URL,
   TERMS_OF_USE_URL,
 } from '../../shared/legal';
 import type { UiSnapshotResponse } from '../../shared/messages';
 import { saveSettings } from '../../shared/storage';
 import { APP_VERSION } from '../../shared/version';
 import { fetchUiSnapshot } from '../shared/api';
+import { BrandIcon } from '../shared/BrandIcon';
 import { ConsentGate } from '../shared/ConsentGate';
 import { UiIcon } from '../shared/Icons';
+import { useUiTheme } from '../shared/theme';
 import { BuiltInRulesView } from './BuiltInRulesView';
 import { GuidePanel } from './GuidePanel';
 import type { DashboardTabKey } from './guide-content';
@@ -38,6 +42,7 @@ function readInitialGuideCollapsed(): boolean {
 }
 
 export function DashboardApp(): React.JSX.Element {
+  const { resolvedTheme, toggleTheme } = useUiTheme();
   const [tab, setTab] = useState<DashboardTabKey>('rules');
   const [snapshot, setSnapshot] = useState<UiSnapshotResponse | null>(null);
   const [guideCollapsed, setGuideCollapsed] = useState<boolean>(readInitialGuideCollapsed);
@@ -68,14 +73,37 @@ export function DashboardApp(): React.JSX.Element {
     snapshot?.modelStatus.state === 'deleting';
 
   useEffect(() => {
-    void refresh();
-    const timer = window.setInterval(
-      () => {
-        void refresh();
-      },
-      isModelTransitioning ? 300 : 2000
-    );
-    return () => window.clearInterval(timer);
+    let timer: number | null = null;
+    const stopPolling = () => {
+      if (timer !== null) {
+        window.clearInterval(timer);
+        timer = null;
+      }
+    };
+    const startPolling = () => {
+      if (document.hidden || timer !== null) return;
+      void refresh();
+      timer = window.setInterval(
+        () => {
+          void refresh();
+        },
+        isModelTransitioning ? 300 : 2000
+      );
+    };
+    const handleVisibilityChange = () => {
+      if (document.hidden) {
+        stopPolling();
+      } else {
+        startPolling();
+      }
+    };
+
+    startPolling();
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    return () => {
+      stopPolling();
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    };
   }, [refresh, isModelTransitioning]);
 
   useEffect(() => {
@@ -136,25 +164,41 @@ export function DashboardApp(): React.JSX.Element {
   const advancedMode = snapshot.settings.advancedMode ?? false;
   const masterEnabled = snapshot.settings.masterEnabled ?? true;
   const enabledBuiltInCount = countEnabledBuiltInRules(snapshot.settings);
+  const themeToggleLabel =
+    resolvedTheme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode';
 
   return (
     <div className={`dash-shell ${guideCollapsed ? 'dash-shell--guide-collapsed' : ''}`}>
       <aside className="dash-sidebar">
         <div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <span
-              className={`status-dot ${masterEnabled ? 'status-dot--on' : 'status-dot--off'}`}
+          <div className="dash-brand-row">
+            <BrandIcon
+              size={24}
+              masterEnabled={masterEnabled}
+              aiEnabled={snapshot.settings.aiEnabled}
+              modelState={snapshot.modelStatus.state}
             />
             <span style={{ fontSize: 17, fontWeight: 800, letterSpacing: '-0.02em' }}>
-              OneVision
+              Picalu
             </span>
-            <span
-              className="badge badge-neutral"
-              style={{ marginLeft: 'auto', fontSize: 11 }}
-              title={`OneVision v${APP_VERSION}`}
-            >
-              v{APP_VERSION}
-            </span>
+            <div className="dash-brand-actions">
+              <span
+                className="badge badge-neutral"
+                style={{ fontSize: 11 }}
+                title={`Picalu v${APP_VERSION}`}
+              >
+                v{APP_VERSION}
+              </span>
+              <button
+                type="button"
+                className="btn btn-sm btn-ghost btn-icon"
+                onClick={toggleTheme}
+                title={themeToggleLabel}
+                aria-label={themeToggleLabel}
+              >
+                <UiIcon name={resolvedTheme === 'dark' ? 'sun' : 'moon'} size={14} />
+              </button>
+            </div>
           </div>
           <div className="muted" style={{ fontSize: 12, marginTop: 3 }}>
             Private, on-device YouTube AI filter &amp; highlighter
@@ -171,15 +215,23 @@ export function DashboardApp(): React.JSX.Element {
           }}
         >
           <span style={{ fontWeight: 600, fontSize: 13 }}>
-            {masterEnabled ? 'OneVision is On' : 'Paused'}
+            {masterEnabled ? 'Picalu is On' : 'Paused'}
           </span>
-          <label className="switch">
+          <label
+            className="switch switch--power"
+            title={masterEnabled ? 'Pause Picalu' : 'Turn Picalu on'}
+          >
             <input
               type="checkbox"
+              aria-label={masterEnabled ? 'Disable Picalu' : 'Enable Picalu'}
               checked={masterEnabled}
               onChange={(e) => void toggleMaster(e.target.checked)}
             />
-            <span className="switch-track" />
+            <span className="switch-track">
+              <span className="switch-thumb" aria-hidden="true">
+                <UiIcon name="power" size={11} />
+              </span>
+            </span>
           </label>
         </div>
 
@@ -301,6 +353,28 @@ export function DashboardApp(): React.JSX.Element {
               <UiIcon name="file-text" size={13} />
               <span>Privacy &amp; Legal</span>
             </button>
+            <div className="dash-links-row">
+              <a
+                href={REPO_URL}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="btn btn-sm btn-ghost dash-repo-btn"
+                title="Open Picalu GitHub repository"
+              >
+                <UiIcon name="github" size={14} />
+                <span>GitHub</span>
+              </a>
+              <a
+                href={ISSUES_URL}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="btn btn-sm btn-ghost btn-icon"
+                title="Report a bug on GitHub Issues"
+                aria-label="Report a bug on GitHub Issues"
+              >
+                <UiIcon name="bug" size={14} />
+              </a>
+            </div>
             <div className="dash-legal-disclaimer">
               Not affiliated with Google LLC or YouTube.
             </div>
@@ -412,12 +486,12 @@ export function DashboardApp(): React.JSX.Element {
                 <h3>Privacy &amp; Data Handling</h3>
                 <ul>
                   <li>
-                    Keyword matching and AI analysis run on your device. OneVision operates no
+                    Keyword matching and AI analysis run on your device. Picalu operates no
                     developer servers, contains no analytics, telemetry, or advertising, and sends
                     nothing to the developer.
                   </li>
                   <li>
-                    When you browse <code>www.youtube.com</code>, OneVision reads YouTube pages
+                    When you browse <code>www.youtube.com</code>, Picalu reads YouTube pages
                     (titles, channels, descriptions, tags, categories, captions/transcripts,
                     thumbnails, and—when watch-page visual filtering is active—downscaled video
                     frames analyzed in memory and never saved). Your rules, settings, cached
@@ -426,11 +500,11 @@ export function DashboardApp(): React.JSX.Element {
                     IndexedDB, Cache Storage, and minor UI state in <code>localStorage</code>).
                   </li>
                   <li>
-                    OneVision connects only to <strong>YouTube</strong> (<code>youtube.com</code>,{' '}
+                    Picalu connects only to <strong>YouTube</strong> (<code>youtube.com</code>,{' '}
                     <code>i.ytimg.com</code>) to fetch public video info, captions, and thumbnails
                     (some <code>youtube.com</code> requests include your browser&apos;s YouTube
                     cookies; thumbnail requests do not; a browser network rule sets YouTube&apos;s
-                    Origin/Referer on OneVision&apos;s own background requests only) and, if you
+                    Origin/Referer on Picalu&apos;s own background requests only) and, if you
                     choose to download a Smart AI model pack in the Chrome Web Store build, to{' '}
                     <strong>Hugging Face</strong> (<code>huggingface.co</code>,{' '}
                     <code>*.huggingface.co</code>, <code>*.hf.co</code>), which receives your IP
@@ -484,9 +558,9 @@ export function DashboardApp(): React.JSX.Element {
               <section className="legal-modal-section">
                 <h3>Source-Available License &amp; Third-Party Open-Source Libraries</h3>
                 <p>
-                  OneVision is source-available (not open source) under the PolyForm Noncommercial
-                  License 1.0.0; packaged Chrome Web Store distributions are governed by the OneVision
-                  Terms of Use. OneVision bundles third-party open-source runtime libraries including{' '}
+                  Picalu is source-available (not open source) under the PolyForm Noncommercial
+                  License 1.0.0; packaged Chrome Web Store distributions are governed by the Picalu
+                  Terms of Use. Picalu bundles third-party open-source runtime libraries including{' '}
                   <code>@huggingface/transformers</code> (Apache-2.0), <code>onnxruntime-web</code>{' '}
                   &amp; <code>onnxruntime-common</code> (MIT), <code>React</code>,{' '}
                   <code>ReactDOM</code> &amp; <code>scheduler</code> (MIT), and{' '}

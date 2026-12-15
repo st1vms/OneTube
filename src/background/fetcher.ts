@@ -529,7 +529,7 @@ function upsertCardMetaCache(videoId: string, incoming: CardVideoMetadata): Card
  * Chrome automatically attaches `Origin: chrome-extension://<id>` to POST fetches from
  * the extension service worker, which YouTube's Innertube endpoints reject with HTTP 403.
  * Register dynamic declarativeNetRequest header rules narrowed to ONLY the exact endpoints
- * OneVision uses (`player`, `next`, `get_transcript`, `timedtext`) and strictly scoped to our
+ * Picalu uses (`player`, `next`, `get_transcript`, `timedtext`) and strictly scoped to our
  * own extension (`initiatorDomains: [chrome.runtime.id]`) so user tabs are never affected.
  */
 export function ensureYouTubeInnertubeHeaderRule(): Promise<void> {
@@ -548,6 +548,28 @@ export function ensureYouTubeInnertubeHeaderRule(): Promise<void> {
         chrome.declarativeNetRequest.ResourceType.XMLHTTPREQUEST,
         chrome.declarativeNetRequest.ResourceType.OTHER,
       ];
+      if (chrome.declarativeNetRequest.getDynamicRules) {
+        const existingRules = await chrome.declarativeNetRequest.getDynamicRules();
+        const expectedFilters = new Map<number, string>([
+          [YT_DNR_PLAYER_RULE_ID, '||www.youtube.com/youtubei/v1/player'],
+          [YT_DNR_TIMEDTEXT_RULE_ID, '||www.youtube.com/api/timedtext'],
+          [YT_DNR_NEXT_RULE_ID, '||www.youtube.com/youtubei/v1/next'],
+          [YT_DNR_TRANSCRIPT_RULE_ID, '||www.youtube.com/youtubei/v1/get_transcript'],
+        ]);
+        const alreadyRegistered =
+          expectedFilters.size === YT_DNR_RULE_IDS.length &&
+          YT_DNR_RULE_IDS.every((id) => {
+            const match = existingRules.find((r) => r.id === id);
+            return Boolean(
+              match &&
+                match.condition?.urlFilter === expectedFilters.get(id) &&
+                match.condition?.initiatorDomains?.includes(extDomain)
+            );
+          });
+        if (alreadyRegistered) {
+          return;
+        }
+      }
       const innertubeHeaders: chrome.declarativeNetRequest.ModifyHeaderInfo[] = [
         {
           header: 'origin',
@@ -645,7 +667,7 @@ export function ensureYouTubeInnertubeHeaderRule(): Promise<void> {
 }
 
 /**
- * Unregisters all dynamic YouTube DNR header rules when OneVision is paused,
+ * Unregisters all dynamic YouTube DNR header rules when Picalu is paused,
  * before first-run consent, or while Page-Data-Only mode is active.
  */
 export async function removeYouTubeDnrRules(): Promise<void> {
@@ -657,6 +679,13 @@ export async function removeYouTubeDnrRules(): Promise<void> {
     return;
   }
   try {
+    if (chrome.declarativeNetRequest.getDynamicRules) {
+      const existingRules = await chrome.declarativeNetRequest.getDynamicRules();
+      const targetIds = new Set<number>(YT_DNR_RULE_IDS);
+      if (!existingRules.some((r) => targetIds.has(r.id))) {
+        return;
+      }
+    }
     await chrome.declarativeNetRequest.updateDynamicRules({
       removeRuleIds: [...YT_DNR_RULE_IDS],
     });

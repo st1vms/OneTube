@@ -2,7 +2,7 @@ import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import packageJson from '../../package.json';
-import { PRIVACY_POLICY_URL, TERMS_OF_USE_URL } from '../../src/shared/legal';
+import { ISSUES_URL, PRIVACY_POLICY_URL, REPO_URL, TERMS_OF_USE_URL } from '../../src/shared/legal';
 import type { UiSnapshotResponse } from '../../src/shared/messages';
 import { STORAGE_KEYS } from '../../src/shared/storage';
 import {
@@ -12,6 +12,7 @@ import {
   type Rule,
 } from '../../src/shared/types';
 import { DashboardApp } from '../../src/ui/dashboard/App';
+import { THEME_STORAGE_KEY } from '../../src/ui/shared/theme';
 
 (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -86,6 +87,7 @@ describe('Dashboard Right-Hand Guide & Tips Side Panel', () => {
 
   beforeEach(() => {
     window.localStorage.clear();
+    delete document.documentElement.dataset.theme;
     container = document.createElement('div');
     document.body.appendChild(container);
   });
@@ -97,6 +99,8 @@ describe('Dashboard Right-Hand Guide & Tips Side Panel', () => {
       });
       root = null;
     }
+    window.localStorage.clear();
+    delete document.documentElement.dataset.theme;
     container.remove();
     vi.restoreAllMocks();
   });
@@ -113,7 +117,7 @@ describe('Dashboard Right-Hand Guide & Tips Side Panel', () => {
     });
 
     const sidebar = container.querySelector('.dash-sidebar')!;
-    expect(sidebar.textContent).toContain('OneVision');
+    expect(sidebar.textContent).toContain('Picalu');
     expect(sidebar.textContent).toContain(`v${packageJson.version}`);
     expect(sidebar.textContent).toContain('Not affiliated with Google LLC or YouTube.');
 
@@ -616,7 +620,7 @@ describe('Dashboard Right-Hand Guide & Tips Side Panel', () => {
 
     const assertAllButtonsHaveIcons = (contextLabel: string) => {
       const controls = [
-        ...container.querySelectorAll<HTMLElement>('button, label.btn'),
+        ...container.querySelectorAll<HTMLElement>('button, label.btn, a.btn'),
       ];
       expect(controls.length).toBeGreaterThan(0);
       for (const ctrl of controls) {
@@ -1030,12 +1034,17 @@ describe('Dashboard Right-Hand Guide & Tips Side Panel', () => {
     expect(cardText).toContain('Low-Traffic mode');
     expect(cardText).toContain('Turn On when');
     expect(cardText).toContain('Turn Off when');
+    expect(cardText).toContain('request captions for the video you are watching from within the YouTube page');
+    expect(cardText).toContain('Live Rule Sandbox lookups you start');
+    expect(cardText).not.toContain('zero background youtube.com API or caption lookups');
 
     // Guide & Tips panel on Smart AI tab includes synchronized YouTube Requests & Privacy section
     const guideText = container.querySelector('#dash-guide-panel')?.textContent ?? '';
     expect(guideText).toContain('YouTube Requests & Privacy');
     expect(guideText).toContain('Page-Data-Only mode');
     expect(guideText).toContain('Low-Traffic mode (Recommended)');
+    expect(guideText).toContain('request captions for the video you are watching from within the YouTube page');
+    expect(guideText).toContain('Live Rule Sandbox lookups you start');
 
     const pageDataToggle = container.querySelector<HTMLInputElement>(
       'input[aria-label="Page-Data-Only mode"]'
@@ -1053,9 +1062,10 @@ describe('Dashboard Right-Hand Guide & Tips Side Panel', () => {
       await Promise.resolve();
     });
     expect((store[STORAGE_KEYS.SETTINGS] as ExtensionSettings).pageDataOnlyMode).toBe(true);
-    expect(container.querySelector('.request-policy-card')?.textContent).toContain(
-      'Page-Data Only'
-    );
+    const updatedCardText = container.querySelector('.request-policy-card')?.textContent ?? '';
+    expect(updatedCardText).toContain('Page-Data Only');
+    expect(updatedCardText).toContain('No background lookups');
+    expect(updatedCardText).not.toContain('Zero youtube.com API calls');
     expect(container.querySelector('.request-policy-note')?.textContent).toContain(
       'i.ytimg.com'
     );
@@ -1083,5 +1093,111 @@ describe('Dashboard Right-Hand Guide & Tips Side Panel', () => {
     for (const btn of buttons) {
       expect(btn.querySelector('svg[data-ui-icon]')).not.toBeNull();
     }
+  });
+
+  it('renders the state-aware extension icon, Light/Dark theme switch, GitHub repo button, and Bug issues link in the Dashboard sidebar', async () => {
+    createMockChrome({ masterEnabled: true, aiEnabled: true }, { state: 'ready' });
+
+    root = createRoot(container);
+    await act(async () => {
+      root!.render(React.createElement(DashboardApp));
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    const sidebar = container.querySelector('.dash-sidebar')!;
+    expect(sidebar.querySelector('.status-dot')).toBeNull();
+    const brandIcon = sidebar.querySelector<HTMLImageElement>('img.brand-icon')!;
+    expect(brandIcon).not.toBeNull();
+    expect(brandIcon.getAttribute('src')).toContain('icon48.png');
+    expect(brandIcon.getAttribute('data-brand-icon-mode')).toBe('active');
+
+    // GitHub repository button & Bug issues icon link
+    const repoLink = sidebar.querySelector<HTMLAnchorElement>(`a[href="${REPO_URL}"]`)!;
+    const bugLink = sidebar.querySelector<HTMLAnchorElement>(`a[href="${ISSUES_URL}"]`)!;
+    expect(repoLink).not.toBeNull();
+    expect(repoLink.textContent).toContain('GitHub');
+    expect(repoLink.target).toBe('_blank');
+    expect(repoLink.rel).toContain('noopener');
+    expect(repoLink.querySelector('svg[data-ui-icon="github"]')).not.toBeNull();
+
+    expect(bugLink).not.toBeNull();
+    expect(bugLink.getAttribute('aria-label')).toBe('Report a bug on GitHub Issues');
+    expect(bugLink.target).toBe('_blank');
+    expect(bugLink.rel).toContain('noopener');
+    expect(bugLink.querySelector('svg[data-ui-icon="bug"]')).not.toBeNull();
+
+    // Theme toggle defaults to browser dark when matchMedia is absent -> clicking switches to light & persists
+    expect(document.documentElement.dataset.theme).toBeUndefined();
+    const toLightBtn = sidebar.querySelector<HTMLButtonElement>(
+      'button[aria-label="Switch to light mode"]'
+    )!;
+    expect(toLightBtn).not.toBeNull();
+    expect(toLightBtn.querySelector('svg[data-ui-icon="sun"]')).not.toBeNull();
+
+    await act(async () => {
+      toLightBtn.click();
+    });
+    expect(document.documentElement.dataset.theme).toBe('light');
+    expect(window.localStorage.getItem(THEME_STORAGE_KEY)).toBe('light');
+
+    const toDarkBtn = sidebar.querySelector<HTMLButtonElement>(
+      'button[aria-label="Switch to dark mode"]'
+    )!;
+    expect(toDarkBtn).not.toBeNull();
+    expect(toDarkBtn.querySelector('svg[data-ui-icon="moon"]')).not.toBeNull();
+
+    // Guide & Tips reflects updated 3-tab Popup, Light/Dark theme, and GitHub/Bug links
+    const guideText = container.querySelector('#dash-guide-panel')?.textContent ?? '';
+    expect(guideText).toContain('My Rules, New Rule, and Built-in Rules tabs');
+    expect(guideText).toContain('Light/Dark theme');
+    expect(guideText).toContain('GitHub and Bug buttons');
+  });
+
+  it('clearly links Live Rule Sandbox to the left rule editor without requiring saving first', async () => {
+    createMockChrome({ advancedMode: true }, { state: 'ready', visionReady: true });
+
+    root = createRoot(container);
+    await act(async () => {
+      root!.render(React.createElement(DashboardApp));
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    const getSandboxCard = () =>
+      [...container.querySelectorAll<HTMLElement>('.card')].find((c) =>
+        c.textContent?.includes('Live Rule Sandbox')
+      )!;
+
+    // 1. Before typing any keywords on the left, Sandbox explains left-panel linkage & Step 1/Step 2 without saving
+    const initialSandboxText = getSandboxCard().textContent ?? '';
+    expect(initialSandboxText).toContain('Add a New Topic on the left');
+    expect(initialSandboxText).toContain('no need to save it first');
+    expect(initialSandboxText).toContain('Step 1:');
+    expect(initialSandboxText).toContain('Type at least one topic or keyword in the left panel first');
+
+    const guideText = container.querySelector('#dash-guide-panel')?.textContent ?? '';
+    expect(guideText).toContain('Type any topics or keywords into the rule editor on the left (no need to save first)');
+
+    // 2. Typing keywords into the left textarea updates Sandbox live to show the unsaved draft keywords
+    const kwTextarea = container.querySelector<HTMLTextAreaElement>(
+      'textarea[placeholder*="spiders"]'
+    )!;
+    const nativeTextAreaSetter = Object.getOwnPropertyDescriptor(
+      window.HTMLTextAreaElement.prototype,
+      'value'
+    )?.set;
+    await act(async () => {
+      nativeTextAreaSetter?.call(kwTextarea, 'food, ramen');
+      kwTextarea.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+
+    const liveSandboxText = getSandboxCard().textContent ?? '';
+    expect(liveSandboxText).toContain('Testing live draft from left panel (unsaved):');
+    expect(liveSandboxText).toContain('food, ramen');
+    expect(liveSandboxText).not.toContain('Step 1:');
+    expect(liveSandboxText).not.toContain('Type at least one topic or keyword in the left panel first');
   });
 });

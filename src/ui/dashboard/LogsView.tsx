@@ -230,7 +230,7 @@ export function LogsView({
       const exported = await requestExportDiagnostics(redactionMode);
       if (!exported?.bundle?.summary) {
         throw new Error(
-          'Diagnostic bundle was empty — try reloading OneVision in chrome://extensions.'
+          'Diagnostic bundle was empty — try reloading Picalu in chrome://extensions.'
         );
       }
       const { filename, bundle } = exported;

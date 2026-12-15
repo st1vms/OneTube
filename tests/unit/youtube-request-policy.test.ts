@@ -283,7 +283,7 @@ describe('YouTube Request Minimization, Cookie Hygiene, Rate Limits & DNR Policy
   it('registers narrowed per-endpoint DNR header rules strictly for chrome.runtime.id (zero BLOCK rules) and unregisters cleanly', async () => {
     let dynamicRules: chrome.declarativeNetRequest.Rule[] = [];
     (globalThis as unknown as { chrome: unknown }).chrome = {
-      runtime: { id: 'test-onevision-ext-id' },
+      runtime: { id: 'test-picalu-ext-id' },
       declarativeNetRequest: {
         RuleActionType: { MODIFY_HEADERS: 'modifyHeaders', BLOCK: 'block' },
         HeaderOperation: { SET: 'set', REMOVE: 'remove' },
@@ -308,6 +308,22 @@ describe('YouTube Request Minimization, Cookie Hygiene, Rate Limits & DNR Policy
     expect(await areYouTubeDnrRulesRegistered()).toBe(true);
     expect(dynamicRules).toHaveLength(YT_DNR_RULE_IDS.length);
 
+    // Repeating ensure after a simulated SW wake skips redundant updateDynamicRules writes
+    await removeYouTubeDnrRules();
+    expect(dynamicRules).toHaveLength(0);
+    const updateSpy = (globalThis as unknown as {
+      chrome: { declarativeNetRequest: { updateDynamicRules: ReturnType<typeof vi.fn> } };
+    }).chrome.declarativeNetRequest.updateDynamicRules;
+    updateSpy.mockClear();
+
+    // Calling remove when already empty is a no-op
+    await removeYouTubeDnrRules();
+    expect(updateSpy).not.toHaveBeenCalled();
+
+    // First register calls updateDynamicRules once; clearing headerRuleInitPromise via remove wasn't done
+    await ensureYouTubeInnertubeHeaderRule();
+    expect(updateSpy).toHaveBeenCalledTimes(1);
+
     const urlFilters = dynamicRules.map((r) => r.condition.urlFilter).sort();
     expect(urlFilters).toEqual([
       '||www.youtube.com/api/timedtext',
@@ -319,13 +335,18 @@ describe('YouTube Request Minimization, Cookie Hygiene, Rate Limits & DNR Policy
     expect(urlFilters).not.toContain('||www.youtube.com/youtubei/v1/');
     for (const rule of dynamicRules) {
       expect(rule.action.type).toBe('modifyHeaders');
-      expect(rule.condition.initiatorDomains).toEqual(['test-onevision-ext-id']);
+      expect(rule.condition.initiatorDomains).toEqual(['test-picalu-ext-id']);
     }
 
     // Unregistering cleans up all 4 rules (used when paused, unconsented, or in Page-Data-Only mode)
     await removeYouTubeDnrRules();
     expect(dynamicRules).toHaveLength(0);
     expect(await areYouTubeDnrRulesRegistered()).toBe(false);
+
+    // Calling remove again when already unregistered does not invoke updateDynamicRules
+    updateSpy.mockClear();
+    await removeYouTubeDnrRules();
+    expect(updateSpy).not.toHaveBeenCalled();
   });
 
   it('passively harvests descriptionSnippet, isLive, and isAgeRestricted from YouTube feed JSON with zero extra network calls', () => {

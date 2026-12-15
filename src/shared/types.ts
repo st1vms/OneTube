@@ -114,7 +114,12 @@ export interface VideoCardInput {
   videoUrl: string;
   durationText?: string;
   metaText?: string;
-  priority: number; // 0 (highest) to 3 (lowest)
+  /** Visibility priority tier: 0 (active Watch/Short) -> 1 (visible viewport / next preloaded Short) -> 2 (near-viewport / sequence lookahead) -> 3 (off-screen / passed) */
+  priority: number;
+  /** 0-based reading order rank (top-to-bottom, left-to-right) within the current viewport/scan */
+  visualOrder?: number;
+  /** Monotonic viewport/scroll generation identifier from the scanner */
+  scanGen?: number;
 }
 
 export interface RuleMatch {
@@ -482,7 +487,7 @@ export interface DiagnosticExportSummary {
 
 export interface DiagnosticExportBundle {
   schemaVersion: '1.0' | '1.1';
-  app: 'OneVision';
+  app: 'Picalu';
   exportedAt: string;
   redactionMode: DiagnosticRedactionMode;
   disclaimer: string;

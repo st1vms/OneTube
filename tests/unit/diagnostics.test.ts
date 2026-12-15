@@ -199,7 +199,7 @@ describe('Diagnostic Logging, Sanitization & Privacy-Safe Export', () => {
     ];
 
     const baseEnv = {
-      extensionName: 'OneVision',
+      extensionName: 'Picalu',
       extensionVersion: APP_VERSION,
       buildMode: 'cws' as const,
       userAgent: 'Chrome/131',
@@ -355,7 +355,7 @@ describe('Diagnostic Logging, Sanitization & Privacy-Safe Export', () => {
     expect(full.recentActivity[0].matchedExcerpt).toBe('#privateKeyword');
 
     expect(buildDiagnosticExportFilename('redacted')).toMatch(
-      /^onevision-diagnostics-redacted-\d{8}-\d{6}\.json$/
+      /^picalu-diagnostics-redacted-\d{8}-\d{6}\.json$/
     );
   });
 
@@ -463,7 +463,7 @@ describe('Diagnostic Logging, Sanitization & Privacy-Safe Export', () => {
               const mode = String(msg.redactionMode);
               exportedModes.push(mode);
               return {
-                filename: `onevision-diagnostics-${mode}.json`,
+                filename: `picalu-diagnostics-${mode}.json`,
                 bundle: { summary: { totalEvents: 1 } },
               };
             }
@@ -610,7 +610,7 @@ describe('Diagnostic Logging, Sanitization & Privacy-Safe Export', () => {
           },
         },
         runtime: {
-          getManifest: vi.fn(() => ({ name: 'OneVision', version: '9.9.9-stale' })),
+          getManifest: vi.fn(() => ({ name: 'Picalu', version: '9.9.9-stale' })),
           sendMessage: vi.fn(async () => {
             throw new Error('SW unavailable in test');
           }),
@@ -626,7 +626,7 @@ describe('Diagnostic Logging, Sanitization & Privacy-Safe Export', () => {
 
   it('preserves Hide NSFW Content built-in metadata safely in redacted exports and factors it into diagnostic hints', () => {
     const baseEnv: DiagnosticEnvironmentSnapshot = {
-      extensionName: 'OneVision',
+      extensionName: 'Picalu',
       extensionVersion: APP_VERSION,
       buildMode: 'cws',
       userAgent: 'Chrome/134',
@@ -710,7 +710,7 @@ describe('Diagnostic Logging, Sanitization & Privacy-Safe Export', () => {
     expect(entry.data?.captionSegments).toBe('[omitted]');
 
     const baseEnv = {
-      extensionName: 'OneVision',
+      extensionName: 'Picalu',
       extensionVersion: '0.2.0',
       buildMode: 'cws' as const,
       userAgent: 'TestBrowser',
@@ -804,7 +804,7 @@ describe('Diagnostic Logging, Sanitization & Privacy-Safe Export', () => {
 
   it('strictly redacts structured video info labels (Game, Location, Entity) while keeping safe kind and video_info matchSource', () => {
     const baseEnv = {
-      extensionName: 'OneVision',
+      extensionName: 'Picalu',
       extensionVersion: '0.2.0',
       buildMode: 'cws' as const,
       userAgent: 'TestBrowser',
@@ -928,7 +928,7 @@ describe('Diagnostic Logging, Sanitization & Privacy-Safe Export', () => {
 
   it('preserves privacy-safe Shorts reel scan and ad detection diagnostic counters in redacted exports', () => {
     const baseEnv: Omit<DiagnosticEnvironmentSnapshot, 'rules'> = {
-      extensionName: 'OneVision',
+      extensionName: 'Picalu',
       extensionVersion: APP_VERSION,
       buildMode: 'cws',
       userAgent: 'Chrome/158',
@@ -1042,5 +1042,164 @@ describe('Diagnostic Logging, Sanitization & Privacy-Safe Export', () => {
     expect(redacted.events[2].data?.isCow).toBe(true);
     expect(redacted.events[2].data?.videoId).toMatch(/^vid_/);
     expect(JSON.stringify(redacted)).not.toContain('adVideo1234');
+  });
+
+  it('surfaces an actionable troubleshooting hint when WebGPU text embeddings fall back to WASM', () => {
+    const baseEnv: Omit<DiagnosticEnvironmentSnapshot, 'rules'> = {
+      extensionName: 'Picalu',
+      extensionVersion: APP_VERSION,
+      buildMode: 'cws',
+      userAgent: 'Chrome/134',
+      platform: 'Linux',
+      language: 'en-US',
+      hardwareConcurrency: 8,
+      deviceMemoryGb: 16,
+      crossOriginIsolated: true,
+      webgpu: { available: true },
+      modelStatus: {
+        state: 'ready',
+        buildMode: 'cws',
+        modelPack: 'multilingual-lite',
+        modelId: 'onnx-community/embeddinggemma-300m-ONNX + onnx-community/siglip2-base-patch16-224-ONNX',
+        activeBackend: 'webgpu',
+        textBackend: 'wasm',
+        wasmThreads: 4,
+        visionReady: true,
+        webgpuAvailable: true,
+        downloadProgress: 100,
+        bundledModels: [],
+      },
+      settings: { ...DEFAULT_SETTINGS },
+      cacheStats: { cachedVideos: 0, cachedRules: 0, logEntries: 0, diagnosticLogEntries: 1 },
+      transformersCache: { fileCount: 0, totalBytes: 0, files: [] },
+    };
+
+    const bundle = buildDiagnosticExportBundle({
+      redactionMode: 'redacted',
+      environment: baseEnv,
+      rules: [],
+      recentActivity: [],
+      eventsNewestFirst: [
+        {
+          ...createDiagnosticEntry(
+            'offscreen',
+            'model',
+            'warn',
+            'model_text_webgpu_parity_failed',
+            'WebGPU text embeddings failed accuracy verification; falling back to CPU (WASM)',
+            {
+              device: 'webgpu',
+              dtype: 'q4',
+              maxDrift: 0.187,
+              paddedSelfSim: 0.9999,
+              minPositive: 0.251,
+              maxNegative: 0.275,
+              reason: 'max_drift',
+            }
+          ),
+          id: 1,
+          timestamp: 5000,
+        },
+      ],
+      saltForTests: 'webgpu-fallback-salt',
+    });
+
+    expect(
+      bundle.summary.diagnosticHints.some((hint) =>
+        hint.includes('WebGPU text embeddings failed accuracy verification')
+      )
+    ).toBe(true);
+    expect(bundle.events[0].event).toBe('model_text_webgpu_parity_failed');
+    expect(bundle.events[0].data?.reason).toBe('max_drift');
+  });
+
+  it('surfaces a Retry Loading diagnostic hint on warmup timeouts and preserves anchor-cache metadata cleanly', () => {
+    const bundle = buildDiagnosticExportBundle({
+      redactionMode: 'redacted',
+      environment: {
+        extensionName: 'Picalu',
+        extensionVersion: '0.6.0',
+        buildMode: 'cws',
+        userAgent: 'TestBrowser',
+        platform: 'Linux',
+        language: 'en-US',
+        hardwareConcurrency: 4,
+        deviceMemoryGb: 8,
+        crossOriginIsolated: true,
+        webgpu: { available: false },
+        settings: {
+          ...DEFAULT_SETTINGS,
+          consentAccepted: true,
+          aiEnabled: true,
+          modelPack: 'multilingual-lite',
+        },
+        modelStatus: {
+          state: 'error',
+          buildMode: 'cws',
+          modelPack: 'multilingual-lite',
+          modelId: 'onnx-community/embeddinggemma-300m-ONNX',
+          activeBackend: 'keyword-only',
+          webgpuAvailable: false,
+          downloadProgress: 37,
+          error: 'EmbeddingGemma anchor warmup timed out after 300s',
+          bundledModels: [],
+          cachedPacks: ['multilingual-lite', 'text-only-lite'],
+        },
+        cacheStats: {
+          cachedVideos: 0,
+          cachedRules: 0,
+          logEntries: 0,
+          diagnosticLogEntries: 1,
+        },
+        transformersCache: { fileCount: 0, totalBytes: 0, files: [] },
+        runtimeState: {
+          offscreenReady: true,
+          hasOffscreenPort: true,
+          connectedYouTubeTabs: 1,
+          pendingOffscreenQueueDepth: 0,
+          inFlightVisualJobs: 0,
+          inFlightCaptionJobs: 0,
+          pass2Queues: {
+            meta: 0,
+            attr: 0,
+            visual: 0,
+            captions: 0,
+          },
+        },
+      },
+      rules: [],
+      recentActivity: [],
+      eventsNewestFirst: [
+        {
+          ...createDiagnosticEntry(
+            'offscreen',
+            'model',
+            'info',
+            'model_text_ready',
+            'Text encoder (onnx-community/embeddinggemma-300m-ONNX) warmed up',
+            {
+              device: 'wasm',
+              dtype: 'q4',
+              embeddingDim: 768,
+              anchorCount: 138,
+              uniqueAnchorCount: 130,
+              anchorsFromCache: true,
+              elapsedMs: 12,
+            }
+          ),
+          id: 1,
+          timestamp: 6000,
+        },
+      ],
+      saltForTests: 'warmup-hint-salt',
+    });
+
+    expect(
+      bundle.summary.diagnosticHints.some(
+        (hint) => hint.includes('Retry Loading') && hint.includes('cached startup anchors')
+      )
+    ).toBe(true);
+    expect(bundle.events[0].data?.anchorsFromCache).toBe(true);
+    expect(bundle.events[0].data?.uniqueAnchorCount).toBe(130);
   });
 });

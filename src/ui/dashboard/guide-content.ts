@@ -95,11 +95,15 @@ export const DASHBOARD_TAB_GUIDES: Record<DashboardTabKey, TabGuideSpec> = {
       },
       {
         id: 'what-gets-scanned',
-        title: 'What OneVision Scans',
+        title: 'What Picalu Scans',
         badge: 'Sources',
         badgeTone: 'neutral',
         defaultOpen: true,
         items: [
+          {
+            label: 'Visibility-first order',
+            text: 'Videos and Shorts are checked from top to bottom in the order you see them on screen (and re-prioritized live as you scroll). Direct keyword, channel, category, and 18+ matches apply instantaneously on the page while deeper Smart AI, description, thumbnail, and caption checks finish visible items before off-screen cards.',
+          },
           {
             label: 'Title & Channel',
             text: 'Primary signal across regular videos, Mix playlists, music videos, live streams, and Shorts. Shorts title matching binds to each video ID\'s authoritative metadata (preventing recycled reel titles from leaking across Shorts), while Title & Channel AI guards short acronyms and creator handles (like "*Tube" nicknames or slang tags) so unrelated titles do not misfire.',
@@ -131,7 +135,7 @@ export const DASHBOARD_TAB_GUIDES: Record<DashboardTabKey, TabGuideSpec> = {
         items: [
           {
             label: 'Built-in Rules selector',
-            text: 'Open the dedicated Built-in Rules tab in the left sidebar (or expand the collapsible Built-in Rules panel in the toolbar popup) to toggle maintained presets like Hide Ads in Shorts and Hide NSFW Content without cluttering My Topics.',
+            text: 'Open the dedicated Built-in Rules tab in the left sidebar (or switch to the Built-in Rules tab in the toolbar popup) to toggle maintained presets like Hide Ads in Shorts and Hide NSFW Content without cluttering My Topics.',
           },
           {
             label: 'Mix, Music & Live cards',
@@ -149,7 +153,7 @@ export const DASHBOARD_TAB_GUIDES: Record<DashboardTabKey, TabGuideSpec> = {
         items: [
           {
             label: 'Live Rule Sandbox',
-            text: 'Paste any YouTube /watch or /shorts URL to inspect exact per-source scores (Title, Channel Name, YouTube Category, Description & Tags, Thumbnail, Captions) before saving. Toggling Match Modalities checkboxes or Active Sandbox Sources re-evaluates live immediately. Captions evaluate for both Hide and Highlight rules using the same sustained-topic card scoring (plus /watch single-cue pause checks for Hide rules with Watch Playback enabled).',
+            text: 'Type any topics or keywords into the rule editor on the left (no need to save first), then paste a YouTube /watch or /shorts URL (or manual text/image) into the Live Rule Sandbox on the right to inspect exact per-source scores (Title, Channel Name, YouTube Category, Description & Tags, Thumbnail, Captions) before saving. Toggling Match Modalities checkboxes or Active Sandbox Sources re-evaluates live immediately. Captions evaluate for both Hide and Highlight rules using the same sustained-topic card scoring (plus /watch single-cue pause checks for Hide rules with Watch Playback enabled).',
           },
           {
             label: 'Per-rule modalities & surfaces',
@@ -168,7 +172,7 @@ export const DASHBOARD_TAB_GUIDES: Record<DashboardTabKey, TabGuideSpec> = {
     shortLabel: 'Built-in',
     heading: 'Using Built-in Rules',
     intro:
-      'Built-in Rules are ready-to-use filters maintained by OneVision. Toggle them here or from the collapsible Built-in Rules selector in the toolbar popup—updates apply live to open YouTube tabs.',
+      'Built-in Rules are ready-to-use filters maintained by Picalu. Toggle them here or from the Built-in Rules tab in the toolbar popup—updates apply live to open YouTube tabs.',
     sections: [
       {
         id: 'builtin-overview',
@@ -268,7 +272,7 @@ export const DASHBOARD_TAB_GUIDES: Record<DashboardTabKey, TabGuideSpec> = {
           },
           {
             label: 'Fast & Lightweight (Text Only)',
-            text: 'Smallest download (~209 MB) and lowest RAM usage for older laptops or when you only want text, channel, description, and caption matching.',
+            text: 'Smallest download (~209 MB) and lowest RAM usage for older laptops or when you only want text, channel, description, and caption matching. Shares downloaded EmbeddingGemma weights with Recommended (Smart & Visual), so both show as Installed once Recommended is downloaded and switch without re-downloading.',
           },
           {
             label: 'High Precision (q8 Text + WebGPU Visual)',
@@ -289,15 +293,15 @@ export const DASHBOARD_TAB_GUIDES: Record<DashboardTabKey, TabGuideSpec> = {
           },
           {
             label: 'Works offline after download & waits cleanly on startup',
-            text: 'Weights stay cached locally in browser Cache Storage. While Smart AI is downloading, initializing, or clearing its cache, OneVision shows the yellow-dot busy toolbar icon and pauses video, Shorts, and Watch checks so every evaluation waits until full Smart AI is ready (with no partial keyword-only checks).',
+            text: 'Weights stay cached locally in browser Cache Storage. While Smart AI is downloading, initializing, or clearing its cache, Picalu shows the yellow-dot busy toolbar icon and pauses video, Shorts, and Watch checks so every evaluation waits until full Smart AI is ready (with no partial keyword-only checks).',
           },
           {
-            label: 'Embedding cache',
-            text: 'Scored video, channel, and topic vectors are cached in IndexedDB so repeat visits resolve in milliseconds. Clear cached embeddings if you want to force fresh scoring.',
+            label: 'Embedding cache & Retry Loading',
+            text: 'Scored video, channel, and topic vectors—plus built-in AI startup anchor embeddings—are cached in IndexedDB so repeat visits and backend switches resolve quickly without recomputing static anchors. Use Clear Embedding Cache to force fresh scoring, or click Retry Loading if initialization fails.',
           },
           {
             label: 'Hardware & FPS (Advanced)',
-            text: 'Auto prefers WebGPU when available and falls back to WASM. Lower Watch Frame Sampling FPS (e.g. 0.5 FPS) to save battery, or raise it (up to 2.0 FPS) for faster visual Watch pauses.',
+            text: 'Auto prefers WebGPU when available, automatically verifies WebGPU text embedding accuracy at startup, and falls back to multi-threaded CPU (WASM) for text if a GPU driver produces inaccurate results (while keeping WebGPU available for visual scanning). Lower Watch Frame Sampling FPS (e.g. 0.5 FPS) to save battery, or raise it (up to 2.0 FPS) for faster visual Watch pauses.',
           },
         ],
       },
@@ -310,7 +314,7 @@ export const DASHBOARD_TAB_GUIDES: Record<DashboardTabKey, TabGuideSpec> = {
         items: [
           {
             label: 'Page-Data-Only mode',
-            text: 'Turn On to disable all background youtube.com API and caption lookups while browsing (and automatically unregister OneVision\'s header rule)—relying strictly on passive page data (titles, channels, page snippets, Live/18+ badges, passively loaded Watch/Shorts metadata & captions) plus optional thumbnails. Turn Off when you want OneVision to fetch full descriptions, tags, categories, and card captions for visible cards.',
+            text: 'Turn On to stop background youtube.com metadata and caption requests while browsing (and automatically unregister Picalu\'s header rule) so Picalu relies on data already loaded in the YouTube page (titles, channels, page snippets, Live/18+ badges, and Watch/Shorts metadata). In this mode, Picalu may still fetch thumbnails from i.ytimg.com, request captions for the video you are watching from within the YouTube page, and run Live Rule Sandbox lookups you start. Turn Off when you want Picalu to fetch full descriptions, tags, categories, and card captions for visible cards.',
           },
           {
             label: 'Low-Traffic mode (Recommended)',
@@ -318,7 +322,7 @@ export const DASHBOARD_TAB_GUIDES: Record<DashboardTabKey, TabGuideSpec> = {
           },
           {
             label: 'Built-in safeguards (always active)',
-            text: 'OneVision always prioritizes passive page data, enriches only cards near the viewport, stops background lookups immediately once a Hide rule matches, strips cookies from background card lookups, and backs off automatically on HTTP 429/503 rate limits.',
+            text: 'Picalu always prioritizes passive page data, enriches only cards near the viewport, stops background lookups immediately once a Hide rule matches, strips cookies from background card lookups, and backs off automatically on HTTP 429/503 rate limits.',
           },
         ],
       },
@@ -352,7 +356,7 @@ export const DASHBOARD_TAB_GUIDES: Record<DashboardTabKey, TabGuideSpec> = {
           },
           {
             label: 'Automated checks',
-            text: 'OneVision highlights actionable setup or runtime notices automatically (such as un-downloaded Smart AI packs, Text-Only mode with Thumbnail rules, worker memory resets, or DRM-protected Watch frames).',
+            text: 'Picalu highlights actionable setup or runtime notices automatically (such as un-downloaded Smart AI packs, Text-Only mode with Thumbnail rules, worker memory resets, or DRM-protected Watch frames).',
           },
         ],
       },
@@ -401,8 +405,12 @@ export const DASHBOARD_TAB_GUIDES: Record<DashboardTabKey, TabGuideSpec> = {
 
 export const GLOBAL_QUICK_TIPS: GuideItem[] = [
   {
-    label: 'Popup quick controls & toolbar icon states',
-    text: 'The OneVision toolbar icon reflects live status at a glance: blue when active, yellow-dot busy while Smart AI is downloading, loading, or clearing cache (checks pause cleanly until ready), and grey when OneVision is turned off. Click it on YouTube to see live "This page" rule-matched stats (or click "Open YouTube" from other tabs), toggle OneVision on/off, expand Built-in Rules (Hide Ads in Shorts, Hide NSFW Content), add or edit topics, or adjust sensitivity and sources.',
+    label: 'Popup tabs, theme & icon states',
+    text: 'The Picalu icon in the toolbar and UI header reflects live status at a glance: blue when active, yellow-dot busy while Smart AI is downloading, loading, or clearing cache (checks pause cleanly until ready), and grey when Picalu is turned off. Click the toolbar icon to see live "This page" counts (or "Open YouTube" from other tabs), switch across the My Rules, New Rule, and Built-in Rules tabs, or toggle Picalu, Light/Dark theme, and Advanced mode in the pinned footer.',
+  },
+  {
+    label: 'Light/Dark theme & GitHub links',
+    text: 'The Popup and Dashboard follow your browser\'s Light or Dark mode automatically. Click the Sun/Moon button (in the Popup footer or Dashboard sidebar header) to override it anytime. Use the GitHub and Bug buttons in the Popup footer or bottom-left Dashboard sidebar to visit the repository or report an issue.',
   },
   {
     label: 'Advanced mode',
@@ -410,10 +418,10 @@ export const GLOBAL_QUICK_TIPS: GuideItem[] = [
   },
   {
     label: 'On-device AI & YouTube request controls',
-    text: 'Before OneVision processes any YouTube page, a first-run notice explains what it reads, requests, and stores locally. Matching and AI run on your device with no developer servers or tracking; in Smart AI → YouTube Requests & Privacy you can also enable Page-Data-Only mode or tune Low-Traffic mode (on by default).',
+    text: 'Before Picalu processes any YouTube page, a first-run notice explains what it reads, requests, and stores locally. Matching and AI run on your device with no developer servers or tracking; in Smart AI → YouTube Requests & Privacy you can also enable Page-Data-Only mode or tune Low-Traffic mode (on by default).',
   },
   {
     label: 'Privacy & Legal',
-    text: 'Click "Privacy & Legal" at the bottom of the left sidebar anytime to review OneVision\'s non-affiliation disclaimer, privacy summary, links to the full Privacy Policy and Terms of Use, Gemma & SigLIP 2 model terms, source-available license, and third-party open-source library licenses.',
+    text: 'Click "Privacy & Legal" at the bottom of the left sidebar anytime to review Picalu\'s non-affiliation disclaimer, privacy summary, links to the full Privacy Policy and Terms of Use, Gemma & SigLIP 2 model terms, source-available license, and third-party open-source library licenses.',
   },
 ];

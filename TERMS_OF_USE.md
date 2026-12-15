@@ -1,14 +1,14 @@
-# OneVision Terms of Use
+# Picalu Terms of Use
 
 **Effective date:** December 14, 2026  
-**Last updated:** December 14, 2026  
+**Last updated:** December 15, 2026  
 **Publisher and licensor:** Stefano Raneri  
 **Contact:** stefano.maria.salvatore@gmail.com  
 **Governing law:** Italy (see Section 14)  
 
 ## 1. Acceptance of These Terms
 
-These Terms of Use ("Terms") are an agreement between you and Stefano Raneri ("we," "us," or "our") that governs your use of OneVision (the "Extension") as distributed through the Chrome Web Store or another official release channel identified in the OneVision repository. By installing or using the Extension, you agree to these Terms, including the use restrictions in Section 6. If you do not agree, do not install or use the Extension.
+These Terms of Use ("Terms") are an agreement between you and Stefano Raneri ("we," "us," or "our") that governs your use of Picalu (the "Extension") as distributed through the Chrome Web Store or another official release channel identified in the Picalu repository. By selecting "Agree and continue" on the Extension's first-run screen, or by otherwise using the Extension, you agree to these Terms, including the use restrictions in Section 6. If you do not agree, do not use the Extension and uninstall it.
 
 You must be old enough to use YouTube in your country. If you are under the age of majority where you live, you may use the Extension only with the permission of a parent or guardian.
 
@@ -16,15 +16,15 @@ Our Privacy Policy explains how the Extension handles information.
 
 ## 2. Relationship to the Source Code License
 
-The OneVision source code is published at github.com/st1vms/OneVision under the PolyForm Noncommercial License 1.0.0 (the "Source License"). The Source License governs your use of the source code and of any version you build from it, and CONTRIBUTING.md governs contributions. These Terms govern the packaged Extension we distribute. Nothing in these Terms limits any permission the Source License gives you, and the Source License does not give you any right to use the OneVision name or logo.
+The Picalu source code is published at github.com/st1vms/Picalu under the PolyForm Noncommercial License 1.0.0 (the "Source License"). The Source License governs your use of the source code and of any version you build from it, and CONTRIBUTING.md governs contributions. These Terms govern the packaged Extension we distribute. Nothing in these Terms limits any permission the Source License gives you, and the Source License does not give you any right to use the Picalu name or logo.
 
 ## 3. License to Use the Extension
 
-Subject to these Terms, we grant you a personal, worldwide, non-exclusive, non-transferable, royalty-free license, revocable as described in Section 11, to install and use the Extension for your own viewing, whether for personal purposes or within your work. Except as permitted by the Source License or by mandatory law, you may not sell, rent, sublicense, redistribute, or republish the packaged Extension, and you may not publish a modified version of it under the OneVision name or logo. Nothing in these Terms restricts rights you have under mandatory law, including the right to decompile software where necessary for interoperability.
+Subject to these Terms, we grant you a personal, worldwide, non-exclusive, non-transferable, royalty-free license, revocable as described in Section 11, to install and use the Extension for your own viewing, whether for personal purposes or within your work. Except as permitted by the Source License or by mandatory law, you may not sell, rent, sublicense, redistribute, or republish the packaged Extension, and you may not publish a modified version of it under the Picalu name or logo. Nothing in these Terms restricts rights you have under mandatory law, including the right to decompile software where necessary for interoperability.
 
 ## 4. YouTube and Other Third-Party Services
 
-The Extension works with YouTube, a service operated by Google LLC. OneVision is an independent extension and is not affiliated with, endorsed by, or sponsored by Google LLC or YouTube. YouTube is a trademark of Google LLC.
+The Extension works with YouTube, a service operated by Google LLC. Picalu is an independent extension and is not affiliated with, endorsed by, or sponsored by Google LLC or YouTube. YouTube is a trademark of Google LLC.
 
 Your use of YouTube remains subject to YouTube's Terms of Service and Google's Privacy Policy, and you are responsible for using YouTube, including with the Extension, in accordance with them. YouTube may change its website at any time, and those changes may cause features of the Extension to stop working or to work differently. We do not control YouTube, Hugging Face, or any other third-party service and are not responsible for them.
 
@@ -57,11 +57,11 @@ You agree not to use the Extension (a) in violation of any law or of YouTube's T
 
 ## 8. Intellectual Property
 
-The OneVision name, logo, icons, and user-interface design belong to Stefano Raneri, and the Extension is protected by copyright owned by us and our licensors. Third-party software and AI models remain the property of their owners and are licensed under their own terms. Apart from the rights expressly granted in these Terms and in the Source License, no rights are granted to you, including any right to use the OneVision name or logo.
+The Picalu name, logo, icons, and user-interface design belong to Stefano Raneri, and the Extension is protected by copyright owned by us and our licensors. Third-party software and AI models remain the property of their owners and are licensed under their own terms. Apart from the rights expressly granted in these Terms and in the Source License, no rights are granted to you, including any right to use the Picalu name or logo.
 
 ## 9. Feedback
 
-If you send us ideas, suggestions, or bug reports, we may use them to improve OneVision without any obligation to you. Code contributions to the repository are governed by CONTRIBUTING.md.
+If you send us ideas, suggestions, or bug reports, we may use them to improve Picalu without any obligation to you. Code contributions to the repository are governed by CONTRIBUTING.md.
 
 ## 10. Paid Features and Advertising
 
@@ -97,7 +97,7 @@ These Terms are governed by the laws of Italy, excluding their conflict-of-law r
 
 **15.3 No waiver.** A failure or delay in enforcing any provision is not a waiver of it.
 
-**15.4 Assignment.** You may not transfer your rights under these Terms. We may transfer these Terms to a company or other person that takes over OneVision, provided that your rights under these Terms are not reduced as a result.
+**15.4 Assignment.** You may not transfer your rights under these Terms. We may transfer these Terms to a company or other person that takes over Picalu, provided that your rights under these Terms are not reduced as a result.
 
 ## 16. Contact
 

@@ -130,6 +130,8 @@ export type SwToOffscreenMessage =
       tabId: number;
       ruleSetHash: string;
       video: VideoCardInput;
+      /** Explicit worker queue priority override (Pass 2A metadata vs Pass 1) */
+      workerPriority?: number;
       thumbnailBase64?: string;
       thumbnailFramesBase64?: string[];
       resetSettled?: boolean;
@@ -139,6 +141,8 @@ export type SwToOffscreenMessage =
       tabId: number;
       ruleSetHash: string;
       video: VideoCardInput;
+      /** Explicit worker queue priority override */
+      workerPriority?: number;
       thumbnailBase64: string;
       thumbnailFramesBase64?: string[];
     }
@@ -147,6 +151,8 @@ export type SwToOffscreenMessage =
       tabId: number;
       ruleSetHash: string;
       video: VideoCardInput;
+      /** Explicit worker queue priority override */
+      workerPriority?: number;
       captionSegments: CardCaptionSegment[];
       captionLanguage?: string;
     }

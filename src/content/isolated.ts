@@ -46,10 +46,12 @@ let currentUserRules: Rule[] = [];
 let currentEffectiveRules: Rule[] = [];
 let consentAccepted = false;
 let isolatedRuntimeStarted = false;
+let mainWorldListenerAttached = false;
 let mainWorldActivationRequested = false;
 let hasReceivedInitialRules = false;
 let modelLoading = false;
 let currentSettings: ExtensionSettings = { ...DEFAULT_SETTINGS };
+const preDispatchedEarlyShortIds = new Set<string>();
 
 function isScannerExecutionEnabled(): boolean {
   return (
@@ -349,6 +351,20 @@ function clearSpaNavTimer(): void {
   }
 }
 
+function syncLocalFastPathConfigs(effectiveEnabled = isScannerExecutionEnabled()): void {
+  const activeRules = effectiveEnabled && hasAcceptedConsent(currentSettings) ? currentEffectiveRules : [];
+  const aiEnabled = Boolean(effectiveEnabled && currentSettings.aiEnabled);
+  feedScanner.setLocalFastPathConfig(activeRules, aiEnabled);
+  sidebarScanner.setLocalFastPathConfig(activeRules, aiEnabled);
+  shortsScanner.setLocalFastPathConfig(activeRules, aiEnabled);
+}
+
+function attachMainWorldMessageListener(): void {
+  if (mainWorldListenerAttached) return;
+  mainWorldListenerAttached = true;
+  window.addEventListener('message', handleMainWorldMessage);
+}
+
 function clearStorageFallbackTimer(): void {
   if (storageFallbackTimer !== null) {
     window.clearTimeout(storageFallbackTimer);
@@ -390,6 +406,8 @@ function applyRulesOrSettingsUpdate(
   currentRuleSetHash = nextRuleSetHash;
   contentDiag.setEnabled(nextConsented && (currentSettings.diagnosticLoggingEnabled ?? true));
 
+  const scannerEnabled = isScannerExecutionEnabled();
+  syncLocalFastPathConfigs(scannerEnabled);
   if (isReconnectNoop) {
     // Port reconnected after MV3 service worker idle sleep with unchanged rules/settings:
     // avoid resetting already-evaluated masks/shelves (prevents periodic unhide flicker),
@@ -401,7 +419,7 @@ function applyRulesOrSettingsUpdate(
     return;
   }
 
-  const effectiveEnabled = nextConsented && currentSettings.masterEnabled && !modelLoading;
+  const effectiveEnabled = scannerEnabled;
   resetPageInferenceStats();
   feedScanner.onRulesOrSettingsUpdated(currentRuleSetHash, effectiveEnabled);
   sidebarScanner.onRulesOrSettingsUpdated(currentRuleSetHash, effectiveEnabled);
@@ -494,10 +512,11 @@ function connectPort(): void {
       handleSwMessage(msg);
     });
     nextPort.onDisconnect.addListener(() => {
-      // Guard against an older port's delayed disconnect clobbering a freshly reconnected port
+      // Guard against an older port's delayed disconnect clobbering a freshly reconnected port.
+      // Leave idle/suspended MV3 ports closed until this tab becomes visible or sends a message,
+      // preventing an endless 30s SW wake/sleep refresh loop.
       if (port === nextPort) {
         port = null;
-        scheduleReconnect(500);
       }
     });
   } catch {
@@ -552,6 +571,7 @@ function activateRoute(force = false): void {
   }
 
   const scannerEnabled = isScannerExecutionEnabled();
+  syncLocalFastPathConfigs(scannerEnabled);
   if (route === 'feed') {
     feedScanner.start(currentRuleSetHash, scannerEnabled);
     if (pendingCardInteractionMetaByVideo.size > 0) {
@@ -581,6 +601,9 @@ function activateRoute(force = false): void {
       watchMonitor.onCaptionTracksReceived(videoId, tracks);
     }
   } else if (route === 'shorts') {
+    for (const [videoId, meta] of pendingVideoMetaByVideo) {
+      shortsScanner.ingestVideoMeta(videoId, meta);
+    }
     shortsScanner.start(
       currentRuleSetHash,
       scannerEnabled,
@@ -645,6 +668,38 @@ function handleMainWorldMessage(event: MessageEvent): void {
     pendingVideoMetaByVideo.set(data.videoId, mergedMeta);
     shortsScanner.ingestVideoMeta(data.videoId, mergedMeta);
     watchMonitor.ingestVideoMeta(data.videoId, mergedMeta);
+    if (
+      !isolatedRuntimeStarted &&
+      isScannerExecutionEnabled() &&
+      classifyYouTubeRoute(window.location.pathname) === 'shorts' &&
+      !mergedMeta.isAd &&
+      !preDispatchedEarlyShortIds.has(data.videoId)
+    ) {
+      const urlShortMatch = /^\/shorts\/([a-zA-Z0-9_-]{11})/.exec(window.location.pathname);
+      if (urlShortMatch?.[1] === data.videoId) {
+        preDispatchedEarlyShortIds.add(data.videoId);
+        sendVideoBatch([
+          {
+            videoId: data.videoId,
+            surface: 'shorts',
+            title: mergedMeta.title || '',
+            channelName: mergedMeta.channelName || '',
+            description: mergedMeta.description,
+            tags: mergedMeta.tags,
+            category: mergedMeta.category,
+            structuredInfo: mergedMeta.structuredInfo,
+            isLive: mergedMeta.isLive,
+            isAgeRestricted: mergedMeta.isAgeRestricted,
+            metadataFromPage: mergedMeta.metadataFromPage,
+            thumbnailUrl: `https://i.ytimg.com/vi/${data.videoId}/hqdefault.jpg`,
+            videoUrl: `https://www.youtube.com/shorts/${data.videoId}`,
+            priority: 0,
+            visualOrder: 0,
+            scanGen: 0,
+          },
+        ]);
+      }
+    }
   } else if (data.type === 'SHORTS_SEQUENCE_ITEMS' && Array.isArray(data.items)) {
     const byId = new Map(pendingShortsSequenceItems.map((it) => [it.videoId, it]));
     for (const item of data.items) {
@@ -767,8 +822,8 @@ function startIsolatedRuntime(): void {
   if (isolatedRuntimeStarted || !consentAccepted) return;
   isolatedRuntimeStarted = true;
 
-  // Listen for caption tracks, payloads & transcripts posted from MAIN world bridge
-  window.addEventListener('message', handleMainWorldMessage);
+  // Ensure MAIN-world listener is attached (may already be listening from document_start)
+  attachMainWorldMessageListener();
 
   window.addEventListener('yt-navigate-start', (event) => {
     const detail = (
@@ -843,9 +898,20 @@ function startIsolatedRuntime(): void {
 
   if (typeof chrome !== 'undefined' && chrome.runtime?.onMessage) {
     chrome.runtime.onMessage.addListener(
-      (msg: { type?: string } | null, _sender, sendResponse: (res: unknown) => void) => {
+      (
+        msg: { type?: string; message?: SwToContentMessage } | null,
+        _sender,
+        sendResponse: (res: unknown) => void
+      ) => {
         if (msg?.type === 'YTAI_GET_PAGE_STATS') {
           sendResponse(consentAccepted ? collectLivePageStats() : null);
+          return false;
+        }
+        if (msg?.type === 'YTAI_SW_BROADCAST' && msg.message) {
+          handleSwMessage(msg.message);
+          if (!document.hidden && !port) {
+            connectPort();
+          }
           return false;
         }
         return undefined;
@@ -868,8 +934,11 @@ function startIsolatedRuntime(): void {
 
 function activateAfterConsent(): void {
   consentAccepted = true;
-  // Activate MAIN-world bridge immediately at document_start so post-consent fetch/XHR hooks are ready
+  // Attach listener, activate MAIN-world bridge, and pre-warm SW/offscreen port at document_start
+  // so SW initialization & early metadata capture run in parallel with YouTube HTML parsing.
+  attachMainWorldMessageListener();
   requestMainWorldActivate();
+  connectPort();
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', () => startIsolatedRuntime(), { once: true });
   } else {
@@ -904,6 +973,11 @@ if (typeof chrome !== 'undefined' && chrome.storage?.onChanged) {
         if (rulesChange) {
           currentUserRules = normalizeRules(rulesChange.newValue);
         }
+        currentEffectiveRules = getEffectiveRules(currentUserRules, nextSettings);
+        currentRuleSetHash = computeEffectiveRuleSetHash(currentUserRules, nextSettings);
+        hasReceivedInitialRules = true;
+        contentDiag.setEnabled(nextSettings.diagnosticLoggingEnabled ?? true);
+        syncLocalFastPathConfigs();
         activateAfterConsent();
       }
       return;
@@ -960,12 +1034,18 @@ if (typeof chrome !== 'undefined' && chrome.storage?.onChanged) {
 // Fail-closed first-run consent check before reading or touching any YouTube page
 if (typeof chrome !== 'undefined' && chrome.storage?.local?.get) {
   void chrome.storage.local
-    .get(STORAGE_KEYS.SETTINGS)
+    .get([STORAGE_KEYS.SETTINGS, STORAGE_KEYS.RULES])
     .then((data) => {
       const raw = data?.[STORAGE_KEYS.SETTINGS] as Partial<ExtensionSettings> | undefined;
       const loadedSettings: ExtensionSettings = { ...DEFAULT_SETTINGS, ...(raw ?? {}) };
       currentSettings = loadedSettings;
       if (hasAcceptedConsent(loadedSettings)) {
+        currentUserRules = normalizeRules(data?.[STORAGE_KEYS.RULES]);
+        currentEffectiveRules = getEffectiveRules(currentUserRules, loadedSettings);
+        currentRuleSetHash = computeEffectiveRuleSetHash(currentUserRules, loadedSettings);
+        hasReceivedInitialRules = true;
+        contentDiag.setEnabled(loadedSettings.diagnosticLoggingEnabled ?? true);
+        syncLocalFastPathConfigs();
         activateAfterConsent();
       }
     })

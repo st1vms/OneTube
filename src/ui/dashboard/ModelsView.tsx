@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { MODEL_CATALOG } from '../../shared/model-catalog';
+import { MODEL_CATALOG, resolveModelPackCardState } from '../../shared/model-catalog';
 import { saveSettings } from '../../shared/storage';
 import type {
   CacheStats,
@@ -190,7 +190,8 @@ function friendlyStatusCopy(status: ModelStatus, aiEnabled: boolean): {
     case 'error':
       return {
         title: 'Smart AI ran into a snag',
-        detail: 'Word matching is still working normally. You can retry setting up Smart AI below.',
+        detail:
+          'Word matching is still working normally. Click Retry Loading below or choose another mode.',
         badgeText: 'Needs attention',
         badgeClass: 'badge-hide',
       };
@@ -351,6 +352,22 @@ export function ModelsView({
   const isPackInstalled = (packId: ModelPackId) =>
     isPackBundled(packId) || cachedPacks.includes(packId);
   const hasAnyInstalledPack = packs.some((p) => isPackInstalled(p.id));
+  const packCardStates = packs.map((pack) => ({
+    pack,
+    state: resolveModelPackCardState({
+      pack,
+      selectedPackId: settings.modelPack,
+      aiEnabled: settings.aiEnabled,
+      modelStatus,
+      isDeleting,
+      isModelBusy,
+      busyAction,
+      hasAnyInstalledPack,
+    }),
+  }));
+  const selectedPackCardState =
+    packCardStates.find((entry) => entry.pack.id === settings.modelPack)?.state ??
+    packCardStates[0]?.state;
   const canDeleteModels =
     !isDeleting &&
     busyAction === null &&
@@ -777,8 +794,32 @@ export function ModelsView({
         )}
 
         {modelStatus.error && (
-          <div className="banner banner-warn">
-            <strong>Details:</strong> {modelStatus.error}
+          <div
+            className="banner banner-warn"
+            style={{
+              display: 'flex',
+              justifyContent: 'space-between',
+              alignItems: 'center',
+              flexWrap: 'wrap',
+              gap: 10,
+            }}
+          >
+            <div style={{ flex: '1 1 260px', minWidth: 0 }}>
+              <strong>Details:</strong> {modelStatus.error}
+            </div>
+            {settings.aiEnabled && modelStatus.state === 'error' && (
+              <button
+                type="button"
+                className="btn btn-sm btn-primary"
+                disabled={isModelBusy || busyAction !== null}
+                onClick={() => void handleSelectAndDownload(settings.modelPack)}
+              >
+                <UiIcon name="refresh-cw" size={13} />
+                <span>
+                  {selectedPackCardState?.isInstalled ? 'Retry Loading' : 'Retry Download'}
+                </span>
+              </button>
+            )}
           </div>
         )}
 
@@ -813,16 +854,11 @@ export function ModelsView({
                 }
               }}
             >
-              {packs.map((pack) => {
+              {packCardStates.map(({ pack, state: cardState }) => {
                 const copy = FRIENDLY_PACK_COPY[pack.id];
-                const suffix = isPackBundled(pack.id)
-                  ? 'Built-in'
-                  : isPackInstalled(pack.id)
-                    ? 'Installed'
-                    : `Download ~${pack.estimatedDownloadMb} MB`;
                 return (
                   <option key={pack.id} value={pack.id}>
-                    {copy.title} ({suffix})
+                    {copy.title} ({cardState.dropdownSuffix})
                   </option>
                 );
               })}
@@ -867,68 +903,23 @@ export function ModelsView({
           )}
         </div>
         <div className="grid-2">
-          {packs.map((pack) => {
+          {packCardStates.map(({ pack, state: cardState }) => {
             const copy = FRIENDLY_PACK_COPY[pack.id];
-            const isSelected = settings.modelPack === pack.id;
-            const isBundled = isPackBundled(pack.id);
-            const isInstalled = isPackInstalled(pack.id);
-            const isReadyActive =
-              isSelected &&
-              settings.aiEnabled &&
-              modelStatus.state === 'ready' &&
-              (!pack.supportsVision || Boolean(modelStatus.visionReady));
-            const needsVisionRetry =
-              isSelected &&
-              settings.aiEnabled &&
-              modelStatus.state === 'ready' &&
-              pack.supportsVision &&
-              !modelStatus.visionReady;
-            const isLoadingThis =
-              isSelected &&
-              (modelStatus.state === 'downloading' || modelStatus.state === 'loading');
-            const isPausedThis = isSelected && modelStatus.state === 'paused';
-
-            const buttonLabel = isDeleting
-              ? 'Deleting models...'
-              : isReadyActive
-                ? 'Active'
-                : isPausedThis
-                  ? `Resume Download (${modelStatus.downloadProgress}%)`
-                  : needsVisionRetry
-                    ? 'Retry Vision Setup'
-                    : isLoadingThis
-                      ? modelStatus.state === 'loading'
-                        ? `Switching (${modelStatus.downloadProgress}%)...`
-                        : `Downloading (${modelStatus.downloadProgress}%)...`
-                      : isBundled
-                        ? hasAnyInstalledPack
-                          ? 'Switch to Built-in Mode'
-                          : 'Use Built-in Mode'
-                        : isInstalled
-                          ? 'Switch to this Model'
-                          : hasAnyInstalledPack
-                            ? 'Download & Switch'
-                            : 'Download & Use';
-
-            const buttonIcon: UiIconName =
-              isDeleting || isLoadingThis
-                ? 'loader'
-                : isReadyActive
-                  ? 'check'
-                  : isPausedThis
-                    ? 'play'
-                    : needsVisionRetry
-                      ? 'refresh-cw'
-                      : isBundled
-                        ? hasAnyInstalledPack
-                          ? 'arrow-left-right'
-                          : 'zap'
-                        : isInstalled
-                          ? 'arrow-left-right'
-                          : 'download';
-            const buttonSpin = isDeleting || isLoadingThis;
-
-            const buttonDisabled = isReadyActive || isModelBusy || busyAction !== null;
+            const {
+              isSelected,
+              isBundled,
+              isInstalled,
+              isReadyActive,
+              isLoadingThis,
+              isPausedThis,
+              statusBadge,
+              statusBadgeClass,
+              buttonLabel,
+              buttonIcon,
+              buttonSpin,
+              buttonDisabled,
+              installedBadgeTooltip,
+            } = cardState;
 
             return (
               <div
@@ -959,16 +950,17 @@ export function ModelsView({
                   </p>
                   <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
                     <span className="badge badge-highlight">{copy.tag}</span>
-                    {isReadyActive && <span className="badge badge-success">Active</span>}
-                    {isPausedThis && (
-                      <span className="badge badge-warn">
-                        Paused ({modelStatus.downloadProgress}%)
-                      </span>
+                    {statusBadge && (
+                      <span className={`badge ${statusBadgeClass}`}>{statusBadge}</span>
                     )}
                     {isBundled ? (
                       <span className="badge badge-success">Built-in Offline</span>
                     ) : (
-                      isInstalled && <span className="badge badge-success">Installed</span>
+                      isInstalled && (
+                        <span className="badge badge-success" title={installedBadgeTooltip}>
+                          Installed
+                        </span>
+                      )
                     )}
                   </div>
                 </div>
@@ -1022,9 +1014,9 @@ export function ModelsView({
               <span>YouTube Requests &amp; Privacy</span>
             </div>
             <div className="muted" style={{ fontSize: 12, marginTop: 4, lineHeight: 1.45 }}>
-              OneVision relies on passive YouTube page data first, sends background card lookups
+              Picalu relies on passive YouTube page data first, sends background card lookups
               without cookies, only enriches visible cards, and applies automatic rate limits.
-              Tune how much background enrichment OneVision performs while you browse.
+              Tune how much background enrichment Picalu performs while you browse.
             </div>
           </div>
           <span
@@ -1059,13 +1051,13 @@ export function ModelsView({
                       settings.pageDataOnlyMode ? 'badge-success' : 'badge-neutral'
                     }`}
                   >
-                    {settings.pageDataOnlyMode ? 'Zero youtube.com API calls' : 'Off by default'}
+                    {settings.pageDataOnlyMode ? 'No background lookups' : 'Off by default'}
                   </span>
                 </div>
                 <div className="muted" style={{ fontSize: 12, marginTop: 4, lineHeight: 1.45 }}>
                   Stops all background <code>www.youtube.com</code> metadata and caption requests
                   while browsing Feed, Search, Up Next, Shorts, and Watch, and automatically
-                  unregisters OneVision&apos;s header rule while enabled.
+                  unregisters Picalu&apos;s header rule while enabled.
                 </div>
               </div>
               <label
@@ -1093,10 +1085,12 @@ export function ModelsView({
                   <span>Turn On when</span>
                 </span>
                 <span>
-                  You want zero background <code>youtube.com</code> API or caption lookups, the
-                  lowest possible network footprint and rate-limit risk, and fastest scrolling.
-                  OneVision still evaluates titles, channels, page snippets, Live &amp; 18+ badges,
-                  passively loaded Watch/Shorts metadata &amp; captions, and optional thumbnails.
+                  You want to stop background <code>www.youtube.com</code> lookups while browsing for
+                  the lowest network footprint, lowest rate-limit risk, and fastest scrolling.
+                  Picalu relies on data already loaded in the YouTube page (titles, channels, page
+                  snippets, Live &amp; 18+ badges, and Watch/Shorts metadata) and may still fetch
+                  thumbnails from <code>i.ytimg.com</code>, request captions for the video you are
+                  watching from within the YouTube page, and run Live Rule Sandbox lookups you start.
                 </span>
               </div>
               <div className="request-tradeoff-col">
@@ -1105,7 +1099,7 @@ export function ModelsView({
                   <span>Turn Off when</span>
                 </span>
                 <span>
-                  You want OneVision to look up full video descriptions, uploader tags, YouTube
+                  You want Picalu to look up full video descriptions, uploader tags, YouTube
                   categories, and card captions for visible cards whenever YouTube&apos;s feed HTML
                   does not include them.
                 </span>
@@ -1198,7 +1192,7 @@ export function ModelsView({
               <select
                 className="select"
                 value={settings.backendPreference}
-                disabled={isDeleting}
+                disabled={isDeleting || modelStatus.state === 'downloading'}
                 onChange={(e) =>
                   void updateSetting({ backendPreference: e.target.value as HardwareBackend })
                 }

@@ -13,6 +13,12 @@ import {
 } from '../shared/description-utils';
 import { DiagnosticBuffer } from '../shared/diagnostics';
 import {
+  compareEvalQueueItems,
+  mapPass1WorkerPriority,
+  mapPass2SecondaryWorkerPriority,
+  mergeVisibilityRank,
+} from '../shared/eval-priority';
+import {
   clearEmbeddingCache,
   getChannelEmbeddingsBatch,
   getRuleEmbedding,
@@ -24,6 +30,7 @@ import {
 import type { OffscreenToSwMessage, SwToOffscreenMessage } from '../shared/messages';
 import { getModelPack } from '../shared/model-catalog';
 import { isEvaluationPausedForModelState } from '../shared/model-lifecycle';
+import { evaluateStage0Deterministic } from '../shared/stage0-fastpath';
 import { computeKeywordsHash, computeRuleSetHash } from '../shared/storage';
 import { meetsThreshold } from '../shared/text-matcher';
 import {
@@ -105,6 +112,9 @@ interface QueuedJob {
   priority: number;
   tabId: number;
   enqueuedAt: number;
+  enqueueSeq?: number;
+  scanGen?: number;
+  visualOrder?: number;
   message:
     | Extract<SwToOffscreenMessage, { type: 'EVALUATE_VIDEO_JOB' }>
     | Extract<SwToOffscreenMessage, { type: 'EVALUATE_VIDEO_VISUAL_JOB' }>
@@ -115,6 +125,8 @@ interface QueuedJob {
     | Extract<SwToOffscreenMessage, { type: 'TEST_RULE_PREVIEW' }>
     | WatchCaptionSemanticChunkMessage;
 }
+
+let nextWorkerEnqueueSeq = 1;
 
 function safeIdb<T>(promise: Promise<T>, fallback: T, timeoutMs = 4000): Promise<T> {
   return new Promise<T>((resolve) => {
@@ -147,6 +159,7 @@ function safeIdb<T>(promise: Promise<T>, fallback: T, timeoutMs = 4000): Promise
 let loaderPaths: LoaderPaths | null = null;
 let engine: LoadedEngine | null = null;
 let loadGeneration = 0;
+let activeInitPromise: Promise<void> | null = null;
 let isEngineInitializing = false;
 let activeDownloader: ModelPackDownloader | null = null;
 let previousReadyPackId: ModelPackId | null = null;
@@ -585,24 +598,34 @@ async function disposeEngineSafely(
 async function initEngine(downloadIfMissing: boolean): Promise<void> {
   if (!loaderPaths) return;
   const myGen = ++loadGeneration;
+  const prevInit = activeInitPromise;
   if (currentSettings.aiEnabled) {
     isEngineInitializing = true;
     purgeVideoEvaluationJobs();
   }
 
-  try {
-    if (activeDownloader) {
-      const staleDownloader = activeDownloader;
-      activeDownloader = null;
-      try {
-        await staleDownloader.cancel();
-      } catch {
-        // Ignore abort errors
+  const run = (async () => {
+    try {
+      if (activeDownloader) {
+        const staleDownloader = activeDownloader;
+        activeDownloader = null;
+        try {
+          await staleDownloader.cancel();
+        } catch {
+          // Ignore abort errors
+        }
+        if (myGen !== loadGeneration) return;
       }
-      if (myGen !== loadGeneration) return;
-    }
 
-    if (!currentSettings.aiEnabled) {
+      if (prevInit) {
+        await Promise.race([
+          prevInit.catch(() => {}),
+          new Promise<void>((resolve) => setTimeout(resolve, 5000)),
+        ]);
+        if (myGen !== loadGeneration) return;
+      }
+
+      if (!currentSettings.aiEnabled) {
       isEngineInitializing = false;
       if (engine) {
         const prevEngine = engine;
@@ -798,11 +821,18 @@ async function initEngine(downloadIfMissing: boolean): Promise<void> {
         updateStatus(status);
       }
     }
-  } finally {
-    if (myGen === loadGeneration) {
-      isEngineInitializing = false;
+    } finally {
+      if (myGen === loadGeneration) {
+        isEngineInitializing = false;
+      }
     }
-  }
+  })().finally(() => {
+    if (activeInitPromise === run) {
+      activeInitPromise = null;
+    }
+  });
+  activeInitPromise = run;
+  return run;
 }
 
 const MAX_VISUAL_QUEUE_PER_TAB = 300;
@@ -826,6 +856,7 @@ function mergeQueuedVideoInputs(prev: VideoCardInput, next: VideoCardInput): Vid
         ? prev.channelName
         : next.channelName || prev.channelName;
   const mergedStructuredInfo = mergeStructuredVideoInfo(prev.structuredInfo, next.structuredInfo);
+  const rank = mergeVisibilityRank(prev, next);
   return {
     ...prev,
     ...next,
@@ -845,25 +876,34 @@ function mergeQueuedVideoInputs(prev: VideoCardInput, next: VideoCardInput): Vid
       Boolean(prev.isOfficialMusicTrack || next.isOfficialMusicTrack) || undefined,
     isAgeRestricted:
       Boolean(prev.isAgeRestricted || next.isAgeRestricted) || undefined,
-    priority: Math.min(prev.priority, next.priority),
+    priority: rank.priority,
+    visualOrder: rank.visualOrder,
+    scanGen: rank.scanGen,
   };
 }
 
 function sortJobQueue(): void {
-  jobQueue.sort((a, b) => {
-    if (a.priority !== b.priority) return a.priority - b.priority;
-    // Within the same card priority band, evaluate the newest scrolled-into-view batch first (LIFO)
-    // while keeping cards dispatched inside the same ~120ms batch in natural top-to-bottom order!
-    const aBatch = Math.floor(a.enqueuedAt / 120);
-    const bBatch = Math.floor(b.enqueuedAt / 120);
-    if (a.priority >= 2 && aBatch !== bBatch) {
-      return bBatch - aBatch;
-    }
-    return a.enqueuedAt - b.enqueuedAt;
-  });
+  jobQueue.sort((a, b) =>
+    compareEvalQueueItems(
+      {
+        priority: a.priority,
+        scanGen: a.scanGen,
+        visualOrder: a.visualOrder,
+        enqueueSeq: a.enqueueSeq ?? 0,
+      },
+      {
+        priority: b.priority,
+        scanGen: b.scanGen,
+        visualOrder: b.visualOrder,
+        enqueueSeq: b.enqueueSeq ?? 0,
+      }
+    )
+  );
 }
 
 function enqueueJob(job: QueuedJob): void {
+  const incomingSeq = job.enqueueSeq ?? nextWorkerEnqueueSeq++;
+  job.enqueueSeq = incomingSeq;
   // Drop stale duplicate live frame jobs for same videoId so live sampling never backs up
   if (job.message.type === 'EVALUATE_FRAME_JOB') {
     for (let i = jobQueue.length - 1; i >= 0; i--) {
@@ -910,14 +950,24 @@ function enqueueJob(job: QueuedJob): void {
         existing.video.videoId === incoming.video.videoId &&
         existing.ruleSetHash === incoming.ruleSetHash
       ) {
+        const prevGen = existingJob.scanGen ?? 0;
+        const nextGen = job.scanGen ?? 0;
+        const mergedVideo = mergeQueuedVideoInputs(existing.video, incoming.video);
         existingJob.message = {
           ...incoming,
-          video: mergeQueuedVideoInputs(existing.video, incoming.video),
+          video: mergedVideo,
+          workerPriority: incoming.workerPriority ?? existing.workerPriority,
           thumbnailBase64: incoming.thumbnailBase64 ?? existing.thumbnailBase64,
           resetSettled: Boolean(existing.resetSettled || incoming.resetSettled) || undefined,
         };
-        existingJob.priority = Math.min(existingJob.priority, job.priority);
+        existingJob.priority =
+          nextGen > prevGen ? job.priority : Math.min(existingJob.priority, job.priority);
+        existingJob.scanGen = mergedVideo.scanGen ?? (nextGen > prevGen ? job.scanGen : existingJob.scanGen);
+        existingJob.visualOrder = mergedVideo.visualOrder ?? existingJob.visualOrder;
         existingJob.enqueuedAt = job.enqueuedAt;
+        if (nextGen > prevGen || job.priority < existingJob.priority) {
+          existingJob.enqueueSeq = incomingSeq;
+        }
         sortJobQueue();
         void drainQueue();
         return;
@@ -934,13 +984,23 @@ function enqueueJob(job: QueuedJob): void {
         existing.video.videoId === incoming.video.videoId &&
         existing.ruleSetHash === incoming.ruleSetHash
       ) {
+        const prevGen = existingJob.scanGen ?? 0;
+        const nextGen = job.scanGen ?? 0;
+        const mergedVideo = mergeQueuedVideoInputs(existing.video, incoming.video);
         existingJob.message = {
           ...incoming,
-          video: mergeQueuedVideoInputs(existing.video, incoming.video),
+          video: mergedVideo,
+          workerPriority: incoming.workerPriority ?? existing.workerPriority,
           thumbnailBase64: incoming.thumbnailBase64 || existing.thumbnailBase64,
         };
-        existingJob.priority = Math.min(existingJob.priority, job.priority);
+        existingJob.priority =
+          nextGen > prevGen ? job.priority : Math.min(existingJob.priority, job.priority);
+        existingJob.scanGen = mergedVideo.scanGen ?? (nextGen > prevGen ? job.scanGen : existingJob.scanGen);
+        existingJob.visualOrder = mergedVideo.visualOrder ?? existingJob.visualOrder;
         existingJob.enqueuedAt = job.enqueuedAt;
+        if (nextGen > prevGen || job.priority < existingJob.priority) {
+          existingJob.enqueueSeq = incomingSeq;
+        }
         sortJobQueue();
         void drainQueue();
         return;
@@ -957,16 +1017,26 @@ function enqueueJob(job: QueuedJob): void {
         existing.video.videoId === incoming.video.videoId &&
         existing.ruleSetHash === incoming.ruleSetHash
       ) {
+        const prevGen = existingJob.scanGen ?? 0;
+        const nextGen = job.scanGen ?? 0;
+        const mergedVideo = mergeQueuedVideoInputs(existing.video, incoming.video);
         existingJob.message = {
           ...incoming,
-          video: mergeQueuedVideoInputs(existing.video, incoming.video),
+          video: mergedVideo,
+          workerPriority: incoming.workerPriority ?? existing.workerPriority,
           captionSegments:
             incoming.captionSegments.length >= existing.captionSegments.length
               ? incoming.captionSegments
               : existing.captionSegments,
         };
-        existingJob.priority = Math.min(existingJob.priority, job.priority);
+        existingJob.priority =
+          nextGen > prevGen ? job.priority : Math.min(existingJob.priority, job.priority);
+        existingJob.scanGen = mergedVideo.scanGen ?? (nextGen > prevGen ? job.scanGen : existingJob.scanGen);
+        existingJob.visualOrder = mergedVideo.visualOrder ?? existingJob.visualOrder;
         existingJob.enqueuedAt = job.enqueuedAt;
+        if (nextGen > prevGen || job.priority < existingJob.priority) {
+          existingJob.enqueueSeq = incomingSeq;
+        }
         sortJobQueue();
         void drainQueue();
         return;
@@ -1020,22 +1090,25 @@ async function drainQueue(): Promise<void> {
             message: Extract<SwToOffscreenMessage, { type: 'EVALUATE_VIDEO_JOB' }>;
           },
         ];
-        // Coalesce up to 2–3 videos when text runs on CPU WASM (or 4 on WebGPU)
-        // while keeping Sandbox/Watch jobs responsive!
+        // Strictly preserve priority boundaries and keep the very first active/top-visible cards
+        // responsive without waiting for off-screen cards to pad the micro-batch.
         const maxBatchJobs =
-          engine?.textBackend === 'wasm'
-            ? engine.wasmThreads > 1
-              ? 3
-              : 2
-            : MICRO_BATCH_MAX_JOBS;
+          next.priority === 0
+            ? 1
+            : next.priority === 2 &&
+                (next.visualOrder ?? 99) < 4 &&
+                engine?.textBackend === 'wasm'
+              ? 2
+              : engine?.textBackend === 'wasm'
+                ? engine.wasmThreads > 1
+                  ? 3
+                  : 2
+                : MICRO_BATCH_MAX_JOBS;
         while (batch.length < maxBatchJobs && jobQueue.length > 0) {
           const head = jobQueue[0];
           if (
             head.message.type === 'EVALUATE_VIDEO_JOB' &&
-            (head.priority <= next.priority + 1 ||
-              (engine?.textBackend === 'webgpu' &&
-                next.priority >= 5 &&
-                head.priority <= next.priority + 2)) &&
+            head.priority === next.priority &&
             head.message.ruleSetHash === next.message.ruleSetHash
           ) {
             batch.push(
@@ -1187,7 +1260,6 @@ async function processVideoJobBatch(
   const activeEngineStart = engine;
   const aiEnabled = Boolean(activeEngineStart && currentSettings.aiEnabled);
   const effectiveHash = currentRuleSetHash;
-  const emptyRuleEmbeddings = new Map<string, RuleEmbeddingBundle>();
 
   for (const job of batch) {
     const { message } = job;
@@ -1230,73 +1302,27 @@ async function processVideoJobBatch(
       continue;
     }
 
-    const rawTitleTrimmed = video.title.trim();
-    const titleOnly = rawTitleTrimmed === video.videoId ? '' : rawTitleTrimmed;
-    const titleHash = computeTitleCacheHash(titleOnly);
-    const combinedText = [titleOnly, video.channelName].filter(Boolean).join(' — ');
-    const sanitizedDesc = sanitizeVideoDescription(video.description);
-    const cleanTags = sanitizeVideoTags(video.tags, video.description);
-    const isOfficialMusicTrack = Boolean(
-      video.isOfficialMusicTrack || isAutoGeneratedArtTrackDescription(video.description)
+    const titleHash = computeTitleCacheHash(
+      video.title.trim() === video.videoId ? '' : video.title.trim()
     );
-    const nonStructuredTags = filterNonStructuredTags(cleanTags, {
-      category: video.category,
-      isLive: video.isLive,
-      isMix: video.isMix,
-      isOfficialMusicTrack,
-      videoId: video.videoId,
-    });
 
-    // Stage 0 fast path BEFORE IDB or MiniLM inference!
-    const detResult = evaluateRulesHybrid({
-      videoId: video.videoId,
-      surface: video.surface,
+    // Stage 0 fast path BEFORE IDB or MiniLM inference (shared logic with content fast path)!
+    const stage0Out = evaluateStage0Deterministic({
+      video,
+      rules: currentRules,
       ruleSetHash: effectiveHash,
-      combinedText,
-      titleText: titleOnly,
-      channelText: video.channelName,
-      descriptionLines: sanitizedDesc.lines,
-      tags: cleanTags,
-      category: video.category,
-      structuredInfo: video.structuredInfo,
-      isLive: video.isLive,
-      isMix: video.isMix,
-      isOfficialMusicTrack,
-      isAgeRestricted: video.isAgeRestricted,
-      rules: surfaceRules,
-      ruleEmbeddingsMap: emptyRuleEmbeddings,
+      aiEnabled,
       inferenceMs: Math.max(0, Math.round(performance.now() - start)),
-      fromCache: false,
     });
-
-    // When Smart AI is active, defer deterministic description/tag hits on AI-enabled rules
-    // (threshold < 96%) until MiniLM corroboration embeddings are evaluated so crowded SEO
-    // tag stuffing (e.g. live-action K-dramas stuffing "anime" tags) never short-circuits Stage 0.
-    let stage0Result = detResult;
-    if (aiEnabled && detResult.allMatches.length > 0) {
-      const ruleById = new Map(surfaceRules.map((r) => [r.id, r]));
-      const authoritativeMatches = detResult.allMatches.filter((m) => {
-        if (
-          m.matchSource === 'title' ||
-          m.matchSource === 'channel' ||
-          m.matchSource === 'category' ||
-          m.matchSource === 'video_info' ||
-          m.matchSource === 'age_restricted'
-        ) {
-          return true;
-        }
-        const matchedRule = ruleById.get(m.ruleId);
-        return matchedRule !== undefined && matchedRule.threshold >= 0.96;
-      });
-      if (authoritativeMatches.length !== detResult.allMatches.length) {
-        stage0Result = {
-          ...detResult,
-          allMatches: authoritativeMatches,
-          topFilter: authoritativeMatches.find((m) => m.ruleType === 'filter') ?? null,
-          topHighlighter: authoritativeMatches.find((m) => m.ruleType === 'highlighter') ?? null,
-        };
-      }
-    }
+    const {
+      titleOnly,
+      combinedText,
+      sanitizedDesc,
+      cleanTags,
+      nonStructuredTags,
+      fullDetResult: detResult,
+      authoritativeResult: stage0Result,
+    } = stage0Out;
 
     if (stage0Result.allMatches.length > 0) {
       recordSettledRuleMatches(cardKey, stage0Result.allMatches);
@@ -3677,6 +3703,23 @@ self.onmessage = (event: MessageEvent<WorkerInbound>) => {
         if (currentSettings.aiEnabled) {
           isEngineInitializing = true;
           purgeVideoEvaluationJobs();
+          const pack = getModelPack(currentSettings.modelPack);
+          updateStatus({
+            ...currentStatus,
+            state: 'loading',
+            modelPack: currentSettings.modelPack,
+            modelId: pack.repoId,
+            activeBackend: 'keyword-only',
+            visionReady: false,
+            downloadProgress: 2,
+            downloadFile: backendChanged
+              ? 'Switching hardware backend & reloading Smart AI...'
+              : 'Reloading Smart AI...',
+            loadPhase: 'initializing_text',
+            downloadDetails: undefined,
+            warning: undefined,
+            error: undefined,
+          });
         }
         void initEngine(false);
       }
@@ -3971,9 +4014,12 @@ self.onmessage = (event: MessageEvent<WorkerInbound>) => {
     case 'EVALUATE_VIDEO_JOB': {
       if (isVideoEvalBlockedByModelLoad()) break;
       enqueueJob({
-        priority: msg.video.priority,
+        priority: msg.workerPriority ?? mapPass1WorkerPriority(msg.video.priority),
         tabId: msg.tabId,
         enqueuedAt: Date.now(),
+        enqueueSeq: nextWorkerEnqueueSeq++,
+        scanGen: msg.video.scanGen,
+        visualOrder: msg.video.visualOrder,
         message: msg,
       });
       break;
@@ -3981,14 +4027,15 @@ self.onmessage = (event: MessageEvent<WorkerInbound>) => {
 
     case 'EVALUATE_VIDEO_VISUAL_JOB': {
       if (isVideoEvalBlockedByModelLoad()) break;
-      // Unmasked viewport cards (priority <= 2) run at priority 6 so visible thumbnails evaluate
-      // right after Pass 1 text (2/3) & viewport Pass 2A metadata (5), instead of waiting behind
-      // dozens of off-screen Pass 2A metadata jobs (7). Off-screen visual stays at priority + 10.
-      const visualPriority = msg.video.priority <= 2 ? 6 : msg.video.priority + 10;
+      const visualPriority =
+        msg.workerPriority ?? mapPass2SecondaryWorkerPriority(msg.video.priority, false);
       enqueueJob({
         priority: visualPriority,
         tabId: msg.tabId,
         enqueuedAt: Date.now(),
+        enqueueSeq: nextWorkerEnqueueSeq++,
+        scanGen: msg.video.scanGen,
+        visualOrder: msg.video.visualOrder,
         message: msg,
       });
       break;
@@ -3996,12 +4043,15 @@ self.onmessage = (event: MessageEvent<WorkerInbound>) => {
 
     case 'EVALUATE_VIDEO_CAPTIONS_JOB': {
       if (isVideoEvalBlockedByModelLoad()) break;
-      // Viewport cards evaluate captions at priority 6 (alongside Pass 2B visual); off-screen at priority + 10
-      const captionPriority = msg.video.priority <= 2 ? 6 : msg.video.priority + 10;
+      const captionPriority =
+        msg.workerPriority ?? mapPass2SecondaryWorkerPriority(msg.video.priority, false);
       enqueueJob({
         priority: captionPriority,
         tabId: msg.tabId,
         enqueuedAt: Date.now(),
+        enqueueSeq: nextWorkerEnqueueSeq++,
+        scanGen: msg.video.scanGen,
+        visualOrder: msg.video.visualOrder,
         message: msg,
       });
       break;

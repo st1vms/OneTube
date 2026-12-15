@@ -11,6 +11,7 @@ import { HighlightShelfController } from '../../src/content/renderers/highlight-
 import {
   applyRevealedBlockedState,
   createMaskOverlayElement,
+  mountMaskOnCard,
 } from '../../src/content/renderers/mask-overlay';
 import { WatchOverlayController } from '../../src/content/renderers/watch-overlay';
 import { CardSurfaceScanner } from '../../src/content/scanners/feed-scanner';
@@ -2548,7 +2549,7 @@ describe('Preloaded Shorts Scanner', () => {
     expect(detectShortsAdReason(reelCssHidden)).toBeNull();
     expect(detectShortsAdReason(reelOpacityZero)).toBeNull();
 
-    // Masked COW ad reel STILL detects sibling #ads-overlay even when OneVision's stylesheet sets
+    // Masked COW ad reel STILL detects sibling #ads-overlay even when Picalu's stylesheet sets
     // visibility:hidden + opacity:0 on #ads-overlay while masked
     expect(detectShortsAdReason(reelMaskedCow)).toBe('cow_sibling_selector');
 
@@ -5293,12 +5294,12 @@ describe('Feed Card Masking, Multi-Filter Support & Hover Isolation', () => {
       scanner.scanNow();
       expect(dispatched).toHaveLength(1);
 
-      // User scrolls onto the card -> priority drops 3 -> 2 -> MUST promote to SW!
+      // User scrolls onto the card -> priority drops 3 -> 1 -> MUST promote to SW!
       isNearViewport = true;
       scanner.scanNow();
       expect(dispatched).toHaveLength(2);
       expect(dispatched[1].videoId).toBe('STM1CP0i0Ao');
-      expect(dispatched[1].priority).toBe(2);
+      expect(dispatched[1].priority).toBe(1);
 
       // Visual check finishes cleanly without match -> markVisualEvaluated
       scanner.markVisualEvaluated('STM1CP0i0Ao', 'hash-anime');
@@ -7859,7 +7860,7 @@ describe('Feed Card Masking, Multi-Filter Support & Hover Isolation', () => {
       expect(nativeSlot.querySelector('.ytai-shelf-native-host')?.firstElementChild).toBe(modernLockup);
       expect(modernLockup.getAttribute('data-ytai-relocated')).toBe('true');
       expect(modernLockup.hasAttribute('data-ytai-deduped')).toBe(false);
-      // Native preview iframe is NOT injected by OneVision — YouTube's own hover preview controller handles it!
+      // Native preview iframe is NOT injected by Picalu — YouTube's own hover preview controller handles it!
       expect(nativeSlot.querySelector('.ytai-shelf-preview-iframe')).toBeNull();
       const parentHoverSpy = vi.fn();
       feedGrid.addEventListener('mouseover', parentHoverSpy);
@@ -9783,6 +9784,443 @@ describe('Feed Card Masking, Multi-Filter Support & Hover Isolation', () => {
       expect(listEl.scrollTop).toBe(112);
     } finally {
       scanner.stop();
+    }
+  });
+});
+
+describe('Visibility-First Top-to-Bottom Ordering & 0ms Stage 0 Fast Path', () => {
+  it('orders visible grid cards top-to-bottom left-to-right before near-below, near-above, and far off-screen cards', () => {
+    document.body.innerHTML = `
+      <div id="feed-mount"></div>
+      <ytd-rich-grid-renderer>
+        <div id="contents">
+          <ytd-rich-item-renderer id="c-far-above">
+            <a id="video-title-link" href="/watch?v=farAbove001" title="Far Above">Far Above</a>
+          </ytd-rich-item-renderer>
+          <ytd-rich-item-renderer id="c-near-above">
+            <a id="video-title-link" href="/watch?v=nearAbove01" title="Near Above">Near Above</a>
+          </ytd-rich-item-renderer>
+          <ytd-rich-item-renderer id="c-row1-right">
+            <a id="video-title-link" href="/watch?v=row1Right01" title="Row 1 Right">Row 1 Right</a>
+          </ytd-rich-item-renderer>
+          <ytd-rich-item-renderer id="c-row2-left">
+            <a id="video-title-link" href="/watch?v=row2Left001" title="Row 2 Left">Row 2 Left</a>
+          </ytd-rich-item-renderer>
+          <ytd-rich-item-renderer id="c-row1-left">
+            <a id="video-title-link" href="/watch?v=row1Left001" title="Row 1 Left">Row 1 Left</a>
+          </ytd-rich-item-renderer>
+          <ytd-rich-item-renderer id="c-far-below">
+            <a id="video-title-link" href="/watch?v=farBelow001" title="Far Below">Far Below</a>
+          </ytd-rich-item-renderer>
+          <ytd-rich-item-renderer id="c-near-below">
+            <a id="video-title-link" href="/watch?v=nearBelow01" title="Near Below">Near Below</a>
+          </ytd-rich-item-renderer>
+        </div>
+      </ytd-rich-grid-renderer>
+    `;
+
+    const setRect = (id: string, top: number, bottom: number, left: number, right: number) => {
+      const el = document.getElementById(id)!;
+      el.getBoundingClientRect = () =>
+        ({ top, bottom, left, right, width: right - left, height: bottom - top }) as DOMRect;
+    };
+    setRect('c-far-above', -900, -680, 0, 320);
+    setRect('c-near-above', -200, 0, 0, 320);
+    setRect('c-row1-left', 100, 320, 0, 320);
+    setRect('c-row1-right', 105, 325, 340, 660);
+    setRect('c-row2-left', 360, 580, 0, 320);
+    setRect('c-near-below', 900, 1120, 0, 320);
+    setRect('c-far-below', 2200, 2420, 0, 320);
+
+    const dispatched: VideoCardInput[] = [];
+    const scanner = new CardSurfaceScanner({
+      surface: 'feed',
+      cardSelector: 'ytd-rich-item-renderer',
+      scanRootResolver: () => document.querySelector('ytd-rich-grid-renderer'),
+      mountResolver: () => document.getElementById('feed-mount'),
+      onRequestEvaluate: (batch) => dispatched.push(...batch),
+    });
+
+    try {
+      scanner.start('hash-vis', true);
+      expect(dispatched.map((v) => v.videoId)).toEqual([
+        'row1Left001',
+        'row1Right01',
+        'row2Left001',
+        'nearBelow01',
+        'nearAbove01',
+        'farBelow001',
+        'farAbove001',
+      ]);
+      expect(dispatched.slice(0, 3).map((v) => v.priority)).toEqual([1, 1, 1]);
+      expect(dispatched.slice(3, 5).map((v) => v.priority)).toEqual([2, 2]);
+      expect(dispatched.slice(5).map((v) => v.priority)).toEqual([3, 3]);
+      expect(dispatched.map((v) => v.visualOrder)).toEqual([0, 1, 2, 3, 4, 5, 6]);
+    } finally {
+      scanner.stop();
+    }
+  });
+
+  it('orders Shorts evaluation strictly as active -> next preloaded -> sequence -> already-passed above active', () => {
+    document.body.innerHTML = `
+      <ytd-shorts id="shorts-container">
+        <div id="reels">
+          <ytd-reel-video-renderer id="reel-passed" data-video-id="passedVid01">
+            <h2>Passed Short</h2>
+            <ytd-channel-name><a>@passed</a></ytd-channel-name>
+          </ytd-reel-video-renderer>
+          <ytd-reel-video-renderer id="reel-active" is-active data-video-id="activeVid01">
+            <h2>Active Short</h2>
+            <ytd-channel-name><a>@active</a></ytd-channel-name>
+          </ytd-reel-video-renderer>
+          <ytd-reel-video-renderer id="reel-next" data-video-id="nextPreVid1">
+            <h2>Next Short</h2>
+            <ytd-channel-name><a>@next</a></ytd-channel-name>
+          </ytd-reel-video-renderer>
+        </div>
+      </ytd-shorts>
+    `;
+
+    const setRect = (id: string, top: number) => {
+      const el = document.getElementById(id)!;
+      el.getBoundingClientRect = () =>
+        ({ top, bottom: top + 700, left: 100, right: 500, width: 400, height: 700 }) as DOMRect;
+    };
+    setRect('reel-passed', -720);
+    setRect('reel-active', 20);
+    setRect('reel-next', 760);
+
+    const requested: VideoCardInput[] = [];
+    const scanner = new PreloadedShortsScanner((batch) => requested.push(...batch));
+    try {
+      scanner.start('hash-shorts-order', true);
+      expect(requested.map((v) => v.videoId)).toEqual(['activeVid01', 'nextPreVid1', 'passedVid01']);
+      expect(requested.map((v) => v.priority)).toEqual([0, 1, 3]);
+
+      // Sequence Short promoted immediately when becoming active before SW finishes evaluating it
+      requested.length = 0;
+      scanner.ingestSequenceShorts([
+        { videoId: 'seqPromo001', title: 'Seq Title', channelName: 'SeqChan', thumbnailUrl: '' },
+      ]);
+      expect(requested.some((v) => v.videoId === 'seqPromo001' && v.priority === 2)).toBe(true);
+
+      requested.length = 0;
+      const activeReel = document.getElementById('reel-active')!;
+      activeReel.removeAttribute('is-active');
+      const seqReel = document.createElement('ytd-reel-video-renderer');
+      seqReel.setAttribute('is-active', '');
+      seqReel.setAttribute('data-video-id', 'seqPromo001');
+      seqReel.innerHTML = '<h2>Seq Title</h2><ytd-channel-name><a>SeqChan</a></ytd-channel-name>';
+      seqReel.getBoundingClientRect = () =>
+        ({ top: 20, bottom: 720, left: 100, right: 500, width: 400, height: 700 }) as DOMRect;
+      document.getElementById('reels')!.appendChild(seqReel);
+      scanner.onShortsUrlChanged();
+      scanner.scanNow();
+      expect(requested.some((v) => v.videoId === 'seqPromo001' && v.priority === 0)).toBe(true);
+    } finally {
+      scanner.stop();
+    }
+  });
+
+  it('applies 0ms local Stage 0 masks and highlights without cloaking clean videos, and pauses matching Shorts immediately', () => {
+    const hideRule = createNewRule({
+      name: 'Spoilers',
+      type: 'filter',
+      keywords: ['spoiler'],
+      surfaces: { feed: true, sidebar: true, shorts: true, watch: true },
+    });
+    const hlRule = createNewRule({
+      name: 'RustLang',
+      type: 'highlighter',
+      keywords: ['rust'],
+      surfaces: { feed: true, sidebar: true, shorts: true, watch: true },
+    });
+
+    document.body.innerHTML = `
+      <div id="feed-mount"></div>
+      <ytd-rich-grid-renderer>
+        <div id="contents">
+          <ytd-rich-item-renderer id="card-spoiler">
+            <a id="video-title-link" href="/watch?v=spoilVid001" title="Huge Spoiler Alert">Huge Spoiler Alert</a>
+          </ytd-rich-item-renderer>
+          <ytd-rich-item-renderer id="card-rust">
+            <a id="video-title-link" href="/watch?v=rustVid0001" title="Rust Async Deep Dive">Rust Async Deep Dive</a>
+          </ytd-rich-item-renderer>
+          <ytd-rich-item-renderer id="card-clean">
+            <a id="video-title-link" href="/watch?v=cleanVid001" title="Morning Jazz Piano">Morning Jazz Piano</a>
+          </ytd-rich-item-renderer>
+        </div>
+      </ytd-rich-grid-renderer>
+    `;
+
+    const dispatchedFeed: VideoCardInput[] = [];
+    const feedScanner = new CardSurfaceScanner({
+      surface: 'feed',
+      cardSelector: 'ytd-rich-item-renderer',
+      scanRootResolver: () => document.querySelector('ytd-rich-grid-renderer'),
+      mountResolver: () => document.getElementById('feed-mount'),
+      onRequestEvaluate: (batch) => dispatchedFeed.push(...batch),
+    });
+
+    try {
+      feedScanner.setLocalFastPathConfig([hideRule, hlRule], true);
+      feedScanner.start('hash-stage0', true);
+
+      // Masked & highlighted at 0ms synchronously on start(), with NO cloak on clean cards
+      const spoilerCard = document.getElementById('card-spoiler')!;
+      const rustCard = document.getElementById('card-rust')!;
+      const cleanCard = document.getElementById('card-clean')!;
+      expect(spoilerCard.getAttribute('data-ytai-masked')).toBe('true');
+      expect(rustCard.getAttribute('data-ytai-relocated')).toBe('true');
+      expect(document.getElementById('feed-mount')!.textContent).toContain('Rust Async Deep Dive');
+      expect(cleanCard.hasAttribute('data-ytai-masked')).toBe(false);
+      expect(cleanCard.hasAttribute('data-ytai-eval-state')).toBe(false);
+      // Still dispatched all 3 to SW for stats/logging/remaining rules
+      expect(dispatchedFeed.map((v) => v.videoId)).toEqual(['spoilVid001', 'rustVid0001', 'cleanVid001']);
+    } finally {
+      feedScanner.stop();
+    }
+
+    // Now test 0ms Stage 0 on Shorts active reel (mask + immediate pause)
+    document.body.innerHTML = `
+      <ytd-shorts id="shorts-container">
+        <ytd-reel-video-renderer id="short-spoiler" is-active data-video-id="shortSpoil1">
+          <a href="/shorts/shortSpoil1"></a>
+          <h2 class="title">Ending Spoiler Breakdown</h2>
+          <ytd-channel-name><a>@movies</a></ytd-channel-name>
+          <video></video>
+        </ytd-reel-video-renderer>
+      </ytd-shorts>
+    `;
+    const shortEl = document.getElementById('short-spoiler')!;
+    shortEl.getBoundingClientRect = () =>
+      ({ top: 0, bottom: 700, left: 0, right: 400, width: 400, height: 700 }) as DOMRect;
+    const playerControl = vi.fn();
+    const dispatchedShorts: VideoCardInput[] = [];
+    const shortsScanner = new PreloadedShortsScanner(
+      (batch) => dispatchedShorts.push(...batch),
+      playerControl
+    );
+    try {
+      shortsScanner.setLocalFastPathConfig([hideRule, hlRule], true);
+      shortsScanner.start('hash-stage0-shorts', true);
+      expect(shortEl.getAttribute('data-ytai-masked')).toBe('true');
+      expect(playerControl).toHaveBeenCalledWith('pause');
+      expect(dispatchedShorts.map((v) => v.videoId)).toEqual(['shortSpoil1']);
+    } finally {
+      shortsScanner.stop();
+    }
+  });
+
+  it('masks Home & Sidebar Shorts shelf cards with shorts-card layout and matches real Shorts thumbnail height', () => {
+    // 1. Verify CSS defaults `.ytai-mask-overlay--shorts-card .ytai-mask-thumb` to `--ytai-shorts-thumb-aspect, 2 / 3`
+    const css = fs.readFileSync(path.resolve('src/content/renderers/styles.css'), 'utf8');
+    expect(css).toMatch(
+      /\.ytai-mask-overlay--shorts-card\s+\.ytai-mask-thumb\s*\{[^}]*aspect-ratio:\s*var\(--ytai-shorts-thumb-aspect,\s*2\s*\/\s*3\)/
+    );
+
+    // 2. Home Shorts shelf card (<ytd-rich-item-renderer> wrapping <ytm-shorts-lockup-view-model-v2>)
+    //    must resolve to `shorts-card` (NOT `feed`, NO `.ytai-mask-avatar`) and capture 2:3 native thumb bounds.
+    document.body.innerHTML = `
+      <ytd-browse>
+        <div id="feed-mount"></div>
+        <ytd-rich-grid-renderer>
+          <ytd-rich-shelf-renderer is-shorts>
+            <ytd-rich-item-renderer id="home-short-item">
+              <ytm-shorts-lockup-view-model-v2>
+                <ytm-shorts-lockup-view-model>
+                  <a href="/shorts/homeShrt001">
+                    <div class="shortsLockupViewModelHostThumbnailParentContainer">
+                      <img class="ytCoreImageHost" src="https://i.ytimg.com/vi/homeShrt001/oar2.jpg" />
+                    </div>
+                  </a>
+                  <h3>
+                    <a class="shortsLockupViewModelHostOutsideMetadataEndpoint" href="/shorts/homeShrt001">
+                      <span class="yt-core-attributed-string">AI Cat Robot</span>
+                    </a>
+                  </h3>
+                </ytm-shorts-lockup-view-model>
+              </ytm-shorts-lockup-view-model-v2>
+            </ytd-rich-item-renderer>
+          </ytd-rich-shelf-renderer>
+        </ytd-rich-grid-renderer>
+      </ytd-browse>
+    `;
+
+    const homeShortEl = document.getElementById('home-short-item')!;
+    const thumbContainer = homeShortEl.querySelector<HTMLElement>(
+      '.shortsLockupViewModelHostThumbnailParentContainer'
+    )!;
+    thumbContainer.getBoundingClientRect = () =>
+      ({ width: 182, height: 273, top: 60, left: 208, right: 390, bottom: 333 }) as DOMRect;
+
+    const feedScanner = new CardSurfaceScanner({
+      surface: 'feed',
+      cardSelector: YT_SELECTORS.feedCards,
+      scanRootResolver: findFeedScanRoot,
+      mountResolver: () => document.getElementById('feed-mount'),
+      onRequestEvaluate: () => {},
+    });
+
+    try {
+      feedScanner.start('hash-home-short', true);
+      feedScanner.applyEvaluationResult({
+        videoId: 'homeShrt001',
+        surface: 'feed',
+        ruleSetHash: 'hash-home-short',
+        topFilter: {
+          ruleId: 'f-ai',
+          ruleName: 'Ai',
+          ruleType: 'filter',
+          score: 0.98,
+          modality: 'exact_text',
+          matchSource: 'title',
+          matchedExcerpt: 'ai',
+        },
+        topHighlighter: null,
+        allMatches: [],
+        inferenceMs: 1,
+        fromCache: false,
+      });
+
+      const overlay = homeShortEl.querySelector<HTMLElement>('.ytai-mask-overlay')!;
+      expect(overlay).not.toBeNull();
+      expect(overlay.classList.contains('ytai-mask-overlay--shorts-card')).toBe(true);
+      expect(overlay.classList.contains('ytai-mask-overlay--feed')).toBe(false);
+      expect(overlay.querySelector('.ytai-mask-avatar')).toBeNull();
+      expect(overlay.style.getPropertyValue('--ytai-shorts-thumb-aspect')).toBe('182 / 273');
+    } finally {
+      feedScanner.stop();
+    }
+
+    // 3. mountMaskOnCard sets 9:16 custom property when host measures 180x320, and omits it when unlaid-out (0x0)
+    const box916 = document.createElement('div');
+    box916.innerHTML = `<div class="shortsLockupViewModelHostThumbnailParentContainer"></div>`;
+    box916.querySelector<HTMLElement>('.shortsLockupViewModelHostThumbnailParentContainer')!.getBoundingClientRect = () =>
+      ({ width: 180, height: 320, top: 0, left: 0, right: 180, bottom: 320 }) as DOMRect;
+    mountMaskOnCard(box916, {
+      match: { ruleId: 'r1', ruleName: 'Ai', ruleType: 'filter', score: 0.98, modality: 'exact_text' },
+      variant: 'shorts-card',
+      onReveal: () => {},
+    });
+    expect(box916.querySelector<HTMLElement>('.ytai-mask-overlay')!.style.getPropertyValue('--ytai-shorts-thumb-aspect')).toBe('180 / 320');
+
+    const boxZero = document.createElement('div');
+    boxZero.innerHTML = `<div class="shortsLockupViewModelHostThumbnailParentContainer"></div>`;
+    mountMaskOnCard(boxZero, {
+      match: { ruleId: 'r1', ruleName: 'Ai', ruleType: 'filter', score: 0.98, modality: 'exact_text' },
+      variant: 'shorts-card',
+      onReveal: () => {},
+    });
+    expect(boxZero.querySelector<HTMLElement>('.ytai-mask-overlay')!.style.getPropertyValue('--ytai-shorts-thumb-aspect')).toBe('');
+
+    // 4. Horizontal search-result <ytd-video-renderer> linking to /shorts/... outside a Shorts shelf keeps `search-row`
+    window.history.pushState({}, '', '/results?search_query=ai');
+    document.body.innerHTML = `
+      <ytd-search>
+        <div id="res-mount"></div>
+        <ytd-section-list-renderer>
+          <ytd-video-renderer id="search-row-short">
+            <a id="video-title" href="/shorts/srchRowSh01">AI Robot Demo</a>
+            <ytd-channel-name><a>@tech</a></ytd-channel-name>
+          </ytd-video-renderer>
+        </ytd-section-list-renderer>
+      </ytd-search>
+    `;
+    const srScanner = new CardSurfaceScanner({
+      surface: 'feed',
+      cardSelector: YT_SELECTORS.feedCards,
+      scanRootResolver: findFeedScanRoot,
+      mountResolver: () => document.getElementById('res-mount'),
+      onRequestEvaluate: () => {},
+    });
+    try {
+      srScanner.start('hash-srch-row', true);
+      srScanner.applyEvaluationResult({
+        videoId: 'srchRowSh01',
+        surface: 'feed',
+        ruleSetHash: 'hash-srch-row',
+        topFilter: {
+          ruleId: 'f-ai',
+          ruleName: 'Ai',
+          ruleType: 'filter',
+          score: 0.98,
+          modality: 'exact_text',
+          matchSource: 'title',
+          matchedExcerpt: 'ai',
+        },
+        topHighlighter: null,
+        allMatches: [],
+        inferenceMs: 1,
+        fromCache: false,
+      });
+      const srOverlay = document
+        .getElementById('search-row-short')!
+        .querySelector<HTMLElement>('.ytai-mask-overlay')!;
+      expect(srOverlay.classList.contains('ytai-mask-overlay--search-row')).toBe(true);
+    } finally {
+      srScanner.stop();
+      window.history.pushState({}, '', '/');
+    }
+
+    // 5. Sidebar Shorts shelf item gets `shorts-card`, while regular Sidebar compact item keeps `compact`
+    document.body.innerHTML = `
+      <div id="related">
+        <div id="sb-mount"></div>
+        <ytd-watch-next-secondary-results-renderer>
+          <div id="items">
+            <ytd-compact-video-renderer id="sb-regular">
+              <a id="video-title" href="/watch?v=sbReg000001">AI News Recap</a>
+              <ytd-channel-name><a>@news</a></ytd-channel-name>
+            </ytd-compact-video-renderer>
+            <ytd-reel-shelf-renderer>
+              <ytm-shorts-lockup-view-model id="sb-short">
+                <a href="/shorts/sbShort0001">
+                  <span id="video-title">AI Quick Clip</span>
+                </a>
+              </ytm-shorts-lockup-view-model>
+            </ytd-reel-shelf-renderer>
+          </div>
+        </ytd-watch-next-secondary-results-renderer>
+      </div>
+    `;
+    const sbScanner = new CardSurfaceScanner({
+      surface: 'sidebar',
+      cardSelector: YT_SELECTORS.sidebarCards,
+      scanRootResolver: findSidebarScanRoot,
+      mountResolver: () => document.getElementById('sb-mount'),
+      onRequestEvaluate: () => {},
+    });
+    try {
+      sbScanner.start('hash-sb-shorts', true);
+      for (const vid of ['sbReg000001', 'sbShort0001']) {
+        sbScanner.applyEvaluationResult({
+          videoId: vid,
+          surface: 'sidebar',
+          ruleSetHash: 'hash-sb-shorts',
+          topFilter: {
+            ruleId: 'f-ai',
+            ruleName: 'Ai',
+            ruleType: 'filter',
+            score: 0.98,
+            modality: 'exact_text',
+            matchSource: 'title',
+            matchedExcerpt: 'ai',
+          },
+          topHighlighter: null,
+          allMatches: [],
+          inferenceMs: 1,
+          fromCache: false,
+        });
+      }
+      expect(
+        document.getElementById('sb-regular')!.querySelector('.ytai-mask-overlay')!.classList.contains('ytai-mask-overlay--compact')
+      ).toBe(true);
+      expect(
+        document.getElementById('sb-short')!.querySelector('.ytai-mask-overlay')!.classList.contains('ytai-mask-overlay--shorts-card')
+      ).toBe(true);
+    } finally {
+      sbScanner.stop();
     }
   });
 });

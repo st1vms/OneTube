@@ -89,7 +89,7 @@ describe('Model Lifecycle & Toolbar Icon State', () => {
     const activeDesc = getActionIconDescriptor('active', 'ready');
     expect(activeDesc.path[16]).toBe('/icons/icon16.png');
     expect(activeDesc.path[128]).toBe('/icons/icon128.png');
-    expect(activeDesc.title).toBe('OneVision');
+    expect(activeDesc.title).toBe('Picalu');
 
     // Before first-run consent is accepted, the toolbar icon stays inactive with a setup prompt
     expect(

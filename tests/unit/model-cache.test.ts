@@ -2,16 +2,22 @@ import { afterEach, describe, expect, it } from 'vitest';
 import {
   buildLengthSortedChunks,
   clearTransformersBrowserCache,
+  computeAnchorBankHash,
+  deduplicatePrompts,
   inspectCachedModelPacks,
+  isValidUnitEmbedding,
   resolveVisionCandidates,
   resolveWasmThreadCount,
+  verifyTextEmbeddingParity,
   type CacheDeleteProgress,
+  type TextParityProbeKey,
 } from '../../src/offscreen/model-loader';
 import { hasNovelTagTerms } from '../../src/shared/description-utils';
 import {
   detectCachedPacksFromUrls,
   isPackCachedInUrls,
   MODEL_CATALOG,
+  resolveModelPackCardState,
 } from '../../src/shared/model-catalog';
 
 class MockCacheStorage {
@@ -322,5 +328,215 @@ describe('Model Cache Inspection, Switching & Progressive Deletion', () => {
 
     expect(hasNovelTagTerms('gaming, speedrun', '', '')).toBe(true);
     expect(hasNovelTagTerms('', 'Some Title', 'Some Summary')).toBe(false);
+  });
+
+  it('validates unit embeddings and detects WebGPU text parity drift for WASM fallback', () => {
+    const makeUnit = (x: number, y: number, orthoIdx: number): Float32Array => {
+      const vec = new Float32Array(8);
+      vec[0] = x;
+      vec[1] = y;
+      vec[orthoIdx] = Math.sqrt(Math.max(0, 1 - x * x - y * y));
+      return vec;
+    };
+
+    expect(isValidUnitEmbedding(undefined)).toBe(false);
+    expect(isValidUnitEmbedding(new Float32Array(0))).toBe(false);
+    expect(isValidUnitEmbedding(new Float32Array(8))).toBe(false);
+    expect(isValidUnitEmbedding(new Float32Array([NaN, 0, 0, 1]))).toBe(false);
+    expect(isValidUnitEmbedding(new Float32Array([2, 0, 0, 0]))).toBe(false);
+
+    const healthyVectors: Record<TextParityProbeKey, Float32Array> = {
+      qFood: makeUnit(1, 0, 2),
+      qNews: makeUnit(0, 1, 2),
+      dFood: makeUnit(0.307, 0.0249, 3),
+      dNews: makeUnit(0.0778, 0.2677, 4),
+      dBrand: makeUnit(0.088, 0.0402, 5),
+      dDrama: makeUnit(0.0752, 0, 6),
+    };
+    expect(isValidUnitEmbedding(healthyVectors.dBrand)).toBe(true);
+
+    const healthy = verifyTextEmbeddingParity({
+      vectors: healthyVectors,
+      batchedDramaVec: healthyVectors.dDrama,
+      batchedBrandVec: healthyVectors.dBrand,
+      dtype: 'q4',
+    });
+    expect(healthy.ok).toBe(true);
+    expect(healthy.maxDrift).toBeLessThan(0.001);
+    expect(healthy.paddedSelfSim).toBeGreaterThanOrEqual(0.999);
+
+    // Reproduces WebGPU Paramount Plus -> food (~77% / cosine 0.275 vs WASM 0.088) corruption
+    const corruptedBrand = verifyTextEmbeddingParity({
+      vectors: {
+        ...healthyVectors,
+        dBrand: makeUnit(0.275, 0.0402, 5),
+      },
+      batchedDramaVec: healthyVectors.dDrama,
+      batchedBrandVec: makeUnit(0.275, 0.0402, 5),
+      dtype: 'q4',
+    });
+    expect(corruptedBrand.ok).toBe(false);
+    expect(corruptedBrand.reason).toBe('max_drift');
+    expect(corruptedBrand.maxDrift).toBeGreaterThan(0.18);
+
+    // Detects non-finite / zero embeddings
+    const nonFinite = verifyTextEmbeddingParity({
+      vectors: {
+        ...healthyVectors,
+        dDrama: new Float32Array(8),
+      },
+      dtype: 'q4',
+    });
+    expect(nonFinite.ok).toBe(false);
+    expect(nonFinite.reason).toBe('non_finite');
+
+    // Detects mixed-length padded batch divergence relative to batch_size=1
+    const tiltedBrand = makeUnit(0.088, 0.0402, 7);
+    const paddedDrift = verifyTextEmbeddingParity({
+      vectors: healthyVectors,
+      batchedDramaVec: healthyVectors.dDrama,
+      batchedBrandVec: tiltedBrand,
+      dtype: 'q4',
+    });
+    expect(paddedDrift.ok).toBe(false);
+    expect(paddedDrift.reason).toBe('padded_batch_drift');
+
+    // Detects collapsed positive-vs-negative topical separation
+    const lowMargin = verifyTextEmbeddingParity({
+      vectors: {
+        ...healthyVectors,
+        dFood: makeUnit(0.15, 0.0249, 3),
+      },
+      dtype: 'q8',
+    });
+    expect(lowMargin.ok).toBe(false);
+    expect(lowMargin.reason).toBe('low_margin');
+  });
+
+  it('deduplicates repeated static anchor prompts cleanly and hashes banks deterministically', () => {
+    const prompts = ['India', 'Pakistan', 'India', 'anime, manga', 'Pakistan', 'Japan'];
+    const { unique, indices } = deduplicatePrompts(prompts);
+    expect(unique).toEqual(['India', 'Pakistan', 'anime, manga', 'Japan']);
+    expect(indices).toEqual([0, 1, 0, 2, 1, 3]);
+    expect(indices.map((i) => unique[i])).toEqual(prompts);
+
+    const h1 = computeAnchorBankHash(unique);
+    const h2 = computeAnchorBankHash([...unique]);
+    const h3 = computeAnchorBankHash([...unique, 'extra']);
+    expect(h1).toHaveLength(16);
+    expect(h1).toBe(h2);
+    expect(h3).not.toBe(h1);
+  });
+
+  it('resolves pack card buttons and dropdown suffixes accurately in error, ai-off, and ready states', () => {
+    const recommended = MODEL_CATALOG['multilingual-lite'];
+    const textOnly = MODEL_CATALOG['text-only-lite'];
+    const balanced = MODEL_CATALOG['multilingual-balanced'];
+
+    // Selected installed pack in error state shows Retry Loading + Load Failed (never "Switch to this Model")
+    const errRec = resolveModelPackCardState({
+      pack: recommended,
+      selectedPackId: 'multilingual-lite',
+      aiEnabled: true,
+      modelStatus: {
+        state: 'error',
+        visionReady: false,
+        downloadProgress: 37,
+        bundledModels: [],
+        cachedPacks: ['multilingual-lite', 'text-only-lite'],
+      },
+      isDeleting: false,
+      isModelBusy: false,
+      busyAction: null,
+      hasAnyInstalledPack: true,
+    });
+    expect(errRec.buttonLabel).toBe('Retry Loading');
+    expect(errRec.buttonIcon).toBe('refresh-cw');
+    expect(errRec.statusBadge).toBe('Load Failed');
+    expect(errRec.dropdownSuffix).toBe('Installed · Failed to load');
+    expect(errRec.buttonDisabled).toBe(false);
+
+    // Other installed pack shows Switch to this Model (and tooltip explains shared weights)
+    const errTextOnly = resolveModelPackCardState({
+      pack: textOnly,
+      selectedPackId: 'multilingual-lite',
+      aiEnabled: true,
+      modelStatus: {
+        state: 'error',
+        visionReady: false,
+        downloadProgress: 37,
+        bundledModels: [],
+        cachedPacks: ['multilingual-lite', 'text-only-lite'],
+      },
+      isDeleting: false,
+      isModelBusy: false,
+      busyAction: null,
+      hasAnyInstalledPack: true,
+    });
+    expect(errTextOnly.buttonLabel).toBe('Switch to this Model');
+    expect(errTextOnly.dropdownSuffix).toBe('Installed');
+    expect(errTextOnly.installedBadgeTooltip).toContain('Shares downloaded EmbeddingGemma weights');
+
+    // Uninstalled pack shows Download & Switch
+    const errBalanced = resolveModelPackCardState({
+      pack: balanced,
+      selectedPackId: 'multilingual-lite',
+      aiEnabled: true,
+      modelStatus: {
+        state: 'error',
+        visionReady: false,
+        downloadProgress: 37,
+        bundledModels: [],
+        cachedPacks: ['multilingual-lite', 'text-only-lite'],
+      },
+      isDeleting: false,
+      isModelBusy: false,
+      busyAction: null,
+      hasAnyInstalledPack: true,
+    });
+    expect(errBalanced.buttonLabel).toBe('Download & Switch');
+    expect(errBalanced.dropdownSuffix).toBe('Download ~796 MB');
+
+    // Selected pack when AI is off shows Enable & Use
+    const aiOffSelected = resolveModelPackCardState({
+      pack: recommended,
+      selectedPackId: 'multilingual-lite',
+      aiEnabled: false,
+      modelStatus: {
+        state: 'ready',
+        visionReady: false,
+        downloadProgress: 100,
+        bundledModels: [],
+        cachedPacks: ['multilingual-lite'],
+      },
+      isDeleting: false,
+      isModelBusy: false,
+      busyAction: null,
+      hasAnyInstalledPack: true,
+    });
+    expect(aiOffSelected.buttonLabel).toBe('Enable & Use');
+    expect(aiOffSelected.statusBadge).toBe('Selected (AI Off)');
+    expect(aiOffSelected.dropdownSuffix).toBe('Installed · AI Off');
+
+    // Selected ready pack is Active and disabled
+    const readyRec = resolveModelPackCardState({
+      pack: recommended,
+      selectedPackId: 'multilingual-lite',
+      aiEnabled: true,
+      modelStatus: {
+        state: 'ready',
+        visionReady: true,
+        downloadProgress: 100,
+        bundledModels: [],
+        cachedPacks: ['multilingual-lite'],
+      },
+      isDeleting: false,
+      isModelBusy: false,
+      busyAction: null,
+      hasAnyInstalledPack: true,
+    });
+    expect(readyRec.buttonLabel).toBe('Active');
+    expect(readyRec.statusBadge).toBe('Active');
+    expect(readyRec.buttonDisabled).toBe(true);
   });
 });
