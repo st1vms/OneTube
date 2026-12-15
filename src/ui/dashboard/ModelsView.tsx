@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { MODEL_CATALOG } from '../../shared/model-catalog';
+import { MODEL_CATALOG, resolveModelPackCardState } from '../../shared/model-catalog';
 import { saveSettings } from '../../shared/storage';
 import type {
   CacheStats,
@@ -190,7 +190,8 @@ function friendlyStatusCopy(status: ModelStatus, aiEnabled: boolean): {
     case 'error':
       return {
         title: 'Smart AI ran into a snag',
-        detail: 'Word matching is still working normally. You can retry setting up Smart AI below.',
+        detail:
+          'Word matching is still working normally. Click Retry Loading below or choose another mode.',
         badgeText: 'Needs attention',
         badgeClass: 'badge-hide',
       };
@@ -351,6 +352,22 @@ export function ModelsView({
   const isPackInstalled = (packId: ModelPackId) =>
     isPackBundled(packId) || cachedPacks.includes(packId);
   const hasAnyInstalledPack = packs.some((p) => isPackInstalled(p.id));
+  const packCardStates = packs.map((pack) => ({
+    pack,
+    state: resolveModelPackCardState({
+      pack,
+      selectedPackId: settings.modelPack,
+      aiEnabled: settings.aiEnabled,
+      modelStatus,
+      isDeleting,
+      isModelBusy,
+      busyAction,
+      hasAnyInstalledPack,
+    }),
+  }));
+  const selectedPackCardState =
+    packCardStates.find((entry) => entry.pack.id === settings.modelPack)?.state ??
+    packCardStates[0]?.state;
   const canDeleteModels =
     !isDeleting &&
     busyAction === null &&
@@ -777,8 +794,32 @@ export function ModelsView({
         )}
 
         {modelStatus.error && (
-          <div className="banner banner-warn">
-            <strong>Details:</strong> {modelStatus.error}
+          <div
+            className="banner banner-warn"
+            style={{
+              display: 'flex',
+              justifyContent: 'space-between',
+              alignItems: 'center',
+              flexWrap: 'wrap',
+              gap: 10,
+            }}
+          >
+            <div style={{ flex: '1 1 260px', minWidth: 0 }}>
+              <strong>Details:</strong> {modelStatus.error}
+            </div>
+            {settings.aiEnabled && modelStatus.state === 'error' && (
+              <button
+                type="button"
+                className="btn btn-sm btn-primary"
+                disabled={isModelBusy || busyAction !== null}
+                onClick={() => void handleSelectAndDownload(settings.modelPack)}
+              >
+                <UiIcon name="refresh-cw" size={13} />
+                <span>
+                  {selectedPackCardState?.isInstalled ? 'Retry Loading' : 'Retry Download'}
+                </span>
+              </button>
+            )}
           </div>
         )}
 
@@ -813,16 +854,11 @@ export function ModelsView({
                 }
               }}
             >
-              {packs.map((pack) => {
+              {packCardStates.map(({ pack, state: cardState }) => {
                 const copy = FRIENDLY_PACK_COPY[pack.id];
-                const suffix = isPackBundled(pack.id)
-                  ? 'Built-in'
-                  : isPackInstalled(pack.id)
-                    ? 'Installed'
-                    : `Download ~${pack.estimatedDownloadMb} MB`;
                 return (
                   <option key={pack.id} value={pack.id}>
-                    {copy.title} ({suffix})
+                    {copy.title} ({cardState.dropdownSuffix})
                   </option>
                 );
               })}
@@ -867,68 +903,23 @@ export function ModelsView({
           )}
         </div>
         <div className="grid-2">
-          {packs.map((pack) => {
+          {packCardStates.map(({ pack, state: cardState }) => {
             const copy = FRIENDLY_PACK_COPY[pack.id];
-            const isSelected = settings.modelPack === pack.id;
-            const isBundled = isPackBundled(pack.id);
-            const isInstalled = isPackInstalled(pack.id);
-            const isReadyActive =
-              isSelected &&
-              settings.aiEnabled &&
-              modelStatus.state === 'ready' &&
-              (!pack.supportsVision || Boolean(modelStatus.visionReady));
-            const needsVisionRetry =
-              isSelected &&
-              settings.aiEnabled &&
-              modelStatus.state === 'ready' &&
-              pack.supportsVision &&
-              !modelStatus.visionReady;
-            const isLoadingThis =
-              isSelected &&
-              (modelStatus.state === 'downloading' || modelStatus.state === 'loading');
-            const isPausedThis = isSelected && modelStatus.state === 'paused';
-
-            const buttonLabel = isDeleting
-              ? 'Deleting models...'
-              : isReadyActive
-                ? 'Active'
-                : isPausedThis
-                  ? `Resume Download (${modelStatus.downloadProgress}%)`
-                  : needsVisionRetry
-                    ? 'Retry Vision Setup'
-                    : isLoadingThis
-                      ? modelStatus.state === 'loading'
-                        ? `Switching (${modelStatus.downloadProgress}%)...`
-                        : `Downloading (${modelStatus.downloadProgress}%)...`
-                      : isBundled
-                        ? hasAnyInstalledPack
-                          ? 'Switch to Built-in Mode'
-                          : 'Use Built-in Mode'
-                        : isInstalled
-                          ? 'Switch to this Model'
-                          : hasAnyInstalledPack
-                            ? 'Download & Switch'
-                            : 'Download & Use';
-
-            const buttonIcon: UiIconName =
-              isDeleting || isLoadingThis
-                ? 'loader'
-                : isReadyActive
-                  ? 'check'
-                  : isPausedThis
-                    ? 'play'
-                    : needsVisionRetry
-                      ? 'refresh-cw'
-                      : isBundled
-                        ? hasAnyInstalledPack
-                          ? 'arrow-left-right'
-                          : 'zap'
-                        : isInstalled
-                          ? 'arrow-left-right'
-                          : 'download';
-            const buttonSpin = isDeleting || isLoadingThis;
-
-            const buttonDisabled = isReadyActive || isModelBusy || busyAction !== null;
+            const {
+              isSelected,
+              isBundled,
+              isInstalled,
+              isReadyActive,
+              isLoadingThis,
+              isPausedThis,
+              statusBadge,
+              statusBadgeClass,
+              buttonLabel,
+              buttonIcon,
+              buttonSpin,
+              buttonDisabled,
+              installedBadgeTooltip,
+            } = cardState;
 
             return (
               <div
@@ -959,16 +950,17 @@ export function ModelsView({
                   </p>
                   <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
                     <span className="badge badge-highlight">{copy.tag}</span>
-                    {isReadyActive && <span className="badge badge-success">Active</span>}
-                    {isPausedThis && (
-                      <span className="badge badge-warn">
-                        Paused ({modelStatus.downloadProgress}%)
-                      </span>
+                    {statusBadge && (
+                      <span className={`badge ${statusBadgeClass}`}>{statusBadge}</span>
                     )}
                     {isBundled ? (
                       <span className="badge badge-success">Built-in Offline</span>
                     ) : (
-                      isInstalled && <span className="badge badge-success">Installed</span>
+                      isInstalled && (
+                        <span className="badge badge-success" title={installedBadgeTooltip}>
+                          Installed
+                        </span>
+                      )
                     )}
                   </div>
                 </div>
@@ -1200,7 +1192,7 @@ export function ModelsView({
               <select
                 className="select"
                 value={settings.backendPreference}
-                disabled={isDeleting}
+                disabled={isDeleting || modelStatus.state === 'downloading'}
                 onChange={(e) =>
                   void updateSetting({ backendPreference: e.target.value as HardwareBackend })
                 }

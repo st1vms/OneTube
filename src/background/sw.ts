@@ -1299,8 +1299,34 @@ function sendToTab(tabId: number, msg: SwToContentMessage): void {
 }
 
 function broadcastToAllTabs(msg: SwToContentMessage): void {
+  const deliveredTabIds = new Set<number>();
   for (const [tabId] of contentPorts) {
     sendToTab(tabId, msg);
+    deliveredTabIds.add(tabId);
+  }
+  if (
+    typeof chrome !== 'undefined' &&
+    chrome.tabs?.query &&
+    chrome.tabs?.sendMessage
+  ) {
+    void chrome.tabs
+      .query({ url: 'https://www.youtube.com/*' })
+      .then((tabs) => {
+        for (const tab of tabs) {
+          if (typeof tab.id !== 'number' || deliveredTabIds.has(tab.id)) continue;
+          try {
+            void Promise.resolve(
+              chrome.tabs.sendMessage(tab.id, {
+                type: 'YTAI_SW_BROADCAST',
+                message: msg,
+              })
+            ).catch(() => {});
+          } catch {
+            // Tab may not have content script loaded or may be discarded
+          }
+        }
+      })
+      .catch(() => {});
   }
 }
 

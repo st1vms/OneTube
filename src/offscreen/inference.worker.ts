@@ -159,6 +159,7 @@ function safeIdb<T>(promise: Promise<T>, fallback: T, timeoutMs = 4000): Promise
 let loaderPaths: LoaderPaths | null = null;
 let engine: LoadedEngine | null = null;
 let loadGeneration = 0;
+let activeInitPromise: Promise<void> | null = null;
 let isEngineInitializing = false;
 let activeDownloader: ModelPackDownloader | null = null;
 let previousReadyPackId: ModelPackId | null = null;
@@ -597,24 +598,34 @@ async function disposeEngineSafely(
 async function initEngine(downloadIfMissing: boolean): Promise<void> {
   if (!loaderPaths) return;
   const myGen = ++loadGeneration;
+  const prevInit = activeInitPromise;
   if (currentSettings.aiEnabled) {
     isEngineInitializing = true;
     purgeVideoEvaluationJobs();
   }
 
-  try {
-    if (activeDownloader) {
-      const staleDownloader = activeDownloader;
-      activeDownloader = null;
-      try {
-        await staleDownloader.cancel();
-      } catch {
-        // Ignore abort errors
+  const run = (async () => {
+    try {
+      if (activeDownloader) {
+        const staleDownloader = activeDownloader;
+        activeDownloader = null;
+        try {
+          await staleDownloader.cancel();
+        } catch {
+          // Ignore abort errors
+        }
+        if (myGen !== loadGeneration) return;
       }
-      if (myGen !== loadGeneration) return;
-    }
 
-    if (!currentSettings.aiEnabled) {
+      if (prevInit) {
+        await Promise.race([
+          prevInit.catch(() => {}),
+          new Promise<void>((resolve) => setTimeout(resolve, 5000)),
+        ]);
+        if (myGen !== loadGeneration) return;
+      }
+
+      if (!currentSettings.aiEnabled) {
       isEngineInitializing = false;
       if (engine) {
         const prevEngine = engine;
@@ -810,11 +821,18 @@ async function initEngine(downloadIfMissing: boolean): Promise<void> {
         updateStatus(status);
       }
     }
-  } finally {
-    if (myGen === loadGeneration) {
-      isEngineInitializing = false;
+    } finally {
+      if (myGen === loadGeneration) {
+        isEngineInitializing = false;
+      }
     }
-  }
+  })().finally(() => {
+    if (activeInitPromise === run) {
+      activeInitPromise = null;
+    }
+  });
+  activeInitPromise = run;
+  return run;
 }
 
 const MAX_VISUAL_QUEUE_PER_TAB = 300;
@@ -3685,6 +3703,23 @@ self.onmessage = (event: MessageEvent<WorkerInbound>) => {
         if (currentSettings.aiEnabled) {
           isEngineInitializing = true;
           purgeVideoEvaluationJobs();
+          const pack = getModelPack(currentSettings.modelPack);
+          updateStatus({
+            ...currentStatus,
+            state: 'loading',
+            modelPack: currentSettings.modelPack,
+            modelId: pack.repoId,
+            activeBackend: 'keyword-only',
+            visionReady: false,
+            downloadProgress: 2,
+            downloadFile: backendChanged
+              ? 'Switching hardware backend & reloading Smart AI...'
+              : 'Reloading Smart AI...',
+            loadPhase: 'initializing_text',
+            downloadDetails: undefined,
+            warning: undefined,
+            error: undefined,
+          });
         }
         void initEngine(false);
       }

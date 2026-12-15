@@ -15,6 +15,18 @@ export function decideWorkerPingTimeout(missedPings: number): 'retry' | 'recover
   return missedPings >= WORKER_PING_MAX_CONSECUTIVE_TIMEOUTS ? 'recover' : 'retry';
 }
 
+export function shouldOffscreenAutoReconnectOnDisconnect(input: {
+  modelState: ModelStatus['state'] | null;
+  pendingOutboundCount: number;
+}): boolean {
+  return (
+    input.pendingOutboundCount > 0 ||
+    input.modelState === 'downloading' ||
+    input.modelState === 'loading' ||
+    input.modelState === 'deleting'
+  );
+}
+
 export function decideWorkerPongStall(input: {
   processingQueue: boolean;
   stalledMs: number;

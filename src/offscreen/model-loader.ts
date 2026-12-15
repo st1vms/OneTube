@@ -26,6 +26,7 @@ import type {
   ModelPackId,
   ModelStatus,
 } from '../shared/types';
+import { getModelAnchors, putModelAnchors } from '../shared/idb';
 import {
   clearAllPartialDownloads,
   inspectResumablePackProgress,
@@ -261,6 +262,45 @@ export function buildLengthSortedChunks(
     chunks.push(indices.slice(offset, offset + step));
   }
   return chunks;
+}
+
+export function deduplicatePrompts(prompts: readonly string[]): {
+  unique: string[];
+  indices: number[];
+} {
+  const unique: string[] = [];
+  const indices: number[] = [];
+  const seen = new Map<string, number>();
+  for (const prompt of prompts) {
+    let idx = seen.get(prompt);
+    if (idx === undefined) {
+      idx = unique.length;
+      unique.push(prompt);
+      seen.set(prompt, idx);
+    }
+    indices.push(idx);
+  }
+  return { unique, indices };
+}
+
+export function computeAnchorBankHash(prompts: readonly string[]): string {
+  let h1 = 0x811c9dc5;
+  let h2 = 0x01000193;
+  const feed = (str: string) => {
+    for (let i = 0; i < str.length; i++) {
+      const code = str.charCodeAt(i);
+      h1 ^= code;
+      h1 = Math.imul(h1, 0x01000193);
+      h2 ^= code + i;
+      h2 = Math.imul(h2, 0x85ebca6b);
+    }
+  };
+  feed(`${prompts.length}:`);
+  for (const prompt of prompts) {
+    feed(prompt);
+    feed('\0');
+  }
+  return (h1 >>> 0).toString(16).padStart(8, '0') + (h2 >>> 0).toString(16).padStart(8, '0');
 }
 
 export function isValidUnitEmbedding(vec: Float32Array | undefined): boolean {
@@ -1052,6 +1092,44 @@ export async function loadInferenceEngine(options: {
       }
     };
 
+  let textModel: PreTrainedModel | null = null;
+  let textDisposed = false;
+  let siglipTextModel: PreTrainedModel | null = null;
+  let siglipVisionModel: PreTrainedModel | null = null;
+  let createdEngine: LoadedEngine | null = null;
+
+  const disposePartialResources = async (): Promise<void> => {
+    textDisposed = true;
+    const tasks: Array<Promise<void> | undefined> = [];
+    if (createdEngine) {
+      const eng = createdEngine;
+      createdEngine = null;
+      textModel = null;
+      siglipTextModel = null;
+      siglipVisionModel = null;
+      tasks.push(eng.dispose().catch(() => {}));
+    } else {
+      if (textModel) {
+        const disp = textModel as unknown as { dispose?: () => Promise<void> };
+        textModel = null;
+        tasks.push(disp.dispose?.().catch(() => {}));
+      }
+      if (siglipTextModel) {
+        const disp = siglipTextModel as unknown as { dispose?: () => Promise<void> };
+        siglipTextModel = null;
+        tasks.push(disp.dispose?.().catch(() => {}));
+      }
+      if (siglipVisionModel) {
+        const disp = siglipVisionModel as unknown as { dispose?: () => Promise<void> };
+        siglipVisionModel = null;
+        tasks.push(disp.dispose?.().catch(() => {}));
+      }
+    }
+    if (tasks.length > 0) {
+      await Promise.all(tasks);
+    }
+  };
+
   try {
     // -------------------------------------------------------------------------
     // STEP 1: Load EmbeddingGemma-300M multilingual text encoder (q4 188 MB / q8 295 MB)
@@ -1088,7 +1166,6 @@ export async function loadInferenceEngine(options: {
         ]
       : [{ device: 'wasm', dtype: pack.textDtype }];
 
-    let textModel: PreTrainedModel | null = null;
     let activeTextBackend: ActiveBackend = 'wasm';
     const textErrors: string[] = [];
     const dummyTextInputs = textTokenizer(['task: search result | query: test'], {
@@ -1215,13 +1292,24 @@ export async function loadInferenceEngine(options: {
           );
         }
       } else {
-        const warmupOut = (await withTimeout(
-          (candidateModel as unknown as (inp: unknown) => Promise<Record<string, unknown>>)(
-            dummyTextInputs
-          ),
-          30000,
-          `EmbeddingGemma warmup (${cand.device})`
-        )) as Record<string, unknown>;
+        let warmupOut: Record<string, unknown>;
+        try {
+          warmupOut = (await withTimeout(
+            (candidateModel as unknown as (inp: unknown) => Promise<Record<string, unknown>>)(
+              dummyTextInputs
+            ),
+            45000,
+            `EmbeddingGemma warmup (${cand.device})`
+          )) as Record<string, unknown>;
+        } catch (err) {
+          await (candidateModel as unknown as { dispose?: () => Promise<void> }).dispose?.();
+          if (isCancelled?.()) return null;
+          throw err;
+        }
+        if (isCancelled?.()) {
+          await (candidateModel as unknown as { dispose?: () => Promise<void> }).dispose?.();
+          return null;
+        }
         const warmupTensor = pickEmbeddingTensor(warmupOut);
         const warmupRows = warmupTensor ? extractRowsFromTensor(warmupTensor) : [];
         if (!isValidUnitEmbedding(warmupRows[0])) {
@@ -1292,12 +1380,11 @@ export async function loadInferenceEngine(options: {
     }
 
     if (isCancelled?.()) {
-      await (textModel as unknown as { dispose?: () => Promise<void> }).dispose?.();
+      await disposePartialResources();
       return { engine: null, status: baseStatus };
     }
 
     let textOpQueue: Promise<void> = Promise.resolve();
-    let textDisposed = false;
     const runTextSerialized = <T>(fn: () => Promise<T>): Promise<T> => {
       const next = textOpQueue.then(fn);
       textOpQueue = next.then(
@@ -1310,10 +1397,18 @@ export async function loadInferenceEngine(options: {
     const yieldToEventLoop = (): Promise<void> =>
       new Promise<void>((resolve) => setTimeout(resolve, 0));
 
-    const encodeText = (texts: string[], mode: TextEncodeMode = 'document'): Promise<Float32Array[]> => {
+    const encodeTextInternal = (
+      texts: string[],
+      mode: TextEncodeMode = 'document',
+      opts?: {
+        perChunkTimeoutMs?: number;
+        onChunkProgress?: (done: number, total: number) => void;
+        checkCancelled?: () => boolean;
+      }
+    ): Promise<Float32Array[]> => {
       if (texts.length === 0) return Promise.resolve([]);
       return runTextSerialized(async () => {
-        if (textDisposed || !textModel) return [];
+        if (textDisposed || !textModel || opts?.checkCancelled?.()) return [];
         const maxChunk =
           activeTextBackend === 'wasm'
             ? mode === 'passage'
@@ -1323,7 +1418,9 @@ export async function loadInferenceEngine(options: {
                 : 4
             : 12;
         const maxLength = mode === 'query' ? 64 : mode === 'passage' ? 128 : 96;
+        const chunkTimeoutMs = opts?.perChunkTimeoutMs ?? 25000;
         const runSingleBatch = async (batch: string[]): Promise<Float32Array[]> => {
+          if (textDisposed || !textModel || opts?.checkCancelled?.()) return [];
           const formatted = batch.map((t) => formatGemmaText(t, mode));
           const inputs = textTokenizer(formatted, {
             padding: true,
@@ -1332,7 +1429,7 @@ export async function loadInferenceEngine(options: {
           });
           const out = (await withTimeout(
             (textModel as unknown as (inp: unknown) => Promise<Record<string, unknown>>)(inputs),
-            25000,
+            chunkTimeoutMs,
             'EmbeddingGemma text inference'
           )) as Record<string, unknown>;
           const tensor = pickEmbeddingTensor(out);
@@ -1340,18 +1437,21 @@ export async function loadInferenceEngine(options: {
         };
 
         if (texts.length <= maxChunk) {
-          return runSingleBatch(texts);
+          const rows = await runSingleBatch(texts);
+          opts?.onChunkProgress?.(1, 1);
+          return rows;
         }
 
         const indexChunks = buildLengthSortedChunks(texts, maxChunk);
         const results = new Array<Float32Array>(texts.length);
         for (let c = 0; c < indexChunks.length; c++) {
-          if (textDisposed || !textModel) return [];
+          if (textDisposed || !textModel || opts?.checkCancelled?.()) return [];
           const chunkIndices = indexChunks[c];
           const rows = await runSingleBatch(chunkIndices.map((idx) => texts[idx]));
           for (let j = 0; j < chunkIndices.length; j++) {
             results[chunkIndices[j]] = rows[j] ?? new Float32Array(0);
           }
+          opts?.onChunkProgress?.(c + 1, indexChunks.length);
           if (c + 1 < indexChunks.length) {
             await yieldToEventLoop();
           }
@@ -1360,33 +1460,146 @@ export async function loadInferenceEngine(options: {
       });
     };
 
-    // Warmup + encode UI noise anchors in 'document' space and topic/geo/code/visual anchors in 'query' space
+    const encodeText = (
+      texts: string[],
+      mode: TextEncodeMode = 'document'
+    ): Promise<Float32Array[]> => encodeTextInternal(texts, mode);
+
+    // Warmup + restore/encode UI noise anchors in 'document' space and topic/geo/code/visual anchors in 'query' space
+    const anchorStageBasePct = pack.visionRepoId ? 35 : 90;
+    const anchorStageSpanPct = pack.visionRepoId ? 3 : 8;
     emitStage(
       'loading',
-      pack.visionRepoId ? 37 : 97,
+      anchorStageBasePct,
       `Step 1/${totalSteps}: Preparing text semantic anchors...`,
       activeTextBackend,
       'initializing_text'
     );
-    const textAnchorVectors = await withTimeout(
-      encodeText(TEXT_NOISE_ANCHOR_PROMPTS, 'document'),
-      30000,
-      'EmbeddingGemma noise anchor warmup'
-    );
-    const queryAnchorBatch = [
-      ...TEXT_TOPIC_ANCHOR_PROMPTS,
-      ...TEXT_GEO_ANCHOR_PROMPTS,
-      ...TEXT_CODE_ANCHOR_PROMPTS,
-      ...VISUAL_COMPETING_DOMAIN_LABELS,
-      ...VISUAL_GEO_DOMAIN_LABELS,
-      ...VISUALIZABILITY_VISUAL_PROMPTS,
-      ...VISUALIZABILITY_NON_VISUAL_PROMPTS,
-    ];
-    const queryAnchorVecs = await withTimeout(
-      encodeText(queryAnchorBatch, 'query'),
-      60000,
-      'EmbeddingGemma query anchor warmup'
-    );
+    const hasVisionStageInPack = Boolean(pack.visionRepoId);
+    const queryAnchorBatch = hasVisionStageInPack
+      ? [
+          ...TEXT_TOPIC_ANCHOR_PROMPTS,
+          ...TEXT_GEO_ANCHOR_PROMPTS,
+          ...TEXT_CODE_ANCHOR_PROMPTS,
+          ...VISUAL_COMPETING_DOMAIN_LABELS,
+          ...VISUAL_GEO_DOMAIN_LABELS,
+          ...VISUALIZABILITY_VISUAL_PROMPTS,
+          ...VISUALIZABILITY_NON_VISUAL_PROMPTS,
+        ]
+      : [
+          ...TEXT_TOPIC_ANCHOR_PROMPTS,
+          ...TEXT_GEO_ANCHOR_PROMPTS,
+          ...TEXT_CODE_ANCHOR_PROMPTS,
+          ...VISUALIZABILITY_VISUAL_PROMPTS,
+          ...VISUALIZABILITY_NON_VISUAL_PROMPTS,
+        ];
+    const { unique: uniqueQueryPrompts, indices: queryIndices } =
+      deduplicatePrompts(queryAnchorBatch);
+    const textAnchorPromptHash = computeAnchorBankHash([
+      ...TEXT_NOISE_ANCHOR_PROMPTS,
+      '---',
+      ...uniqueQueryPrompts,
+    ]);
+    const textAnchorCacheKey = `text:${pack.textRepoId}:${pack.textDtype}:${activeTextBackend}:${textAnchorPromptHash}`;
+
+    let textAnchorVectors: Float32Array[] = [];
+    let uniqueQueryVecs: Float32Array[] = [];
+    let textAnchorsFromCache = false;
+    try {
+      const cachedTextAnchors = await getModelAnchors(textAnchorCacheKey);
+      const expectedTotal = TEXT_NOISE_ANCHOR_PROMPTS.length + uniqueQueryPrompts.length;
+      if (
+        cachedTextAnchors &&
+        cachedTextAnchors.vectors.length === expectedTotal &&
+        cachedTextAnchors.vectors.every((v) => isValidUnitEmbedding(v))
+      ) {
+        textAnchorVectors = cachedTextAnchors.vectors.slice(0, TEXT_NOISE_ANCHOR_PROMPTS.length);
+        uniqueQueryVecs = cachedTextAnchors.vectors.slice(TEXT_NOISE_ANCHOR_PROMPTS.length);
+        textAnchorsFromCache = true;
+      }
+    } catch {
+      // Fall back cleanly to fresh encoding
+    }
+
+    if (!textAnchorsFromCache) {
+      const perChunkTimeoutMs = activeTextBackend === 'wasm' ? 45_000 : 30_000;
+      const estimatedQueryChunks = Math.max(
+        1,
+        Math.ceil(uniqueQueryPrompts.length / (activeTextBackend === 'wasm' ? 8 : 12))
+      );
+      const totalAnchorChunks = 1 + estimatedQueryChunks;
+
+      const encodedPair = await withTimeout(
+        (async () => {
+          const noiseVecs = await encodeTextInternal(TEXT_NOISE_ANCHOR_PROMPTS, 'document', {
+            perChunkTimeoutMs,
+            checkCancelled: () => Boolean(isCancelled?.()),
+            onChunkProgress: () => {
+              emitStage(
+                'loading',
+                anchorStageBasePct + anchorStageSpanPct * (1 / totalAnchorChunks),
+                `Step 1/${totalSteps}: Preparing text semantic anchors (1/${totalAnchorChunks})...`,
+                activeTextBackend,
+                'initializing_text'
+              );
+            },
+          });
+          if (isCancelled?.() || textDisposed) {
+            return null;
+          }
+          const qVecs = await encodeTextInternal(uniqueQueryPrompts, 'query', {
+            perChunkTimeoutMs,
+            checkCancelled: () => Boolean(isCancelled?.()),
+            onChunkProgress: (done, total) => {
+              const overallDone = 1 + done;
+              const overallTotal = 1 + total;
+              emitStage(
+                'loading',
+                anchorStageBasePct + anchorStageSpanPct * (overallDone / overallTotal),
+                `Step 1/${totalSteps}: Preparing text semantic anchors (${overallDone}/${overallTotal})...`,
+                activeTextBackend,
+                'initializing_text'
+              );
+            },
+          });
+          if (isCancelled?.() || textDisposed) {
+            return null;
+          }
+          return { noiseVecs, qVecs };
+        })(),
+        300_000,
+        'EmbeddingGemma anchor warmup'
+      );
+
+      if (!encodedPair || isCancelled?.()) {
+        await disposePartialResources();
+        return { engine: null, status: baseStatus };
+      }
+
+      textAnchorVectors = encodedPair.noiseVecs;
+      uniqueQueryVecs = encodedPair.qVecs;
+      if (
+        textAnchorVectors.length !== TEXT_NOISE_ANCHOR_PROMPTS.length ||
+        uniqueQueryVecs.length !== uniqueQueryPrompts.length ||
+        !textAnchorVectors.every((v) => isValidUnitEmbedding(v)) ||
+        !uniqueQueryVecs.every((v) => isValidUnitEmbedding(v))
+      ) {
+        throw new Error('Text encoder warmup returned invalid or empty anchor embedding');
+      }
+
+      try {
+        await putModelAnchors({
+          cacheKey: textAnchorCacheKey,
+          modelId: `${pack.id}:${pack.cacheVersion}:${activeTextBackend}`,
+          vectors: [...textAnchorVectors, ...uniqueQueryVecs],
+          updatedAt: Date.now(),
+        });
+      } catch {
+        // Non-fatal if IndexedDB write fails
+      }
+    }
+
+    const queryAnchorVecs = queryIndices.map((idx) => uniqueQueryVecs[idx] ?? new Float32Array(0));
     if (
       textAnchorVectors.length !== TEXT_NOISE_ANCHOR_PROMPTS.length ||
       queryAnchorVecs.length !== queryAnchorBatch.length ||
@@ -1397,8 +1610,8 @@ export async function loadInferenceEngine(options: {
     const topicEnd = TEXT_TOPIC_ANCHOR_PROMPTS.length;
     const geoEnd = topicEnd + TEXT_GEO_ANCHOR_PROMPTS.length;
     const codeEnd = geoEnd + TEXT_CODE_ANCHOR_PROMPTS.length;
-    const visDomEnd = codeEnd + VISUAL_COMPETING_DOMAIN_LABELS.length;
-    const visGeoEnd = visDomEnd + VISUAL_GEO_DOMAIN_LABELS.length;
+    const visDomEnd = hasVisionStageInPack ? codeEnd + VISUAL_COMPETING_DOMAIN_LABELS.length : codeEnd;
+    const visGeoEnd = hasVisionStageInPack ? visDomEnd + VISUAL_GEO_DOMAIN_LABELS.length : visDomEnd;
     const visVisEnd = visGeoEnd + VISUALIZABILITY_VISUAL_PROMPTS.length;
     const visNonVisEnd = visVisEnd + VISUALIZABILITY_NON_VISUAL_PROMPTS.length;
 
@@ -1407,8 +1620,12 @@ export async function loadInferenceEngine(options: {
     const textCentroidVector: Float32Array | undefined = undefined;
     const textGeoAnchorVectors = queryAnchorVecs.slice(topicEnd, geoEnd);
     const textCodeAnchorVectors = queryAnchorVecs.slice(geoEnd, codeEnd);
-    const visualDomainTextVectors = queryAnchorVecs.slice(codeEnd, visDomEnd);
-    const visualGeoTextVectors = queryAnchorVecs.slice(visDomEnd, visGeoEnd);
+    const visualDomainTextVectors = hasVisionStageInPack
+      ? queryAnchorVecs.slice(codeEnd, visDomEnd)
+      : undefined;
+    const visualGeoTextVectors = hasVisionStageInPack
+      ? queryAnchorVecs.slice(visDomEnd, visGeoEnd)
+      : undefined;
     const minilmVisBank = buildCenteredAnchorBank(
       queryAnchorVecs.slice(visGeoEnd, visVisEnd),
       queryAnchorVecs.slice(visVisEnd, visNonVisEnd)
@@ -1510,6 +1727,8 @@ export async function loadInferenceEngine(options: {
       device: activeTextBackend,
       embeddingDim: queryAnchorVecs[0].length,
       anchorCount: TEXT_NOISE_ANCHOR_PROMPTS.length + queryAnchorBatch.length,
+      uniqueAnchorCount: TEXT_NOISE_ANCHOR_PROMPTS.length + uniqueQueryPrompts.length,
+      anchorsFromCache: textAnchorsFromCache,
       elapsedMs: Math.round(performance.now() - initStartedAt),
     });
 
@@ -1544,6 +1763,7 @@ export async function loadInferenceEngine(options: {
         await Promise.all([disposeText, disposeVision?.()]);
       },
     };
+    createdEngine = engine;
 
     // Immediately make text semantic search live so YouTube tabs start matching in seconds!
     onTextEngineReady?.(engine);
@@ -1592,7 +1812,7 @@ export async function loadInferenceEngine(options: {
         ),
       })) as PreTrainedTokenizer;
 
-      let siglipTextModel: PreTrainedModel | null = (await SiglipTextModel.from_pretrained(
+      siglipTextModel = (await SiglipTextModel.from_pretrained(
         visionRepo,
         {
           device: 'wasm',
@@ -1608,17 +1828,22 @@ export async function loadInferenceEngine(options: {
       )) as PreTrainedModel;
 
       if (isCancelled?.()) {
-        await Promise.all([
-          engine.dispose(),
-          (siglipTextModel as unknown as { dispose?: () => Promise<void> }).dispose?.(),
-        ]);
+        await disposePartialResources();
         return { engine: null, status: baseStatus };
       }
 
-      const runSiglipTextPrompts = async (prompts: string[]): Promise<Float32Array[]> => {
-        if (prompts.length === 0 || !siglipTextModel) return [];
+      const runSiglipTextPrompts = async (
+        prompts: string[],
+        opts?: {
+          perChunkTimeoutMs?: number;
+          onChunkProgress?: (done: number, total: number) => void;
+          checkCancelled?: () => boolean;
+        }
+      ): Promise<Float32Array[]> => {
+        if (prompts.length === 0 || !siglipTextModel || opts?.checkCancelled?.()) return [];
+        const chunkTimeoutMs = opts?.perChunkTimeoutMs ?? 30000;
         const runSlice = async (slice: string[]): Promise<Float32Array[]> => {
-          if (!siglipTextModel) return [];
+          if (!siglipTextModel || opts?.checkCancelled?.()) return [];
           const inputs = siglipTokenizer(
             slice.map((p) => p.trim().toLowerCase()),
             {
@@ -1627,22 +1852,30 @@ export async function loadInferenceEngine(options: {
               max_length: 64,
             }
           );
-          const out = (await (
-            siglipTextModel as unknown as (inp: unknown) => Promise<Record<string, unknown>>
-          )(inputs)) as Record<string, unknown>;
+          const out = (await withTimeout(
+            (siglipTextModel as unknown as (inp: unknown) => Promise<Record<string, unknown>>)(
+              inputs
+            ),
+            chunkTimeoutMs,
+            'SigLIP 2 text inference'
+          )) as Record<string, unknown>;
           const tensor = pickEmbeddingTensor(out);
           return tensor ? extractRowsFromTensor(tensor) : [];
         };
 
         const MAX_SIGLIP_PROMPTS = 8;
         if (prompts.length <= MAX_SIGLIP_PROMPTS) {
-          return runSlice(prompts);
+          const rows = await runSlice(prompts);
+          opts?.onChunkProgress?.(1, 1);
+          return rows;
         }
         const results: Float32Array[] = [];
-        for (let offset = 0; offset < prompts.length; offset += MAX_SIGLIP_PROMPTS) {
-          if (!siglipTextModel) return [];
+        const totalChunks = Math.ceil(prompts.length / MAX_SIGLIP_PROMPTS);
+        for (let offset = 0, c = 0; offset < prompts.length; offset += MAX_SIGLIP_PROMPTS, c++) {
+          if (!siglipTextModel || opts?.checkCancelled?.()) return [];
           const rows = await runSlice(prompts.slice(offset, offset + MAX_SIGLIP_PROMPTS));
           results.push(...rows);
+          opts?.onChunkProgress?.(c + 1, totalChunks);
           if (offset + MAX_SIGLIP_PROMPTS < prompts.length) {
             await yieldToEventLoop();
           }
@@ -1650,14 +1883,27 @@ export async function loadInferenceEngine(options: {
         return results;
       };
 
-      const encodeEnsembledSiglipLabels = async (labels: string[]): Promise<Float32Array[]> => {
-        if (labels.length === 0 || !siglipTextModel) return [];
+      const encodeEnsembledSiglipLabels = async (
+        labels: string[],
+        opts?: {
+          perChunkTimeoutMs?: number;
+          onChunkProgress?: (done: number, total: number) => void;
+          checkCancelled?: () => boolean;
+        }
+      ): Promise<Float32Array[]> => {
+        if (labels.length === 0 || !siglipTextModel || opts?.checkCancelled?.()) return [];
         const out: Float32Array[] = [];
         const CHUNK = 8;
-        for (let i = 0; i < labels.length; i += CHUNK) {
+        const totalChunks = Math.ceil(labels.length / CHUNK);
+        for (let i = 0, c = 0; i < labels.length; i += CHUNK, c++) {
+          if (!siglipTextModel || opts?.checkCancelled?.()) return [];
           const slice = labels.slice(i, i + CHUNK);
           const ensembledPrompts = buildSymmetricSiglipPrompts(slice);
-          const rawVecs = await runSiglipTextPrompts(ensembledPrompts);
+          const rawVecs = await runSiglipTextPrompts(ensembledPrompts, {
+            perChunkTimeoutMs: opts?.perChunkTimeoutMs,
+            checkCancelled: opts?.checkCancelled,
+          });
+          if (rawVecs.length === 0 && opts?.checkCancelled?.()) return [];
           out.push(
             ...combineEnsembledSiglipVectors(
               rawVecs,
@@ -1665,6 +1911,7 @@ export async function loadInferenceEngine(options: {
               SIGLIP2_PROMPT_TEMPLATES.length
             )
           );
+          opts?.onChunkProgress?.(c + 1, totalChunks);
           if (i + CHUNK < labels.length) {
             await yieldToEventLoop();
           }
@@ -1679,95 +1926,187 @@ export async function loadInferenceEngine(options: {
             .filter((k) => Boolean(k) && isClipCompatibleKeyword(k))
         ),
       ];
-      const step2Labels = [
+      const staticSiglipLabels = [
         ...VISUAL_COMPETING_DOMAIN_LABELS,
         ...VISUAL_GEO_DOMAIN_LABELS,
-        ...uniqueInitKeywords,
       ];
+      const staticSiglipVisPrompts = [
+        ...VISUALIZABILITY_VISUAL_PROMPTS,
+        ...VISUALIZABILITY_NON_VISUAL_PROMPTS,
+      ];
+      const domCount = VISUAL_COMPETING_DOMAIN_LABELS.length;
+      const geoCount = VISUAL_GEO_DOMAIN_LABELS.length;
+      const visProtoCount = VISUALIZABILITY_VISUAL_PROMPTS.length;
+      const expectedStaticSiglipCount = domCount + geoCount + staticSiglipVisPrompts.length;
+      const siglipStaticPromptHash = computeAnchorBankHash([
+        ...VISUAL_COMPETING_DOMAIN_LABELS,
+        '---',
+        ...VISUAL_GEO_DOMAIN_LABELS,
+        '---',
+        ...VISUALIZABILITY_VISUAL_PROMPTS,
+        '---',
+        ...VISUALIZABILITY_NON_VISUAL_PROMPTS,
+      ]);
+      const siglipAnchorCacheKey = `siglip:${visionRepo}:${visionTextDtype}:wasm:${siglipStaticPromptHash}`;
+
+      let visualDomainAnchorVectors: Float32Array[] = [];
+      let visualGeoAnchorVectors: Float32Array[] = [];
+      let siglipAnchorsFromCache = false;
+      let cachedVisProtoNormed: Float32Array[] | null = null;
+
+      try {
+        const cachedSiglipAnchors = await getModelAnchors(siglipAnchorCacheKey);
+        if (
+          cachedSiglipAnchors &&
+          cachedSiglipAnchors.vectors.length === expectedStaticSiglipCount &&
+          cachedSiglipAnchors.vectors.every((v) => isValidUnitEmbedding(v))
+        ) {
+          visualDomainAnchorVectors = cachedSiglipAnchors.vectors.slice(0, domCount);
+          visualGeoAnchorVectors = cachedSiglipAnchors.vectors.slice(domCount, domCount + geoCount);
+          cachedVisProtoNormed = cachedSiglipAnchors.vectors.slice(domCount + geoCount);
+          siglipAnchorsFromCache = true;
+        }
+      } catch {
+        // Fall back cleanly to fresh encoding
+      }
 
       emitStage(
         'loading',
-        68,
+        67,
         'Step 2/3: Encoding visual domains & topics...',
         'wasm',
         'initializing_vision'
       );
-      const step2Vecs = await withTimeout(
-        encodeEnsembledSiglipLabels(step2Labels),
-        35000,
-        'SigLIP 2 text prompt warmup'
-      );
-      const domCount = VISUAL_COMPETING_DOMAIN_LABELS.length;
-      const geoCount = VISUAL_GEO_DOMAIN_LABELS.length;
-      if (step2Vecs.length < domCount + geoCount || step2Vecs[0].length === 0) {
-        await (siglipTextModel as unknown as { dispose?: () => Promise<void> }).dispose?.();
-        siglipTextModel = null;
-        throw new Error('SigLIP 2 prompt warmup returned empty embedding');
-      }
 
-      const visualDomainAnchorVectors = step2Vecs.slice(0, domCount);
-      const visualGeoAnchorVectors = step2Vecs.slice(domCount, domCount + geoCount);
-      const preEncodedVisualPrompts = new Map<string, Float32Array>();
-      const kwCount = uniqueInitKeywords.length;
-      for (let i = 0; i < kwCount; i++) {
-        const vec = step2Vecs[domCount + geoCount + i];
-        if (vec && vec.length > 0) {
-          preEncodedVisualPrompts.set(uniqueInitKeywords[i], vec);
-        }
-      }
-
-      // Encode visualizability prototypes in SigLIP 2 text space
-      try {
-        const siglipVisProtoRaw = await withTimeout(
-          runSiglipTextPrompts([
-            ...VISUALIZABILITY_VISUAL_PROMPTS,
-            ...VISUALIZABILITY_NON_VISUAL_PROMPTS,
-          ]),
-          20000,
-          'SigLIP 2 visualizability anchors'
+      if (!siglipAnchorsFromCache) {
+        const staticDomainGeoVecs = await withTimeout(
+          encodeEnsembledSiglipLabels(staticSiglipLabels, {
+            perChunkTimeoutMs: 45_000,
+            checkCancelled: () => Boolean(isCancelled?.()),
+            onChunkProgress: (done, total) => {
+              emitStage(
+                'loading',
+                67 + 2 * (done / total),
+                `Step 2/3: Preparing visual anchors (${done}/${total})...`,
+                'wasm',
+                'initializing_vision'
+              );
+            },
+          }),
+          300_000,
+          'SigLIP 2 static anchor warmup'
         );
-        const visProtoCount = VISUALIZABILITY_VISUAL_PROMPTS.length;
+        if (isCancelled?.()) {
+          await disposePartialResources();
+          return { engine: null, status: baseStatus };
+        }
         if (
-          siglipVisProtoRaw.length ===
-            visProtoCount + VISUALIZABILITY_NON_VISUAL_PROMPTS.length &&
-          siglipVisProtoRaw[0]?.length > 0
+          staticDomainGeoVecs.length !== domCount + geoCount ||
+          !staticDomainGeoVecs.every((v) => isValidUnitEmbedding(v))
         ) {
-          const siglipNormed = siglipVisProtoRaw.map((v) => l2Normalize(v));
-          const siglipVisBank = buildCenteredAnchorBank(
-            siglipNormed.slice(0, visProtoCount),
-            siglipNormed.slice(visProtoCount)
-          );
-          visualizabilityAnchors.clipVisual = siglipVisBank.visual;
-          visualizabilityAnchors.clipNonVisual = siglipVisBank.nonVisual;
-          visualizabilityAnchors.clipCentroid = siglipVisBank.centroid;
-          visualizabilityCache.clear();
+          await (siglipTextModel as unknown as { dispose?: () => Promise<void> }).dispose?.();
+          siglipTextModel = null;
+          throw new Error('SigLIP 2 prompt warmup returned empty embedding');
         }
-      } catch (visProtoErr) {
-        onDiagnostic?.(
-          'warn',
-          'model_visualizability_anchors_skipped',
-          'SigLIP 2 visualizability anchors skipped; using EmbeddingGemma visualizability anchors',
-          {
-            error: visProtoErr instanceof Error ? visProtoErr : String(visProtoErr),
+        visualDomainAnchorVectors = staticDomainGeoVecs.slice(0, domCount);
+        visualGeoAnchorVectors = staticDomainGeoVecs.slice(domCount, domCount + geoCount);
+
+        try {
+          const siglipVisProtoRaw = await withTimeout(
+            runSiglipTextPrompts(staticSiglipVisPrompts, {
+              perChunkTimeoutMs: 45_000,
+              checkCancelled: () => Boolean(isCancelled?.()),
+            }),
+            180_000,
+            'SigLIP 2 visualizability anchors'
+          );
+          if (isCancelled?.()) {
+            await disposePartialResources();
+            return { engine: null, status: baseStatus };
           }
-        );
-        console.warn('[ytai-loader] SigLIP 2 visualizability anchors skipped:', visProtoErr);
+          if (
+            siglipVisProtoRaw.length === staticSiglipVisPrompts.length &&
+            siglipVisProtoRaw[0]?.length > 0
+          ) {
+            cachedVisProtoNormed = siglipVisProtoRaw.map((v) => l2Normalize(v));
+            try {
+              await putModelAnchors({
+                cacheKey: siglipAnchorCacheKey,
+                modelId: `${visionRepo}:${visionTextDtype}:wasm`,
+                vectors: [
+                  ...visualDomainAnchorVectors,
+                  ...visualGeoAnchorVectors,
+                  ...cachedVisProtoNormed,
+                ],
+                updatedAt: Date.now(),
+              });
+            } catch {
+              // Non-fatal if IndexedDB write fails
+            }
+          }
+        } catch (visProtoErr) {
+          if (isCancelled?.()) {
+            await disposePartialResources();
+            return { engine: null, status: baseStatus };
+          }
+          onDiagnostic?.(
+            'warn',
+            'model_visualizability_anchors_skipped',
+            'SigLIP 2 visualizability anchors skipped; using EmbeddingGemma visualizability anchors',
+            {
+              error: visProtoErr instanceof Error ? visProtoErr : String(visProtoErr),
+            }
+          );
+          console.warn('[ytai-loader] SigLIP 2 visualizability anchors skipped:', visProtoErr);
+        }
       }
+
+      if (cachedVisProtoNormed && cachedVisProtoNormed.length === staticSiglipVisPrompts.length) {
+        const siglipVisBank = buildCenteredAnchorBank(
+          cachedVisProtoNormed.slice(0, visProtoCount),
+          cachedVisProtoNormed.slice(visProtoCount)
+        );
+        visualizabilityAnchors.clipVisual = siglipVisBank.visual;
+        visualizabilityAnchors.clipNonVisual = siglipVisBank.nonVisual;
+        visualizabilityAnchors.clipCentroid = siglipVisBank.centroid;
+        visualizabilityCache.clear();
+      }
+
+      const preEncodedVisualPrompts = new Map<string, Float32Array>();
+      if (uniqueInitKeywords.length > 0) {
+        const kwVecs = await withTimeout(
+          encodeEnsembledSiglipLabels(uniqueInitKeywords, {
+            perChunkTimeoutMs: 45_000,
+            checkCancelled: () => Boolean(isCancelled?.()),
+          }),
+          180_000,
+          'SigLIP 2 user keyword warmup'
+        );
+        if (isCancelled?.()) {
+          await disposePartialResources();
+          return { engine: null, status: baseStatus };
+        }
+        for (let i = 0; i < uniqueInitKeywords.length; i++) {
+          const vec = kwVecs[i];
+          if (vec && vec.length > 0) {
+            preEncodedVisualPrompts.set(uniqueInitKeywords[i], vec);
+          }
+        }
+      }
+
       onDiagnostic?.('info', 'model_vision_text_ready', `SigLIP 2 text encoder ready`, {
         repo: visionRepo,
         dtype: visionTextDtype,
-        embeddingDim: step2Vecs[0].length,
+        embeddingDim: visualDomainAnchorVectors[0]?.length ?? 0,
         domainCount: domCount,
         geoDomainCount: geoCount,
+        anchorsFromCache: siglipAnchorsFromCache,
         preEncodedKeywords: preEncodedVisualPrompts.size,
         elapsedMs: Math.round(performance.now() - initStartedAt),
       });
 
       if (isCancelled?.()) {
-        await Promise.all([
-          engine.dispose(),
-          (siglipTextModel as unknown as { dispose?: () => Promise<void> }).dispose?.(),
-        ]);
+        await disposePartialResources();
         return { engine: null, status: baseStatus };
       }
 
@@ -1802,7 +2141,6 @@ export async function loadInferenceEngine(options: {
       const dummyWarmupImg = new RawImage(new Uint8ClampedArray(16 * 16 * 4), 16, 16, 4);
       const dummyInputs = await siglipImageProcessor(dummyWarmupImg);
 
-      let siglipVisionModel: PreTrainedModel | null = null;
       const visionErrors: string[] = [];
       for (const cand of visionCandidates) {
         try {
@@ -1869,11 +2207,7 @@ export async function loadInferenceEngine(options: {
       }
 
       if (isCancelled?.()) {
-        await Promise.all([
-          engine.dispose(),
-          (siglipTextModel as unknown as { dispose?: () => Promise<void> }).dispose?.(),
-          (siglipVisionModel as unknown as { dispose?: () => Promise<void> }).dispose?.(),
-        ]);
+        await disposePartialResources();
         return { engine: null, status: baseStatus };
       }
 
@@ -1979,12 +2313,21 @@ export async function loadInferenceEngine(options: {
           await Promise.all(tasks);
         });
     } catch (visionErr) {
+      if (isCancelled?.()) {
+        await disposePartialResources();
+        return { engine: null, status: baseStatus };
+      }
       visionWarning = visionErr instanceof Error ? visionErr.message : String(visionErr);
       onDiagnostic?.('warn', 'model_vision_skipped', `Vision stage skipped: ${visionWarning}`, {
         packId,
         error: visionErr instanceof Error ? visionErr : visionWarning,
       });
       console.warn('[ytai-loader] Vision stage skipped; EmbeddingGemma text AI remains active:', visionErr);
+    }
+
+    if (isCancelled?.()) {
+      await disposePartialResources();
+      return { engine: null, status: baseStatus };
     }
 
     if (deferReadyStatus) {
@@ -2018,6 +2361,7 @@ export async function loadInferenceEngine(options: {
     if (!deferReadyStatus) onStatus(readyStatus);
     return { engine, status: readyStatus };
   } catch (err) {
+    await disposePartialResources();
     console.warn(`[ytai-loader] Failed initializing ${pack.id}:`, err);
     const errMsg = err instanceof Error ? err.message : String(err);
     onDiagnostic?.('error', 'model_init_error', `Engine init failed for ${pack.id}: ${errMsg}`, {

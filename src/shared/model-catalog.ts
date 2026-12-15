@@ -150,6 +150,187 @@ export function getVisionAvailability(
   };
 }
 
+export type ModelPackButtonIcon =
+  | 'loader'
+  | 'check'
+  | 'play'
+  | 'refresh-cw'
+  | 'arrow-left-right'
+  | 'zap'
+  | 'download';
+
+export interface ModelPackCardStateInput {
+  pack: ModelPackDescriptor;
+  selectedPackId: ModelPackId;
+  aiEnabled: boolean;
+  modelStatus: Pick<ModelStatus, 'state' | 'visionReady' | 'downloadProgress' | 'bundledModels' | 'cachedPacks'>;
+  isDeleting: boolean;
+  isModelBusy: boolean;
+  busyAction: string | null;
+  hasAnyInstalledPack: boolean;
+}
+
+export interface ModelPackCardState {
+  isSelected: boolean;
+  isBundled: boolean;
+  isInstalled: boolean;
+  isReadyActive: boolean;
+  needsVisionRetry: boolean;
+  isLoadingThis: boolean;
+  isPausedThis: boolean;
+  isErrorThis: boolean;
+  isAiOffSelected: boolean;
+  statusBadge: string | null;
+  statusBadgeClass: string;
+  buttonLabel: string;
+  buttonIcon: ModelPackButtonIcon;
+  buttonSpin: boolean;
+  buttonDisabled: boolean;
+  dropdownSuffix: string;
+  installedBadgeTooltip?: string;
+}
+
+export function resolveModelPackCardState(input: ModelPackCardStateInput): ModelPackCardState {
+  const {
+    pack,
+    selectedPackId,
+    aiEnabled,
+    modelStatus,
+    isDeleting,
+    isModelBusy,
+    busyAction,
+    hasAnyInstalledPack,
+  } = input;
+  const cachedPacks = modelStatus.cachedPacks ?? [];
+  const isSelected = selectedPackId === pack.id;
+  const isBundled =
+    modelStatus.bundledModels.includes(pack.textRepoId) &&
+    (!pack.visionRepoId || modelStatus.bundledModels.includes(pack.visionRepoId));
+  const isInstalled = isBundled || cachedPacks.includes(pack.id);
+  const isReadyActive =
+    isSelected &&
+    aiEnabled &&
+    modelStatus.state === 'ready' &&
+    (!pack.supportsVision || Boolean(modelStatus.visionReady));
+  const needsVisionRetry =
+    isSelected &&
+    aiEnabled &&
+    modelStatus.state === 'ready' &&
+    pack.supportsVision &&
+    !modelStatus.visionReady;
+  const isLoadingThis =
+    isSelected &&
+    (modelStatus.state === 'downloading' || modelStatus.state === 'loading');
+  const isPausedThis = isSelected && modelStatus.state === 'paused';
+  const isErrorThis = isSelected && aiEnabled && modelStatus.state === 'error';
+  const isAiOffSelected = isSelected && !aiEnabled;
+
+  let statusBadge: string | null = null;
+  let statusBadgeClass = 'badge-neutral';
+  if (isReadyActive) {
+    statusBadge = 'Active';
+    statusBadgeClass = 'badge-success';
+  } else if (isPausedThis) {
+    statusBadge = `Paused (${modelStatus.downloadProgress}%)`;
+    statusBadgeClass = 'badge-warn';
+  } else if (needsVisionRetry) {
+    statusBadge = 'Vision Failed';
+    statusBadgeClass = 'badge-warn';
+  } else if (isErrorThis) {
+    statusBadge = 'Load Failed';
+    statusBadgeClass = 'badge-hide';
+  } else if (isAiOffSelected) {
+    statusBadge = 'Selected (AI Off)';
+    statusBadgeClass = 'badge-neutral';
+  }
+
+  let buttonLabel: string;
+  let buttonIcon: ModelPackButtonIcon;
+  if (isDeleting) {
+    buttonLabel = 'Deleting models...';
+    buttonIcon = 'loader';
+  } else if (isReadyActive) {
+    buttonLabel = 'Active';
+    buttonIcon = 'check';
+  } else if (isPausedThis) {
+    buttonLabel = `Resume Download (${modelStatus.downloadProgress}%)`;
+    buttonIcon = 'play';
+  } else if (needsVisionRetry) {
+    buttonLabel = 'Retry Vision Setup';
+    buttonIcon = 'refresh-cw';
+  } else if (isLoadingThis) {
+    buttonLabel =
+      modelStatus.state === 'loading'
+        ? `Loading (${modelStatus.downloadProgress}%)...`
+        : `Downloading (${modelStatus.downloadProgress}%)...`;
+    buttonIcon = 'loader';
+  } else if (isErrorThis) {
+    buttonLabel = isInstalled ? 'Retry Loading' : 'Retry Download';
+    buttonIcon = 'refresh-cw';
+  } else if (isAiOffSelected) {
+    buttonLabel = isInstalled ? 'Enable & Use' : 'Download & Enable';
+    buttonIcon = isInstalled ? 'zap' : 'download';
+  } else if (isSelected) {
+    buttonLabel = isBundled
+      ? 'Use Built-in Mode'
+      : isInstalled
+        ? 'Load Installed Model'
+        : 'Download & Use';
+    buttonIcon = isBundled ? 'zap' : isInstalled ? 'refresh-cw' : 'download';
+  } else if (isBundled) {
+    buttonLabel = hasAnyInstalledPack ? 'Switch to Built-in Mode' : 'Use Built-in Mode';
+    buttonIcon = hasAnyInstalledPack ? 'arrow-left-right' : 'zap';
+  } else if (isInstalled) {
+    buttonLabel = 'Switch to this Model';
+    buttonIcon = 'arrow-left-right';
+  } else {
+    buttonLabel = hasAnyInstalledPack ? 'Download & Switch' : 'Download & Use';
+    buttonIcon = 'download';
+  }
+
+  let dropdownSuffix: string;
+  if (isErrorThis) {
+    dropdownSuffix = isBundled
+      ? 'Built-in · Failed to load'
+      : isInstalled
+        ? 'Installed · Failed to load'
+        : 'Failed to load';
+  } else if (isAiOffSelected && isInstalled) {
+    dropdownSuffix = `${isBundled ? 'Built-in' : 'Installed'} · AI Off`;
+  } else {
+    dropdownSuffix = isBundled
+      ? 'Built-in'
+      : isInstalled
+        ? 'Installed'
+        : `Download ~${pack.estimatedDownloadMb} MB`;
+  }
+
+  const installedBadgeTooltip =
+    isInstalled && !isBundled && pack.id === 'text-only-lite' && cachedPacks.includes('multilingual-lite')
+      ? 'Shares downloaded EmbeddingGemma weights with Recommended mode (no extra download needed).'
+      : undefined;
+
+  return {
+    isSelected,
+    isBundled,
+    isInstalled,
+    isReadyActive,
+    needsVisionRetry,
+    isLoadingThis,
+    isPausedThis,
+    isErrorThis,
+    isAiOffSelected,
+    statusBadge,
+    statusBadgeClass,
+    buttonLabel,
+    buttonIcon,
+    buttonSpin: isDeleting || isLoadingThis,
+    buttonDisabled: isReadyActive || isModelBusy || busyAction !== null,
+    dropdownSuffix,
+    installedBadgeTooltip,
+  };
+}
+
 export const ALL_MODEL_PACK_IDS: readonly ModelPackId[] = [
   'multilingual-lite',
   'text-only-lite',

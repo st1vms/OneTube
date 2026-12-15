@@ -11,9 +11,11 @@ import {
   getCacheStats,
   getChannelEmbeddingsBatch,
   getDiagnosticLogs,
+  getModelAnchors,
   getRuleEmbedding,
   getVideoEmbedding,
   putChannelEmbedding,
+  putModelAnchors,
   putRuleEmbedding,
   putVideoEmbedding,
   resetDbConnectionForTests,
@@ -195,5 +197,33 @@ describe('IndexedDB Embedding Cache & Activity Log', () => {
     await clearEmbeddingCache();
     const afterClear = await getChannelEmbeddingsBatch(['channel3:m1', 'channel5:m1']);
     expect(afterClear.size).toBe(0);
+  });
+
+  it('stores, retrieves, LRU-prunes, and clears persistent static model anchor embeddings', async () => {
+    for (let i = 1; i <= 4; i++) {
+      await putModelAnchors(
+        {
+          cacheKey: `text:repo:q4:wasm:hash${i}`,
+          modelId: `multilingual-lite:v2:wasm`,
+          vectors: [new Float32Array([i, i * 0.25])],
+          updatedAt: i * 100,
+        },
+        2
+      );
+    }
+
+    expect(await getModelAnchors('text:repo:q4:wasm:hash1')).toBeNull();
+    expect(await getModelAnchors('text:repo:q4:wasm:hash2')).toBeNull();
+
+    const hit3 = await getModelAnchors('text:repo:q4:wasm:hash3');
+    const hit4 = await getModelAnchors('text:repo:q4:wasm:hash4');
+    expect(hit3).not.toBeNull();
+    expect(Array.from(hit3!.vectors[0])).toEqual([3, 0.75]);
+    expect(hit4).not.toBeNull();
+    expect(Array.from(hit4!.vectors[0])).toEqual([4, 1]);
+
+    await clearEmbeddingCache();
+    expect(await getModelAnchors('text:repo:q4:wasm:hash3')).toBeNull();
+    expect(await getModelAnchors('text:repo:q4:wasm:hash4')).toBeNull();
   });
 });

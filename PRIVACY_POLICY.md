@@ -40,7 +40,7 @@ OneVision uses the information described above only to provide the features you 
 Everything OneVision keeps is stored in your browser profile on your device:
 
 - chrome.storage.local: your rules, settings, and cumulative counts.
-- IndexedDB: cached embeddings, each stored with the video ID it relates to (up to the limit you set, 5,000 videos by default); Activity history (up to the limit you set, 1,000 entries by default); diagnostic logs (up to 4,000 entries by default); and temporary progress data while a model pack downloads.
+- IndexedDB: cached embeddings for videos you encountered (stored with each video ID up to the limit you set, 5,000 videos by default), rules, channels, and built-in AI startup anchor vectors (kept locally for fast reloads); Activity history (up to the limit you set, 1,000 entries by default); diagnostic logs (up to 4,000 entries by default); and temporary progress data while a model pack downloads.
 - Cache Storage: downloaded AI model files.
 - localStorage: minor interface state, such as whether the Guide panel is collapsed.
 

@@ -272,7 +272,7 @@ export const DASHBOARD_TAB_GUIDES: Record<DashboardTabKey, TabGuideSpec> = {
           },
           {
             label: 'Fast & Lightweight (Text Only)',
-            text: 'Smallest download (~209 MB) and lowest RAM usage for older laptops or when you only want text, channel, description, and caption matching.',
+            text: 'Smallest download (~209 MB) and lowest RAM usage for older laptops or when you only want text, channel, description, and caption matching. Shares downloaded EmbeddingGemma weights with Recommended (Smart & Visual), so both show as Installed once Recommended is downloaded and switch without re-downloading.',
           },
           {
             label: 'High Precision (q8 Text + WebGPU Visual)',
@@ -296,8 +296,8 @@ export const DASHBOARD_TAB_GUIDES: Record<DashboardTabKey, TabGuideSpec> = {
             text: 'Weights stay cached locally in browser Cache Storage. While Smart AI is downloading, initializing, or clearing its cache, OneVision shows the yellow-dot busy toolbar icon and pauses video, Shorts, and Watch checks so every evaluation waits until full Smart AI is ready (with no partial keyword-only checks).',
           },
           {
-            label: 'Embedding cache',
-            text: 'Scored video, channel, and topic vectors are cached in IndexedDB so repeat visits resolve in milliseconds. Clear cached embeddings if you want to force fresh scoring.',
+            label: 'Embedding cache & Retry Loading',
+            text: 'Scored video, channel, and topic vectors—plus built-in AI startup anchor embeddings—are cached in IndexedDB so repeat visits and backend switches resolve quickly without recomputing static anchors. Use Clear Embedding Cache to force fresh scoring, or click Retry Loading if initialization fails.',
           },
           {
             label: 'Hardware & FPS (Advanced)',

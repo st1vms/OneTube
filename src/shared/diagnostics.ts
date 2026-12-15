@@ -674,9 +674,15 @@ export function computeDiagnosticHints(params: {
       'Smart AI model download is paused. Open the Smart AI tab (or toolbar popup) to resume or cancel it.'
     );
   } else if (modelStatus.state === 'error') {
-    hints.push(
-      `Smart AI reported an initialization or worker error (${modelStatus.error || 'unknown'}). Try switching to Fast & Lightweight (Text Only) or WASM backend in Smart AI.`
-    );
+    if (/timed out|warmup/i.test(modelStatus.error || '')) {
+      hints.push(
+        `Smart AI warmup timed out (${modelStatus.error}). Click Retry Loading in Smart AI (cached startup anchors skip re-encoding after the first load), or try Fast & Lightweight (Text Only) on slower CPUs.`
+      );
+    } else {
+      hints.push(
+        `Smart AI reported an initialization or worker error (${modelStatus.error || 'unknown'}). Click Retry Loading in Smart AI, or try Fast & Lightweight (Text Only) or WASM backend.`
+      );
+    }
   } else if (!settings.aiEnabled && anyVisualRule) {
     hints.push(
       'One or more active rules have Thumbnails & Video Frames checked, but Smart AI is turned Off (visual matching requires Smart AI with a visual model pack).'

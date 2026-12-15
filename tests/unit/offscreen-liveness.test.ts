@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   decideWorkerPingTimeout,
   decideWorkerPongStall,
+  shouldOffscreenAutoReconnectOnDisconnect,
   WORKER_PING_MAX_CONSECUTIVE_TIMEOUTS,
   WORKER_QUEUE_STALL_BUSY_MS,
   WORKER_QUEUE_STALL_READY_MS,
@@ -82,5 +83,32 @@ describe('offscreen liveness policy', () => {
         modelState: 'deleting',
       })
     ).toBe('recover');
+  });
+
+  it('stays passive on idle disconnect so suspended MV3 service workers do not wake in a loop', () => {
+    for (const idleState of ['ready', 'not_downloaded', 'paused', 'error', 'uninitialized', null] as const) {
+      expect(
+        shouldOffscreenAutoReconnectOnDisconnect({
+          modelState: idleState,
+          pendingOutboundCount: 0,
+        })
+      ).toBe(false);
+    }
+
+    for (const busyState of ['downloading', 'loading', 'deleting'] as const) {
+      expect(
+        shouldOffscreenAutoReconnectOnDisconnect({
+          modelState: busyState,
+          pendingOutboundCount: 0,
+        })
+      ).toBe(true);
+    }
+
+    expect(
+      shouldOffscreenAutoReconnectOnDisconnect({
+        modelState: 'ready',
+        pendingOutboundCount: 1,
+      })
+    ).toBe(true);
   });
 });

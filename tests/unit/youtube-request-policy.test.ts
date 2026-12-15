@@ -308,6 +308,22 @@ describe('YouTube Request Minimization, Cookie Hygiene, Rate Limits & DNR Policy
     expect(await areYouTubeDnrRulesRegistered()).toBe(true);
     expect(dynamicRules).toHaveLength(YT_DNR_RULE_IDS.length);
 
+    // Repeating ensure after a simulated SW wake skips redundant updateDynamicRules writes
+    await removeYouTubeDnrRules();
+    expect(dynamicRules).toHaveLength(0);
+    const updateSpy = (globalThis as unknown as {
+      chrome: { declarativeNetRequest: { updateDynamicRules: ReturnType<typeof vi.fn> } };
+    }).chrome.declarativeNetRequest.updateDynamicRules;
+    updateSpy.mockClear();
+
+    // Calling remove when already empty is a no-op
+    await removeYouTubeDnrRules();
+    expect(updateSpy).not.toHaveBeenCalled();
+
+    // First register calls updateDynamicRules once; clearing headerRuleInitPromise via remove wasn't done
+    await ensureYouTubeInnertubeHeaderRule();
+    expect(updateSpy).toHaveBeenCalledTimes(1);
+
     const urlFilters = dynamicRules.map((r) => r.condition.urlFilter).sort();
     expect(urlFilters).toEqual([
       '||www.youtube.com/api/timedtext',
@@ -326,6 +342,11 @@ describe('YouTube Request Minimization, Cookie Hygiene, Rate Limits & DNR Policy
     await removeYouTubeDnrRules();
     expect(dynamicRules).toHaveLength(0);
     expect(await areYouTubeDnrRulesRegistered()).toBe(false);
+
+    // Calling remove again when already unregistered does not invoke updateDynamicRules
+    updateSpy.mockClear();
+    await removeYouTubeDnrRules();
+    expect(updateSpy).not.toHaveBeenCalled();
   });
 
   it('passively harvests descriptionSnippet, isLive, and isAgeRestricted from YouTube feed JSON with zero extra network calls', () => {

@@ -73,14 +73,37 @@ export function DashboardApp(): React.JSX.Element {
     snapshot?.modelStatus.state === 'deleting';
 
   useEffect(() => {
-    void refresh();
-    const timer = window.setInterval(
-      () => {
-        void refresh();
-      },
-      isModelTransitioning ? 300 : 2000
-    );
-    return () => window.clearInterval(timer);
+    let timer: number | null = null;
+    const stopPolling = () => {
+      if (timer !== null) {
+        window.clearInterval(timer);
+        timer = null;
+      }
+    };
+    const startPolling = () => {
+      if (document.hidden || timer !== null) return;
+      void refresh();
+      timer = window.setInterval(
+        () => {
+          void refresh();
+        },
+        isModelTransitioning ? 300 : 2000
+      );
+    };
+    const handleVisibilityChange = () => {
+      if (document.hidden) {
+        stopPolling();
+      } else {
+        startPolling();
+      }
+    };
+
+    startPolling();
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    return () => {
+      stopPolling();
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    };
   }, [refresh, isModelTransitioning]);
 
   useEffect(() => {

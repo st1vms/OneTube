@@ -512,10 +512,11 @@ function connectPort(): void {
       handleSwMessage(msg);
     });
     nextPort.onDisconnect.addListener(() => {
-      // Guard against an older port's delayed disconnect clobbering a freshly reconnected port
+      // Guard against an older port's delayed disconnect clobbering a freshly reconnected port.
+      // Leave idle/suspended MV3 ports closed until this tab becomes visible or sends a message,
+      // preventing an endless 30s SW wake/sleep refresh loop.
       if (port === nextPort) {
         port = null;
-        scheduleReconnect(500);
       }
     });
   } catch {
@@ -897,9 +898,20 @@ function startIsolatedRuntime(): void {
 
   if (typeof chrome !== 'undefined' && chrome.runtime?.onMessage) {
     chrome.runtime.onMessage.addListener(
-      (msg: { type?: string } | null, _sender, sendResponse: (res: unknown) => void) => {
+      (
+        msg: { type?: string; message?: SwToContentMessage } | null,
+        _sender,
+        sendResponse: (res: unknown) => void
+      ) => {
         if (msg?.type === 'YTAI_GET_PAGE_STATS') {
           sendResponse(consentAccepted ? collectLivePageStats() : null);
+          return false;
+        }
+        if (msg?.type === 'YTAI_SW_BROADCAST' && msg.message) {
+          handleSwMessage(msg.message);
+          if (!document.hidden && !port) {
+            connectPort();
+          }
           return false;
         }
         return undefined;

@@ -1112,4 +1112,94 @@ describe('Diagnostic Logging, Sanitization & Privacy-Safe Export', () => {
     expect(bundle.events[0].event).toBe('model_text_webgpu_parity_failed');
     expect(bundle.events[0].data?.reason).toBe('max_drift');
   });
+
+  it('surfaces a Retry Loading diagnostic hint on warmup timeouts and preserves anchor-cache metadata cleanly', () => {
+    const bundle = buildDiagnosticExportBundle({
+      redactionMode: 'redacted',
+      environment: {
+        extensionName: 'OneVision',
+        extensionVersion: '0.6.0',
+        buildMode: 'cws',
+        userAgent: 'TestBrowser',
+        platform: 'Linux',
+        language: 'en-US',
+        hardwareConcurrency: 4,
+        deviceMemoryGb: 8,
+        crossOriginIsolated: true,
+        webgpu: { available: false },
+        settings: {
+          ...DEFAULT_SETTINGS,
+          consentAccepted: true,
+          aiEnabled: true,
+          modelPack: 'multilingual-lite',
+        },
+        modelStatus: {
+          state: 'error',
+          buildMode: 'cws',
+          modelPack: 'multilingual-lite',
+          modelId: 'onnx-community/embeddinggemma-300m-ONNX',
+          activeBackend: 'keyword-only',
+          webgpuAvailable: false,
+          downloadProgress: 37,
+          error: 'EmbeddingGemma anchor warmup timed out after 300s',
+          bundledModels: [],
+          cachedPacks: ['multilingual-lite', 'text-only-lite'],
+        },
+        cacheStats: {
+          cachedVideos: 0,
+          cachedRules: 0,
+          logEntries: 0,
+          diagnosticLogEntries: 1,
+        },
+        transformersCache: { fileCount: 0, totalBytes: 0, files: [] },
+        runtimeState: {
+          offscreenReady: true,
+          hasOffscreenPort: true,
+          connectedYouTubeTabs: 1,
+          pendingOffscreenQueueDepth: 0,
+          inFlightVisualJobs: 0,
+          inFlightCaptionJobs: 0,
+          pass2Queues: {
+            meta: 0,
+            attr: 0,
+            visual: 0,
+            captions: 0,
+          },
+        },
+      },
+      rules: [],
+      recentActivity: [],
+      eventsNewestFirst: [
+        {
+          ...createDiagnosticEntry(
+            'offscreen',
+            'model',
+            'info',
+            'model_text_ready',
+            'Text encoder (onnx-community/embeddinggemma-300m-ONNX) warmed up',
+            {
+              device: 'wasm',
+              dtype: 'q4',
+              embeddingDim: 768,
+              anchorCount: 138,
+              uniqueAnchorCount: 130,
+              anchorsFromCache: true,
+              elapsedMs: 12,
+            }
+          ),
+          id: 1,
+          timestamp: 6000,
+        },
+      ],
+      saltForTests: 'warmup-hint-salt',
+    });
+
+    expect(
+      bundle.summary.diagnosticHints.some(
+        (hint) => hint.includes('Retry Loading') && hint.includes('cached startup anchors')
+      )
+    ).toBe(true);
+    expect(bundle.events[0].data?.anchorsFromCache).toBe(true);
+    expect(bundle.events[0].data?.uniqueAnchorCount).toBe(130);
+  });
 });

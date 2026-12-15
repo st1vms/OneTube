@@ -1,12 +1,13 @@
 import type { ActivityLogEntry, CacheStats, DiagnosticLogEntry } from './types';
 
 const DB_NAME = 'yt_local_ai_db';
-const DB_VERSION = 3;
+const DB_VERSION = 4;
 
 const STORES = {
   VIDEO_EMBEDDINGS: 'videoEmbeddings',
   RULE_EMBEDDINGS: 'ruleEmbeddings',
   CHANNEL_EMBEDDINGS: 'channelEmbeddings',
+  MODEL_ANCHORS: 'modelAnchors',
   ACTIVITY_LOG: 'activityLog',
   DIAGNOSTIC_LOGS: 'diagnosticLogs',
 } as const;
@@ -42,6 +43,13 @@ export interface ChannelEmbeddingRecord {
   updatedAt: number;
 }
 
+export interface ModelAnchorRecord {
+  cacheKey: string; // e.g. `text:${repoId}:${dtype}:${backend}:${promptHash}`
+  modelId: string;
+  vectors: Float32Array[];
+  updatedAt: number;
+}
+
 let dbPromise: Promise<IDBDatabase> | null = null;
 let videoEmbeddingWriteCount = 0;
 let channelEmbeddingWriteCount = 0;
@@ -62,6 +70,10 @@ function openDb(): Promise<IDBDatabase> {
       }
       if (!db.objectStoreNames.contains(STORES.CHANNEL_EMBEDDINGS)) {
         const store = db.createObjectStore(STORES.CHANNEL_EMBEDDINGS, { keyPath: 'cacheKey' });
+        store.createIndex('byUpdatedAt', 'updatedAt');
+      }
+      if (!db.objectStoreNames.contains(STORES.MODEL_ANCHORS)) {
+        const store = db.createObjectStore(STORES.MODEL_ANCHORS, { keyPath: 'cacheKey' });
         store.createIndex('byUpdatedAt', 'updatedAt');
       }
       if (!db.objectStoreNames.contains(STORES.ACTIVITY_LOG)) {
@@ -203,15 +215,45 @@ export async function putChannelEmbedding(
   }
 }
 
+export async function getModelAnchors(cacheKey: string): Promise<ModelAnchorRecord | null> {
+  const db = await openDb();
+  const tx = db.transaction(STORES.MODEL_ANCHORS, 'readonly');
+  const rec = (await reqToPromise(
+    tx.objectStore(STORES.MODEL_ANCHORS).get(cacheKey)
+  )) as ModelAnchorRecord | undefined;
+  return rec ?? null;
+}
+
+export async function putModelAnchors(
+  record: ModelAnchorRecord,
+  maxEntries = 12
+): Promise<void> {
+  const db = await openDb();
+  const tx = db.transaction(STORES.MODEL_ANCHORS, 'readwrite');
+  tx.objectStore(STORES.MODEL_ANCHORS).put(record);
+  await txDone(tx);
+
+  const count = await countStore(db, STORES.MODEL_ANCHORS);
+  if (count > maxEntries) {
+    await pruneOldest(db, STORES.MODEL_ANCHORS, 'byUpdatedAt', count - maxEntries);
+  }
+}
+
 export async function clearEmbeddingCache(): Promise<void> {
   const db = await openDb();
   const tx = db.transaction(
-    [STORES.VIDEO_EMBEDDINGS, STORES.RULE_EMBEDDINGS, STORES.CHANNEL_EMBEDDINGS],
+    [
+      STORES.VIDEO_EMBEDDINGS,
+      STORES.RULE_EMBEDDINGS,
+      STORES.CHANNEL_EMBEDDINGS,
+      STORES.MODEL_ANCHORS,
+    ],
     'readwrite'
   );
   tx.objectStore(STORES.VIDEO_EMBEDDINGS).clear();
   tx.objectStore(STORES.RULE_EMBEDDINGS).clear();
   tx.objectStore(STORES.CHANNEL_EMBEDDINGS).clear();
+  tx.objectStore(STORES.MODEL_ANCHORS).clear();
   await txDone(tx);
 }
 

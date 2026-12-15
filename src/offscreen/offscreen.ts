@@ -1,7 +1,13 @@
+import { shouldOffscreenAutoReconnectOnDisconnect } from '../background/offscreen-liveness';
 import { createDiagnosticEntry } from '../shared/diagnostics';
 import { PORT_NAMES, type OffscreenToSwMessage, type SwToOffscreenMessage } from '../shared/messages';
 import { getModelPack } from '../shared/model-catalog';
-import { DEFAULT_SETTINGS, type DiagnosticCategory, type DiagnosticLevel } from '../shared/types';
+import {
+  DEFAULT_SETTINGS,
+  type DiagnosticCategory,
+  type DiagnosticLevel,
+  type ModelStatus,
+} from '../shared/types';
 
 const workerUrl = chrome.runtime.getURL('offscreen/inference.worker.js');
 const bootPaths = {
@@ -10,10 +16,13 @@ const bootPaths = {
   buildMetaUrl: chrome.runtime.getURL('build-meta.json'),
 };
 
+const MAX_PENDING_OUTBOUND = 64;
 let worker: Worker = spawnWorker();
 let port: chrome.runtime.Port | null = null;
 let reconnectTimer: number | null = null;
 let workerReady = false;
+let lastKnownModelState: ModelStatus['state'] | null = null;
+const pendingOutbound: OffscreenToSwMessage[] = [];
 let lastKnownRulesMsg: Extract<SwToOffscreenMessage, { type: 'UPDATE_RULES' }> | null = null;
 let lastKnownSettingsMsg: Extract<SwToOffscreenMessage, { type: 'UPDATE_SETTINGS' }> | null = null;
 let lastCrashStatus: Extract<OffscreenToSwMessage, { type: 'MODEL_STATUS' }> | null = null;
@@ -69,6 +78,20 @@ function scheduleReconnect(delayMs = 500): void {
   }, delayMs);
 }
 
+function enqueueOutbound(msg: OffscreenToSwMessage): void {
+  if (msg.type === 'MODEL_STATUS') {
+    for (let i = pendingOutbound.length - 1; i >= 0; i--) {
+      if (pendingOutbound[i].type === 'MODEL_STATUS') {
+        pendingOutbound.splice(i, 1);
+      }
+    }
+  }
+  pendingOutbound.push(msg);
+  if (pendingOutbound.length > MAX_PENDING_OUTBOUND) {
+    pendingOutbound.shift();
+  }
+}
+
 function announceReadyOnPort(): boolean {
   if (!port || !workerReady) return false;
   try {
@@ -78,10 +101,21 @@ function announceReadyOnPort(): boolean {
     if (lastCrashStatus) {
       port.postMessage(lastCrashStatus);
     }
+    while (pendingOutbound.length > 0 && port) {
+      const next = pendingOutbound.shift()!;
+      port.postMessage(next);
+    }
     return true;
   } catch {
     port = null;
-    scheduleReconnect(500);
+    if (
+      shouldOffscreenAutoReconnectOnDisconnect({
+        modelState: lastKnownModelState,
+        pendingOutboundCount: pendingOutbound.length,
+      })
+    ) {
+      scheduleReconnect(500);
+    }
     return false;
   }
 }
@@ -94,12 +128,38 @@ function spawnWorker(): Worker {
       workerReady = true;
     } else if (msg.type === 'MODEL_STATUS') {
       lastCrashStatus = null;
+      lastKnownModelState = msg.status.state;
     }
-    try {
-      port?.postMessage(msg);
-    } catch {
-      // Reconnect handler will flush readiness on reconnect
+    if (port) {
+      try {
+        port.postMessage(msg);
+        return;
+      } catch {
+        port = null;
+      }
     }
+    if (msg.type === 'OFFSCREEN_READY') {
+      if (
+        shouldOffscreenAutoReconnectOnDisconnect({
+          modelState: lastKnownModelState,
+          pendingOutboundCount: pendingOutbound.length,
+        })
+      ) {
+        connectToServiceWorker();
+      }
+      return;
+    }
+    if (
+      msg.type === 'DIAGNOSTIC_LOG_BATCH' &&
+      !shouldOffscreenAutoReconnectOnDisconnect({
+        modelState: lastKnownModelState,
+        pendingOutboundCount: pendingOutbound.length,
+      })
+    ) {
+      return;
+    }
+    enqueueOutbound(msg);
+    connectToServiceWorker();
   };
   w.onerror = (err) => {
     console.error('[ytai-offscreen] Inference worker error:', err);
@@ -174,12 +234,28 @@ function connectToServiceWorker(): void {
       if (port === nextPort) {
         port = null;
       }
-      scheduleReconnect(500);
+      // Keep the offscreen AI worker warm in memory without waking an idle MV3 service worker;
+      // reconnect automatically only during active downloads/loads/deletes or pending outbound replies.
+      if (
+        shouldOffscreenAutoReconnectOnDisconnect({
+          modelState: lastKnownModelState,
+          pendingOutboundCount: pendingOutbound.length,
+        })
+      ) {
+        scheduleReconnect(1000);
+      }
     });
     announceReadyOnPort();
   } catch {
     port = null;
-    scheduleReconnect(800);
+    if (
+      shouldOffscreenAutoReconnectOnDisconnect({
+        modelState: lastKnownModelState,
+        pendingOutboundCount: pendingOutbound.length,
+      })
+    ) {
+      scheduleReconnect(1000);
+    }
   }
 }
 
@@ -211,7 +287,7 @@ chrome.runtime.onMessage.addListener(
       sendResponse({ ok: true, workerReady, connected: Boolean(port) });
       return false;
     }
-    return false;
+    return undefined;
   }
 );
 
