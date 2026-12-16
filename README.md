@@ -1,5 +1,13 @@
 <p align="center">
-  <img src="assets/banner_picalu.jpg" alt="Picalu — On-Device AI Feed Filter & Highlighter (On-Device AI · No Tracking)" width="100%" />
+  <a href="https://st1vms.github.io/Picalu/">
+    <img src="assets/banner_picalu.jpg" alt="Picalu — On-Device AI Feed Filter & Highlighter (On-Device AI · No Tracking)" width="100%" />
+  </a>
+</p>
+
+<p align="center">
+  <a href="https://st1vms.github.io/Picalu/">
+    <img src="https://img.shields.io/badge/Visit%20Website-Picalu-0284c7?style=for-the-badge" alt="Visit Website" />
+  </a>
 </p>
 
 # Picalu
