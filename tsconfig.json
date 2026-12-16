@@ -15,6 +15,6 @@
     "noEmit": true,
     "types": ["chrome", "vite/client", "node"]
   },
-  "include": ["src", "tests", "scripts"],
+  "include": ["src", "tests", "scripts", "website/src"],
   "exclude": ["node_modules", "dist", "dist-cws", "dist-cws-*", "dist-bundled", "dist-bundled-*"]
 }

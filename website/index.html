@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Picalu — On-Device AI Filter &amp; Highlighter for YouTube</title>
+    <meta
+      name="description"
+      content="Picalu is a source-available Chromium extension that filters, highlights, deduplicates, and monitors YouTube feeds, Shorts, and Watch playback using on-device AI with no developer servers or tracking."
+    />
+    <meta name="theme-color" content="#090e1a" />
+    <meta property="og:type" content="website" />
+    <meta property="og:title" content="Picalu — On-Device AI Filter &amp; Highlighter for YouTube" />
+    <meta
+      property="og:description"
+      content="Filter distractions, elevate favorite topics into glowing native shelves, and screen YouTube Shorts and Watch playback using on-device AI. Zero developer servers."
+    />
+    <meta property="og:url" content="%SITE_URL%" />
+    <meta property="og:image" content="%SITE_URL%assets/banner_picalu.jpg" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="Picalu — On-Device AI Filter &amp; Highlighter for YouTube" />
+    <meta
+      name="twitter:description"
+      content="Source-available YouTube curation with on-device EmbeddingGemma &amp; SigLIP 2 AI. No developer servers or tracking."
+    />
+    <meta name="twitter:image" content="%SITE_URL%assets/banner_picalu.jpg" />
+    <link rel="icon" type="image/png" href="./assets/icon32.png" />
+    <link rel="apple-touch-icon" href="./assets/icon128.png" />
+    <script>
+      (function () {
+        try {
+          var t = localStorage.getItem('picalu_site_theme');
+          document.documentElement.dataset.theme = t === 'light' || t === 'dark' ? t : 'dark';
+        } catch (e) {
+          document.documentElement.dataset.theme = 'dark';
+        }
+      })();
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

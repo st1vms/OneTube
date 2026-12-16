@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Privacy Policy — Picalu</title>
+    <meta
+      name="description"
+      content="Picalu Privacy Policy: on-device YouTube filtering and highlighting with no developer servers, analytics, or tracking."
+    />
+    <meta name="theme-color" content="#090e1a" />
+    <meta property="og:type" content="website" />
+    <meta property="og:title" content="Privacy Policy — Picalu" />
+    <meta
+      property="og:description"
+      content="Read how Picalu handles YouTube page content, local browser storage, and optional Hugging Face model downloads on your device."
+    />
+    <meta property="og:url" content="%SITE_URL%privacy.html" />
+    <meta property="og:image" content="%SITE_URL%assets/banner_picalu.jpg" />
+    <link rel="icon" type="image/png" href="./assets/icon32.png" />
+    <link rel="apple-touch-icon" href="./assets/icon128.png" />
+    <script>
+      (function () {
+        try {
+          var t = localStorage.getItem('picalu_site_theme');
+          document.documentElement.dataset.theme = t === 'light' || t === 'dark' ? t : 'dark';
+        } catch (e) {
+          document.documentElement.dataset.theme = 'dark';
+        }
+      })();
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/privacy-main.tsx"></script>
+  </body>
+</html>
