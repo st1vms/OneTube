@@ -2286,6 +2286,11 @@ async function processJob(job: QueuedJob): Promise<void> {
     message.type === 'EVALUATE_CAPTIONS_JOB' ||
     message.type === 'WATCH_CAPTION_SEMANTIC_CHUNK'
   ) {
+    const formatCaptionTimestamp = (sec: number): string => {
+      const clamped = Math.max(0, Math.floor(sec));
+      return `${Math.floor(clamped / 60)}:${String(clamped % 60).padStart(2, '0')}`;
+    };
+
     const cacheWatchCaptionResult = (cacheKey: string, matches: WatchCaptionMatch[]): void => {
       if (watchCaptionResultsCache.size >= MAX_WATCH_CAPTION_RESULTS_CACHE) {
         const oldest = watchCaptionResultsCache.keys().next().value;
@@ -2350,6 +2355,29 @@ async function processJob(job: QueuedJob): Promise<void> {
         return;
       }
 
+      const activeSemanticRules = currentRules.filter(
+        (r) =>
+          r.enabled &&
+          r.type === 'filter' &&
+          r.surfaces.watch &&
+          r.modalities.captions &&
+          r.threshold < 0.96 &&
+          !opts.matches.some((m) => m.match.ruleId === r.id && m.match.score >= 0.96)
+      );
+      if (activeSemanticRules.length === 0) {
+        const finalMatches = [...opts.matches];
+        cacheWatchCaptionResult(opts.cacheKey, finalMatches);
+        logWatchCaptionsSummary({
+          videoId: opts.videoId,
+          formatLabel: opts.formatLabel,
+          cueCount: opts.cueCount,
+          detWindowCount: opts.detWindowCount,
+          semanticWindowCount: opts.totalSemanticWindows,
+          matches: finalMatches,
+        });
+        return;
+      }
+
       const activeEngine = engine;
       const sliceSize = activeEngine?.textBackend === 'wasm' ? 4 : 8;
       const slice = opts.windows.slice(opts.offset, opts.offset + sliceSize);
@@ -2401,7 +2429,7 @@ async function processJob(job: QueuedJob): Promise<void> {
         const vec = vectors[j];
         if (!vec || vec.length === 0) continue;
         const match = evaluateSingleModality(
-          currentRules,
+          activeSemanticRules,
           'watch',
           'caption',
           vec,
@@ -2422,6 +2450,7 @@ async function processJob(job: QueuedJob): Promise<void> {
               matchedExcerpt: match.matchedExcerpt
                 ? `${match.matchedExcerpt} ("${win.text.slice(0, 60)}")`
                 : win.text.slice(0, 60),
+              matchDetail: `@ ${formatCaptionTimestamp(win.startSec)}`,
             },
           });
           addedNewMatch = true;
@@ -2537,16 +2566,30 @@ async function processJob(job: QueuedJob): Promise<void> {
             matchedExcerpt: match.matchedExcerpt
               ? `${match.matchedExcerpt} ("${win.text.slice(0, 60)}")`
               : win.text.slice(0, 60),
+            matchDetail: `@ ${formatCaptionTimestamp(win.startSec)}`,
           },
         });
       }
     }
 
-    const semanticRules = watchCaptionRules.filter((r) => r.threshold < 0.96);
+    // Emit Stage 0 deterministic Watch caption matches immediately (<2ms) so /watch
+    // pauses on the full transcript right away instead of waiting on semantic chunks
+    // or being preempted by a weaker live-CC hit.
+    if (matches.length > 0) {
+      emit({ type: 'CAPTIONS_RESULT', tabId, videoId, matches: [...matches] });
+    }
+
+    const semanticRules = watchCaptionRules.filter(
+      (r) =>
+        r.threshold < 0.96 &&
+        !matches.some((m) => m.match.ruleId === r.id && m.match.score >= 0.96)
+    );
     const needSemantic = Boolean(engine && currentSettings.aiEnabled && semanticRules.length > 0);
     if (!needSemantic || !engine) {
       cacheWatchCaptionResult(cacheKey, matches);
-      emit({ type: 'CAPTIONS_RESULT', tabId, videoId, matches });
+      if (matches.length === 0) {
+        emit({ type: 'CAPTIONS_RESULT', tabId, videoId, matches });
+      }
       logWatchCaptionsSummary({
         videoId,
         formatLabel,
@@ -2586,7 +2629,9 @@ async function processJob(job: QueuedJob): Promise<void> {
 
     if (pendingSemanticWindows.length === 0) {
       cacheWatchCaptionResult(cacheKey, matches);
-      emit({ type: 'CAPTIONS_RESULT', tabId, videoId, matches });
+      if (matches.length === 0) {
+        emit({ type: 'CAPTIONS_RESULT', tabId, videoId, matches });
+      }
       logWatchCaptionsSummary({
         videoId,
         formatLabel,
@@ -2612,7 +2657,7 @@ async function processJob(job: QueuedJob): Promise<void> {
       matches,
       tabGen: startTabGen,
       globalGen: startGlobalGen,
-      emitEvenIfNoNewMatches: true,
+      emitEvenIfNoNewMatches: matches.length === 0,
     });
     return;
   }

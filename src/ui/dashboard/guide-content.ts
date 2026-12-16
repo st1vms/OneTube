@@ -122,7 +122,7 @@ export const DASHBOARD_TAB_GUIDES: Record<DashboardTabKey, TabGuideSpec> = {
           },
           {
             label: 'Captions & Transcript',
-            text: 'Scores spoken subtitles and transcripts (ignoring non-speech cues like [Music] or [Applause]) for both Hide and Highlight rules across cards in a fast background pass, plus live /watch playback pauses for Hide rules. On cards, repeated or corroborated transcript mentions score full strength while isolated single passing mentions in long videos are scaled down so sponsor reads and side remarks do not misfire Balanced/Strict; on /watch, Hide rules still pause & blur immediately on any single spoken cue.',
+            text: 'Scores spoken subtitles and transcripts (ignoring non-speech cues like [Music] or [Applause]) for both Hide and Highlight rules across cards in a fast background pass, plus live /watch playback pauses for Hide rules. On cards, repeated or corroborated transcript mentions score full strength while isolated single passing mentions in long videos are scaled down so sponsor reads and side remarks do not misfire Balanced/Strict; on /watch, Hide rules scan the full available transcript and pause & blur immediately if any cue matches (matching Live Rule Sandbox, with live on-screen CC fallback on livestreams or when full transcripts are unavailable).',
           },
         ],
       },

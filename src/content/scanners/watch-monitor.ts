@@ -93,7 +93,7 @@ export class WatchPageMonitor {
   private lastSampledVideoTime = -1;
 
   private readonly onTimeUpdate = () => {
-    this.checkCaptionMatchAtCurrentTime();
+    this.checkCaptionMatches();
   };
 
   private readonly onVideoPlay = () => {
@@ -101,21 +101,21 @@ export class WatchPageMonitor {
       this.boundVideoEl.pause();
       return;
     }
-    this.checkCaptionMatchAtCurrentTime();
+    this.checkCaptionMatches();
     this.emitVisibleLiveCaption();
     this.sampleCurrentFrame(true, false);
   };
 
   private readonly onVideoFrameReady = () => {
     this.bindVideoAndMetadata();
-    this.checkCaptionMatchAtCurrentTime();
+    this.checkCaptionMatches();
     this.emitVisibleLiveCaption();
     this.sampleCurrentFrame(true, false);
   };
 
   private readonly onVideoSeeked = () => {
     this.bindVideoAndMetadata();
-    this.checkCaptionMatchAtCurrentTime();
+    this.checkCaptionMatches();
     this.emitVisibleLiveCaption();
     this.sampleCurrentFrame(true, true);
   };
@@ -541,7 +541,7 @@ export class WatchPageMonitor {
       this.matchedFilterForVideo = true;
       this.callbacks.onPageStatsChanged?.();
     }
-    this.checkCaptionMatchAtCurrentTime();
+    this.checkCaptionMatches();
   }
 
   public onMetadataEvaluationResult(result: VideoEvaluationResult): void {
@@ -728,21 +728,23 @@ export class WatchPageMonitor {
     });
   }
 
-  private checkCaptionMatchAtCurrentTime(): void {
+  private checkCaptionMatches(): void {
     if (!this.active || !this.settings?.masterEnabled) return;
-    if (this.overlay.isVisible() || this.captionMatches.length === 0) return;
+    if (this.captionMatches.length === 0) return;
 
-    const videoEl =
-      this.boundVideoEl ?? document.querySelector<HTMLVideoElement>(YT_SELECTORS.watchVideoElement);
-    const t = videoEl?.currentTime ?? 0;
-
+    let best: WatchCaptionMatch | null = null;
     for (const item of this.captionMatches) {
-      if (t >= item.startSec - 1.0 && t <= item.endSec + 2.5) {
-        if (!this.dismissedRuleIds.has(item.match.ruleId)) {
-          this.triggerPauseIntervention(item.match);
-          return;
-        }
+      if (this.dismissedRuleIds.has(item.match.ruleId)) continue;
+      if (
+        !best ||
+        item.match.score > best.match.score ||
+        (item.match.score === best.match.score && item.startSec < best.startSec)
+      ) {
+        best = item;
       }
+    }
+    if (best) {
+      this.triggerPauseIntervention(best.match);
     }
   }
 
