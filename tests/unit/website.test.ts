@@ -110,6 +110,22 @@ describe('Picalu Landing Page & Gated Deployment', () => {
     expect(heroToggle.textContent).toContain('Active');
     expect(container.querySelectorAll('.hero-stage .hatched-mask-overlay').length).toBe(2);
 
+    // Reveal one hero card, verify "Hide again" appears and re-masks it
+    const heroRevealBtn = container.querySelector('.hero-stage .reveal-btn') as HTMLButtonElement;
+    expect(heroRevealBtn.textContent).toBe('Reveal anyway');
+    await act(async () => {
+      heroRevealBtn.click();
+    });
+    expect(container.querySelectorAll('.hero-stage .hatched-mask-overlay').length).toBe(1);
+    const heroHideAgainBtn = Array.from(container.querySelectorAll('.hero-stage .reveal-btn')).find(
+      (b) => b.textContent === 'Hide again'
+    ) as HTMLButtonElement;
+    expect(heroHideAgainBtn).toBeDefined();
+    await act(async () => {
+      heroHideAgainBtn.click();
+    });
+    expect(container.querySelectorAll('.hero-stage .hatched-mask-overlay').length).toBe(2);
+
     await act(async () => {
       heroToggle.click();
     });
@@ -149,14 +165,24 @@ describe('Picalu Landing Page & Gated Deployment', () => {
 
     expect(container.textContent).toContain('Hidden by sourdough');
 
-    // Click Reveal anyway on one masked card
+    // Click Reveal anyway on one masked card, verify "Hide again" and "Hide all revealed", then hide back
+    const maskedBefore = container.querySelectorAll('#demo .hatched-mask-overlay').length;
     const revealButtons = Array.from(container.querySelectorAll('#demo .reveal-btn')) as HTMLButtonElement[];
     const revealCardBtn = revealButtons.find((b) => b.textContent === 'Reveal anyway');
     expect(revealCardBtn).toBeDefined();
     await act(async () => {
       revealCardBtn?.click();
     });
-    expect(container.textContent).toContain('Re-mask');
+    expect(container.querySelectorAll('#demo .hatched-mask-overlay').length).toBe(maskedBefore - 1);
+    expect(container.textContent).toContain('Hide all revealed');
+    const hideAgainCardBtn = Array.from(container.querySelectorAll('#demo .reveal-btn')).find(
+      (b) => b.textContent === 'Hide again'
+    ) as HTMLButtonElement;
+    expect(hideAgainCardBtn).toBeDefined();
+    await act(async () => {
+      hideAgainCardBtn.click();
+    });
+    expect(container.querySelectorAll('#demo .hatched-mask-overlay').length).toBe(maskedBefore);
 
     // Switch to Shorts Overlay tab
     const tabs = Array.from(container.querySelectorAll('#demo [role="tab"]')) as HTMLButtonElement[];
@@ -170,6 +196,25 @@ describe('Picalu Landing Page & Gated Deployment', () => {
     });
     expect(container.textContent).toContain('Floating Highlighted Shorts Navigator');
     expect(container.textContent).toContain('Hide Ads in Shorts');
+
+    // Reveal a masked Short, then click "Hide again" to re-mask it
+    const shortMasksBefore = container.querySelectorAll('#demo .hatched-mask-overlay').length;
+    const shortRevealBtn = Array.from(container.querySelectorAll('#demo .reveal-btn')).find(
+      (b) => b.textContent === 'Reveal / Continue'
+    ) as HTMLButtonElement;
+    expect(shortRevealBtn).toBeDefined();
+    await act(async () => {
+      shortRevealBtn.click();
+    });
+    expect(container.querySelectorAll('#demo .hatched-mask-overlay').length).toBe(shortMasksBefore - 1);
+    const shortHideAgainBtn = Array.from(container.querySelectorAll('#demo .reveal-btn')).find(
+      (b) => b.textContent === 'Hide again'
+    ) as HTMLButtonElement;
+    expect(shortHideAgainBtn).toBeDefined();
+    await act(async () => {
+      shortHideAgainBtn.click();
+    });
+    expect(container.querySelectorAll('#demo .hatched-mask-overlay').length).toBe(shortMasksBefore);
 
     // Switch to Watch Monitor tab and click Continue
     await act(async () => {

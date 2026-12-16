@@ -68,6 +68,12 @@ export function InteractiveSimulator(): React.JSX.Element {
     setRevealedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
   };
 
+  const toggleShortReveal = (id: string) => {
+    setRevealedShortIds((prev) =>
+      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
+    );
+  };
+
   const evaluatedVideos = useMemo<EvaluatedVideo[]>(() => {
     const activeHighlightRules = rules.filter((r) => r.active && r.mode === 'highlight');
     const activeHideRules = rules.filter((r) => r.active && r.mode === 'hide');
@@ -139,14 +145,16 @@ export function InteractiveSimulator(): React.JSX.Element {
               </span>
             )}
             {item.isMasked && revealed && hideRule && (
-              <button
-                type="button"
-                className="pill pill-hide"
-                onClick={() => toggleReveal(video.id)}
-                style={{ cursor: 'pointer' }}
-              >
-                Revealed ({hideRule.label}) · Re-mask
-              </button>
+              <>
+                <span className="pill pill-hide">Revealed ({hideRule.label})</span>
+                <button
+                  type="button"
+                  className="reveal-btn"
+                  onClick={() => toggleReveal(video.id)}
+                >
+                  Hide again
+                </button>
+              </>
             )}
             {hasConflict && (
               <span className="pill pill-warn">Highlight suppressed</span>
@@ -233,6 +241,18 @@ export function InteractiveSimulator(): React.JSX.Element {
               <span className="pill pill-warn">
                 {conflictCount} Conflict Guarded
               </span>
+              {(revealedIds.length > 0 || revealedShortIds.length > 0) && (
+                <button
+                  type="button"
+                  className="reveal-btn"
+                  onClick={() => {
+                    setRevealedIds([]);
+                    setRevealedShortIds([]);
+                  }}
+                >
+                  Hide all revealed
+                </button>
+              )}
             </div>
           </div>
 
@@ -355,10 +375,11 @@ export function InteractiveSimulator(): React.JSX.Element {
 
               <div className="shorts-grid">
                 {SIM_SHORTS_ITEMS.map((short) => {
-                  const shouldMask =
-                    ((short.kind === 'sponsored' && adsInShortsEnabled) ||
-                      (short.kind === 'filtered' && spoilersEnabled)) &&
-                    !revealedShortIds.includes(short.id);
+                  const isRuleMatched =
+                    (short.kind === 'sponsored' && adsInShortsEnabled) ||
+                    (short.kind === 'filtered' && spoilersEnabled);
+                  const isShortRevealed = isRuleMatched && revealedShortIds.includes(short.id);
+                  const shouldMask = isRuleMatched && !isShortRevealed;
                   const isHighlighted = short.kind === 'highlighted' && spaceHighlightEnabled;
 
                   return (
@@ -374,7 +395,7 @@ export function InteractiveSimulator(): React.JSX.Element {
                           <button
                             type="button"
                             className="reveal-btn"
-                            onClick={() => setRevealedShortIds((prev) => [...prev, short.id])}
+                            onClick={() => toggleShortReveal(short.id)}
                           >
                             Reveal / Continue
                           </button>
@@ -392,6 +413,18 @@ export function InteractiveSimulator(): React.JSX.Element {
                         <p className="sim-card-channel" style={{ margin: '6px 0 0' }}>
                           {short.channel} · {short.views}
                         </p>
+                        {isShortRevealed && (
+                          <div className="mini-badge-row">
+                            <span className="pill pill-hide">Revealed</span>
+                            <button
+                              type="button"
+                              className="reveal-btn"
+                              onClick={() => toggleShortReveal(short.id)}
+                            >
+                              Hide again
+                            </button>
+                          </div>
+                        )}
                       </div>
                     </article>
                   );

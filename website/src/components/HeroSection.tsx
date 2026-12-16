@@ -12,6 +12,27 @@ export function HeroSection(): React.JSX.Element {
 
   const isMasked = (id: string) => picaluActive && !revealedIds.includes(id);
 
+  const renderHeroCardStatus = (id: string) => {
+    if (!picaluActive) {
+      return <span className="pill">Unfiltered slot</span>;
+    }
+    if (revealedIds.includes(id)) {
+      return (
+        <>
+          <span className="pill pill-hide">Revealed</span>
+          <button
+            type="button"
+            className="reveal-btn"
+            onClick={() => toggleReveal(id)}
+          >
+            Hide again
+          </button>
+        </>
+      );
+    }
+    return null;
+  };
+
   return (
     <section className="hero" id="top">
       <div className="container hero-grid">
@@ -134,7 +155,7 @@ export function HeroSection(): React.JSX.Element {
                 <h2 className="mini-card-title">Final Boss &amp; Secret Ending Explained!</h2>
                 <div className="mini-card-meta">LoreVault Gaming · 680K views</div>
                 <div className="mini-badge-row">
-                  <span className="pill pill-hide">Revealed by user</span>
+                  {renderHeroCardStatus('hero-spoiler')}
                 </div>
               </div>
             </article>
@@ -162,7 +183,7 @@ export function HeroSection(): React.JSX.Element {
                 <h2 className="mini-card-title">EXPOSED!! Everything Went GONE WRONG</h2>
                 <div className="mini-card-meta">Daily Hype Clips · 1.2M views</div>
                 <div className="mini-badge-row">
-                  <span className="pill pill-hide">Revealed by user</span>
+                  {renderHeroCardStatus('hero-drama')}
                 </div>
               </div>
             </article>
