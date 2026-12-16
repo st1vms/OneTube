@@ -47,6 +47,10 @@ import {
 } from '../shared/messages';
 import { detectCachedPacksFromUrls, getModelPack } from '../shared/model-catalog';
 import {
+  formatSandboxTimeoutMessage,
+  resolveSandboxTimeoutMs,
+} from '../shared/sandbox';
+import {
   getActionIconDescriptor,
   isEvaluationPausedForModelState,
   resolveActionIconMode,
@@ -708,6 +712,61 @@ const pendingRuleTestPayloads = new Map<
   string,
   Extract<SwToOffscreenMessage, { type: 'TEST_RULE_PREVIEW' }>
 >();
+const pendingRuleTestTimers = new Map<string, ReturnType<typeof setTimeout>>();
+let latestSandboxTestSeq = 0;
+
+function clearPendingRuleTest(requestId: string): void {
+  pendingRuleTests.delete(requestId);
+  pendingRuleTestPayloads.delete(requestId);
+  const timer = pendingRuleTestTimers.get(requestId);
+  if (timer !== undefined) {
+    clearTimeout(timer);
+    pendingRuleTestTimers.delete(requestId);
+  }
+}
+
+function buildSupersededSandboxResult(
+  requestId: string,
+  videoMeta?: TestVideoMeta
+): TestRuleResultPayload {
+  return {
+    type: 'TEST_RULE_RESULT',
+    requestId,
+    match: null,
+    textScore: 0,
+    titleScore: null,
+    channelScore: null,
+    categoryScore: null,
+    descriptionScore: null,
+    imageScore: null,
+    captionsScore: null,
+    videoMeta,
+    superseded: true,
+    inferenceMs: 0,
+  };
+}
+
+function supersedePendingRuleTests(): void {
+  if (pendingRuleTests.size === 0 && pendingRuleTestPayloads.size === 0) return;
+  const oldIds = new Set<string>([
+    ...pendingRuleTests.keys(),
+    ...pendingRuleTestPayloads.keys(),
+  ]);
+  for (let i = pendingOffscreenQueue.length - 1; i >= 0; i--) {
+    const queued = pendingOffscreenQueue[i];
+    if (queued.type === 'TEST_RULE_PREVIEW' && oldIds.has(queued.requestId)) {
+      pendingOffscreenQueue.splice(i, 1);
+    }
+  }
+  for (const oldId of oldIds) {
+    const resolve = pendingRuleTests.get(oldId);
+    const meta = pendingRuleTestPayloads.get(oldId)?.videoMeta;
+    clearPendingRuleTest(oldId);
+    if (resolve) {
+      resolve(buildSupersededSandboxResult(oldId, meta));
+    }
+  }
+}
 const pendingVisualClassifications = new Map<
   string,
   (result: UiClassifyKeywordsVisualResponse) => void
@@ -3541,9 +3600,8 @@ function handleOffscreenMessage(msg: OffscreenToSwMessage): void {
     case 'TEST_RULE_RESULT': {
       noteWorkerActivity(true);
       const resolver = pendingRuleTests.get(msg.requestId);
-      pendingRuleTestPayloads.delete(msg.requestId);
+      clearPendingRuleTest(msg.requestId);
       if (resolver) {
-        pendingRuleTests.delete(msg.requestId);
         resolver(msg);
       }
       break;
@@ -4440,6 +4498,8 @@ chrome.runtime.onMessage.addListener(
 
         case 'UI_TEST_RULE': {
           const requestId = crypto.randomUUID();
+          const sandboxSeq = ++latestSandboxTestSeq;
+          supersedePendingRuleTests();
           if (!hasAcceptedConsent(cachedSettings)) {
             sendResponse({
               type: 'TEST_RULE_RESULT',
@@ -4458,6 +4518,10 @@ chrome.runtime.onMessage.addListener(
             break;
           }
           await ensureOffscreenDocument();
+          if (sandboxSeq !== latestSandboxTestSeq) {
+            sendResponse(buildSupersededSandboxResult(requestId));
+            break;
+          }
 
           let sampleText = msg.sampleText;
           let sampleTitle: string | undefined;
@@ -4580,6 +4644,12 @@ chrome.runtime.onMessage.addListener(
             };
           }
 
+          if (sandboxSeq !== latestSandboxTestSeq) {
+            sendResponse(buildSupersededSandboxResult(requestId, videoMeta));
+            break;
+          }
+          supersedePendingRuleTests();
+
           const previewMsg: Extract<SwToOffscreenMessage, { type: 'TEST_RULE_PREVIEW' }> = {
             type: 'TEST_RULE_PREVIEW',
             requestId,
@@ -4601,18 +4671,20 @@ chrome.runtime.onMessage.addListener(
             videoMeta,
           };
           pendingRuleTestPayloads.set(requestId, previewMsg);
+          const timeoutMs = resolveSandboxTimeoutMs(currentModelStatus.activeBackend);
           const resultPromise = new Promise<TestRuleResultPayload>((resolve) => {
             pendingRuleTests.set(requestId, resolve);
-            setTimeout(() => {
+            const timer = setTimeout(() => {
               if (pendingRuleTests.has(requestId)) {
-                pendingRuleTests.delete(requestId);
-                pendingRuleTestPayloads.delete(requestId);
+                clearPendingRuleTest(requestId);
+                const timeoutSec = Math.round(timeoutMs / 1000);
                 swDiag.log(
                   'eval',
                   'error',
                   'sandbox_eval_timeout',
-                  'Live Rule Sandbox evaluation timed out after 45s',
+                  `Live Rule Sandbox evaluation timed out after ${timeoutSec}s`,
                   {
+                    timeoutMs,
                     offscreenReady,
                     hasOffscreenPort: Boolean(offscreenPort),
                     queuedCount: pendingOffscreenQueue.length,
@@ -4636,11 +4708,12 @@ chrome.runtime.onMessage.addListener(
                   imageScore: null,
                   captionsScore: null,
                   videoMeta,
-                  error: 'Evaluation timed out — ensure Smart AI finished loading.',
+                  error: formatSandboxTimeoutMessage(currentModelStatus),
                   inferenceMs: 0,
                 });
               }
-            }, 45000);
+            }, timeoutMs);
+            pendingRuleTestTimers.set(requestId, timer);
           });
           sendToOffscreen(previewMsg);
           const result = await resultPromise;

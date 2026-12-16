@@ -5768,7 +5768,7 @@ describe('Feed Card Masking, Multi-Filter Support & Hover Isolation', () => {
     watchOverlay.show(sampleFilter, () => {});
     const continueBtn = player.querySelector<HTMLButtonElement>('.ytai-watch-overlay button')!;
     expect(continueBtn.querySelector('svg[data-ytai-icon="play"]')).not.toBeNull();
-    expect(continueBtn.textContent).toContain('Continue watching');
+    expect(continueBtn.textContent).toBe('Continue watching (dismiss until reloaded)');
     watchOverlay.hide();
   });
 

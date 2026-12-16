@@ -17,6 +17,7 @@ import {
 import { hasNovelTagTerms } from '../../src/shared/description-utils';
 import {
   detectCachedPacksFromUrls,
+  getCpuOnlyModelGuidance,
   isPackCachedInUrls,
   MODEL_CATALOG,
   resolveModelPackCardState,
@@ -625,6 +626,27 @@ describe('Model Cache Inspection, Switching & Progressive Deletion', () => {
       expect(
         isPoisonedWebGpuSessionError(webgpuErr, 'Out of memory compiling WASM module')
       ).toBe(false);
+    });
+
+    it('getCpuOnlyModelGuidance shows pre-download CPU notice and recommends text-only-lite only after probe settles without WebGPU', () => {
+      expect(
+        getCpuOnlyModelGuidance({ state: 'uninitialized', webgpuAvailable: false })
+      ).toEqual({
+        showNotice: false,
+        recommendedPackId: 'text-only-lite',
+      });
+      expect(
+        getCpuOnlyModelGuidance({ state: 'not_downloaded', webgpuAvailable: false })
+      ).toEqual({
+        showNotice: true,
+        recommendedPackId: 'text-only-lite',
+      });
+      expect(
+        getCpuOnlyModelGuidance({ state: 'not_downloaded', webgpuAvailable: true })
+      ).toEqual({
+        showNotice: false,
+        recommendedPackId: 'text-only-lite',
+      });
     });
   });
 });
