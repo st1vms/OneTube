@@ -77,7 +77,7 @@ export const DASHBOARD_TAB_GUIDES: Record<DashboardTabKey, TabGuideSpec> = {
         items: [
           {
             label: 'Keywords & channels',
-            text: 'Separate multiple words, phrases, or channel names with commas (e.g. "spiders, tarantula, ragni"). Exact words, plurals, compound hashtags, and minor typos match even without Smart AI.',
+            text: 'Separate multiple words, phrases, or channel names with commas (e.g. "spiders, tarantula, ragni"). Exact words, plurals, compound hashtags, and minor typos match even without Smart AI. Saving a Hide or Highlight topic with the exact same keyword set as an existing topic is blocked with a warning and an "Edit existing" shortcut.',
           },
           {
             label: 'Strict (85%)',
@@ -122,7 +122,7 @@ export const DASHBOARD_TAB_GUIDES: Record<DashboardTabKey, TabGuideSpec> = {
           },
           {
             label: 'Captions & Transcript',
-            text: 'Scores spoken subtitles and transcripts (ignoring non-speech cues like [Music] or [Applause]) for both Hide and Highlight rules across cards in a fast background pass, plus live /watch playback pauses for Hide rules. On cards, repeated or corroborated transcript mentions score full strength while isolated single passing mentions in long videos are scaled down so sponsor reads and side remarks do not misfire Balanced/Strict; on /watch, Hide rules still pause & blur immediately on any single spoken cue.',
+            text: 'Scores spoken subtitles and transcripts (ignoring non-speech cues like [Music] or [Applause]) for both Hide and Highlight rules across cards in a fast background pass, plus live /watch playback pauses for Hide rules. On cards, repeated or corroborated transcript mentions score full strength while isolated single passing mentions in long videos are scaled down so sponsor reads and side remarks do not misfire Balanced/Strict; on /watch, Hide rules scan the full available transcript and pause & blur immediately if any cue matches (matching Live Rule Sandbox, with live on-screen CC fallback on livestreams or when full transcripts are unavailable).',
           },
         ],
       },
@@ -153,7 +153,7 @@ export const DASHBOARD_TAB_GUIDES: Record<DashboardTabKey, TabGuideSpec> = {
         items: [
           {
             label: 'Live Rule Sandbox',
-            text: 'Type any topics or keywords into the rule editor on the left (no need to save first), then paste a YouTube /watch or /shorts URL (or manual text/image) into the Live Rule Sandbox on the right to inspect exact per-source scores (Title, Channel Name, YouTube Category, Description & Tags, Thumbnail, Captions) before saving. Toggling Match Modalities checkboxes or Active Sandbox Sources re-evaluates live immediately. Captions evaluate for both Hide and Highlight rules using the same sustained-topic card scoring (plus /watch single-cue pause checks for Hide rules with Watch Playback enabled).',
+            text: 'Type any topics or keywords into the rule editor on the left (no need to save first), then paste a YouTube /watch or /shorts URL (or manual text/image) into the Live Rule Sandbox on the right to inspect exact per-source scores (Title, Channel Name, YouTube Category, Description & Tags, Thumbnail, Captions) before saving. Toggling Match Modalities checkboxes or Active Sandbox Sources re-evaluates live immediately—reusing cached video embeddings on the same video, coalescing rapid toggles, and requiring at least one active source before testing or saving. Captions evaluate for both Hide and Highlight rules using the same sustained-topic card scoring (plus /watch single-cue pause checks for Hide rules with Watch Playback enabled).',
           },
           {
             label: 'Per-rule modalities & surfaces',
@@ -272,7 +272,7 @@ export const DASHBOARD_TAB_GUIDES: Record<DashboardTabKey, TabGuideSpec> = {
           },
           {
             label: 'Fast & Lightweight (Text Only)',
-            text: 'Smallest download (~209 MB) and lowest RAM usage for older laptops or when you only want text, channel, description, and caption matching. Shares downloaded EmbeddingGemma weights with Recommended (Smart & Visual), so both show as Installed once Recommended is downloaded and switch without re-downloading.',
+            text: 'Smallest download (~209 MB) and lowest RAM usage for older laptops or when you only want text, channel, description, and caption matching. When Picalu detects a CPU-only device without WebGPU, Smart AI displays a pre-download notice and highlights this pack as "Best for CPU-only". It shares downloaded EmbeddingGemma weights with Recommended (Smart & Visual), so both show as Installed once Recommended is downloaded and switch without re-downloading.',
           },
           {
             label: 'High Precision (q8 Text + WebGPU Visual)',

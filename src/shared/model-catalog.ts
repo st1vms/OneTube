@@ -88,6 +88,25 @@ export function getModelPack(packId: ModelPackId): ModelPackDescriptor {
   return MODEL_CATALOG[packId] ?? MODEL_CATALOG['multilingual-lite'];
 }
 
+export interface CpuOnlyModelGuidance {
+  showNotice: boolean;
+  recommendedPackId: ModelPackId;
+}
+
+/**
+ * Returns whether the Smart AI UI should show pre-download CPU-only (no WebGPU)
+ * guidance and recommend the lighter text-only pack after the hardware probe settles.
+ */
+export function getCpuOnlyModelGuidance(
+  modelStatus: Pick<ModelStatus, 'state' | 'webgpuAvailable'>
+): CpuOnlyModelGuidance {
+  const showNotice = modelStatus.state !== 'uninitialized' && !modelStatus.webgpuAvailable;
+  return {
+    showNotice,
+    recommendedPackId: 'text-only-lite',
+  };
+}
+
 export interface VisionAvailability {
   available: boolean;
   disabledReason: string | null;

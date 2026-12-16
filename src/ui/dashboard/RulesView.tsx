@@ -2,11 +2,13 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { formatMatchReason } from '../../shared/match-reason';
 import type { TestRuleResultPayload } from '../../shared/messages';
 import { getVisionAvailability } from '../../shared/model-catalog';
+import { hasAnyActiveRuleModality } from '../../shared/sandbox';
 import {
   addRuleAtomic,
   appendRulesAtomic,
   createNewRule,
   deleteRuleAtomic,
+  findDuplicateRule,
   toggleRuleAtomic,
   updateRuleAtomic,
 } from '../../shared/storage';
@@ -122,8 +124,12 @@ export function RulesView({
   const [testImageBase64, setTestImageBase64] = useState<string | undefined>(undefined);
   const [testResult, setTestResult] = useState<TestRuleResultPayload | null>(null);
   const [testing, setTesting] = useState(false);
+  const [duplicateWarning, setDuplicateWarning] = useState<{ rule: Rule; message: string } | null>(
+    null
+  );
   const hasTestedRef = useRef(false);
   const testSeqRef = useRef(0);
+  const hasAnyActiveModality = hasAnyActiveRuleModality(draft.modalities, visionAvailable);
 
   // Auto-enable/disable Thumbnails when creating a NEW topic based on whether any keyword is visual.
   // Respects manual user overrides and never alters an existing saved rule loaded via Edit.
@@ -178,6 +184,7 @@ export function RulesView({
     visualManualOverrideRef.current = true;
     classifySeqRef.current++;
     setVisualAutoHint(null);
+    setDuplicateWarning(null);
     hasTestedRef.current = false;
     testSeqRef.current++;
     setDraft({
@@ -201,11 +208,26 @@ export function RulesView({
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (advancedMode && !hasAnyActiveModality) return;
     const keywords = draft.keywordsText
       .split(/[,\n;]+/)
       .map((k) => k.trim())
       .filter(Boolean);
     if (keywords.length === 0) return;
+
+    const duplicate = findDuplicateRule(rules, {
+      id: draft.id,
+      type: draft.type,
+      keywords,
+    });
+    if (duplicate) {
+      setDuplicateWarning({
+        rule: duplicate,
+        message: `A ${duplicate.type === 'filter' ? 'Hide' : 'Highlight'} topic with the same keywords ("${duplicate.name}") already exists.`,
+      });
+      return;
+    }
+    setDuplicateWarning(null);
 
     const autoName = keywords[0].charAt(0).toUpperCase() + keywords[0].slice(1);
     const resolvedName = draft.name.trim() || autoName;
@@ -317,6 +339,7 @@ export function RulesView({
 
   const runSandboxEvaluation = useCallback(
     async (currentDraft: DraftState, url: string, text: string, imgBase64?: string) => {
+      if (!hasAnyActiveRuleModality(currentDraft.modalities, visionAvailable)) return;
       const keywords = currentDraft.keywordsText
         .split(/[,\n;]+/)
         .map((k) => k.trim())
@@ -338,7 +361,7 @@ export function RulesView({
           modalities: currentDraft.modalities,
         });
         const res = await requestTestRule(previewRule, text, imgBase64, url);
-        if (seq === testSeqRef.current) {
+        if (seq === testSeqRef.current && !res?.superseded) {
           setTestResult(res);
         }
       } finally {
@@ -347,7 +370,7 @@ export function RulesView({
         }
       }
     },
-    []
+    [visionAvailable]
   );
 
   const handleRunTest = useCallback(async () => {
@@ -360,9 +383,15 @@ export function RulesView({
     if (!hasTestedRef.current) return;
     if (!draft.keywordsText.trim()) return;
     if (!testUrl.trim() && !testText.trim() && !testImageBase64) return;
+    if (!hasAnyActiveModality) {
+      testSeqRef.current++;
+      setTesting(false);
+      setTestResult(null);
+      return;
+    }
     const timer = window.setTimeout(() => {
       void runSandboxEvaluation(draft, testUrl, testText, testImageBase64);
-    }, 120);
+    }, 300);
     return () => window.clearTimeout(timer);
   }, [
     draft.modalities.text,
@@ -373,6 +402,7 @@ export function RulesView({
     draft.surfaces.watch,
     draft.type,
     draft.threshold,
+    hasAnyActiveModality,
     runSandboxEvaluation,
   ]);
 
@@ -406,6 +436,18 @@ export function RulesView({
               captions: true,
             },
           });
+    const duplicate = findDuplicateRule(rules, {
+      type: rule.type,
+      keywords: rule.keywords,
+    });
+    if (duplicate) {
+      setDuplicateWarning({
+        rule: duplicate,
+        message: `Example "${rule.name}" already matches your existing "${duplicate.name}" topic.`,
+      });
+      return;
+    }
+    setDuplicateWarning(null);
     await addRuleAtomic(rule);
     await onRefresh();
   };
@@ -482,6 +524,7 @@ export function RulesView({
                   visualManualOverrideRef.current = false;
                   classifySeqRef.current++;
                   setVisualAutoHint(null);
+                  setDuplicateWarning(null);
                   hasTestedRef.current = false;
                   testSeqRef.current++;
                   setTestResult(null);
@@ -498,13 +541,14 @@ export function RulesView({
             <button
               type="button"
               className={`segmented-btn ${draft.type === 'filter' ? 'segmented-btn--hide' : ''}`}
-              onClick={() =>
+              onClick={() => {
+                setDuplicateWarning(null);
                 setDraft({
                   ...draft,
                   type: 'filter',
                   surfaces: { ...draft.surfaces, watch: true },
-                })
-              }
+                });
+              }}
             >
               <UiIcon name="eye-off" size={14} />
               <span>Hide videos about this</span>
@@ -514,13 +558,14 @@ export function RulesView({
               className={`segmented-btn ${
                 draft.type === 'highlighter' ? 'segmented-btn--highlight' : ''
               }`}
-              onClick={() =>
+              onClick={() => {
+                setDuplicateWarning(null);
                 setDraft({
                   ...draft,
                   type: 'highlighter',
                   surfaces: { ...draft.surfaces, watch: false },
-                })
-              }
+                });
+              }}
             >
               <UiIcon name="sparkles" size={14} />
               <span>Highlight &amp; pin to top</span>
@@ -540,9 +585,10 @@ export function RulesView({
                   : 'e.g. woodworking, coffee roasting, jazz piano'
               }
               value={draft.keywordsText}
-              onChange={(e) =>
-                setDraft((prev) => ({ ...prev, keywordsText: e.target.value }))
-              }
+              onChange={(e) => {
+                setDuplicateWarning(null);
+                setDraft((prev) => ({ ...prev, keywordsText: e.target.value }));
+              }}
               required
             />
             <span className="field-hint">Separate multiple words or phrases with commas.</span>
@@ -795,12 +841,42 @@ export function RulesView({
                     {visualAutoHint}
                   </span>
                 )}
+                {!hasAnyActiveModality && (
+                  <span className="field-hint" style={{ color: 'var(--hide)' }}>
+                    Enable at least one Match Modality to test or save this topic.
+                  </span>
+                )}
               </div>
+            </div>
+          )}
+
+          {duplicateWarning && (
+            <div
+              className="banner banner-warn"
+              role="alert"
+              style={{
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                gap: 10,
+                flexWrap: 'wrap',
+              }}
+            >
+              <span>{duplicateWarning.message}</span>
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => loadIntoDraft(duplicateWarning.rule)}
+              >
+                <UiIcon name="pencil" size={12} />
+                <span>Edit existing</span>
+              </button>
             </div>
           )}
 
           <button
             type="submit"
+            disabled={advancedMode && !hasAnyActiveModality}
             className={`btn ${draft.type === 'filter' ? 'btn-hide' : 'btn-primary'}`}
           >
             <UiIcon
@@ -953,6 +1029,10 @@ export function RulesView({
                   );
                 })}
               </div>
+              <span className="field-hint">
+                Highlighted chips are active — click any chip to toggle it on or off (synced with
+                Match Modalities).
+              </span>
             </div>
 
             <button
@@ -961,11 +1041,14 @@ export function RulesView({
               title={
                 !trimmedDraftKeywords
                   ? 'Type at least one topic or keyword in the left panel first (no need to save).'
-                  : undefined
+                  : !hasAnyActiveModality
+                    ? 'Select at least one Match Modality / source above to run a test.'
+                    : undefined
               }
               disabled={
                 testing ||
                 !trimmedDraftKeywords ||
+                !hasAnyActiveModality ||
                 (!testUrl.trim() && !testText.trim() && !testImageBase64)
               }
               onClick={() => void handleRunTest()}
@@ -981,6 +1064,11 @@ export function RulesView({
                     : 'Test Draft Rule'}
               </span>
             </button>
+            {trimmedDraftKeywords && !hasAnyActiveModality && (
+              <span className="field-hint" style={{ color: 'var(--hide)' }}>
+                Select at least one Match Modality / source above to test this rule.
+              </span>
+            )}
             {!trimmedDraftKeywords && (
               <span className="field-hint">
                 Type at least one topic or keyword in the left panel first — no need to save the

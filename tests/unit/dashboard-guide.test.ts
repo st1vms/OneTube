@@ -378,12 +378,17 @@ describe('Dashboard Right-Hand Guide & Tips Side Panel', () => {
       expect(container.textContent).toContain('YouTube Category');
       expect(container.textContent).toContain('92%');
 
-      // Unchecking YouTube Category checkbox automatically re-evaluates Sandbox with category: false!
+      // Unchecking YouTube Category checkbox coalesces rapid toggles (300ms) before re-evaluating Sandbox!
       await act(async () => {
         categoryCheckbox.click();
       });
       await act(async () => {
         vi.advanceTimersByTime(150);
+        await Promise.resolve();
+      });
+      expect(testCalls).toHaveLength(1);
+      await act(async () => {
+        vi.advanceTimersByTime(180);
         await Promise.resolve();
         await Promise.resolve();
       });
@@ -1199,5 +1204,83 @@ describe('Dashboard Right-Hand Guide & Tips Side Panel', () => {
     expect(liveSandboxText).toContain('food, ramen');
     expect(liveSandboxText).not.toContain('Step 1:');
     expect(liveSandboxText).not.toContain('Type at least one topic or keyword in the left panel first');
+
+    // 3. Unchecking all active source chips disables Sandbox Test & Save buttons with a clear warning
+    const sourceChips = [...getSandboxCard().querySelectorAll<HTMLButtonElement>('.source-chip')];
+    for (const chip of sourceChips) {
+      if (chip.getAttribute('aria-pressed') === 'true') {
+        await act(async () => {
+          chip.click();
+        });
+      }
+    }
+    const testBtn = [...getSandboxCard().querySelectorAll<HTMLButtonElement>('button')].find((b) =>
+      b.textContent?.includes('Test')
+    )!;
+    expect(testBtn.disabled).toBe(true);
+    expect(getSandboxCard().textContent).toContain(
+      'Select at least one Match Modality / source above to test this rule.'
+    );
+    const saveBtn = container.querySelector<HTMLButtonElement>('form.card button[type="submit"]')!;
+    expect(saveBtn.disabled).toBe(true);
+    expect(container.querySelector('form.card')?.textContent).toContain(
+      'Enable at least one Match Modality to test or save this topic.'
+    );
+
+    // Re-enable Title chip so form can be saved and test duplicate-topic detection
+    await act(async () => {
+      sourceChips[0].click();
+    });
+    expect(saveBtn.disabled).toBe(false);
+    await act(async () => {
+      saveBtn.click();
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    // Attempting to save an identical duplicate Hide rule (even reordered/capitalized) shows warning + Edit existing
+    await act(async () => {
+      nativeTextAreaSetter?.call(kwTextarea, 'Ramen, FOOD');
+      kwTextarea.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await act(async () => {
+      saveBtn.click();
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    const alertBanner = container.querySelector('form.card [role="alert"]');
+    expect(alertBanner?.textContent).toContain('already exists');
+    expect(alertBanner?.textContent).toContain('Edit existing');
+  });
+
+  it('shows pre-download CPU-only guidance and Best for CPU-only badge in Smart AI when WebGPU is unavailable', async () => {
+    createMockChrome(
+      { advancedMode: false },
+      { state: 'not_downloaded', webgpuAvailable: false, visionReady: false }
+    );
+
+    root = createRoot(container);
+    await act(async () => {
+      root!.render(React.createElement(DashboardApp));
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    const smartAiBtn = [...container.querySelectorAll<HTMLButtonElement>('.dash-nav-btn')].find(
+      (b) => b.textContent?.includes('Smart AI')
+    )!;
+    await act(async () => {
+      smartAiBtn.click();
+    });
+
+    const mainText = container.querySelector('.dash-main')?.textContent ?? '';
+    expect(mainText).toContain('CPU-only device detected (WebGPU unavailable)');
+    expect(mainText).toContain('Best for CPU-only');
+
+    const guideText = container.querySelector('#dash-guide-panel')?.textContent ?? '';
+    expect(guideText).toContain('Best for CPU-only');
   });
 });

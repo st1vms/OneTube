@@ -246,6 +246,7 @@ export interface TestRuleResultPayload {
   captionExcerpt?: string;
   captionTimestampSec?: number | null;
   videoMeta?: TestVideoMeta;
+  superseded?: boolean;
   error?: string;
   inferenceMs: number;
 }

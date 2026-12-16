@@ -2927,6 +2927,110 @@ describe('Watch Page Pause + Blur + Continue Dismissal', () => {
     monitor.stop();
   });
 
+  it('pauses Watch immediately on full-transcript caption matches regardless of currentTime and upgrades weaker live-CC overlays', () => {
+    const videoEl = document.querySelector<HTMLVideoElement>('video')!;
+    Object.defineProperty(videoEl, 'currentTime', { value: 0, configurable: true, writable: true });
+    let paused = false;
+    Object.defineProperty(videoEl, 'paused', {
+      get: () => paused,
+      configurable: true,
+    });
+    const pauseSpy = vi.spyOn(videoEl, 'pause').mockImplementation(() => {
+      paused = true;
+    });
+    const playSpy = vi.spyOn(videoEl, 'play').mockImplementation(async () => {
+      paused = false;
+    });
+    const onRecordWatchPause = vi.fn();
+
+    const monitor = new WatchPageMonitor({
+      onWatchContext: vi.fn(),
+      onEvaluateMetadata: vi.fn(),
+      onCaptionTracks: vi.fn(),
+      onCaptionPayload: vi.fn(),
+      onCaptionCues: vi.fn(),
+      onRecheckCaptions: vi.fn(),
+      onLiveCaptionText: vi.fn(),
+      onSampleFrame: vi.fn(),
+      onRecordWatchPause,
+    });
+
+    const aiCaptionRule = createNewRule({
+      id: 'rule-ai-cap',
+      name: 'AI',
+      type: 'filter',
+      keywords: ['ai'],
+      threshold: 0.35,
+      surfaces: { feed: false, sidebar: false, shorts: false, watch: true },
+      modalities: { text: false, category: false, description: false, visual: false, captions: true },
+    });
+
+    monitor.start({ ...DEFAULT_SETTINGS }, 'hash-ai-cap', [aiCaptionRule]);
+
+    // Simulate a weaker live-CC match arriving first while at t = 0
+    monitor.onFrameMatchResult(
+      'watch123456',
+      {
+        ruleId: 'rule-ai-cap',
+        ruleName: 'AI',
+        ruleType: 'filter',
+        score: 0.52,
+        modality: 'caption',
+        matchSource: 'caption',
+        matchedExcerpt: 'ai ("artificial intelligence")',
+      },
+      { source: 'live_caption' }
+    );
+    expect(pauseSpy).toHaveBeenCalledTimes(1);
+    expect(onRecordWatchPause).toHaveBeenCalledTimes(1);
+    const player = document.getElementById('movie_player')!;
+    expect(player.querySelector('.ytai-watch-overlay')?.textContent).toContain('52%');
+
+    // Full-transcript caption matches arrive (weak 55% at t=5s and exact 98% at t=185s):
+    // pauses immediately at t=0 and upgrades the overlay to the highest-scoring 98% match without double-counting pause
+    monitor.onCaptionMatchesReceived('watch123456', [
+      {
+        startSec: 5,
+        endSec: 13,
+        match: {
+          ruleId: 'rule-ai-cap',
+          ruleName: 'AI',
+          ruleType: 'filter',
+          score: 0.55,
+          modality: 'caption',
+          matchSource: 'caption',
+          matchedExcerpt: 'ai ("tech talk")',
+        },
+      },
+      {
+        startSec: 185,
+        endSec: 193,
+        match: {
+          ruleId: 'rule-ai-cap',
+          ruleName: 'AI',
+          ruleType: 'filter',
+          score: 0.98,
+          modality: 'caption',
+          matchSource: 'caption',
+          matchedExcerpt: 'ai ("using AI tools")',
+          matchDetail: '@ 3:05',
+        },
+      },
+    ]);
+    expect(onRecordWatchPause).toHaveBeenCalledTimes(1);
+    expect(player.querySelector('.ytai-watch-overlay')?.textContent).toContain('98%');
+
+    // Dismissing until reload resumes playback and stays dismissed on timeupdate
+    const continueBtn = player.querySelector<HTMLButtonElement>('.ytai-watch-overlay button')!;
+    continueBtn.click();
+    expect(playSpy).toHaveBeenCalledTimes(1);
+    expect(player.querySelector('.ytai-watch-overlay')).toBeNull();
+    videoEl.dispatchEvent(new Event('timeupdate'));
+    expect(player.querySelector('.ytai-watch-overlay')).toBeNull();
+
+    monitor.stop();
+  });
+
   it('forwards Watch page video description and tags from MAIN world metadata into evaluation', () => {
     const onEvaluateMetadata = vi.fn();
     const monitor = new WatchPageMonitor({
@@ -5768,7 +5872,7 @@ describe('Feed Card Masking, Multi-Filter Support & Hover Isolation', () => {
     watchOverlay.show(sampleFilter, () => {});
     const continueBtn = player.querySelector<HTMLButtonElement>('.ytai-watch-overlay button')!;
     expect(continueBtn.querySelector('svg[data-ytai-icon="play"]')).not.toBeNull();
-    expect(continueBtn.textContent).toContain('Continue watching');
+    expect(continueBtn.textContent).toBe('Continue watching (dismiss until reloaded)');
     watchOverlay.hide();
   });
 
