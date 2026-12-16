@@ -14,7 +14,7 @@ export function Navbar({
   theme,
   onToggleTheme,
   variant = 'landing',
-  version = '0.7.0',
+  version = '0.7.1',
 }: NavbarProps): React.JSX.Element {
   const [mobileOpen, setMobileOpen] = useState(false);
 

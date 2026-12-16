@@ -137,7 +137,7 @@ export interface PrivacyPageProps {
 export function PrivacyPage({
   theme,
   onToggleTheme,
-  version = '0.7.0',
+  version = '0.7.1',
 }: PrivacyPageProps): React.JSX.Element {
   const { blocks, toc } = useMemo(() => parsePrivacyMarkdown(privacyPolicyMarkdown), []);
 

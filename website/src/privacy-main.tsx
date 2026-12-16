@@ -6,7 +6,7 @@ import './styles/landing.css';
 
 function PrivacyRoot(): React.JSX.Element {
   const { theme, toggleTheme } = useSiteTheme();
-  const appVersion = typeof __APP_VERSION__ === 'string' ? __APP_VERSION__ : '0.7.0';
+  const appVersion = typeof __APP_VERSION__ === 'string' ? __APP_VERSION__ : '0.7.1';
 
   return <PrivacyPage theme={theme} onToggleTheme={toggleTheme} version={appVersion} />;
 }
