@@ -52,7 +52,7 @@ Creates a compact package bundling the local ONNX Runtime WASM binaries and inst
 
 ```bash
 npm run build:cws
-# Or build + create dist/picalu-cws-v<version_slug>.zip (e.g. dist/picalu-cws-v0_6_1.zip):
+# Or build + create dist/picalu-cws-v<version_slug>.zip (e.g. dist/picalu-cws-v0_6_2.zip):
 npm run package:cws
 ```
 
