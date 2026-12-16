@@ -3,7 +3,9 @@ import {
   computeSandboxFingerprint,
   formatSandboxTimeoutMessage,
   hasAnyActiveRuleModality,
+  isSandboxBundleCacheValid,
   resolveSandboxTimeoutMs,
+  SANDBOX_FETCH_BLOCKED_CACHE_TTL_MS,
   SANDBOX_TIMEOUT_DEFAULT_MS,
   SANDBOX_TIMEOUT_WASM_MS,
 } from '../../src/shared/sandbox';
@@ -104,5 +106,84 @@ describe('Sandbox Helpers & Duplicate Topic Guards', () => {
         keywords: ['exam', 'study tips'],
       })
     ).toBeNull();
+  });
+
+  it('invalidates cached fetch_blocked sandbox bundles after watch capture or 15s TTL while keeping fetched bundles cached', () => {
+    const ttlMs = 300_000;
+    const baseTime = 1_000_000;
+
+    // Non-caption test reuses cached bundle for the full TTL
+    expect(
+      isSandboxBundleCacheValid({
+        cachedAt: baseTime,
+        now: baseTime + 120_000,
+        ttlMs,
+        includeCaptions: false,
+        cachedIncludedCaptions: false,
+        captionsStatus: undefined,
+        hasPreCapturedWatchCaptions: false,
+      })
+    ).toBe(true);
+
+    // Fetched captions remain valid across the full TTL
+    expect(
+      isSandboxBundleCacheValid({
+        cachedAt: baseTime,
+        now: baseTime + 120_000,
+        ttlMs,
+        includeCaptions: true,
+        cachedIncludedCaptions: true,
+        captionsStatus: 'fetched',
+        hasPreCapturedWatchCaptions: true,
+      })
+    ).toBe(true);
+
+    // Newly captured /watch captions invalidate an earlier fetch_blocked or no_tracks bundle immediately
+    expect(
+      isSandboxBundleCacheValid({
+        cachedAt: baseTime,
+        now: baseTime + 2_000,
+        ttlMs,
+        includeCaptions: true,
+        cachedIncludedCaptions: true,
+        captionsStatus: 'fetch_blocked',
+        hasPreCapturedWatchCaptions: true,
+      })
+    ).toBe(false);
+    expect(
+      isSandboxBundleCacheValid({
+        cachedAt: baseTime,
+        now: baseTime + 2_000,
+        ttlMs,
+        includeCaptions: true,
+        cachedIncludedCaptions: true,
+        captionsStatus: 'no_tracks',
+        hasPreCapturedWatchCaptions: true,
+      })
+    ).toBe(false);
+
+    // fetch_blocked expires after 15s even without /watch capture
+    expect(
+      isSandboxBundleCacheValid({
+        cachedAt: baseTime,
+        now: baseTime + SANDBOX_FETCH_BLOCKED_CACHE_TTL_MS - 1,
+        ttlMs,
+        includeCaptions: true,
+        cachedIncludedCaptions: true,
+        captionsStatus: 'fetch_blocked',
+        hasPreCapturedWatchCaptions: false,
+      })
+    ).toBe(true);
+    expect(
+      isSandboxBundleCacheValid({
+        cachedAt: baseTime,
+        now: baseTime + SANDBOX_FETCH_BLOCKED_CACHE_TTL_MS,
+        ttlMs,
+        includeCaptions: true,
+        cachedIncludedCaptions: true,
+        captionsStatus: 'fetch_blocked',
+        hasPreCapturedWatchCaptions: false,
+      })
+    ).toBe(false);
   });
 });

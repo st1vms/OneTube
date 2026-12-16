@@ -48,6 +48,7 @@ import {
 import { detectCachedPacksFromUrls, getModelPack } from '../shared/model-catalog';
 import {
   formatSandboxTimeoutMessage,
+  isSandboxBundleCacheValid,
   resolveSandboxTimeoutMs,
 } from '../shared/sandbox';
 import {
@@ -3049,6 +3050,7 @@ async function handleContentMessage(tabId: number, msg: ContentToSwMessage): Pro
       existing.rawPayload = msg.rawPayload;
       existing.format = msg.format;
       watchCaptionsCache.set(msg.videoId, existing);
+      sandboxVideoBundleCache.delete(msg.videoId);
       await dispatchCachedWatchCaptions(tabId, msg.videoId);
       break;
     }
@@ -3057,6 +3059,7 @@ async function handleContentMessage(tabId: number, msg: ContentToSwMessage): Pro
       const existing = watchCaptionsCache.get(msg.videoId) ?? {};
       existing.cues = msg.cues;
       watchCaptionsCache.set(msg.videoId, existing);
+      sandboxVideoBundleCache.delete(msg.videoId);
       await dispatchCachedWatchCaptions(tabId, msg.videoId);
       break;
     }
@@ -4542,20 +4545,32 @@ chrome.runtime.onMessage.addListener(
           if (msg.sampleUrl && msg.sampleUrl.trim()) {
             const includeCaptions = Boolean(msg.rule.modalities.captions);
             const parsedSampleId = extractVideoIdFromInput(msg.sampleUrl.trim());
+            const preCaptured =
+              includeCaptions && parsedSampleId
+                ? watchCaptionsCache.get(parsedSampleId)
+                : undefined;
+            const hasPreCapturedWatchCaptions = Boolean(
+              preCaptured &&
+                ((preCaptured.cues && preCaptured.cues.length > 0) ||
+                  (preCaptured.rawPayload && preCaptured.format))
+            );
             const cachedEntry = parsedSampleId ? sandboxVideoBundleCache.get(parsedSampleId) : undefined;
             const cacheValid = Boolean(
               cachedEntry &&
-                Date.now() - cachedEntry.cachedAt < SANDBOX_BUNDLE_CACHE_TTL_MS &&
-                (!includeCaptions || cachedEntry.includedCaptions)
+                isSandboxBundleCacheValid({
+                  cachedAt: cachedEntry.cachedAt,
+                  now: Date.now(),
+                  ttlMs: SANDBOX_BUNDLE_CACHE_TTL_MS,
+                  includeCaptions,
+                  cachedIncludedCaptions: cachedEntry.includedCaptions,
+                  captionsStatus: cachedEntry.bundle.captionsStatus,
+                  hasPreCapturedWatchCaptions,
+                })
             );
             let fetched: Awaited<ReturnType<typeof fetchYouTubeVideoBundle>>;
             if (cacheValid && cachedEntry) {
               fetched = cachedEntry.bundle;
             } else {
-              const preCaptured =
-                includeCaptions && parsedSampleId
-                  ? watchCaptionsCache.get(parsedSampleId)
-                  : undefined;
               try {
                 fetched = await fetchYouTubeVideoBundle(msg.sampleUrl.trim(), {
                   includeCaptions,

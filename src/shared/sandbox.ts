@@ -2,6 +2,34 @@ import type { ActiveBackend, ModelStatus, Rule } from './types';
 
 export const SANDBOX_TIMEOUT_WASM_MS = 120_000;
 export const SANDBOX_TIMEOUT_DEFAULT_MS = 60_000;
+export const SANDBOX_FETCH_BLOCKED_CACHE_TTL_MS = 15_000;
+
+/**
+ * Returns whether a cached Sandbox video bundle entry is still valid to reuse.
+ * Invalidates early if `/watch` has newly captured captions or a `'fetch_blocked'`
+ * entry is older than 15s so retries can pick up live player captions.
+ */
+export function isSandboxBundleCacheValid(params: {
+  cachedAt: number;
+  now: number;
+  ttlMs: number;
+  includeCaptions: boolean;
+  cachedIncludedCaptions: boolean;
+  captionsStatus?: 'fetched' | 'no_tracks' | 'fetch_blocked';
+  hasPreCapturedWatchCaptions: boolean;
+}): boolean {
+  if (params.now - params.cachedAt >= params.ttlMs) return false;
+  if (!params.includeCaptions) return true;
+  if (!params.cachedIncludedCaptions) return false;
+  if (params.hasPreCapturedWatchCaptions && params.captionsStatus !== 'fetched') return false;
+  if (
+    params.captionsStatus === 'fetch_blocked' &&
+    params.now - params.cachedAt >= SANDBOX_FETCH_BLOCKED_CACHE_TTL_MS
+  ) {
+    return false;
+  }
+  return true;
+}
 
 /**
  * Returns the service-worker timeout budget for a Live Rule Sandbox evaluation.
