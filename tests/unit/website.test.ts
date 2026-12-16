@@ -50,7 +50,7 @@ describe('Picalu Landing Page & Gated Deployment', () => {
     root = createRoot(container);
     await act(async () => {
       root?.render(
-        React.createElement(LandingApp, { theme, onToggleTheme, version: '0.7.0' })
+        React.createElement(LandingApp, { theme, onToggleTheme, version: '0.7.1' })
       );
     });
 
@@ -113,7 +113,7 @@ describe('Picalu Landing Page & Gated Deployment', () => {
               currentTheme = currentTheme === 'dark' ? 'light' : 'dark';
               document.documentElement.dataset.theme = currentTheme;
             },
-            version: '0.7.0',
+            version: '0.7.1',
           })
         );
       });
@@ -163,7 +163,7 @@ describe('Picalu Landing Page & Gated Deployment', () => {
         React.createElement(LandingApp, {
           theme: 'dark',
           onToggleTheme: () => {},
-          version: '0.7.0',
+          version: '0.7.1',
         })
       );
     });
@@ -324,7 +324,7 @@ describe('Picalu Landing Page & Gated Deployment', () => {
         React.createElement(LandingApp, {
           theme: 'dark',
           onToggleTheme: () => {},
-          version: '0.7.0',
+          version: '0.7.1',
         })
       );
     });
@@ -353,7 +353,7 @@ describe('Picalu Landing Page & Gated Deployment', () => {
         React.createElement(PrivacyPage, {
           theme: 'dark',
           onToggleTheme: () => {},
-          version: '0.7.0',
+          version: '0.7.1',
         })
       );
     });
@@ -397,5 +397,12 @@ describe('Picalu Landing Page & Gated Deployment', () => {
     expect(deployWorkflow).toContain('github.event.workflow_run.head_sha');
     expect(deployWorkflow).toContain('CUSTOM_DOMAIN: ${{ vars.CUSTOM_DOMAIN }}');
     expect(deployWorkflow).toContain('npm run build:website');
+    expect(deployWorkflow).toContain('build:');
+    expect(deployWorkflow).toContain('deploy:');
+    expect(deployWorkflow).toContain('needs: build');
+    expect(deployWorkflow).toContain('actions/configure-pages@v6');
+    expect(deployWorkflow).toContain('actions/upload-pages-artifact@v5');
+    expect(deployWorkflow).toContain('actions/deploy-pages@v5');
+    expect(deployWorkflow).toContain('include-hidden-files: true');
   });
 });
