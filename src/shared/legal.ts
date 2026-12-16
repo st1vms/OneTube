@@ -1,6 +1,7 @@
 import type { ExtensionSettings } from './types';
 
 export const REPO_URL = 'https://github.com/st1vms/Picalu';
+export const WEBSITE_URL = 'https://picalu.app/';
 export const ISSUES_URL = 'https://github.com/st1vms/Picalu/issues';
 export const PRIVACY_POLICY_URL = 'https://github.com/st1vms/Picalu/blob/main/PRIVACY_POLICY.md';
 export const TERMS_OF_USE_URL = 'https://github.com/st1vms/Picalu/blob/main/TERMS_OF_USE.md';

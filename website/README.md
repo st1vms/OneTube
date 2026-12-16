@@ -24,7 +24,7 @@ Deployment is handled automatically by `.github/workflows/deploy-pages.yml` **on
 ### Initial GitHub Repository Setup
 1. Open **Settings → Pages** in GitHub.
 2. Under **Build and deployment**, set **Source** to **GitHub Actions**.
-3. Push to `main` (or trigger **Deploy Landing Page** manually once checks pass). The site will publish to `https://st1vms.github.io/Picalu/`.
+3. Push to `main` (or trigger **Deploy Landing Page** manually once checks pass). The official site publishes to `https://picalu.app/`.
 
 ### Attaching a Custom Domain Later
 All asset and navigation paths are relative (`base: './'`), so no code changes are required when switching from `github.io/Picalu/` to a custom domain:

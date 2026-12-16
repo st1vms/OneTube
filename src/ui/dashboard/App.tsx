@@ -15,6 +15,7 @@ import {
   PRIVACY_POLICY_URL,
   REPO_URL,
   TERMS_OF_USE_URL,
+  WEBSITE_URL,
 } from '../../shared/legal';
 import type { UiSnapshotResponse } from '../../shared/messages';
 import { saveSettings } from '../../shared/storage';
@@ -172,12 +173,21 @@ export function DashboardApp(): React.JSX.Element {
       <aside className="dash-sidebar">
         <div>
           <div className="dash-brand-row">
-            <BrandIcon
-              size={24}
-              masterEnabled={masterEnabled}
-              aiEnabled={snapshot.settings.aiEnabled}
-              modelState={snapshot.modelStatus.state}
-            />
+            <a
+              href={WEBSITE_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="brand-icon-link"
+              aria-label="Visit Picalu website (picalu.app)"
+              title="Visit Picalu website (picalu.app)"
+            >
+              <BrandIcon
+                size={24}
+                masterEnabled={masterEnabled}
+                aiEnabled={snapshot.settings.aiEnabled}
+                modelState={snapshot.modelStatus.state}
+              />
+            </a>
             <span style={{ fontSize: 17, fontWeight: 800, letterSpacing: '-0.02em' }}>
               Picalu
             </span>

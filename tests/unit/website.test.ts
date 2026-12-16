@@ -50,7 +50,7 @@ describe('Picalu Landing Page & Gated Deployment', () => {
     root = createRoot(container);
     await act(async () => {
       root?.render(
-        React.createElement(LandingApp, { theme, onToggleTheme, version: '0.7.1' })
+        React.createElement(LandingApp, { theme, onToggleTheme, version: '0.7.2' })
       );
     });
 
@@ -81,7 +81,18 @@ describe('Picalu Landing Page & Gated Deployment', () => {
       a.getAttribute('href')
     );
     expect(navHrefs).toContain('https://discord.gg/uF9PNcqjQe');
-    expect(readWorkspaceFile('README.md')).toContain('https://discord.gg/uF9PNcqjQe');
+    const readmeContent = readWorkspaceFile('README.md');
+    expect(readmeContent).toContain('https://discord.gg/uF9PNcqjQe');
+    expect(readmeContent).toContain('https://picalu.app/');
+    expect(readmeContent).not.toContain('https://st1vms.github.io/Picalu/');
+    expect(readWorkspaceFile('scripts/build-website.mjs')).toContain('https://picalu.app/');
+    expect(readWorkspaceFile('scripts/build-website.mjs')).not.toContain(
+      'https://st1vms.github.io/Picalu/'
+    );
+    expect(readWorkspaceFile('website/vite.config.ts')).toContain('https://picalu.app/');
+    expect(readWorkspaceFile('website/vite.config.ts')).not.toContain(
+      'https://st1vms.github.io/Picalu/'
+    );
 
     // Get for Chrome placeholder buttons in Navbar, Hero (#top), and Install (#install)
     const navChromeBtns = Array.from(container.querySelectorAll('header.navbar button')).filter(
@@ -118,7 +129,7 @@ describe('Picalu Landing Page & Gated Deployment', () => {
               currentTheme = currentTheme === 'dark' ? 'light' : 'dark';
               document.documentElement.dataset.theme = currentTheme;
             },
-            version: '0.7.1',
+            version: '0.7.2',
           })
         );
       });
@@ -168,7 +179,7 @@ describe('Picalu Landing Page & Gated Deployment', () => {
         React.createElement(LandingApp, {
           theme: 'dark',
           onToggleTheme: () => {},
-          version: '0.7.1',
+          version: '0.7.2',
         })
       );
     });
@@ -329,7 +340,7 @@ describe('Picalu Landing Page & Gated Deployment', () => {
         React.createElement(LandingApp, {
           theme: 'dark',
           onToggleTheme: () => {},
-          version: '0.7.1',
+          version: '0.7.2',
         })
       );
     });
@@ -358,7 +369,7 @@ describe('Picalu Landing Page & Gated Deployment', () => {
         React.createElement(PrivacyPage, {
           theme: 'dark',
           onToggleTheme: () => {},
-          version: '0.7.1',
+          version: '0.7.2',
         })
       );
     });

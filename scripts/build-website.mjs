@@ -5,7 +5,7 @@ import { build } from 'vite';
 const ROOT = path.resolve('.');
 const WEBSITE_DIR = path.join(ROOT, 'website');
 const OUT_DIR = path.join(ROOT, 'dist/website');
-const DEFAULT_SITE_URL = 'https://st1vms.github.io/Picalu/';
+const DEFAULT_SITE_URL = 'https://picalu.app/';
 
 const DOMAIN_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/i;
 

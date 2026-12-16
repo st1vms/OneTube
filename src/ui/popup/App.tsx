@@ -10,6 +10,7 @@ import {
   hasAcceptedConsent,
   ISSUES_URL,
   REPO_URL,
+  WEBSITE_URL,
 } from '../../shared/legal';
 import type { UiSnapshotResponse } from '../../shared/messages';
 import { getVisionAvailability } from '../../shared/model-catalog';
@@ -839,12 +840,21 @@ export function PopupApp(): React.JSX.Element {
       <div className="popup-top">
         <div className="popup-header">
           <div className="popup-brand">
-            <BrandIcon
-              size={22}
-              masterEnabled={masterEnabled}
-              aiEnabled={settings.aiEnabled}
-              modelState={modelStatus.state}
-            />
+            <a
+              href={WEBSITE_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="brand-icon-link"
+              aria-label="Visit Picalu website (picalu.app)"
+              title="Visit Picalu website (picalu.app)"
+            >
+              <BrandIcon
+                size={22}
+                masterEnabled={masterEnabled}
+                aiEnabled={settings.aiEnabled}
+                modelState={modelStatus.state}
+              />
+            </a>
             <span>Picalu</span>
             {advancedMode && modelStatus && (
               <span

@@ -2,7 +2,13 @@ import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import packageJson from '../../package.json';
-import { ISSUES_URL, PRIVACY_POLICY_URL, REPO_URL, TERMS_OF_USE_URL } from '../../src/shared/legal';
+import {
+  ISSUES_URL,
+  PRIVACY_POLICY_URL,
+  REPO_URL,
+  TERMS_OF_USE_URL,
+  WEBSITE_URL,
+} from '../../src/shared/legal';
 import type { UiSnapshotResponse } from '../../src/shared/messages';
 import { STORAGE_KEYS } from '../../src/shared/storage';
 import {
@@ -1117,6 +1123,11 @@ describe('Dashboard Right-Hand Guide & Tips Side Panel', () => {
     expect(brandIcon).not.toBeNull();
     expect(brandIcon.getAttribute('src')).toContain('icon48.png');
     expect(brandIcon.getAttribute('data-brand-icon-mode')).toBe('active');
+    const brandIconLink = brandIcon.closest<HTMLAnchorElement>('a');
+    expect(brandIconLink).not.toBeNull();
+    expect(brandIconLink?.getAttribute('href')).toBe(WEBSITE_URL);
+    expect(brandIconLink?.target).toBe('_blank');
+    expect(brandIconLink?.rel).toContain('noopener');
 
     // GitHub repository button & Bug issues icon link
     const repoLink = sidebar.querySelector<HTMLAnchorElement>(`a[href="${REPO_URL}"]`)!;

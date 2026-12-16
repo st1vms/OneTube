@@ -6,7 +6,7 @@ import './styles/landing.css';
 
 function Root(): React.JSX.Element {
   const { theme, toggleTheme } = useSiteTheme();
-  const appVersion = typeof __APP_VERSION__ === 'string' ? __APP_VERSION__ : '0.7.1';
+  const appVersion = typeof __APP_VERSION__ === 'string' ? __APP_VERSION__ : '0.7.2';
 
   return <LandingApp theme={theme} onToggleTheme={toggleTheme} version={appVersion} />;
 }

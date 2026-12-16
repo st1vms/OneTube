@@ -17,7 +17,7 @@ export interface LandingAppProps {
 export function LandingApp({
   theme,
   onToggleTheme,
-  version = '0.7.1',
+  version = '0.7.2',
 }: LandingAppProps): React.JSX.Element {
   return (
     <>
