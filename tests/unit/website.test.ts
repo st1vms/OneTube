@@ -1,0 +1,270 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import React, { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import {
+  GEMMA_REQUIRED_NOTICE,
+  NON_AFFILIATION_DISCLAIMER,
+  PRIVACY_POLICY_URL,
+  REPO_URL,
+  TERMS_OF_USE_URL,
+} from '../../src/shared/legal';
+import { LandingApp } from '../../website/src/LandingApp';
+import { PrivacyPage } from '../../website/src/components/PrivacyPage';
+
+(globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+function readWorkspaceFile(relPath: string): string {
+  return fs.readFileSync(path.resolve(process.cwd(), relPath), 'utf8');
+}
+
+describe('Picalu Landing Page & Gated Deployment', () => {
+  let container: HTMLDivElement;
+  let root: Root | null = null;
+
+  beforeEach(() => {
+    window.localStorage.clear();
+    document.documentElement.dataset.theme = 'dark';
+    container = document.createElement('div');
+    document.body.appendChild(container);
+  });
+
+  afterEach(async () => {
+    if (root) {
+      await act(async () => {
+        root?.unmount();
+      });
+      root = null;
+    }
+    container.remove();
+  });
+
+  it('renders all landing sections, repository/legal references, and compliance notices', async () => {
+    let theme: 'dark' | 'light' = 'dark';
+    const onToggleTheme = () => {
+      theme = theme === 'dark' ? 'light' : 'dark';
+      document.documentElement.dataset.theme = theme;
+    };
+
+    root = createRoot(container);
+    await act(async () => {
+      root?.render(
+        React.createElement(LandingApp, { theme, onToggleTheme, version: '0.7.0' })
+      );
+    });
+
+    const text = container.textContent ?? '';
+    expect(text).toContain('Reclaim Your YouTube Feed');
+    expect(text).toContain('Play with Picalu Before You Install');
+    expect(text).toContain('Built for Signal, Not Endless Scroll');
+    expect(text).toContain('From Instant Keywords to Multimodal Vision');
+    expect(text).toContain('Transparent Network & Local Storage Boundaries');
+    expect(text).toContain('Ready in Minutes on Any Chromium Browser');
+
+    // Compliance & accuracy invariants
+    expect(text).toContain(GEMMA_REQUIRED_NOTICE);
+    expect(text).toContain(NON_AFFILIATION_DISCLAIMER);
+    expect(text.toLowerCase()).toContain('source-available');
+    expect(text).toContain('does not block ad network requests');
+    expect(text).not.toMatch(/100%\s*local/i);
+    expect(text).not.toMatch(/no data sent anywhere/i);
+    expect(text).not.toMatch(/\bopen[- ]source\b/i);
+
+    // Repository & legal links
+    const hrefs = Array.from(container.querySelectorAll('a')).map((a) => a.getAttribute('href'));
+    expect(hrefs).toContain(REPO_URL);
+    expect(hrefs).toContain('./privacy.html');
+    expect(hrefs).toContain(PRIVACY_POLICY_URL);
+    expect(hrefs).toContain(TERMS_OF_USE_URL);
+  });
+
+  it('supports theme toggle and Hero Active/Paused preview switch', async () => {
+    let currentTheme: 'dark' | 'light' = 'dark';
+    const renderWithTheme = async () => {
+      await act(async () => {
+        root?.render(
+          React.createElement(LandingApp, {
+            theme: currentTheme,
+            onToggleTheme: () => {
+              currentTheme = currentTheme === 'dark' ? 'light' : 'dark';
+              document.documentElement.dataset.theme = currentTheme;
+            },
+            version: '0.7.0',
+          })
+        );
+      });
+    };
+
+    root = createRoot(container);
+    await renderWithTheme();
+
+    const themeBtn = container.querySelector('button[aria-label="Switch to light theme"]') as HTMLButtonElement;
+    expect(themeBtn).not.toBeNull();
+    await act(async () => {
+      themeBtn.click();
+    });
+    expect(document.documentElement.dataset.theme).toBe('light');
+
+    const heroToggle = container.querySelector('.power-toggle') as HTMLButtonElement;
+    expect(heroToggle.textContent).toContain('Active');
+    expect(container.querySelectorAll('.hero-stage .hatched-mask-overlay').length).toBe(2);
+
+    await act(async () => {
+      heroToggle.click();
+    });
+    expect(heroToggle.textContent).toContain('Paused');
+    expect(container.querySelectorAll('.hero-stage .hatched-mask-overlay').length).toBe(0);
+  });
+
+  it('runs interactive simulator custom rules, Reveal anyway, conflict resolution, and surface tabs', async () => {
+    root = createRoot(container);
+    await act(async () => {
+      root?.render(
+        React.createElement(LandingApp, {
+          theme: 'dark',
+          onToggleTheme: () => {},
+          version: '0.7.0',
+        })
+      );
+    });
+
+    // Conflict resolution: Final Boss video matches both Space Highlight and Game Spoilers Hide -> stays masked & NOT in Highlighted shelf
+    const shelf = container.querySelector('.shelf-box');
+    expect(shelf).not.toBeNull();
+    expect(shelf?.textContent).not.toContain('Final Boss & Secret Ending Explained');
+    expect(container.textContent).toContain('Filter overrides Highlight');
+
+    // Add custom Hide keyword for "sourdough" -> masks Sourdough card
+    const input = container.querySelector('input[aria-label="Custom rule keyword"]') as HTMLInputElement;
+    const form = input.closest('form') as HTMLFormElement;
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
+      setter?.call(input, 'sourdough');
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await act(async () => {
+      form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    });
+
+    expect(container.textContent).toContain('Hidden by sourdough');
+
+    // Click Reveal anyway on one masked card
+    const revealButtons = Array.from(container.querySelectorAll('#demo .reveal-btn')) as HTMLButtonElement[];
+    const revealCardBtn = revealButtons.find((b) => b.textContent === 'Reveal anyway');
+    expect(revealCardBtn).toBeDefined();
+    await act(async () => {
+      revealCardBtn?.click();
+    });
+    expect(container.textContent).toContain('Re-mask');
+
+    // Switch to Shorts Overlay tab
+    const tabs = Array.from(container.querySelectorAll('#demo [role="tab"]')) as HTMLButtonElement[];
+    const shortsTab = tabs.find((t) => t.textContent === 'Shorts Overlay');
+    const watchTab = tabs.find((t) => t.textContent === 'Watch Monitor');
+    expect(shortsTab).toBeDefined();
+    expect(watchTab).toBeDefined();
+
+    await act(async () => {
+      shortsTab?.click();
+    });
+    expect(container.textContent).toContain('Floating Highlighted Shorts Navigator');
+    expect(container.textContent).toContain('Hide Ads in Shorts');
+
+    // Switch to Watch Monitor tab and click Continue
+    await act(async () => {
+      watchTab?.click();
+    });
+    expect(container.textContent).toContain('Playback Paused & Blurred — Game Spoilers');
+    const continueBtn = Array.from(container.querySelectorAll('#demo button')).find(
+      (b) => b.textContent === 'Continue'
+    ) as HTMLButtonElement;
+    expect(continueBtn).toBeDefined();
+    await act(async () => {
+      continueBtn.click();
+    });
+    expect(container.textContent).toContain('Rule dismissed for the rest of this video');
+  });
+
+  it('switches Smart AI model packs with accurate catalog sizes', async () => {
+    root = createRoot(container);
+    await act(async () => {
+      root?.render(
+        React.createElement(LandingApp, {
+          theme: 'dark',
+          onToggleTheme: () => {},
+          version: '0.7.0',
+        })
+      );
+    });
+
+    const packButtons = Array.from(container.querySelectorAll('#ai [role="radio"]')) as HTMLButtonElement[];
+    expect(packButtons).toHaveLength(4);
+    const allPackText = container.querySelector('#ai')?.textContent ?? '';
+    expect(allPackText).toContain('0 MB download');
+    expect(allPackText).toContain('~209 MB');
+    expect(allPackText).toContain('~572 MB');
+    expect(allPackText).toContain('~796 MB');
+
+    await act(async () => {
+      packButtons[0].click();
+    });
+    expect(packButtons[0].getAttribute('aria-checked')).toBe('true');
+    expect(container.querySelector('#ai')?.textContent).toContain(
+      'Requires zero model downloads and connects only to YouTube.'
+    );
+  });
+
+  it('renders on-site PrivacyPage directly from PRIVACY_POLICY.md without dangerouslySetInnerHTML', async () => {
+    root = createRoot(container);
+    await act(async () => {
+      root?.render(
+        React.createElement(PrivacyPage, {
+          theme: 'dark',
+          onToggleTheme: () => {},
+          version: '0.7.0',
+        })
+      );
+    });
+
+    const text = container.textContent ?? '';
+    expect(text).toContain('Picalu Privacy Policy');
+    expect(text).toContain('1. Summary');
+    expect(text).toContain('10. Chrome Web Store User Data Policy');
+    expect(text).toContain('16. Non-Affiliation');
+
+    const hrefs = Array.from(container.querySelectorAll('a')).map((a) => a.getAttribute('href'));
+    expect(hrefs).toContain(PRIVACY_POLICY_URL);
+    expect(hrefs).toContain(TERMS_OF_USE_URL);
+
+    // Ensure no unsafe DOM injection primitives exist in website/src
+    const websiteFiles = [
+      'website/src/LandingApp.tsx',
+      'website/src/components/PrivacyPage.tsx',
+      'website/src/components/InteractiveSimulator.tsx',
+      'website/src/components/HeroSection.tsx',
+      'website/src/components/InstallSection.tsx',
+      'website/src/components/Footer.tsx',
+    ];
+    for (const file of websiteFiles) {
+      const source = readWorkspaceFile(file);
+      expect(source).not.toContain('dangerouslySetInnerHTML');
+      expect(source).not.toContain('innerHTML');
+      expect(source).not.toMatch(/\beval\s*\(/);
+    }
+  });
+
+  it('gates GitHub Pages deployment strictly on CI & Security Checks succeeding', () => {
+    const ciWorkflow = readWorkspaceFile('.github/workflows/ci-checks.yml');
+    const deployWorkflow = readWorkspaceFile('.github/workflows/deploy-pages.yml');
+
+    expect(ciWorkflow).toContain('npm run build:website');
+    expect(deployWorkflow).toContain('workflows: ["CI & Security Checks"]');
+    expect(deployWorkflow).toContain("github.event.workflow_run.conclusion == 'success'");
+    expect(deployWorkflow).toContain("github.event.workflow_run.event == 'push'");
+    expect(deployWorkflow).toContain("github.event.workflow_run.head_branch == 'main'");
+    expect(deployWorkflow).toContain('github.event.workflow_run.head_sha');
+    expect(deployWorkflow).toContain('CUSTOM_DOMAIN: ${{ vars.CUSTOM_DOMAIN }}');
+    expect(deployWorkflow).toContain('npm run build:website');
+  });
+});
