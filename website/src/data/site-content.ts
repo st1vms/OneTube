@@ -27,6 +27,7 @@ export const LICENSE_URL = `${REPO_URL}/blob/main/LICENSE.md`;
 export const NOTICE_URL = `${REPO_URL}/blob/main/NOTICE`;
 export const CONTRIBUTING_URL = `${REPO_URL}/blob/main/CONTRIBUTING.md`;
 export const LOCAL_PRIVACY_PAGE_HREF = './privacy.html';
+export const CHROME_WEB_STORE_URL: string | null = null as string | null;
 
 export type SimRuleMode = 'highlight' | 'hide' | 'builtin';
 

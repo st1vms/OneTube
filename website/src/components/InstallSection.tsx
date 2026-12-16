@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
-import { RELEASES_URL, REPO_URL } from '../data/site-content';
+import { CHROME_WEB_STORE_URL, RELEASES_URL, REPO_URL } from '../data/site-content';
+import { DownloadIcon } from './Icons';
 
 const SLIM_BUILD_CMD = `git clone ${REPO_URL}.git
 cd Picalu
@@ -74,11 +75,33 @@ export function InstallSection(): React.JSX.Element {
               </li>
             </ol>
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10, marginTop: 'auto' }}>
+              {CHROME_WEB_STORE_URL ? (
+                <a
+                  href={CHROME_WEB_STORE_URL}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="btn btn-primary btn-sm"
+                >
+                  <DownloadIcon size={16} />
+                  <span>Get for Chrome</span>
+                </a>
+              ) : (
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  aria-disabled="true"
+                  title="Chrome Web Store link coming soon"
+                  onClick={(e) => e.preventDefault()}
+                >
+                  <DownloadIcon size={16} />
+                  <span>Get for Chrome</span>
+                </button>
+              )}
               <a
                 href={RELEASES_URL}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="btn btn-primary btn-sm"
+                className="btn btn-secondary btn-sm"
               >
                 Download from GitHub Releases
               </a>
@@ -86,7 +109,7 @@ export function InstallSection(): React.JSX.Element {
                 href={REPO_URL}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="btn btn-secondary btn-sm"
+                className="btn btn-ghost btn-sm"
               >
                 Inspect Repository
               </a>

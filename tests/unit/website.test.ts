@@ -77,6 +77,20 @@ describe('Picalu Landing Page & Gated Deployment', () => {
     expect(hrefs).toContain('./privacy.html');
     expect(hrefs).toContain(PRIVACY_POLICY_URL);
     expect(hrefs).toContain(TERMS_OF_USE_URL);
+
+    // Get for Chrome placeholder buttons in Hero (#top) and Install (#install)
+    const heroChromeBtns = Array.from(container.querySelectorAll('#top button')).filter((b) =>
+      b.textContent?.includes('Get for Chrome')
+    );
+    const installChromeBtns = Array.from(container.querySelectorAll('#install button')).filter(
+      (b) => b.textContent?.includes('Get for Chrome')
+    );
+    expect(heroChromeBtns).toHaveLength(1);
+    expect(installChromeBtns).toHaveLength(1);
+    for (const btn of [...heroChromeBtns, ...installChromeBtns]) {
+      expect(btn.getAttribute('aria-disabled')).toBe('true');
+      expect(btn.getAttribute('href')).toBeNull();
+    }
   });
 
   it('supports theme toggle and Hero Active/Paused preview switch', async () => {
