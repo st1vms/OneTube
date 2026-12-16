@@ -267,6 +267,7 @@ input {
   font-size: 0.93rem;
   font-weight: 600;
   text-decoration: none;
+  white-space: nowrap;
   transition: color 0.16s ease;
 }
 
@@ -313,6 +314,7 @@ input {
   border: 1px solid transparent;
   cursor: pointer;
   text-decoration: none;
+  white-space: nowrap;
   transition: transform 0.16s ease, box-shadow 0.16s ease, background 0.16s ease, border-color 0.16s ease;
 }
 
@@ -1414,7 +1416,7 @@ input {
   }
 }
 
-@media (max-width: 768px) {
+@media (max-width: 960px) {
   .nav-links,
   .nav-desktop-cta {
     display: none;
@@ -1423,7 +1425,9 @@ input {
   .mobile-menu-btn {
     display: inline-flex;
   }
+}
 
+@media (max-width: 768px) {
   .section {
     padding: 58px 0;
   }

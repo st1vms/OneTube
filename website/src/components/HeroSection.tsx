@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
-import { CHROME_WEB_STORE_URL, RELEASES_URL, REPO_URL } from '../data/site-content';
-import { DownloadIcon, EyeOffIcon, GitHubIcon, PlayIcon, SparklesIcon } from './Icons';
+import { RELEASES_URL, REPO_URL } from '../data/site-content';
+import { GetForChromeButton } from './GetForChromeButton';
+import { EyeOffIcon, GitHubIcon, PlayIcon, SparklesIcon } from './Icons';
 
 export function HeroSection(): React.JSX.Element {
   const [picaluActive, setPicaluActive] = useState(true);
@@ -54,28 +55,7 @@ export function HeroSection(): React.JSX.Element {
           </p>
 
           <div className="hero-ctas">
-            {CHROME_WEB_STORE_URL ? (
-              <a
-                href={CHROME_WEB_STORE_URL}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="btn btn-primary"
-              >
-                <DownloadIcon size={17} />
-                <span>Get for Chrome</span>
-              </a>
-            ) : (
-              <button
-                type="button"
-                className="btn btn-primary"
-                aria-disabled="true"
-                title="Chrome Web Store link coming soon"
-                onClick={(e) => e.preventDefault()}
-              >
-                <DownloadIcon size={17} />
-                <span>Get for Chrome</span>
-              </button>
-            )}
+            <GetForChromeButton className="btn btn-primary" iconSize={17} />
             <a href="#install" className="btn btn-secondary">
               Get Picalu
             </a>

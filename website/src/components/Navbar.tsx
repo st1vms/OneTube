@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { LOCAL_PRIVACY_PAGE_HREF, REPO_URL } from '../data/site-content';
+import { GetForChromeButton } from './GetForChromeButton';
 import { GitHubIcon, MenuIcon, MoonIcon, SunIcon } from './Icons';
 
 export interface NavbarProps {
@@ -69,6 +70,8 @@ export function Navbar({
             {theme === 'dark' ? <SunIcon size={18} /> : <MoonIcon size={18} />}
           </button>
 
+          <GetForChromeButton className="btn btn-primary btn-sm nav-desktop-cta" iconSize={15} />
+
           <a
             href={REPO_URL}
             target="_blank"
@@ -110,6 +113,7 @@ export function Navbar({
         <a href={LOCAL_PRIVACY_PAGE_HREF} className="nav-link">
           Privacy Policy
         </a>
+        <GetForChromeButton className="btn btn-primary btn-sm" iconSize={16} />
         <a
           href={REPO_URL}
           target="_blank"

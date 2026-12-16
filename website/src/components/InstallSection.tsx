@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
-import { CHROME_WEB_STORE_URL, RELEASES_URL, REPO_URL } from '../data/site-content';
-import { DownloadIcon } from './Icons';
+import { RELEASES_URL, REPO_URL } from '../data/site-content';
+import { GetForChromeButton } from './GetForChromeButton';
 
 const SLIM_BUILD_CMD = `git clone ${REPO_URL}.git
 cd Picalu
@@ -75,28 +75,7 @@ export function InstallSection(): React.JSX.Element {
               </li>
             </ol>
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10, marginTop: 'auto' }}>
-              {CHROME_WEB_STORE_URL ? (
-                <a
-                  href={CHROME_WEB_STORE_URL}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="btn btn-primary btn-sm"
-                >
-                  <DownloadIcon size={16} />
-                  <span>Get for Chrome</span>
-                </a>
-              ) : (
-                <button
-                  type="button"
-                  className="btn btn-primary btn-sm"
-                  aria-disabled="true"
-                  title="Chrome Web Store link coming soon"
-                  onClick={(e) => e.preventDefault()}
-                >
-                  <DownloadIcon size={16} />
-                  <span>Get for Chrome</span>
-                </button>
-              )}
+              <GetForChromeButton className="btn btn-primary btn-sm" iconSize={16} />
               <a
                 href={RELEASES_URL}
                 target="_blank"

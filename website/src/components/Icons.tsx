@@ -75,12 +75,15 @@ export function MenuIcon({ size = 20 }: IconProps): React.JSX.Element {
   );
 }
 
-export function DownloadIcon({ size = 18 }: IconProps): React.JSX.Element {
+export function ChromeIcon({ size = 18 }: IconProps): React.JSX.Element {
   return (
-    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-      <polyline points="7 10 12 15 17 10" />
-      <line x1="12" y1="15" x2="12" y2="3" />
+    <svg width={size} height={size} viewBox="0 0 48 48" aria-hidden="true">
+      <circle cx="24" cy="24" r="23.2" fill="#FFFFFF" />
+      <path fill="#EA4335" d="M 5.54 12.03 A 22 22 0 0 1 43.60 14 L 24 14 L 24 24 L 15.34 29 Z" />
+      <path fill="#FBBC05" d="M 43.60 14 A 22 22 0 0 1 22.86 45.97 L 32.66 29 L 24 24 L 24 14 Z" />
+      <path fill="#34A853" d="M 22.86 45.97 A 22 22 0 0 1 5.54 12.03 L 15.34 29 L 24 24 L 32.66 29 Z" />
+      <circle cx="24" cy="24" r="10.2" fill="#FFFFFF" />
+      <circle cx="24" cy="24" r="8.1" fill="#4285F4" />
     </svg>
   );
 }
