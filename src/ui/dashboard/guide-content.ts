@@ -301,7 +301,7 @@ export const DASHBOARD_TAB_GUIDES: Record<DashboardTabKey, TabGuideSpec> = {
           },
           {
             label: 'Hardware & FPS (Advanced)',
-            text: 'Auto prefers WebGPU when available, automatically verifies WebGPU text embedding accuracy at startup, and falls back to multi-threaded CPU (WASM) for text if a GPU driver produces inaccurate results (while keeping WebGPU available for visual scanning). Lower Watch Frame Sampling FPS (e.g. 0.5 FPS) to save battery, or raise it (up to 2.0 FPS) for faster visual Watch pauses.',
+            text: 'Auto prefers WebGPU when available, verifies WebGPU device readiness and text embedding accuracy at startup, and automatically falls back to CPU (WASM) if a GPU driver cannot initialize or produces inaccurate results. Lower Watch Frame Sampling FPS (e.g. 0.5 FPS) to save battery, or raise it (up to 2.0 FPS) for faster visual Watch pauses.',
           },
         ],
       },
