@@ -71,12 +71,17 @@ describe('Picalu Landing Page & Gated Deployment', () => {
     expect(text).not.toMatch(/no data sent anywhere/i);
     expect(text).not.toMatch(/\bopen[- ]source\b/i);
 
-    // Repository & legal links
+    // Repository, Discord & legal links
     const hrefs = Array.from(container.querySelectorAll('a')).map((a) => a.getAttribute('href'));
     expect(hrefs).toContain(REPO_URL);
     expect(hrefs).toContain('./privacy.html');
     expect(hrefs).toContain(PRIVACY_POLICY_URL);
     expect(hrefs).toContain(TERMS_OF_USE_URL);
+    const navHrefs = Array.from(container.querySelectorAll('header.navbar a')).map((a) =>
+      a.getAttribute('href')
+    );
+    expect(navHrefs).toContain('https://discord.gg/uF9PNcqjQe');
+    expect(readWorkspaceFile('README.md')).toContain('https://discord.gg/uF9PNcqjQe');
 
     // Get for Chrome placeholder buttons in Navbar, Hero (#top), and Install (#install)
     const navChromeBtns = Array.from(container.querySelectorAll('header.navbar button')).filter(

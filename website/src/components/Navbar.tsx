@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
-import { LOCAL_PRIVACY_PAGE_HREF, REPO_URL } from '../data/site-content';
+import { DISCORD_URL, LOCAL_PRIVACY_PAGE_HREF, REPO_URL } from '../data/site-content';
 import { GetForChromeButton } from './GetForChromeButton';
-import { GitHubIcon, MenuIcon, MoonIcon, SunIcon } from './Icons';
+import { DiscordIcon, GitHubIcon, MenuIcon, MoonIcon, SunIcon } from './Icons';
 
 export interface NavbarProps {
   theme: 'dark' | 'light';
@@ -73,6 +73,16 @@ export function Navbar({
           <GetForChromeButton className="btn btn-primary btn-sm nav-desktop-cta" iconSize={15} />
 
           <a
+            href={DISCORD_URL}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="btn btn-secondary btn-sm nav-desktop-cta"
+          >
+            <DiscordIcon size={16} />
+            <span>Discord</span>
+          </a>
+
+          <a
             href={REPO_URL}
             target="_blank"
             rel="noopener noreferrer"
@@ -114,6 +124,15 @@ export function Navbar({
           Privacy Policy
         </a>
         <GetForChromeButton className="btn btn-primary btn-sm" iconSize={16} />
+        <a
+          href={DISCORD_URL}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="btn btn-secondary btn-sm"
+        >
+          <DiscordIcon size={16} />
+          <span>Join Discord Server</span>
+        </a>
         <a
           href={REPO_URL}
           target="_blank"

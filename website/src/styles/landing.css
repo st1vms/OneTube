@@ -259,7 +259,7 @@ input {
 .nav-links {
   display: flex;
   align-items: center;
-  gap: 22px;
+  gap: 18px;
 }
 
 .nav-link {
@@ -2134,7 +2134,7 @@ input {
   }
 }
 
-@media (max-width: 960px) {
+@media (max-width: 1080px) {
   .nav-links,
   .nav-desktop-cta {
     display: none;

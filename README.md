@@ -8,6 +8,10 @@
   <a href="https://st1vms.github.io/Picalu/">
     <img src="https://img.shields.io/badge/Visit%20Website-Picalu-0284c7?style=for-the-badge" alt="Visit Website" />
   </a>
+  &nbsp;
+  <a href="https://discord.gg/uF9PNcqjQe">
+    <img src="https://img.shields.io/badge/Discord-Join%20Server-5865F2?style=for-the-badge&logo=discord&logoColor=white" alt="Join Discord Server" />
+  </a>
 </p>
 
 # Picalu
