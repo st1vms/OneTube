@@ -73,7 +73,7 @@ export class WatchOverlayController {
     continueBtn.type = 'button';
     continueBtn.className = 'ytai-btn ytai-btn--primary';
     const continueLabel = document.createElement('span');
-    continueLabel.textContent = `Continue watching (dismiss "${match.ruleName}" for this video)`;
+    continueLabel.textContent = 'Continue watching (dismiss until reloaded)';
     continueBtn.append(createContentIcon('play', 14), continueLabel);
     continueBtn.addEventListener('click', (e) => {
       e.preventDefault();

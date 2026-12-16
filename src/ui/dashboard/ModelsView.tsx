@@ -1,5 +1,9 @@
 import React, { useEffect, useState } from 'react';
-import { MODEL_CATALOG, resolveModelPackCardState } from '../../shared/model-catalog';
+import {
+  getCpuOnlyModelGuidance,
+  MODEL_CATALOG,
+  resolveModelPackCardState,
+} from '../../shared/model-catalog';
 import { saveSettings } from '../../shared/storage';
 import type {
   CacheStats,
@@ -338,6 +342,7 @@ export function ModelsView({
     MODEL_CATALOG['multilingual-balanced'],
   ];
   const statusCopy = friendlyStatusCopy(modelStatus, settings.aiEnabled);
+  const cpuGuidance = getCpuOnlyModelGuidance(modelStatus);
   const cachedPacks = modelStatus.cachedPacks ?? [];
   const cacheFileCount = modelStatus.cacheFileCount ?? 0;
   const cacheTotalBytes = modelStatus.cacheTotalBytes ?? 0;
@@ -902,6 +907,17 @@ export function ModelsView({
             </span>
           )}
         </div>
+        {cpuGuidance.showNotice && (
+          <div className="banner banner-soft" style={{ fontSize: 12, lineHeight: 1.45 }}>
+            <div>
+              <strong>CPU-only device detected (WebGPU unavailable):</strong> Smart AI will run on
+              your CPU (WASM). For the fastest setup and smoothest browsing, we recommend{' '}
+              <strong>Fast &amp; Lightweight (Text Only, ~209 MB)</strong>.{' '}
+              <strong>Recommended (Smart &amp; Visual, ~572 MB)</strong> also works on CPU, though
+              thumbnail and frame scanning will take longer.
+            </div>
+          </div>
+        )}
         <div className="grid-2">
           {packCardStates.map(({ pack, state: cardState }) => {
             const copy = FRIENDLY_PACK_COPY[pack.id];
@@ -950,6 +966,9 @@ export function ModelsView({
                   </p>
                   <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
                     <span className="badge badge-highlight">{copy.tag}</span>
+                    {cpuGuidance.showNotice && pack.id === cpuGuidance.recommendedPackId && (
+                      <span className="badge badge-success">Best for CPU-only</span>
+                    )}
                     {statusBadge && (
                       <span className={`badge ${statusBadgeClass}`}>{statusBadge}</span>
                     )}

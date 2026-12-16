@@ -18,6 +18,7 @@ import {
   addRuleAtomic,
   createNewRule,
   deleteRuleAtomic,
+  findDuplicateRule,
   saveSettings,
   toggleRuleAtomic,
   updateRuleAtomic,
@@ -431,6 +432,7 @@ export function PopupApp(): React.JSX.Element {
     ...DEFAULT_MODALITIES,
   });
   const [quickVisualHint, setQuickVisualHint] = useState<string | null>(null);
+  const [quickDuplicateWarning, setQuickDuplicateWarning] = useState<string | null>(null);
   const quickVisualManualRef = useRef(false);
   const quickClassifySeqRef = useRef(0);
   const [quickColor, setQuickColor] = useState(DEFAULT_GLOW_PRESETS[0]);
@@ -736,6 +738,18 @@ export function PopupApp(): React.JSX.Element {
       .filter(Boolean);
     if (keywords.length === 0) return;
 
+    const duplicate = findDuplicateRule(snapshot?.rules ?? [], {
+      type: quickType,
+      keywords,
+    });
+    if (duplicate) {
+      setQuickDuplicateWarning(
+        `A ${duplicate.type === 'filter' ? 'Hide' : 'Highlight'} rule with these keywords ("${duplicate.name}") already exists.`
+      );
+      return;
+    }
+    setQuickDuplicateWarning(null);
+
     const label =
       (snapshot?.settings.advancedMode && quickName.trim()) ||
       keywords[0].charAt(0).toUpperCase() + keywords[0].slice(1);
@@ -763,6 +777,7 @@ export function PopupApp(): React.JSX.Element {
     setQuickVisualHint(null);
     setQuickName('');
     setQuickKeywords('');
+    setQuickDuplicateWarning(null);
     setQuickThreshold(DEFAULT_RULE_THRESHOLD);
     setQuickModalities({ ...DEFAULT_MODALITIES });
     await refresh();
@@ -1471,7 +1486,10 @@ export function PopupApp(): React.JSX.Element {
                 <button
                   type="button"
                   className={`segmented-btn ${quickType === 'filter' ? 'segmented-btn--hide' : ''}`}
-                  onClick={() => setQuickType('filter')}
+                  onClick={() => {
+                    setQuickDuplicateWarning(null);
+                    setQuickType('filter');
+                  }}
                 >
                   <UiIcon name="eye-off" size={13} />
                   <span>Hide topic</span>
@@ -1481,7 +1499,10 @@ export function PopupApp(): React.JSX.Element {
                   className={`segmented-btn ${
                     quickType === 'highlighter' ? 'segmented-btn--highlight' : ''
                   }`}
-                  onClick={() => setQuickType('highlighter')}
+                  onClick={() => {
+                    setQuickDuplicateWarning(null);
+                    setQuickType('highlighter');
+                  }}
                 >
                   <UiIcon name="sparkles" size={13} />
                   <span>Highlight topic</span>
@@ -1505,7 +1526,10 @@ export function PopupApp(): React.JSX.Element {
                     : 'e.g. woodworking, coding, jazz'
                 }
                 value={quickKeywords}
-                onChange={(e) => setQuickKeywords(e.target.value)}
+                onChange={(e) => {
+                  setQuickDuplicateWarning(null);
+                  setQuickKeywords(e.target.value);
+                }}
                 required
               />
 
@@ -1537,6 +1561,12 @@ export function PopupApp(): React.JSX.Element {
                   ariaLabelPrefix="New topic"
                   onChange={setQuickColor}
                 />
+              )}
+
+              {quickDuplicateWarning && (
+                <div className="banner banner-warn" role="alert" style={{ fontSize: 11.5 }}>
+                  <span>{quickDuplicateWarning}</span>
+                </div>
               )}
 
               <button

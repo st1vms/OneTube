@@ -30,6 +30,7 @@ import {
 import type { OffscreenToSwMessage, SwToOffscreenMessage } from '../shared/messages';
 import { getModelPack } from '../shared/model-catalog';
 import { isEvaluationPausedForModelState } from '../shared/model-lifecycle';
+import { computeSandboxFingerprint } from '../shared/sandbox';
 import { evaluateStage0Deterministic } from '../shared/stage0-fastpath';
 import { computeKeywordsHash, computeRuleSetHash } from '../shared/storage';
 import { meetsThreshold } from '../shared/text-matcher';
@@ -116,6 +117,7 @@ interface QueuedJob {
   enqueueSeq?: number;
   scanGen?: number;
   visualOrder?: number;
+  sandboxGen?: number;
   message:
     | Extract<SwToOffscreenMessage, { type: 'EVALUATE_VIDEO_JOB' }>
     | Extract<SwToOffscreenMessage, { type: 'EVALUATE_VIDEO_VISUAL_JOB' }>
@@ -126,6 +128,31 @@ interface QueuedJob {
     | Extract<SwToOffscreenMessage, { type: 'TEST_RULE_PREVIEW' }>
     | WatchCaptionSemanticChunkMessage;
 }
+
+interface SandboxEmbedCache {
+  contentKey: string;
+  titleVec?: Float32Array;
+  channelVec?: Float32Array;
+  tagsVec?: Float32Array;
+  descVec?: Float32Array;
+  framesKey?: string;
+  imageVec?: Float32Array;
+  imageVecs?: Float32Array[];
+  captionsKey?: string;
+  captionChunkVecs?: Float32Array[];
+  keywordTextVecs: Map<string, Float32Array[]>;
+  keywordVisualCache: Map<
+    string,
+    {
+      visualVectors: Float32Array[];
+      visualKeywordNames: string[];
+      skippedNonVisualNames: string[];
+    }
+  >;
+}
+
+let sandboxEmbedCache: SandboxEmbedCache | null = null;
+let latestSandboxGen = 0;
 
 let nextWorkerEnqueueSeq = 1;
 
@@ -586,6 +613,7 @@ async function disposeEngineSafely(
   target: LoadedEngine | null,
   timeoutMs = 4000
 ): Promise<void> {
+  sandboxEmbedCache = null;
   if (!target) return;
   try {
     await Promise.race([
@@ -1806,7 +1834,7 @@ async function processJob(job: QueuedJob): Promise<void> {
   const { message } = job;
 
   if (message.type === 'TEST_RULE_PREVIEW') {
-    await handleRuleTest(message);
+    await handleRuleTest(message, job.sandboxGen);
     return;
   }
 
@@ -2258,6 +2286,11 @@ async function processJob(job: QueuedJob): Promise<void> {
     message.type === 'EVALUATE_CAPTIONS_JOB' ||
     message.type === 'WATCH_CAPTION_SEMANTIC_CHUNK'
   ) {
+    const formatCaptionTimestamp = (sec: number): string => {
+      const clamped = Math.max(0, Math.floor(sec));
+      return `${Math.floor(clamped / 60)}:${String(clamped % 60).padStart(2, '0')}`;
+    };
+
     const cacheWatchCaptionResult = (cacheKey: string, matches: WatchCaptionMatch[]): void => {
       if (watchCaptionResultsCache.size >= MAX_WATCH_CAPTION_RESULTS_CACHE) {
         const oldest = watchCaptionResultsCache.keys().next().value;
@@ -2322,6 +2355,29 @@ async function processJob(job: QueuedJob): Promise<void> {
         return;
       }
 
+      const activeSemanticRules = currentRules.filter(
+        (r) =>
+          r.enabled &&
+          r.type === 'filter' &&
+          r.surfaces.watch &&
+          r.modalities.captions &&
+          r.threshold < 0.96 &&
+          !opts.matches.some((m) => m.match.ruleId === r.id && m.match.score >= 0.96)
+      );
+      if (activeSemanticRules.length === 0) {
+        const finalMatches = [...opts.matches];
+        cacheWatchCaptionResult(opts.cacheKey, finalMatches);
+        logWatchCaptionsSummary({
+          videoId: opts.videoId,
+          formatLabel: opts.formatLabel,
+          cueCount: opts.cueCount,
+          detWindowCount: opts.detWindowCount,
+          semanticWindowCount: opts.totalSemanticWindows,
+          matches: finalMatches,
+        });
+        return;
+      }
+
       const activeEngine = engine;
       const sliceSize = activeEngine?.textBackend === 'wasm' ? 4 : 8;
       const slice = opts.windows.slice(opts.offset, opts.offset + sliceSize);
@@ -2373,7 +2429,7 @@ async function processJob(job: QueuedJob): Promise<void> {
         const vec = vectors[j];
         if (!vec || vec.length === 0) continue;
         const match = evaluateSingleModality(
-          currentRules,
+          activeSemanticRules,
           'watch',
           'caption',
           vec,
@@ -2394,6 +2450,7 @@ async function processJob(job: QueuedJob): Promise<void> {
               matchedExcerpt: match.matchedExcerpt
                 ? `${match.matchedExcerpt} ("${win.text.slice(0, 60)}")`
                 : win.text.slice(0, 60),
+              matchDetail: `@ ${formatCaptionTimestamp(win.startSec)}`,
             },
           });
           addedNewMatch = true;
@@ -2509,16 +2566,30 @@ async function processJob(job: QueuedJob): Promise<void> {
             matchedExcerpt: match.matchedExcerpt
               ? `${match.matchedExcerpt} ("${win.text.slice(0, 60)}")`
               : win.text.slice(0, 60),
+            matchDetail: `@ ${formatCaptionTimestamp(win.startSec)}`,
           },
         });
       }
     }
 
-    const semanticRules = watchCaptionRules.filter((r) => r.threshold < 0.96);
+    // Emit Stage 0 deterministic Watch caption matches immediately (<2ms) so /watch
+    // pauses on the full transcript right away instead of waiting on semantic chunks
+    // or being preempted by a weaker live-CC hit.
+    if (matches.length > 0) {
+      emit({ type: 'CAPTIONS_RESULT', tabId, videoId, matches: [...matches] });
+    }
+
+    const semanticRules = watchCaptionRules.filter(
+      (r) =>
+        r.threshold < 0.96 &&
+        !matches.some((m) => m.match.ruleId === r.id && m.match.score >= 0.96)
+    );
     const needSemantic = Boolean(engine && currentSettings.aiEnabled && semanticRules.length > 0);
     if (!needSemantic || !engine) {
       cacheWatchCaptionResult(cacheKey, matches);
-      emit({ type: 'CAPTIONS_RESULT', tabId, videoId, matches });
+      if (matches.length === 0) {
+        emit({ type: 'CAPTIONS_RESULT', tabId, videoId, matches });
+      }
       logWatchCaptionsSummary({
         videoId,
         formatLabel,
@@ -2558,7 +2629,9 @@ async function processJob(job: QueuedJob): Promise<void> {
 
     if (pendingSemanticWindows.length === 0) {
       cacheWatchCaptionResult(cacheKey, matches);
-      emit({ type: 'CAPTIONS_RESULT', tabId, videoId, matches });
+      if (matches.length === 0) {
+        emit({ type: 'CAPTIONS_RESULT', tabId, videoId, matches });
+      }
       logWatchCaptionsSummary({
         videoId,
         formatLabel,
@@ -2584,7 +2657,7 @@ async function processJob(job: QueuedJob): Promise<void> {
       matches,
       tabGen: startTabGen,
       globalGen: startGlobalGen,
-      emitEvenIfNoNewMatches: true,
+      emitEvenIfNoNewMatches: matches.length === 0,
     });
     return;
   }
@@ -2855,11 +2928,12 @@ async function processJob(job: QueuedJob): Promise<void> {
 }
 
 async function handleRuleTest(
-  msg: Extract<SwToOffscreenMessage, { type: 'TEST_RULE_PREVIEW' }>
+  msg: Extract<SwToOffscreenMessage, { type: 'TEST_RULE_PREVIEW' }>,
+  sandboxGen?: number
 ): Promise<void> {
   const start = performance.now();
   try {
-    await runRuleTestInternal(msg, start);
+    await runRuleTestInternal(msg, start, sandboxGen);
   } catch (err) {
     const errMsg = err instanceof Error ? err.message : String(err);
     workerDiag.log('eval', 'error', 'sandbox_rule_test_error', `Live Rule Sandbox error: ${errMsg}`, {
@@ -2887,8 +2961,32 @@ async function handleRuleTest(
 
 async function runRuleTestInternal(
   msg: Extract<SwToOffscreenMessage, { type: 'TEST_RULE_PREVIEW' }>,
-  start: number
+  start: number,
+  sandboxGen?: number
 ): Promise<void> {
+  const isSuperseded = () => sandboxGen !== undefined && sandboxGen !== latestSandboxGen;
+  const emitSuperseded = () => {
+    emit({
+      type: 'TEST_RULE_RESULT',
+      requestId: msg.requestId,
+      match: null,
+      textScore: 0,
+      titleScore: null,
+      channelScore: null,
+      categoryScore: null,
+      descriptionScore: null,
+      imageScore: null,
+      captionsScore: null,
+      videoMeta: msg.videoMeta,
+      superseded: true,
+      inferenceMs: Math.max(0, Math.round(performance.now() - start)),
+    });
+  };
+  if (isSuperseded()) {
+    emitSuperseded();
+    return;
+  }
+
   const tempRule: Rule = {
     ...msg.rule,
     enabled: true,
@@ -2926,6 +3024,8 @@ async function runRuleTestInternal(
   const captionsApplyToRule = Boolean(msg.rule.modalities.captions);
   const watchCaptionPauseApplies =
     msg.rule.type === 'filter' && msg.rule.surfaces.watch && Boolean(msg.rule.modalities.captions);
+  const needsKeywordAndTextEmbeds = textEnabled || descriptionEnabled || captionsApplyToRule;
+  const needsAnyAiModality = needsKeywordAndTextEmbeds || visualEnabled;
 
   let titleVec: Float32Array | undefined;
   let channelVec: Float32Array | undefined;
@@ -2937,27 +3037,78 @@ async function runRuleTestInternal(
   let visualKeywordNames: string[] = [];
   let skippedNonVisualNames: string[] = [];
   let visionEncodeError: string | undefined;
+  let activeSandboxCache: SandboxEmbedCache | null = null;
 
-  if (engine && currentSettings.aiEnabled && tempRule.keywords.length > 0) {
+  if (engine && currentSettings.aiEnabled && tempRule.keywords.length > 0 && needsAnyAiModality) {
+    const contentKey = computeSandboxFingerprint([
+      engine.cacheModelId,
+      engine.backend,
+      msg.videoMeta?.videoId,
+      titleInput,
+      channelInput,
+      sanitizedDesc.summaryText,
+      tagsSemanticText,
+    ]);
+    if (!sandboxEmbedCache || sandboxEmbedCache.contentKey !== contentKey) {
+      sandboxEmbedCache = {
+        contentKey,
+        keywordTextVecs: new Map(),
+        keywordVisualCache: new Map(),
+      };
+    }
+    activeSandboxCache = sandboxEmbedCache;
+
+    const kwHash = computeKeywordsHash(tempRule.keywords);
     let textVectors: Float32Array[] = [];
     let visualVectors: Float32Array[] = [];
 
     try {
-      textVectors = await engine.encodeText(tempRule.keywords, 'query');
-      const docTextsToEncode: string[] = [];
-      if (titleInput) docTextsToEncode.push(titleInput);
-      if (channelInput) docTextsToEncode.push(channelInput);
-      if (tagsSemanticText) docTextsToEncode.push(tagsSemanticText);
-      if (docTextsToEncode.length > 0) {
-        const encoded = await engine.encodeText(docTextsToEncode, 'document');
-        let idx = 0;
-        if (titleInput) titleVec = encoded[idx++];
-        if (channelInput) channelVec = encoded[idx++];
-        if (tagsSemanticText) tagsVec = encoded[idx++];
+      const cachedKwVecs = activeSandboxCache.keywordTextVecs.get(kwHash);
+      if (cachedKwVecs) {
+        textVectors = cachedKwVecs;
+      } else {
+        textVectors = await engine.encodeText(tempRule.keywords, 'query');
+        if (activeSandboxCache.keywordTextVecs.size >= 20) {
+          activeSandboxCache.keywordTextVecs.clear();
+        }
+        activeSandboxCache.keywordTextVecs.set(kwHash, textVectors);
       }
-      if (sanitizedDesc.summaryText) {
-        const [encodedDesc] = await engine.encodeText([sanitizedDesc.summaryText], 'passage');
-        descVec = encodedDesc;
+      if (isSuperseded()) {
+        emitSuperseded();
+        return;
+      }
+
+      if (needsKeywordAndTextEmbeds) {
+        const docTextsToEncode: string[] = [];
+        const needTitle = Boolean(titleInput && !activeSandboxCache.titleVec);
+        const needChannel = Boolean(channelInput && !activeSandboxCache.channelVec);
+        const needTags = Boolean(tagsSemanticText && !activeSandboxCache.tagsVec);
+        if (needTitle) docTextsToEncode.push(titleInput);
+        if (needChannel) docTextsToEncode.push(channelInput);
+        if (needTags) docTextsToEncode.push(tagsSemanticText);
+        if (docTextsToEncode.length > 0) {
+          const encoded = await engine.encodeText(docTextsToEncode, 'document');
+          let idx = 0;
+          if (needTitle) activeSandboxCache.titleVec = encoded[idx++];
+          if (needChannel) activeSandboxCache.channelVec = encoded[idx++];
+          if (needTags) activeSandboxCache.tagsVec = encoded[idx++];
+        }
+        if (isSuperseded()) {
+          emitSuperseded();
+          return;
+        }
+        if (sanitizedDesc.summaryText && !activeSandboxCache.descVec) {
+          const [encodedDesc] = await engine.encodeText([sanitizedDesc.summaryText], 'passage');
+          activeSandboxCache.descVec = encodedDesc;
+        }
+        if (isSuperseded()) {
+          emitSuperseded();
+          return;
+        }
+        titleVec = activeSandboxCache.titleVec;
+        channelVec = activeSandboxCache.channelVec;
+        tagsVec = activeSandboxCache.tagsVec;
+        descVec = activeSandboxCache.descVec;
       }
     } catch (err) {
       workerDiag.log('eval', 'warn', 'sandbox_text_encode_error', 'Sandbox text encode error', {
@@ -2969,29 +3120,52 @@ async function runRuleTestInternal(
 
     if (visualEnabled && engine.encodeVisualPrompts && engine.encodeImage) {
       try {
-        const visItems = engine.classifyKeywordsVisual
-          ? await engine.classifyKeywordsVisual(tempRule.keywords, textVectors)
-          : fallbackClassifyKeywordsVisual(tempRule.keywords).perKeyword;
-        const visualMask = tempRule.keywords.map((kw, idx) => {
-          const isVisual = Boolean(visItems[idx]?.visual);
-          if (!isVisual) {
-            skippedNonVisualNames.push(kw);
-            return false;
-          }
-          if (!isClipCompatibleKeyword(kw)) return false;
-          visualKeywordNames.push(kw);
-          return true;
-        });
-
-        const activeVisualKws = tempRule.keywords.filter((_, idx) => visualMask[idx]);
-        if (activeVisualKws.length > 0) {
-          const encodedVis = await engine.encodeVisualPrompts(activeVisualKws);
-          let vIdx = 0;
-          visualVectors = tempRule.keywords.map((_, idx) =>
-            visualMask[idx] ? (encodedVis[vIdx++] ?? new Float32Array(0)) : new Float32Array(0)
-          );
+        const cachedVisualKws = activeSandboxCache.keywordVisualCache.get(kwHash);
+        if (cachedVisualKws) {
+          visualVectors = cachedVisualKws.visualVectors;
+          visualKeywordNames = [...cachedVisualKws.visualKeywordNames];
+          skippedNonVisualNames = [...cachedVisualKws.skippedNonVisualNames];
         } else {
-          visualVectors = tempRule.keywords.map(() => new Float32Array(0));
+          const visItems = engine.classifyKeywordsVisual
+            ? await engine.classifyKeywordsVisual(tempRule.keywords, textVectors)
+            : fallbackClassifyKeywordsVisual(tempRule.keywords).perKeyword;
+          if (isSuperseded()) {
+            emitSuperseded();
+            return;
+          }
+          const visualMask = tempRule.keywords.map((kw, idx) => {
+            const isVisual = Boolean(visItems[idx]?.visual);
+            if (!isVisual) {
+              skippedNonVisualNames.push(kw);
+              return false;
+            }
+            if (!isClipCompatibleKeyword(kw)) return false;
+            visualKeywordNames.push(kw);
+            return true;
+          });
+
+          const activeVisualKws = tempRule.keywords.filter((_, idx) => visualMask[idx]);
+          if (activeVisualKws.length > 0) {
+            const encodedVis = await engine.encodeVisualPrompts(activeVisualKws);
+            let vIdx = 0;
+            visualVectors = tempRule.keywords.map((_, idx) =>
+              visualMask[idx] ? (encodedVis[vIdx++] ?? new Float32Array(0)) : new Float32Array(0)
+            );
+          } else {
+            visualVectors = tempRule.keywords.map(() => new Float32Array(0));
+          }
+          if (activeSandboxCache.keywordVisualCache.size >= 20) {
+            activeSandboxCache.keywordVisualCache.clear();
+          }
+          activeSandboxCache.keywordVisualCache.set(kwHash, {
+            visualVectors,
+            visualKeywordNames: [...visualKeywordNames],
+            skippedNonVisualNames: [...skippedNonVisualNames],
+          });
+          if (isSuperseded()) {
+            emitSuperseded();
+            return;
+          }
         }
 
         hasVisualKeywords = visualVectors.some((v) => v.length > 0);
@@ -3002,17 +3176,32 @@ async function runRuleTestInternal(
               ? [msg.sampleImageBase64]
               : [];
         if (sampleFrames.length > 0 && hasVisualKeywords) {
-          const blobs = await Promise.all(sampleFrames.map((f) => dataUrlToBlob(f)));
-          const encodedVecs = engine.encodeImages
-            ? await engine.encodeImages(blobs)
-            : await Promise.all(blobs.map((b) => engine!.encodeImage!(b)));
-          const validVecs = encodedVecs.filter((v) => v && v.length > 0);
-          if (validVecs.length > 0) {
-            imageVec = validVecs[0];
-            imageVecs = validVecs;
+          const framesKey = computeSandboxFingerprint(
+            sampleFrames.map((f) => `${f.length}:${f.slice(0, 64)}:${f.slice(-32)}`)
+          );
+          if (activeSandboxCache.framesKey === framesKey && activeSandboxCache.imageVecs) {
+            imageVec = activeSandboxCache.imageVec;
+            imageVecs = activeSandboxCache.imageVecs;
           } else {
-            visionEncodeError = 'Vision encoder returned empty embedding';
-            imageVec = undefined;
+            const blobs = await Promise.all(sampleFrames.map((f) => dataUrlToBlob(f)));
+            const encodedVecs = engine.encodeImages
+              ? await engine.encodeImages(blobs)
+              : await Promise.all(blobs.map((b) => engine!.encodeImage!(b)));
+            const validVecs = encodedVecs.filter((v) => v && v.length > 0);
+            if (validVecs.length > 0) {
+              imageVec = validVecs[0];
+              imageVecs = validVecs;
+              activeSandboxCache.framesKey = framesKey;
+              activeSandboxCache.imageVec = validVecs[0];
+              activeSandboxCache.imageVecs = validVecs;
+            } else {
+              visionEncodeError = 'Vision encoder returned empty embedding';
+              imageVec = undefined;
+            }
+          }
+          if (isSuperseded()) {
+            emitSuperseded();
+            return;
           }
         }
       } catch (err) {
@@ -3213,21 +3402,37 @@ async function runRuleTestInternal(
       tempRule.threshold < 0.96 &&
       captionSemanticChunks.length > 0
     ) {
-      try {
-        const encoded = await engine.encodeText(
-          captionSemanticChunks.map((c) => c.text),
-          'passage'
-        );
-        const valid = encoded.filter((v) => v && v.length > 0);
-        if (valid.length > 0) {
-          captionChunkVecs = valid;
+      const captionsKey = computeSandboxFingerprint([
+        captionSemanticChunks.length,
+        ...captionSemanticChunks.map((c) => c.text),
+      ]);
+      if (activeSandboxCache?.captionsKey === captionsKey && activeSandboxCache.captionChunkVecs) {
+        captionChunkVecs = activeSandboxCache.captionChunkVecs;
+      } else {
+        try {
+          const encoded = await engine.encodeText(
+            captionSemanticChunks.map((c) => c.text),
+            'passage'
+          );
+          const valid = encoded.filter((v) => v && v.length > 0);
+          if (valid.length > 0) {
+            captionChunkVecs = valid;
+            if (activeSandboxCache) {
+              activeSandboxCache.captionsKey = captionsKey;
+              activeSandboxCache.captionChunkVecs = valid;
+            }
+          }
+        } catch (err) {
+          workerDiag.log('eval', 'warn', 'sandbox_caption_encode_error', 'Sandbox caption batch encode error', {
+            videoId: msg.videoMeta?.videoId ?? '__manual__',
+            error: err instanceof Error ? err : String(err),
+          });
+          console.warn('[ytai-worker] Test caption batch encode error:', err);
         }
-      } catch (err) {
-        workerDiag.log('eval', 'warn', 'sandbox_caption_encode_error', 'Sandbox caption batch encode error', {
-          videoId: msg.videoMeta?.videoId ?? '__manual__',
-          error: err instanceof Error ? err : String(err),
-        });
-        console.warn('[ytai-worker] Test caption batch encode error:', err);
+        if (isSuperseded()) {
+          emitSuperseded();
+          return;
+        }
       }
     }
 
@@ -3896,6 +4101,7 @@ self.onmessage = (event: MessageEvent<WorkerInbound>) => {
           channelEmbeddingsMemory.clear();
           watchCaptionResultsCache.clear();
           liveCaptionVecCache.clear();
+          sandboxEmbedCache = null;
 
           updateStatus({
             ...currentStatus,
@@ -3991,6 +4197,7 @@ self.onmessage = (event: MessageEvent<WorkerInbound>) => {
       channelEmbeddingsMemory.clear();
       watchCaptionResultsCache.clear();
       liveCaptionVecCache.clear();
+      sandboxEmbedCache = null;
       void clearEmbeddingCache();
       break;
     }
@@ -4126,10 +4333,35 @@ self.onmessage = (event: MessageEvent<WorkerInbound>) => {
     case 'TEST_RULE_PREVIEW': {
       // Highest priority (-100) so Live Rule Sandbox runs immediately ahead of background
       // YouTube feed/thumbnail jobs while remaining serialized with ONNX Runtime inference!
+      const sandboxGen = ++latestSandboxGen;
+      for (let i = jobQueue.length - 1; i >= 0; i--) {
+        const existing = jobQueue[i];
+        if (existing.message.type === 'TEST_RULE_PREVIEW') {
+          const staleReqId = existing.message.requestId;
+          const staleMeta = existing.message.videoMeta;
+          jobQueue.splice(i, 1);
+          emit({
+            type: 'TEST_RULE_RESULT',
+            requestId: staleReqId,
+            match: null,
+            textScore: 0,
+            titleScore: null,
+            channelScore: null,
+            categoryScore: null,
+            descriptionScore: null,
+            imageScore: null,
+            captionsScore: null,
+            videoMeta: staleMeta,
+            superseded: true,
+            inferenceMs: 0,
+          });
+        }
+      }
       enqueueJob({
         priority: -100,
         tabId: -1,
         enqueuedAt: Date.now(),
+        sandboxGen,
         message: msg,
       });
       break;

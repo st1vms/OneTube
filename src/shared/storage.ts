@@ -3,6 +3,7 @@ import {
   DEFAULT_SETTINGS,
   type ExtensionSettings,
   type Rule,
+  type RuleType,
 } from './types';
 
 export const STORAGE_KEYS = {
@@ -41,6 +42,39 @@ export function computeKeywordsHash(keywords: string[]): string {
     .filter(Boolean)
     .join('|');
   return fnv1aHash(canonical);
+}
+
+/**
+ * Returns a canonical order- and case-insensitive key for comparing whether two rules
+ * cover the same set of keywords/phrases.
+ */
+export function normalizeRuleKeywordsKey(keywords: readonly string[]): string {
+  const unique = new Set<string>();
+  for (const raw of keywords) {
+    const clean = raw.trim().toLocaleLowerCase();
+    if (clean) unique.add(clean);
+  }
+  return [...unique].sort().join('\u0000');
+}
+
+/**
+ * Finds an existing rule of the same `type` whose normalized keyword set matches `candidate`.
+ * Excludes `candidate.id` when editing an existing rule.
+ */
+export function findDuplicateRule(
+  rules: readonly Rule[],
+  candidate: { id?: string | null; type: RuleType; keywords: readonly string[] }
+): Rule | null {
+  const targetKey = normalizeRuleKeywordsKey(candidate.keywords);
+  if (!targetKey) return null;
+  for (const rule of rules) {
+    if (candidate.id && rule.id === candidate.id) continue;
+    if (rule.type !== candidate.type) continue;
+    if (normalizeRuleKeywordsKey(rule.keywords) === targetKey) {
+      return rule;
+    }
+  }
+  return null;
 }
 
 export function computeRuleSetHash(rules: Rule[]): string {
