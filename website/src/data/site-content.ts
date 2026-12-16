@@ -65,9 +65,31 @@ export interface SimShortItem {
   title: string;
   channel: string;
   views: string;
-  kind: 'highlighted' | 'sponsored' | 'filtered' | 'normal';
-  ruleName?: string;
-  reason?: string;
+  likes: string;
+  comments: string;
+  tags: string[];
+  presetRuleIds: string[];
+  isSponsored?: boolean;
+  isNsfw?: boolean;
+  modalityLabel: string;
+  reasonDetail?: string;
+  score: number;
+  thumbGradient: 'a' | 'b' | 'c' | 'd';
+}
+
+export interface SimWatchVideo {
+  id: string;
+  title: string;
+  channel: string;
+  views: string;
+  duration: string;
+  captionExcerpt: string;
+  tags: string[];
+  presetRuleIds: string[];
+  isNsfw?: boolean;
+  modalityLabel: string;
+  score: number;
+  thumbGradient: 'a' | 'b' | 'c' | 'd';
 }
 
 export interface BentoFeatureItem {
@@ -237,27 +259,138 @@ export const SIM_SHORTS_ITEMS: SimShortItem[] = [
     title: '60s Tour of the Pillars of Creation in Infrared',
     channel: '@DeepSkyShort',
     views: '890K views',
-    kind: 'highlighted',
-    ruleName: 'Space & Astrophysics',
-    reason: 'Pinned to Highlighted Shorts navigator (Semantic · 0.90)',
+    likes: '84K',
+    comments: '1.2K',
+    tags: ['space', 'nebula', 'infrared', 'jwst'],
+    presetRuleIds: ['hl-space'],
+    modalityLabel: 'AI topic match',
+    score: 0.9,
+    thumbGradient: 'a',
   },
   {
     id: 'short-ad',
     title: 'Sponsored Short — Cloud Wallet Promo',
     channel: 'Sponsored',
     views: 'Ad label detected',
-    kind: 'sponsored',
-    ruleName: 'Hide Ads in Shorts',
-    reason: 'Sponsored marker detected in page — paused, muted & covered',
+    likes: '1.1K',
+    comments: '48',
+    tags: ['sponsored', 'ad', 'promo'],
+    presetRuleIds: ['builtin-ads-shorts'],
+    isSponsored: true,
+    modalityLabel: 'Sponsored Short / Ad',
+    reasonDetail: 'Sponsored badge detected in page',
+    score: 1.0,
+    thumbGradient: 'c',
   },
   {
     id: 'short-spoiler',
     title: 'Secret Post-Credit Twist Leaked!',
     channel: '@SpoilerClips',
     views: '310K views',
-    kind: 'filtered',
-    ruleName: 'Game Spoilers',
-    reason: 'Evaluated while preloaded before scroll-into-view (Keyword · 1.00)',
+    likes: '19K',
+    comments: '2.4K',
+    tags: ['spoiler', 'ending', 'leaked', 'twist'],
+    presetRuleIds: ['hide-spoilers'],
+    modalityLabel: 'Keyword match',
+    reasonDetail: 'Evaluated while preloaded before scroll-into-view',
+    score: 0.96,
+    thumbGradient: 'b',
+  },
+  {
+    id: 'short-piano',
+    title: 'Jazz Reharmonization in 30 Seconds (Minor 9ths)',
+    channel: '@HarmonicStudio',
+    views: '420K views',
+    likes: '52K',
+    comments: '890',
+    tags: ['piano', 'jazz', 'chord', 'harmony'],
+    presetRuleIds: ['hl-piano'],
+    modalityLabel: 'AI topic match',
+    score: 0.89,
+    thumbGradient: 'd',
+  },
+  {
+    id: 'short-nsfw',
+    title: 'Late-Night Age-Restricted Club Clip (18+)',
+    channel: '@AfterHoursClips',
+    views: '215K views',
+    likes: '14K',
+    comments: '610',
+    tags: ['18+', 'age-restricted', 'nsfw'],
+    presetRuleIds: ['builtin-nsfw'],
+    isNsfw: true,
+    modalityLabel: 'Age-restricted / 18+ flag',
+    reasonDetail: 'YouTube age-restriction signal detected',
+    score: 0.93,
+    thumbGradient: 'c',
+  },
+];
+
+export const SIM_WATCH_VIDEOS: SimWatchVideo[] = [
+  {
+    id: 'watch-boss',
+    title: 'Late-Game Boss & Secret Ending Walkthrough',
+    channel: 'LoreVault Gaming',
+    views: '680K views',
+    duration: '24:10',
+    captionExcerpt: 'Caption [04:12]: "And right after the final boss falls, the secret ending reveals..."',
+    tags: ['final boss', 'ending', 'spoiler', 'walkthrough'],
+    presetRuleIds: ['hide-spoilers'],
+    modalityLabel: 'Caption + Video frame',
+    score: 0.92,
+    thumbGradient: 'b',
+  },
+  {
+    id: 'watch-jwst',
+    title: 'JWST Deep Field Spectra — Detecting Exoplanet Biosignatures',
+    channel: 'Deep Sky Observatory',
+    views: '412K views',
+    duration: '18:42',
+    captionExcerpt: 'Caption [02:35]: "Infrared spectroscopy from JWST resolves methane and carbon dioxide..."',
+    tags: ['space', 'jwst', 'exoplanet', 'astrophysics'],
+    presetRuleIds: ['hl-space'],
+    modalityLabel: 'AI topic match',
+    score: 0.91,
+    thumbGradient: 'a',
+  },
+  {
+    id: 'watch-piano',
+    title: 'Bill Evans Harmony Breakdown — Minor Ninths & Rootless Voicings',
+    channel: 'Harmonic Studio',
+    views: '198K views',
+    duration: '14:19',
+    captionExcerpt: 'Caption [01:48]: "Notice how this rootless piano chord resolves smoothly into the ii-V-I..."',
+    tags: ['piano', 'chord', 'harmony', 'jazz'],
+    presetRuleIds: ['hl-piano'],
+    modalityLabel: 'AI topic match',
+    score: 0.88,
+    thumbGradient: 'd',
+  },
+  {
+    id: 'watch-clickbait',
+    title: 'EXPOSED!! Everything Went GONE WRONG in 24 Hours (Shocking Drama)',
+    channel: 'Daily Hype Clips',
+    views: '1.2M views',
+    duration: '10:04',
+    captionExcerpt: 'Caption [00:18]: "You will not believe what happened next in this shocking drama..."',
+    tags: ['exposed', 'gone wrong', 'drama', 'shocking'],
+    presetRuleIds: ['hide-clickbait'],
+    modalityLabel: 'Keyword + Caption',
+    score: 0.98,
+    thumbGradient: 'c',
+  },
+  {
+    id: 'watch-sourdough',
+    title: 'Sourdough Hydration Experiments: 68% vs 82% Crumb Comparison',
+    channel: 'Bench & Oven',
+    views: '265K views',
+    duration: '11:50',
+    captionExcerpt: 'Caption [03:04]: "At 82% hydration, coil folds build gluten tension without tearing..."',
+    tags: ['sourdough', 'baking', 'bread', 'cooking'],
+    presetRuleIds: [],
+    modalityLabel: 'Caption match',
+    score: 0.87,
+    thumbGradient: 'd',
   },
 ];
 

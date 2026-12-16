@@ -198,7 +198,7 @@ describe('Picalu Landing Page & Gated Deployment', () => {
     });
     expect(container.querySelectorAll('#demo .hatched-mask-overlay').length).toBe(maskedBefore - 1);
     expect(container.textContent).toContain('Hide all revealed');
-    const hideAgainCardBtn = Array.from(container.querySelectorAll('#demo .reveal-btn')).find(
+    const hideAgainCardBtn = Array.from(container.querySelectorAll('#demo .yt-rehide-chip')).find(
       (b) => b.textContent === 'Hide again'
     ) as HTMLButtonElement;
     expect(hideAgainCardBtn).toBeDefined();
@@ -207,7 +207,7 @@ describe('Picalu Landing Page & Gated Deployment', () => {
     });
     expect(container.querySelectorAll('#demo .hatched-mask-overlay').length).toBe(maskedBefore);
 
-    // Switch to Shorts Overlay tab
+    // Switch to Shorts Overlay tab (Desktop vertical slider + Highlighted Shorts Queue Panel)
     const tabs = Array.from(container.querySelectorAll('#demo [role="tab"]')) as HTMLButtonElement[];
     const shortsTab = tabs.find((t) => t.textContent === 'Shorts Overlay');
     const watchTab = tabs.find((t) => t.textContent === 'Watch Monitor');
@@ -217,11 +217,22 @@ describe('Picalu Landing Page & Gated Deployment', () => {
     await act(async () => {
       shortsTab?.click();
     });
-    expect(container.textContent).toContain('Floating Highlighted Shorts Navigator');
-    expect(container.textContent).toContain('Hide Ads in Shorts');
+    expect(container.textContent).toContain('Desktop YouTube /shorts · Reel 1 of 5');
+    expect(container.textContent).toContain('Highlighted Shorts');
+    expect(container.textContent).toContain('#1/2 · 2 Highlighted · 1 ahead');
 
-    // Reveal a masked Short, then click "Hide again" to re-mask it
-    const shortMasksBefore = container.querySelectorAll('#demo .hatched-mask-overlay').length;
+    // Slide to Reel 2 (Sponsored Short masked by Hide Ads in Shorts), verify "You are here", Reveal / Continue & Hide again
+    const nextReelBtn = container.querySelector(
+      '#demo button[aria-label="Next Short"]'
+    ) as HTMLButtonElement;
+    expect(nextReelBtn).not.toBeNull();
+    await act(async () => {
+      nextReelBtn.click();
+    });
+    expect(container.textContent).toContain('Desktop YouTube /shorts · Reel 2 of 5');
+    expect(container.textContent).toContain('You are here');
+    expect(container.textContent).toContain('Blocked by rule: Hide Ads in Shorts');
+
     const shortRevealBtn = Array.from(container.querySelectorAll('#demo .reveal-btn')).find(
       (b) => b.textContent === 'Reveal / Continue'
     ) as HTMLButtonElement;
@@ -229,29 +240,81 @@ describe('Picalu Landing Page & Gated Deployment', () => {
     await act(async () => {
       shortRevealBtn.click();
     });
-    expect(container.querySelectorAll('#demo .hatched-mask-overlay').length).toBe(shortMasksBefore - 1);
-    const shortHideAgainBtn = Array.from(container.querySelectorAll('#demo .reveal-btn')).find(
-      (b) => b.textContent === 'Hide again'
-    ) as HTMLButtonElement;
-    expect(shortHideAgainBtn).toBeDefined();
+    expect(container.querySelectorAll('#demo .yt-shorts-mask-overlay').length).toBe(0);
+
+    const shortHideAgainBtn = container.querySelector('#demo .yt-rehide-chip') as HTMLButtonElement;
+    expect(shortHideAgainBtn?.textContent).toBe('Hide again');
     await act(async () => {
       shortHideAgainBtn.click();
     });
-    expect(container.querySelectorAll('#demo .hatched-mask-overlay').length).toBe(shortMasksBefore);
+    expect(container.querySelectorAll('#demo .yt-shorts-mask-overlay').length).toBe(1);
 
-    // Switch to Watch Monitor tab and click Continue
+    // Use Highlighted Shorts Queue "Next" button to jump directly to Reel 4 (Jazz Reharmonization)
+    const nextHighlightedBtn = container.querySelector(
+      '#demo button[aria-label="Next highlighted Short"]'
+    ) as HTMLButtonElement;
+    expect(nextHighlightedBtn).not.toBeNull();
+    await act(async () => {
+      nextHighlightedBtn.click();
+    });
+    expect(container.textContent).toContain('Desktop YouTube /shorts · Reel 4 of 5');
+    expect(container.textContent).toContain('Jazz Reharmonization in 30 Seconds');
+    expect(container.textContent).toContain('#2/2 · 2 Highlighted · 0 ahead');
+
+    // Switch to Watch Monitor tab and verify live rule reactivity
     await act(async () => {
       watchTab?.click();
     });
-    expect(container.textContent).toContain('Playback Paused & Blurred — Game Spoilers');
+    expect(container.textContent).toContain('Watch Filter Triggered');
+    expect(container.textContent).toContain('Paused by rule: Game Spoilers');
+
+    // Toggle "Game Spoilers" OFF -> Watch pause overlay clears immediately
+    const spoilerChip = Array.from(container.querySelectorAll('#demo .rule-chip')).find((b) =>
+      b.textContent?.includes('Game Spoilers')
+    ) as HTMLButtonElement;
+    expect(spoilerChip).toBeDefined();
+    await act(async () => {
+      spoilerChip.click();
+    });
+    expect(container.querySelector('#demo .yt-watch-overlay')).toBeNull();
+    expect(container.textContent).toContain('Playing cleanly — no active filter matched');
+
+    // Toggle "Game Spoilers" back ON -> Watch pause overlay re-triggers immediately
+    await act(async () => {
+      spoilerChip.click();
+    });
+    expect(container.querySelector('#demo .yt-watch-overlay')).not.toBeNull();
+    expect(container.textContent).toContain('Paused by rule: Game Spoilers');
+
+    // Dismiss on current video via Continue watching, verify Re-enable guard
     const continueBtn = Array.from(container.querySelectorAll('#demo button')).find(
-      (b) => b.textContent === 'Continue'
+      (b) => b.textContent === 'Continue watching (dismiss until reloaded)'
     ) as HTMLButtonElement;
     expect(continueBtn).toBeDefined();
     await act(async () => {
       continueBtn.click();
     });
-    expect(container.textContent).toContain('Rule dismissed for the rest of this video');
+    expect(container.querySelector('#demo .yt-watch-overlay')).toBeNull();
+    expect(container.textContent).toContain('Re-enable guard');
+
+    // Reveal the custom-rule-masked Sourdough item in Up Next and select it -> Watch triggers custom rule "sourdough"
+    const sourdoughMask = Array.from(container.querySelectorAll('#demo .yt-upnext-card.is-masked')).find(
+      (c) => c.textContent?.includes('Hidden: sourdough')
+    );
+    expect(sourdoughMask).toBeDefined();
+    const sourdoughRevealBtn = sourdoughMask?.querySelector('.reveal-btn') as HTMLButtonElement;
+    await act(async () => {
+      sourdoughRevealBtn.click();
+    });
+    const sourdoughSelectBtn = Array.from(
+      container.querySelectorAll('#demo .yt-upnext-select')
+    ).find((b) => b.textContent?.includes('Sourdough Hydration Experiments')) as HTMLButtonElement;
+    expect(sourdoughSelectBtn).toBeDefined();
+    await act(async () => {
+      sourdoughSelectBtn.click();
+    });
+    expect(container.querySelector('#demo .yt-watch-overlay')).not.toBeNull();
+    expect(container.textContent).toContain('Paused by rule: sourdough');
   });
 
   it('switches Smart AI model packs with accurate catalog sizes', async () => {
