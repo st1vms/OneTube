@@ -72,6 +72,8 @@ export interface Rule {
   surfaces: Record<SurfaceType, boolean>;
   modalities: {
     text: boolean;
+    /** Match against video/Short channel name (defaults to `text` when omitted in legacy rules, or `true` on new rules) */
+    channel?: boolean;
     /** Match against authoritative YouTube category, structured video info (Game/Show/Podcast/Course/Location), Live, and Mix labels (defaults to true when omitted) */
     category?: boolean;
     /** Match against video/Short description, chapters, and YouTube tags/hashtags (defaults to true when omitted) */
@@ -82,6 +84,10 @@ export interface Rule {
   glowColor: string;
   createdAt: number;
   updatedAt: number;
+}
+
+export function isChannelModalityEnabled(modalities: Rule['modalities']): boolean {
+  return modalities.channel ?? Boolean(modalities.text);
 }
 
 export interface VideoCardInput {
@@ -440,6 +446,7 @@ export interface DiagnosticEnvironmentSnapshot {
     surfaces: Record<SurfaceType, boolean>;
     modalities: {
       text: boolean;
+      channel: boolean;
       category: boolean;
       description: boolean;
       visual: boolean;

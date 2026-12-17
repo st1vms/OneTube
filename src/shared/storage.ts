@@ -2,6 +2,7 @@ import { isLocalePreference } from './i18n/locales';
 import {
   DEFAULT_RULE_THRESHOLD,
   DEFAULT_SETTINGS,
+  isChannelModalityEnabled,
   type ExtensionSettings,
   type Rule,
   type RuleType,
@@ -167,7 +168,14 @@ export function computeRuleSetHash(rules: Rule[]): string {
       kw: r.keywords.map((k) => k.trim().toLocaleLowerCase()).sort(),
       th: Math.round(r.threshold * 1000),
       s: r.surfaces,
-      m: r.modalities,
+      m: {
+        text: Boolean(r.modalities.text),
+        channel: isChannelModalityEnabled(r.modalities),
+        category: r.modalities.category !== false,
+        description: r.modalities.description !== false,
+        visual: Boolean(r.modalities.visual),
+        captions: Boolean(r.modalities.captions),
+      },
       c: r.glowColor,
     }))
     .sort((a, b) => a.id.localeCompare(b.id));
@@ -176,16 +184,20 @@ export function computeRuleSetHash(rules: Rule[]): string {
 
 export function normalizeRules(raw: unknown): Rule[] {
   if (!Array.isArray(raw)) return [];
-  return (raw as Rule[]).map((r) => ({
-    ...r,
-    modalities: {
-      text: r.modalities?.text ?? true,
-      category: r.modalities?.category ?? true,
-      description: r.modalities?.description ?? true,
-      visual: r.modalities?.visual ?? true,
-      captions: r.modalities?.captions ?? true,
-    },
-  }));
+  return (raw as Rule[]).map((r) => {
+    const text = r.modalities?.text ?? true;
+    return {
+      ...r,
+      modalities: {
+        text,
+        channel: r.modalities?.channel ?? text,
+        category: r.modalities?.category ?? true,
+        description: r.modalities?.description ?? true,
+        visual: r.modalities?.visual ?? true,
+        captions: r.modalities?.captions ?? true,
+      },
+    };
+  });
 }
 
 export async function getRules(): Promise<Rule[]> {
@@ -263,21 +275,22 @@ export async function updateRuleModalitiesAtomic(
 ): Promise<Rule[]> {
   return runRulesWriteSerialized(async () => {
     const latest = await getRules();
-    const next = latest.map((r) =>
-      r.id === ruleId
-        ? {
-            ...r,
-            modalities: {
-              text: patch.text ?? r.modalities.text,
-              category: patch.category ?? (r.modalities.category ?? true),
-              description: patch.description ?? (r.modalities.description ?? true),
-              visual: patch.visual ?? r.modalities.visual,
-              captions: patch.captions ?? r.modalities.captions,
-            },
-            updatedAt: Date.now(),
-          }
-        : r
-    );
+    const next = latest.map((r) => {
+      if (r.id !== ruleId) return r;
+      const currentChannel = isChannelModalityEnabled(r.modalities);
+      return {
+        ...r,
+        modalities: {
+          text: patch.text ?? r.modalities.text,
+          channel: patch.channel ?? currentChannel,
+          category: patch.category ?? (r.modalities.category ?? true),
+          description: patch.description ?? (r.modalities.description ?? true),
+          visual: patch.visual ?? r.modalities.visual,
+          captions: patch.captions ?? r.modalities.captions,
+        },
+        updatedAt: Date.now(),
+      };
+    });
     await saveRules(next);
     return next;
   });
@@ -346,7 +359,8 @@ export function createNewRule(partial: Partial<Rule> & Pick<Rule, 'name' | 'type
   const normalizedThreshold = Number.isFinite(rawThreshold)
     ? Math.max(0.05, Math.min(0.99, rawThreshold > 1 ? rawThreshold / 100 : rawThreshold))
     : DEFAULT_RULE_THRESHOLD;
-  return {
+    const textModality = partial.modalities?.text ?? true;
+    return {
     id: crypto.randomUUID(),
     name: partial.name.trim(),
     type: partial.type,
@@ -360,7 +374,8 @@ export function createNewRule(partial: Partial<Rule> & Pick<Rule, 'name' | 'type
       watch: partial.type === 'filter',
     },
     modalities: {
-      text: partial.modalities?.text ?? true,
+      text: textModality,
+      channel: partial.modalities?.channel ?? textModality,
       category: partial.modalities?.category ?? true,
       description: partial.modalities?.description ?? true,
       visual: partial.modalities?.visual ?? true,

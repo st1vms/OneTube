@@ -107,8 +107,12 @@ export const DASHBOARD_TAB_GUIDES: Record<DashboardTabKey, TabGuideSpec> = {
             text: 'Videos and Shorts are checked from top to bottom in the order you see them on screen (and re-prioritized live as you scroll). Direct keyword, channel, category, and 18+ matches apply instantaneously on the page while deeper Smart AI, description, thumbnail, and caption checks finish visible items before off-screen cards.',
           },
           {
-            label: 'Title & Channel',
-            text: 'Primary signal across regular videos, Mix playlists, music videos, live streams, and Shorts. Shorts title matching binds to each video ID\'s authoritative metadata (preventing recycled reel titles from leaking across Shorts), while Title & Channel AI guards short acronyms and creator handles (like "*Tube" nicknames or slang tags) so unrelated titles do not misfire.',
+            label: 'Video Title',
+            text: 'Primary signal across regular videos, Mix playlists, music videos, live streams, and Shorts. Shorts title matching binds to each video ID\'s authoritative metadata (preventing recycled reel titles from leaking across Shorts), and can be toggled independently of Channel Name.',
+          },
+          {
+            label: 'Channel Name',
+            text: 'Matches creator names and handles independently of video titles—ideal for hiding or highlighting specific channels without matching unrelated titles, or turning Channel Name off when a creator\'s name collides with your topic. Semantic AI also guards short acronyms and creator handles (like "*Tube" nicknames or slang tags) so unrelated channels do not misfire.',
           },
           {
             label: 'YouTube Category',
@@ -159,7 +163,7 @@ export const DASHBOARD_TAB_GUIDES: Record<DashboardTabKey, TabGuideSpec> = {
           },
           {
             label: 'Per-rule modalities & surfaces',
-            text: 'Toggle individual sources (Title, Category, Desc/Tags, Thumbnails, Captions) directly in the Popup or Dashboard before or after creating any rule, or edit any saved rule in place in the Popup (or in the Dashboard) to restrict target YouTube surfaces.',
+            text: 'Toggle individual sources (Title, Channel, Category, Desc/Tags, Thumbnails, Captions) directly in the Popup or Dashboard before or after creating any rule, or edit any saved rule in place in the Popup (or in the Dashboard) to restrict target YouTube surfaces.',
           },
           {
             label: 'Exact threshold & backups',

@@ -22,6 +22,7 @@ import {
   DEFAULT_GLOW_PRESETS,
   DEFAULT_RULE_THRESHOLD,
   getSensitivityPresetKey,
+  isChannelModalityEnabled,
   SENSITIVITY_PRESETS,
   type ExtensionSettings,
   type ModelStatus,
@@ -39,10 +40,11 @@ const SENSITIVITY_ICONS: Record<(typeof SENSITIVITY_PRESETS)[number]['key'], UiI
 };
 
 const SANDBOX_SOURCE_ICONS: Record<
-  'text' | 'category' | 'description' | 'visual' | 'captions',
+  'text' | 'channel' | 'category' | 'description' | 'visual' | 'captions',
   UiIconName
 > = {
   text: 'type',
+  channel: 'user',
   category: 'tag',
   description: 'file-text',
   visual: 'image',
@@ -67,6 +69,7 @@ interface DraftState {
   surfaces: Record<SurfaceType, boolean>;
   modalities: {
     text: boolean;
+    channel: boolean;
     category: boolean;
     description: boolean;
     visual: boolean;
@@ -95,6 +98,7 @@ function createEmptyDraft(type: RuleType = 'filter'): DraftState {
     },
     modalities: {
       text: true,
+      channel: true,
       category: true,
       description: true,
       visual: true,
@@ -204,6 +208,7 @@ export function RulesView({
       surfaces: { ...rule.surfaces },
       modalities: {
         text: rule.modalities.text,
+        channel: isChannelModalityEnabled(rule.modalities),
         category: rule.modalities.category ?? true,
         description: rule.modalities.description ?? true,
         visual: rule.modalities.visual,
@@ -405,6 +410,7 @@ export function RulesView({
     return () => window.clearTimeout(timer);
   }, [
     draft.modalities.text,
+    draft.modalities.channel,
     draft.modalities.category,
     draft.modalities.description,
     draft.modalities.visual,
@@ -426,6 +432,7 @@ export function RulesView({
             threshold: DEFAULT_RULE_THRESHOLD,
             modalities: {
               text: true,
+              channel: true,
               category: true,
               description: true,
               visual: false,
@@ -440,6 +447,7 @@ export function RulesView({
             glowColor: '#38bdf8',
             modalities: {
               text: true,
+              channel: true,
               category: true,
               description: true,
               visual: false,
@@ -785,7 +793,20 @@ export function RulesView({
                         }))
                       }
                     />
-                    {t('source.titleAndChannel')}
+                    {t('source.videoTitle')}
+                  </label>
+                  <label className="checkbox-item">
+                    <input
+                      type="checkbox"
+                      checked={draft.modalities.channel}
+                      onChange={(e) =>
+                        setDraft((prev) => ({
+                          ...prev,
+                          modalities: { ...prev.modalities, channel: e.target.checked },
+                        }))
+                      }
+                    />
+                    {t('source.channelName')}
                   </label>
                   <label
                     className="checkbox-item"
@@ -1008,6 +1029,7 @@ export function RulesView({
                 {(
                   [
                     ['text', t('source.title.label')],
+                    ['channel', t('source.channel.label')],
                     ['category', t('source.category.label')],
                     ['description', t('source.description.label')],
                     ['visual', t('source.visual.label')],
@@ -1204,6 +1226,7 @@ export function RulesView({
                             score: testResult.titleScore,
                             detail: testResult.titleModality ?? t('rules.sandbox.detail.noMatch'),
                             emptyLabel:
+                              testResult.titleModality === 'Title unchecked' ||
                               testResult.titleModality === 'Title & Channel unchecked'
                                 ? t('rules.sandbox.empty.notActive')
                                 : t('rules.sandbox.empty.notProvided'),
@@ -1213,6 +1236,7 @@ export function RulesView({
                             score: testResult.channelScore,
                             detail: testResult.channelModality ?? t('rules.sandbox.detail.noMatch'),
                             emptyLabel:
+                              testResult.channelModality === 'Channel Name unchecked' ||
                               testResult.channelModality === 'Title & Channel unchecked'
                                 ? t('rules.sandbox.empty.notActive')
                                 : t('rules.sandbox.empty.notProvided'),
@@ -1375,6 +1399,7 @@ export function RulesView({
                       · {t('rules.metaModalities')}{' '}
                       {[
                         rule.modalities.text && t('source.title.label'),
+                        isChannelModalityEnabled(rule.modalities) && t('source.channel.label'),
                         rule.modalities.category !== false && t('source.category.label'),
                         rule.modalities.description !== false && t('source.description.label'),
                         rule.modalities.visual && t('source.visual.label'),
@@ -1387,6 +1412,7 @@ export function RulesView({
                     (() => {
                       const hasCustomSources =
                         !rule.modalities.text ||
+                        !isChannelModalityEnabled(rule.modalities) ||
                         rule.modalities.category === false ||
                         rule.modalities.description === false ||
                         !rule.modalities.visual ||
@@ -1394,6 +1420,7 @@ export function RulesView({
                       if (!hasCustomSources) return null;
                       const activeLabels = [
                         rule.modalities.text && t('source.title.label'),
+                        isChannelModalityEnabled(rule.modalities) && t('source.channel.label'),
                         rule.modalities.category !== false && t('source.category.label'),
                         rule.modalities.description !== false && t('source.description.label'),
                         rule.modalities.visual && t('source.visual.label'),

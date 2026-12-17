@@ -10,12 +10,14 @@ import {
   SANDBOX_TIMEOUT_WASM_MS,
 } from '../../src/shared/sandbox';
 import {
+  computeRuleSetHash,
   createNewRule,
   findDuplicateRule,
   findOppositeTypeKeywordConflict,
   formatConflictKeywords,
   normalizeRuleKeywordsKey,
 } from '../../src/shared/storage';
+import { isChannelModalityEnabled } from '../../src/shared/types';
 
 describe('Sandbox Helpers & Duplicate Topic Guards', () => {
   it('uses an extended 120s sandbox timeout on CPU/WASM and state-aware timeout messages', () => {
@@ -62,6 +64,30 @@ describe('Sandbox Helpers & Duplicate Topic Guards', () => {
         false
       )
     ).toBe(true);
+    expect(
+      hasAnyActiveRuleModality(
+        { text: false, channel: true, category: false, description: false, visual: false, captions: false },
+        false
+      )
+    ).toBe(true);
+    expect(
+      hasAnyActiveRuleModality(
+        { text: false, channel: false, category: false, description: false, visual: false, captions: false },
+        false
+      )
+    ).toBe(false);
+    expect(isChannelModalityEnabled({ text: true, visual: true, captions: true })).toBe(true);
+    expect(isChannelModalityEnabled({ text: false, visual: true, captions: true })).toBe(false);
+    expect(isChannelModalityEnabled({ text: false, channel: true, visual: true, captions: true })).toBe(true);
+
+    const chOn = createNewRule({
+      name: 'Ch',
+      type: 'filter',
+      keywords: ['creator'],
+      modalities: { text: false, channel: true, category: false, description: false, visual: false, captions: false },
+    });
+    const chOff = { ...chOn, modalities: { ...chOn.modalities, channel: false } };
+    expect(computeRuleSetHash([chOn])).not.toBe(computeRuleSetHash([chOff]));
   });
 
   it('computes stable deterministic fingerprints for sandbox embedding cache keys', () => {

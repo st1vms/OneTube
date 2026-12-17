@@ -242,6 +242,7 @@ export function createNsfwBuiltInRule(): Rule {
     },
     modalities: {
       text: true,
+      channel: true,
       category: false,
       description: true,
       visual: true,

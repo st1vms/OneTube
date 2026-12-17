@@ -299,9 +299,9 @@ describe('Dashboard Right-Hand Guide & Tips Side Panel', () => {
               : null,
             textScore: rule.modalities.category !== false ? 0.92 : 0,
             titleScore: rule.modalities.text ? 0.1 : null,
-            titleModality: rule.modalities.text ? undefined : 'Title & Channel unchecked',
-            channelScore: rule.modalities.text ? 0.1 : null,
-            channelModality: rule.modalities.text ? undefined : 'Title & Channel unchecked',
+            titleModality: rule.modalities.text ? undefined : 'Title unchecked',
+            channelScore: rule.modalities.channel !== false ? 0.1 : null,
+            channelModality: rule.modalities.channel !== false ? undefined : 'Channel Name unchecked',
             categoryScore: rule.modalities.category !== false ? 0.92 : null,
             categoryDetail:
               rule.modalities.category !== false ? 'Category: Music' : 'YouTube Category unchecked',
@@ -358,8 +358,14 @@ describe('Dashboard Right-Hand Guide & Tips Side Panel', () => {
 
       const thumbCheckbox = findCheckbox('Thumbnails & Video Frames')!;
       const categoryCheckbox = findCheckbox('YouTube Category')!;
+      const titleCheckbox = findCheckbox('Video Title')!;
+      const channelCheckbox = findCheckbox('Channel Name')!;
       expect(thumbCheckbox).not.toBeNull();
       expect(categoryCheckbox).not.toBeNull();
+      expect(titleCheckbox).not.toBeNull();
+      expect(channelCheckbox).not.toBeNull();
+      expect(titleCheckbox.checked).toBe(true);
+      expect(channelCheckbox.checked).toBe(true);
       expect(thumbCheckbox.checked).toBe(false);
       expect(categoryCheckbox.checked).toBe(true);
 
@@ -402,6 +408,21 @@ describe('Dashboard Right-Hand Guide & Tips Side Panel', () => {
       expect(testCalls).toHaveLength(2);
       expect(testCalls[1].modalities.category).toBe(false);
       expect(container.textContent).toContain('YouTube Category unchecked');
+
+      // Unchecking Channel Name independently re-evaluates with channel: false while Video Title stays true
+      await act(async () => {
+        channelCheckbox.click();
+      });
+      await act(async () => {
+        vi.advanceTimersByTime(330);
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(testCalls).toHaveLength(3);
+      expect(testCalls[2].modalities.channel).toBe(false);
+      expect(testCalls[2].modalities.text).toBe(true);
+      expect(container.textContent).toContain('Channel Name unchecked');
+
       // Watch Playback (/watch) checkbox is present on Hide rules and omitted on Highlight rules
       expect(findCheckbox('Watch Playback (/watch)')).toBeDefined();
 
@@ -421,8 +442,16 @@ describe('Dashboard Right-Hand Guide & Tips Side Panel', () => {
       const sandboxSourceLabels = [
         ...container.querySelectorAll<HTMLButtonElement>('[aria-label="Sandbox active sources"] button'),
       ].map((b) => b.textContent);
-      expect(sandboxSourceLabels).toContain('Captions');
+      expect(sandboxSourceLabels).toEqual([
+        'Title',
+        'Channel',
+        'Category',
+        'Desc/Tags',
+        'Thumbnails',
+        'Captions',
+      ]);
       expect(container.querySelector('#dash-guide-panel')?.textContent).toContain('Captions & Transcript');
+      expect(container.querySelector('#dash-guide-panel')?.textContent).toContain('Channel Name');
     } finally {
       vi.useRealTimers();
     }

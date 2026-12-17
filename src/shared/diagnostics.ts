@@ -5,22 +5,23 @@ import {
   isBuiltInRuleId,
   isBuiltInRuleName,
 } from './builtin-rules';
-import type {
-  ActivityLogEntry,
-  DiagnosticCategory,
-  DiagnosticEnvironmentSnapshot,
-  DiagnosticExportBundle,
-  DiagnosticExportSummary,
-  DiagnosticLevel,
-  DiagnosticLogEntry,
-  DiagnosticRedactionMode,
-  DiagnosticRuntimeState,
-  DiagnosticSource,
-  ExtensionSettings,
-  MatchModality,
-  MatchSource,
-  ModelStatus,
-  Rule,
+import {
+  isChannelModalityEnabled,
+  type ActivityLogEntry,
+  type DiagnosticCategory,
+  type DiagnosticEnvironmentSnapshot,
+  type DiagnosticExportBundle,
+  type DiagnosticExportSummary,
+  type DiagnosticLevel,
+  type DiagnosticLogEntry,
+  type DiagnosticRedactionMode,
+  type DiagnosticRuntimeState,
+  type DiagnosticSource,
+  type ExtensionSettings,
+  type MatchModality,
+  type MatchSource,
+  type ModelStatus,
+  type Rule,
 } from './types';
 import { fallbackClassifyKeywordVisual } from './visualizability';
 
@@ -109,6 +110,8 @@ const SENTINEL_IDS = new Set(['__manual__', '__preview__', '']);
 
 const SAFE_DETAIL_EXACT = new Set([
   'Thumbnails & Video Frames unchecked',
+  'Title unchecked',
+  'Channel Name unchecked',
   'Title & Channel unchecked',
   'YouTube Category unchecked',
   'Descriptions & Tags unchecked',
@@ -910,6 +913,7 @@ export function buildDiagnosticExportBundle(params: {
     surfaces: { ...r.surfaces },
     modalities: {
       text: Boolean(r.modalities.text),
+      channel: isChannelModalityEnabled(r.modalities),
       category: r.modalities.category !== false,
       description: r.modalities.description !== false,
       visual: Boolean(r.modalities.visual),

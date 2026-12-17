@@ -306,6 +306,7 @@ describe('Popup Rule Threshold Picker', () => {
     const afterAtomic = await updateRuleModalitiesAtomic(rFilter.id, { visual: false });
     expect(afterAtomic.find((r) => r.id === rFilter.id)?.modalities).toEqual({
       text: true,
+      channel: true,
       category: true,
       description: true,
       visual: false,
@@ -325,9 +326,10 @@ describe('Popup Rule Threshold Picker', () => {
     const musicSourcesGroup = container.querySelector('[aria-label="Music sources"]')!;
     const animeSourcesGroup = container.querySelector('[aria-label="Anime sources"]')!;
 
-    // Both Hide and Highlight rules show all 5 sources (Title, Category, Desc/Tags, Thumbnails, Captions)
+    // Both Hide and Highlight rules show all 6 sources (Title, Channel, Category, Desc/Tags, Thumbnails, Captions)
     expect([...musicSourcesGroup.querySelectorAll('button')].map((b) => b.textContent)).toEqual([
       'Title',
+      'Channel',
       'Category',
       'Desc/Tags',
       'Thumbnails',
@@ -335,6 +337,7 @@ describe('Popup Rule Threshold Picker', () => {
     ]);
     expect([...animeSourcesGroup.querySelectorAll('button')].map((b) => b.textContent)).toEqual([
       'Title',
+      'Channel',
       'Category',
       'Desc/Tags',
       'Thumbnails',
@@ -342,7 +345,7 @@ describe('Popup Rule Threshold Picker', () => {
     ]);
     expect(
       [...animeSourcesGroup.querySelectorAll('button')].map((b) => b.classList.contains('source-chip--sm'))
-    ).toEqual([false, false, false, false, false]);
+    ).toEqual([false, false, false, false, false, false]);
 
     // Saved Music rule reflects visual=false initially
     const musicThumbBtn = [...musicSourcesGroup.querySelectorAll('button')].find(
@@ -350,7 +353,10 @@ describe('Popup Rule Threshold Picker', () => {
     )!;
     expect(musicThumbBtn.getAttribute('aria-pressed')).toBe('false');
 
-    // 3. Toggle Category & Desc/Tags OFF on saved Anime rule -> persists without touching Music
+    // 3. Toggle Channel, Category & Desc/Tags OFF on saved Anime rule -> persists without touching Music or Title
+    const animeChannelBtn = [...animeSourcesGroup.querySelectorAll('button')].find(
+      (b) => b.textContent === 'Channel'
+    )!;
     const animeCategoryBtn = [...animeSourcesGroup.querySelectorAll('button')].find(
       (b) => b.textContent === 'Category'
     )!;
@@ -358,24 +364,29 @@ describe('Popup Rule Threshold Picker', () => {
       (b) => b.textContent === 'Desc/Tags'
     )!;
     await act(async () => {
+      animeChannelBtn.click();
       animeCategoryBtn.click();
       animeDescBtn.click();
       await Promise.resolve();
     });
     const rulesAfterEdit = store[STORAGE_KEYS.RULES] as Rule[];
+    expect(rulesAfterEdit.find((r) => r.id === rHighlight.id)?.modalities.text).toBe(true);
+    expect(rulesAfterEdit.find((r) => r.id === rHighlight.id)?.modalities.channel).toBe(false);
     expect(rulesAfterEdit.find((r) => r.id === rHighlight.id)?.modalities.category).toBe(false);
     expect(rulesAfterEdit.find((r) => r.id === rHighlight.id)?.modalities.description).toBe(false);
+    expect(rulesAfterEdit.find((r) => r.id === rFilter.id)?.modalities.channel).toBe(true);
     expect(rulesAfterEdit.find((r) => r.id === rFilter.id)?.modalities.category).toBe(true);
     expect(rulesAfterEdit.find((r) => r.id === rFilter.id)?.modalities.description).toBe(true);
     expect(rulesAfterEdit.find((r) => r.id === rFilter.id)?.modalities.visual).toBe(false);
 
-    // 4. Switch to New Rule tab, configure sources BEFORE creation: switch to Highlight topic, turn off Thumbnails, and create "music"
+    // 4. Switch to New Rule tab, configure sources BEFORE creation: switch to Highlight topic, turn off Thumbnails & Title, keep Channel on, and create "music"
     await act(async () => {
       clickPopupTab(container, 'New Rule');
     });
     const newSourcesGroup = container.querySelector('[aria-label="New topic sources"]')!;
     expect([...newSourcesGroup.querySelectorAll('button')].map((b) => b.textContent)).toEqual([
       'Title',
+      'Channel',
       'Category',
       'Desc/Tags',
       'Thumbnails',
@@ -383,7 +394,7 @@ describe('Popup Rule Threshold Picker', () => {
     ]);
     expect(
       [...newSourcesGroup.querySelectorAll('button')].map((b) => b.classList.contains('source-chip--sm'))
-    ).toEqual([false, false, false, false, false]);
+    ).toEqual([false, false, false, false, false, false]);
     const highlightTabBtn = [...container.querySelectorAll('form .segmented-btn')].find(
       (b) => b.textContent === 'Highlight topic'
     ) as HTMLButtonElement;
@@ -393,21 +404,27 @@ describe('Popup Rule Threshold Picker', () => {
     const newHighlightSources = container.querySelector('[aria-label="New topic sources"]')!;
     expect([...newHighlightSources.querySelectorAll('button')].map((b) => b.textContent)).toEqual([
       'Title',
+      'Channel',
       'Category',
       'Desc/Tags',
       'Thumbnails',
       'Captions',
     ]);
 
+    const newTitleBtn = [...newHighlightSources.querySelectorAll('button')].find(
+      (b) => b.textContent === 'Title'
+    )!;
     const newThumbBtn = [...newHighlightSources.querySelectorAll('button')].find(
       (b) => b.textContent === 'Thumbnails'
     )!;
     const kwInput = container.querySelector<HTMLInputElement>('form input[required]')!;
     const form = container.querySelector<HTMLFormElement>('form')!;
     await act(async () => {
+      newTitleBtn.click();
       newThumbBtn.click();
       setInputValue(kwInput, 'music');
     });
+    expect(newTitleBtn.getAttribute('aria-pressed')).toBe('false');
     expect(newThumbBtn.getAttribute('aria-pressed')).toBe('false');
 
     await act(async () => {
@@ -420,7 +437,8 @@ describe('Popup Rule Threshold Picker', () => {
     expect(createdRule.type).toBe('highlighter');
     expect(createdRule.keywords).toEqual(['music']);
     expect(createdRule.modalities).toEqual({
-      text: true,
+      text: false,
+      channel: true,
       category: true,
       description: true,
       visual: false,

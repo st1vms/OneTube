@@ -38,6 +38,7 @@ import {
   DEFAULT_RULE_THRESHOLD,
   DEFAULT_SETTINGS,
   getSensitivityPresetKey,
+  isChannelModalityEnabled,
   SENSITIVITY_PRESETS,
   type Rule,
   type RuleType,
@@ -104,6 +105,7 @@ type ModalityKey = keyof Rule['modalities'];
 
 const DEFAULT_MODALITIES: Required<Rule['modalities']> = {
   text: true,
+  channel: true,
   category: true,
   description: true,
   visual: true,
@@ -117,6 +119,7 @@ const SOURCE_OPTIONS: ReadonlyArray<{
   icon: UiIconName;
 }> = [
   { key: 'text', labelKey: 'source.title.label', titleKey: 'source.title.title', icon: 'type' },
+  { key: 'channel', labelKey: 'source.channel.label', titleKey: 'source.channel.title', icon: 'user' },
   { key: 'category', labelKey: 'source.category.label', titleKey: 'source.category.title', icon: 'tag' },
   {
     key: 'description',
@@ -226,10 +229,11 @@ function SourcePicker({
 }: SourcePickerProps): React.JSX.Element {
   const { t } = useI18n();
   const visibleSources = SOURCE_OPTIONS;
-  const isEnabled = (key: ModalityKey): boolean =>
-    key === 'description' || key === 'category'
-      ? modalities[key] !== false
-      : Boolean(modalities[key]);
+  const isEnabled = (key: ModalityKey): boolean => {
+    if (key === 'channel') return isChannelModalityEnabled(modalities);
+    if (key === 'description' || key === 'category') return modalities[key] !== false;
+    return Boolean(modalities[key]);
+  };
   const isEffectiveActive = (key: ModalityKey): boolean =>
     isEnabled(key) && (key !== 'visual' || visionAvailable);
   const activeCount = visibleSources.filter((s) => isEffectiveActive(s.key)).length;
@@ -610,6 +614,8 @@ function PopupAppInner({
                 ...r,
                 modalities: {
                   text: key === 'text' ? nextValue : r.modalities.text,
+                  channel:
+                    key === 'channel' ? nextValue : isChannelModalityEnabled(r.modalities),
                   category:
                     key === 'category' ? nextValue : (r.modalities.category ?? true),
                   description:
@@ -706,6 +712,7 @@ function PopupAppInner({
       threshold: effectiveThreshold,
       modalities: {
         text: rule.modalities.text,
+        channel: isChannelModalityEnabled(rule.modalities),
         category: rule.modalities.category ?? true,
         description: rule.modalities.description ?? true,
         visual: rule.modalities.visual,

@@ -1,4 +1,4 @@
-import type { ActiveBackend, ModelStatus, Rule } from './types';
+import { isChannelModalityEnabled, type ActiveBackend, type ModelStatus, type Rule } from './types';
 
 export const SANDBOX_TIMEOUT_WASM_MS = 120_000;
 export const SANDBOX_TIMEOUT_DEFAULT_MS = 60_000;
@@ -66,6 +66,7 @@ export function hasAnyActiveRuleModality(
 ): boolean {
   return Boolean(
     modalities.text ||
+      isChannelModalityEnabled(modalities) ||
       modalities.category !== false ||
       modalities.description !== false ||
       (visionAvailable && modalities.visual) ||
