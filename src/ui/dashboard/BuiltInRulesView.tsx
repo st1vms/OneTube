@@ -1,12 +1,14 @@
 import React, { useState } from 'react';
 import {
-  BUILT_IN_RULE_CATEGORIES,
   BUILT_IN_RULES,
   countEnabledBuiltInRules,
+  getLocalizedBuiltInRuleCategories,
+  getLocalizedBuiltInRules,
   isBuiltInRuleEnabled,
   type BuiltInRuleCategory,
   type BuiltInRuleSettingKey,
 } from '../../shared/builtin-rules';
+import { useI18n } from '../../shared/i18n/react';
 import { getModelPack, getVisionAvailability } from '../../shared/model-catalog';
 import type { ExtensionSettings, ModelStatus, SurfaceType } from '../../shared/types';
 import { UiIcon, type UiIconName } from '../shared/Icons';
@@ -24,63 +26,62 @@ interface BuiltInRulesViewProps {
   onOpenSmartAi: () => void;
 }
 
-const SURFACE_LABELS: Record<SurfaceType, string> = {
-  feed: 'Feed & Search',
-  sidebar: 'Up Next',
-  shorts: 'Shorts',
-  watch: 'Watch',
-};
-
 export function BuiltInRulesView({
   settings,
   modelStatus,
   onToggleBuiltInRule,
   onOpenSmartAi,
 }: BuiltInRulesViewProps): React.JSX.Element {
+  const { t } = useI18n();
   const [selectedCategory, setSelectedCategory] = useState<'all' | BuiltInRuleCategory>('all');
 
+  const surfaceLabels: Record<SurfaceType, string> = {
+    feed: t('surface.feed'),
+    sidebar: t('surface.sidebar'),
+    shorts: t('surface.shorts'),
+    watch: t('surface.watch'),
+  };
+
+  const categories = getLocalizedBuiltInRuleCategories(t);
+  const localizedRules = getLocalizedBuiltInRules(t);
   const enabledCount = countEnabledBuiltInRules(settings);
   const filteredRules =
     selectedCategory === 'all'
-      ? BUILT_IN_RULES
-      : BUILT_IN_RULES.filter((rule) => rule.category === selectedCategory);
+      ? localizedRules
+      : localizedRules.filter((rule) => rule.category === selectedCategory);
 
   const selectedPack = getModelPack(settings.modelPack);
-  const { available: visionAvailable } = getVisionAvailability(settings, modelStatus);
+  const { available: visionAvailable } = getVisionAvailability(settings, modelStatus, t);
 
   return (
     <>
       <div className="section-header">
         <div className="section-header-top">
-          <h1 className="section-title">Built-in Rules</h1>
+          <h1 className="section-title">{t('builtin.title')}</h1>
           <div className="section-header-actions">
             <span className={`badge ${enabledCount > 0 ? 'badge-highlight' : 'badge-neutral'}`}>
-              {enabledCount} of {BUILT_IN_RULES.length} enabled
+              {t('builtin.enabledBadge', { enabled: enabledCount, total: BUILT_IN_RULES.length })}
             </span>
           </div>
         </div>
-        <p className="section-subtitle">
-          Ready-to-use filters maintained by Picalu. Toggle them on or off anytime—updates
-          apply live to open YouTube tabs without cluttering My Topics.
-        </p>
+        <p className="section-subtitle">{t('builtin.subtitle')}</p>
       </div>
 
       <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
         <div className="builtin-filter-bar">
           <div>
-            <strong style={{ fontSize: 14 }}>Built-in Rule Selector</strong>
+            <strong style={{ fontSize: 14 }}>{t('builtin.selectorTitle')}</strong>
             <div className="muted" style={{ fontSize: 12, marginTop: 2 }}>
-              All built-in rules evaluate on your device and can also be toggled from the toolbar
-              popup.
+              {t('builtin.selectorDesc')}
             </div>
           </div>
 
           <div
             className="segmented segmented--sm builtin-category-tabs"
             role="tablist"
-            aria-label="Filter built-in rules by category"
+            aria-label={t('builtin.categoryTabsAria')}
           >
-            {BUILT_IN_RULE_CATEGORIES.map((cat) => {
+            {categories.map((cat) => {
               const active = selectedCategory === cat.key;
               return (
                 <button
@@ -113,29 +114,29 @@ export function BuiltInRulesView({
                           def.type === 'filter' ? 'badge-hide' : 'badge-highlight'
                         }`}
                       >
-                        {def.type === 'filter' ? 'Hide' : 'Highlight'}
+                        {def.type === 'filter' ? t('action.hide') : t('action.highlight')}
                       </span>
-                      <span>{def.name}</span>
+                      <span>{def.localizedName}</span>
                       <span
                         className={`badge ${
                           def.engineKind === 'hybrid' ? 'badge-highlight' : 'badge-neutral'
                         }`}
                       >
-                        {def.engineBadgeLabel}
+                        {def.localizedEngineBadgeLabel}
                       </span>
                     </div>
 
                     <div className="rule-row-keywords" style={{ whiteSpace: 'normal', marginTop: 6 }}>
-                      {def.description}
+                      {def.localizedDescription}
                     </div>
 
                     <div className="builtin-surface-row">
                       <span className="muted" style={{ fontSize: 11 }}>
-                        Surfaces:
+                        {t('builtin.surfacesLabel')}
                       </span>
                       {def.surfaces.map((surface) => (
                         <span key={surface} className="badge badge-neutral builtin-surface-badge">
-                          {SURFACE_LABELS[surface]}
+                          {surfaceLabels[surface]}
                         </span>
                       ))}
                     </div>
@@ -143,11 +144,15 @@ export function BuiltInRulesView({
 
                   <label
                     className="switch"
-                    title={enabled ? `Disable ${def.name}` : `Enable ${def.name}`}
+                    title={
+                      enabled
+                        ? t('builtin.toggleDisable', { name: def.localizedName })
+                        : t('builtin.toggleEnable', { name: def.localizedName })
+                    }
                   >
                     <input
                       type="checkbox"
-                      aria-label={def.name}
+                      aria-label={def.localizedName}
                       checked={enabled}
                       onChange={(e) => void onToggleBuiltInRule(def.settingKey, e.target.checked)}
                     />
@@ -158,12 +163,12 @@ export function BuiltInRulesView({
                 {showVisionHint && (
                   <div className="banner banner-soft builtin-vision-banner">
                     <span>
-                      YouTube 18+ age-restricted flags and text/caption screening are active now.{' '}
+                      {t('builtin.visionPrefix')}{' '}
                       {!settings.aiEnabled
-                        ? 'Turn on Smart AI with a Visual pack to also screen thumbnails and live Watch frames.'
+                        ? t('builtin.visionAiOff')
                         : !selectedPack.supportsVision
-                          ? 'Switch to Recommended (Smart & Visual) to also screen thumbnails and live Watch frames.'
-                          : 'Set up Visual Smart AI to also screen thumbnails and live Watch frames.'}
+                          ? t('builtin.visionTextOnly')
+                          : t('builtin.visionNotReady')}
                     </span>
                     <button
                       type="button"
@@ -172,7 +177,7 @@ export function BuiltInRulesView({
                       onClick={onOpenSmartAi}
                     >
                       <UiIcon name="sparkles" size={13} />
-                      <span>Open Smart AI</span>
+                      <span>{t('builtin.openSmartAi')}</span>
                     </button>
                   </div>
                 )}

@@ -1,3 +1,4 @@
+import { isSupportedLocale, resolveLocalePreference, type SupportedLocale } from '../shared/i18n/locales';
 import {
   computeEffectiveRuleSetHash,
   getEffectiveRules,
@@ -122,6 +123,8 @@ import {
   decideWorkerPingTimeout,
   decideWorkerPongStall,
 } from './offscreen-liveness';
+
+const contentLocaleBundleCache = new Map<SupportedLocale, Record<string, string>>();
 
 interface TabPageStats {
   ruleSetHash: string;
@@ -4243,6 +4246,8 @@ chrome.runtime.onMessage.addListener(
             youtubeRateLimitBackoffRemainingMs: rateLimitState.backoffRemainingMs,
             pageDataOnlyMode: Boolean(settings.pageDataOnlyMode),
             lowTrafficMode: Boolean(settings.lowTrafficMode),
+            languagePreference: settings.language ?? 'auto',
+            resolvedLocale: resolveLocalePreference(settings.language),
             pass2Queues: {
               meta: pass2MetaQueue.length,
               attr: pass2AttrQueue.length,
@@ -4768,6 +4773,29 @@ chrome.runtime.onMessage.addListener(
           });
           const classified = await resultPromise;
           sendResponse(classified);
+          break;
+        }
+
+        case 'GET_CONTENT_LOCALE_BUNDLE': {
+          const targetLocale: SupportedLocale = isSupportedLocale(msg.locale) ? msg.locale : 'en';
+          if (targetLocale === 'en') {
+            sendResponse({ locale: 'en', bundle: null });
+            break;
+          }
+          let bundle = contentLocaleBundleCache.get(targetLocale);
+          if (!bundle) {
+            try {
+              const url = chrome.runtime.getURL(`locales/${targetLocale}/content-bundle.json`);
+              const resp = await fetch(url);
+              if (resp.ok) {
+                bundle = (await resp.json()) as Record<string, string>;
+                contentLocaleBundleCache.set(targetLocale, bundle);
+              }
+            } catch {
+              // Fall back to English bundle
+            }
+          }
+          sendResponse({ locale: targetLocale, bundle: bundle ?? null });
           break;
         }
 

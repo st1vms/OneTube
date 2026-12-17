@@ -1,3 +1,5 @@
+import { tc } from './i18n/content-runtime';
+import type { TranslateFn } from './i18n/interpolate';
 import type { MatchSource, RuleMatch } from './types';
 
 export interface FormattedMatchReason {
@@ -33,7 +35,10 @@ function inferMatchSource(match: RuleMatch): MatchSource {
   }
 }
 
-export function formatMatchReason(match: RuleMatch): FormattedMatchReason {
+export function formatMatchReason(
+  match: RuleMatch,
+  t: TranslateFn = tc
+): FormattedMatchReason {
   const source = inferMatchSource(match);
   const excerpt = match.matchedExcerpt?.trim();
   let extra = match.matchDetail?.trim();
@@ -43,95 +48,99 @@ export function formatMatchReason(match: RuleMatch): FormattedMatchReason {
 
   switch (source) {
     case 'title':
-      heading = 'Matched in Title';
-      if (excerpt) detail = `Keyword: "${excerpt}"`;
+      heading = t('matchReason.heading.title');
+      if (excerpt) detail = t('matchReason.detail.keyword', { excerpt });
       break;
     case 'channel':
-      heading = 'Matched in Channel name';
-      if (excerpt) detail = `Keyword: "${excerpt}"`;
+      heading = t('matchReason.heading.channel');
+      if (excerpt) detail = t('matchReason.detail.keyword', { excerpt });
       break;
     case 'category': {
       const lower = excerpt?.toLowerCase();
       if (lower === 'live') {
-        heading = 'Matched YouTube Live status';
-        detail = 'Status: Live';
+        heading = t('matchReason.heading.live');
+        detail = t('matchReason.detail.statusLive');
       } else if (lower === 'mix') {
-        heading = 'Matched YouTube Mix playlist';
-        detail = 'Type: Mix';
+        heading = t('matchReason.heading.mix');
+        detail = t('matchReason.detail.typeMix');
       } else {
-        heading = 'Matched YouTube Category';
-        if (excerpt) detail = `Category: ${excerpt}`;
+        heading = t('matchReason.heading.category');
+        if (excerpt) detail = t('matchReason.detail.category', { excerpt });
       }
       break;
     }
     case 'video_info': {
       const kindLower = extra?.toLowerCase();
       if (kindLower === 'game') {
-        heading = 'Matched YouTube Game';
-        if (excerpt) detail = `Game: ${excerpt}`;
+        heading = t('matchReason.heading.game');
+        if (excerpt) detail = t('matchReason.detail.game', { excerpt });
         extra = undefined;
       } else if (kindLower === 'location') {
-        heading = 'Matched Video Location';
-        if (excerpt) detail = `Location: ${excerpt}`;
+        heading = t('matchReason.heading.location');
+        if (excerpt) detail = t('matchReason.detail.location', { excerpt });
         extra = undefined;
       } else {
-        heading = 'Matched YouTube Video Info';
-        if (excerpt) detail = `Info: ${excerpt}`;
+        heading = t('matchReason.heading.videoInfo');
+        if (excerpt) detail = t('matchReason.detail.info', { excerpt });
         if (kindLower === 'video info') extra = undefined;
       }
       break;
     }
-    case 'tag':
-      heading = 'Matched in Video Tags';
-      if (excerpt) detail = `Tag: ${excerpt.startsWith('#') ? excerpt : `#${excerpt}`}`;
+    case 'tag': {
+      heading = t('matchReason.heading.tag');
+      if (excerpt) {
+        const tag = excerpt.startsWith('#') ? excerpt : `#${excerpt}`;
+        detail = t('matchReason.detail.tag', { tag });
+      }
       break;
+    }
     case 'description':
-      heading = 'Matched in Description';
-      if (excerpt) detail = `Keyword: "${excerpt}"`;
+      heading = t('matchReason.heading.description');
+      if (excerpt) detail = t('matchReason.detail.keyword', { excerpt });
       break;
     case 'title_semantic':
-      heading = 'Matched in Title (AI)';
-      if (excerpt) detail = `Related to "${excerpt}"`;
+      heading = t('matchReason.heading.titleSemantic');
+      if (excerpt) detail = t('matchReason.detail.related', { excerpt });
       break;
     case 'channel_semantic':
-      heading = 'Matched in Channel name (AI)';
-      if (excerpt) detail = `Related to "${excerpt}"`;
+      heading = t('matchReason.heading.channelSemantic');
+      if (excerpt) detail = t('matchReason.detail.related', { excerpt });
       break;
     case 'description_semantic':
-      heading = 'Matched in Description (AI)';
-      if (excerpt) detail = `Related to "${excerpt}"`;
+      heading = t('matchReason.heading.descriptionSemantic');
+      if (excerpt) detail = t('matchReason.detail.related', { excerpt });
       break;
     case 'tags_semantic':
-      heading = 'Matched in Video Tags (AI)';
-      if (excerpt) detail = `Related to "${excerpt}"`;
+      heading = t('matchReason.heading.tagsSemantic');
+      if (excerpt) detail = t('matchReason.detail.related', { excerpt });
       break;
     case 'thumbnail':
-      heading = 'Matched in Thumbnail (Visual AI)';
-      if (excerpt) detail = `Visual match: "${excerpt}"`;
+      heading = t('matchReason.heading.thumbnail');
+      if (excerpt) detail = t('matchReason.detail.visual', { excerpt });
       break;
     case 'cross_modal':
-      heading = 'Matched in Text + Thumbnail (AI)';
-      if (excerpt) detail = `Combined match: "${excerpt}"`;
+      heading = t('matchReason.heading.crossModal');
+      if (excerpt) detail = t('matchReason.detail.combined', { excerpt });
       break;
     case 'caption':
-      heading = 'Matched in Captions';
-      if (excerpt) detail = `"${excerpt}"`;
+      heading = t('matchReason.heading.caption');
+      if (excerpt) detail = t('matchReason.detail.quote', { excerpt });
       break;
     case 'caption_semantic':
-      heading = 'Matched in Captions (AI)';
-      if (excerpt) detail = `Related to "${excerpt}"`;
+      heading = t('matchReason.heading.captionSemantic');
+      if (excerpt) detail = t('matchReason.detail.related', { excerpt });
       break;
     case 'video_frame':
-      heading = 'Matched in Video Frame (Visual AI)';
-      if (excerpt) detail = `Visual match: "${excerpt}"`;
+      heading = t('matchReason.heading.videoFrame');
+      if (excerpt) detail = t('matchReason.detail.visual', { excerpt });
       break;
     case 'shorts_ad':
-      heading = 'Detected as Shorts Ad';
-      detail = 'Sponsored Short';
+      heading = t('matchReason.heading.shortsAd');
+      detail = t('matchReason.detail.sponsoredShort');
       break;
     case 'age_restricted':
-      heading = 'Flagged as Age-Restricted (18+)';
-      detail = 'YouTube not family-safe';
+      heading = t('matchReason.heading.ageRestricted');
+      detail = t('matchReason.detail.ageRestricted');
       break;
   }
 

@@ -3,6 +3,7 @@ import path from 'node:path';
 import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import packageJson from '../../package.json';
 import {
   GEMMA_REQUIRED_NOTICE,
   NON_AFFILIATION_DISCLAIMER,
@@ -10,6 +11,7 @@ import {
   REPO_URL,
   TERMS_OF_USE_URL,
 } from '../../src/shared/legal';
+import { APP_VERSION } from '../../src/shared/version';
 import { LandingApp } from '../../website/src/LandingApp';
 import { PrivacyPage } from '../../website/src/components/PrivacyPage';
 
@@ -49,10 +51,10 @@ describe('Picalu Landing Page & Gated Deployment', () => {
 
     root = createRoot(container);
     await act(async () => {
-      root?.render(
-        React.createElement(LandingApp, { theme, onToggleTheme, version: '0.7.2' })
-      );
+      root?.render(React.createElement(LandingApp, { theme, onToggleTheme }));
     });
+
+    expect(container.querySelector('.version-pill')?.textContent).toBe(`v${packageJson.version}`);
 
     const text = container.textContent ?? '';
     expect(text).toContain('Reclaim Your YouTube Feed');
@@ -133,7 +135,6 @@ describe('Picalu Landing Page & Gated Deployment', () => {
               currentTheme = currentTheme === 'dark' ? 'light' : 'dark';
               document.documentElement.dataset.theme = currentTheme;
             },
-            version: '0.7.2',
           })
         );
       });
@@ -183,7 +184,6 @@ describe('Picalu Landing Page & Gated Deployment', () => {
         React.createElement(LandingApp, {
           theme: 'dark',
           onToggleTheme: () => {},
-          version: '0.7.2',
         })
       );
     });
@@ -344,7 +344,6 @@ describe('Picalu Landing Page & Gated Deployment', () => {
         React.createElement(LandingApp, {
           theme: 'dark',
           onToggleTheme: () => {},
-          version: '0.7.2',
         })
       );
     });
@@ -373,10 +372,11 @@ describe('Picalu Landing Page & Gated Deployment', () => {
         React.createElement(PrivacyPage, {
           theme: 'dark',
           onToggleTheme: () => {},
-          version: '0.7.2',
         })
       );
     });
+
+    expect(container.querySelector('.version-pill')?.textContent).toBe(`v${packageJson.version}`);
 
     const text = container.textContent ?? '';
     expect(text).toContain('Picalu Privacy Policy');
@@ -466,5 +466,37 @@ describe('Picalu Landing Page & Gated Deployment', () => {
     const heroIconRule = css.match(/\.hero-brand-icon\s*\{[^}]*\}/)?.[0] ?? '';
     expect(heroIconRule).toContain('display: inline-block;');
     expect(heroIconRule).not.toContain('box-shadow');
+  });
+
+  it('uses package.json as the single source of truth for version across website, build scripts, and docs', () => {
+    expect(APP_VERSION).toBe(packageJson.version);
+
+    const versionConsumers = [
+      'website/src/LandingApp.tsx',
+      'website/src/components/Navbar.tsx',
+      'website/src/components/PrivacyPage.tsx',
+      'website/src/main.tsx',
+      'website/src/privacy-main.tsx',
+      'website/vite.config.ts',
+      'scripts/build.mjs',
+      'scripts/build-website.mjs',
+      'README.md',
+    ];
+
+    for (const relPath of versionConsumers) {
+      const source = readWorkspaceFile(relPath);
+      expect(source, `${relPath} should not hardcode current version`).not.toContain(
+        packageJson.version
+      );
+      expect(source, `${relPath} should not hardcode version= or version:`).not.toMatch(
+        /\bversion\s*[=:]\s*['"]\d+\.\d+\.\d+['"]/
+      );
+      expect(source, `${relPath} should not hardcode fallback ?? version`).not.toMatch(
+        /\?\?\s*['"]\d+\.\d+\.\d+['"]/
+      );
+      expect(source, `${relPath} should not hardcode versioned dist archive`).not.toMatch(
+        /picalu-[a-z-]+-v\d+_\d+_\d+/i
+      );
+    }
   });
 });

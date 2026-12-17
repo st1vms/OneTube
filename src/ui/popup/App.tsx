@@ -1,7 +1,11 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import type { TranslateFn } from '../../shared/i18n/interpolate';
+import type { LocalePreference } from '../../shared/i18n/locales';
+import { I18nProvider, useHasI18nProvider, useI18n } from '../../shared/i18n/react';
 import {
   BUILT_IN_RULES,
   countEnabledBuiltInRules,
+  getLocalizedBuiltInRules,
   isBuiltInRuleEnabled,
   type BuiltInRuleSettingKey,
 } from '../../shared/builtin-rules';
@@ -47,6 +51,7 @@ import {
 import { BrandIcon } from '../shared/BrandIcon';
 import { ConsentGate } from '../shared/ConsentGate';
 import { UiIcon, type UiIconName } from '../shared/Icons';
+import { LanguageSelect } from '../shared/LanguageSelect';
 import { useUiTheme } from '../shared/theme';
 
 function formatCompactBytes(bytes: number): string {
@@ -61,37 +66,34 @@ function formatCompactSpeed(bytesPerSec: number): string {
   return `${(bytesPerSec / (1024 * 1024)).toFixed(1)} MB/s`;
 }
 
-function formatCompactEta(sec: number | null | undefined): string {
-  if (sec === null || sec === undefined || !Number.isFinite(sec)) return 'Calculating...';
-  if (sec <= 1) return 'Almost done';
-  if (sec < 60) return `~${Math.round(sec)}s left`;
+function formatCompactEta(
+  sec: number | null | undefined,
+  t: TranslateFn
+): string {
+  if (sec === null || sec === undefined || !Number.isFinite(sec)) return t('eta.calculating');
+  if (sec <= 1) return t('eta.almostDone');
+  if (sec < 60) return t('eta.secondsLeft', { secs: Math.round(sec) });
   const mins = Math.floor(sec / 60);
   const rem = Math.round(sec % 60);
-  return rem > 0 ? `~${mins}m ${rem}s left` : `~${mins}m left`;
+  return rem > 0
+    ? t('eta.minutesSecondsLeft', { mins, secs: rem })
+    : t('eta.minutesLeft', { mins });
 }
 
-function formatPageTypeLabel(pageType: string): string {
+function formatPageTypeLabel(pageType: string, t: TranslateFn): string {
   switch (pageType) {
     case 'home':
-      return 'Home';
     case 'search':
-      return 'Search';
     case 'subscriptions':
-      return 'Subscriptions';
     case 'watch':
-      return 'Watch';
     case 'shorts':
-      return 'Shorts';
     case 'channel':
-      return 'Channel';
     case 'explore':
-      return 'Explore';
     case 'live':
-      return 'Live';
     case 'playlist':
-      return 'Playlist';
+      return t(`pageType.${pageType}`);
     default:
-      return 'YouTube';
+      return t('pageType.other');
   }
 }
 
@@ -107,35 +109,20 @@ const DEFAULT_MODALITIES: Required<Rule['modalities']> = {
 
 const SOURCE_OPTIONS: ReadonlyArray<{
   key: ModalityKey;
-  label: string;
-  title: string;
+  labelKey: string;
+  titleKey: string;
   icon: UiIconName;
 }> = [
-  { key: 'text', label: 'Title', title: 'Title & Channel name', icon: 'type' },
-  {
-    key: 'category',
-    label: 'Category',
-    title: 'YouTube Category, Game / Video Info, Live & Mix status',
-    icon: 'tag',
-  },
+  { key: 'text', labelKey: 'source.title.label', titleKey: 'source.title.title', icon: 'type' },
+  { key: 'category', labelKey: 'source.category.label', titleKey: 'source.category.title', icon: 'tag' },
   {
     key: 'description',
-    label: 'Desc/Tags',
-    title: 'Video Descriptions, Chapters & Uploader Tags',
+    labelKey: 'source.description.label',
+    titleKey: 'source.description.title',
     icon: 'file-text',
   },
-  {
-    key: 'visual',
-    label: 'Thumbnails',
-    title: 'Thumbnails & Video Frames (Visual Smart AI)',
-    icon: 'image',
-  },
-  {
-    key: 'captions',
-    label: 'Captions',
-    title: 'Video Captions & Spoken Transcript (cards + /watch)',
-    icon: 'captions',
-  },
+  { key: 'visual', labelKey: 'source.visual.label', titleKey: 'source.visual.title', icon: 'image' },
+  { key: 'captions', labelKey: 'source.captions.label', titleKey: 'source.captions.title', icon: 'captions' },
 ];
 
 const SENSITIVITY_ICONS: Record<(typeof SENSITIVITY_PRESETS)[number]['key'], UiIconName> = {
@@ -146,13 +133,13 @@ const SENSITIVITY_ICONS: Record<(typeof SENSITIVITY_PRESETS)[number]['key'], UiI
 
 const SURFACE_OPTIONS: ReadonlyArray<{
   key: keyof Rule['surfaces'];
-  label: string;
+  labelKey: string;
   filterOnly?: boolean;
 }> = [
-  { key: 'feed', label: 'Feed & Search' },
-  { key: 'sidebar', label: 'Up Next' },
-  { key: 'shorts', label: 'Shorts' },
-  { key: 'watch', label: 'Watch Playback', filterOnly: true },
+  { key: 'feed', labelKey: 'surface.feed' },
+  { key: 'sidebar', labelKey: 'surface.sidebar' },
+  { key: 'shorts', labelKey: 'surface.shorts' },
+  { key: 'watch', labelKey: 'surface.watchPlayback', filterOnly: true },
 ];
 
 interface InlineEditDraft {
@@ -177,11 +164,12 @@ function GlowColorPicker({
   ariaLabelPrefix,
   onChange,
 }: GlowColorPickerProps): React.JSX.Element {
+  const { t } = useI18n();
   const isCustom = !DEFAULT_GLOW_PRESETS.some((p) => p.toLowerCase() === color.toLowerCase());
   return (
     <div className="swatch-row">
       <span className="muted" style={{ fontSize: 11 }}>
-        Glow:
+        {t('glow.label')}
       </span>
       {DEFAULT_GLOW_PRESETS.map((hex) => (
         <button
@@ -190,7 +178,7 @@ function GlowColorPicker({
           className={`swatch-btn ${color.toLowerCase() === hex.toLowerCase() ? 'swatch-btn--active' : ''}`}
           style={{ background: hex, width: 20, height: 20 }}
           onClick={() => onChange(hex)}
-          aria-label={`${ariaLabelPrefix} glow color ${hex}`}
+          aria-label={t('glow.aria', { prefix: ariaLabelPrefix, hex })}
         >
           <UiIcon name="check" size={11} className="swatch-check" />
         </button>
@@ -200,14 +188,14 @@ function GlowColorPicker({
           isCustom ? 'color-picker-swatch--active' : ''
         }`}
         style={isCustom ? { background: color } : undefined}
-        title="Pick any custom color"
+        title={t('glow.customTitle')}
       >
         <UiIcon name={isCustom ? 'check' : 'plus'} size={11} className="swatch-picker-icon" />
         <input
           type="color"
           value={color}
           onChange={(e) => onChange(e.target.value)}
-          aria-label={`${ariaLabelPrefix} custom highlight color`}
+          aria-label={t('glow.customAria', { prefix: ariaLabelPrefix })}
         />
       </label>
     </div>
@@ -233,6 +221,7 @@ function SourcePicker({
   visionDisabledReason = null,
   onToggle,
 }: SourcePickerProps): React.JSX.Element {
+  const { t } = useI18n();
   const visibleSources = SOURCE_OPTIONS;
   const isEnabled = (key: ModalityKey): boolean =>
     key === 'description' || key === 'category'
@@ -246,27 +235,30 @@ function SourcePicker({
     <div className="source-picker">
       {!compact && (
         <div className="source-picker-header">
-          <span>Sources</span>
+          <span>{t('sources.header')}</span>
           <span>
             {activeCount === 0
-              ? 'Select at least 1'
-              : `${activeCount} of ${visibleSources.length} active`}
+              ? t('sources.selectAtLeastOne')
+              : t('sources.activeCount', { active: activeCount, total: visibleSources.length })}
           </span>
         </div>
       )}
       <div
         className="source-chips"
         role="group"
-        aria-label={`${ariaLabelPrefix} sources`}
+        aria-label={t('sources.aria', { prefix: ariaLabelPrefix })}
       >
         {visibleSources.map((src) => {
           const active = isEnabled(src.key);
           const isDisabled = src.key === 'visual' && !visionAvailable;
           const effectiveActive = !isDisabled && active;
+          const srcTitle = t(src.titleKey);
           const tooltipText = isDisabled
-            ? (visionDisabledReason ??
-              'Enable a visual Smart AI model (Recommended or High Precision) in Dashboard → Smart AI for vision recognition.')
-            : `${src.title} (${active ? 'on' : 'off'})`;
+            ? (visionDisabledReason ?? t('vision.disabled.textOnly'))
+            : t('sources.tooltipState', {
+                title: srcTitle,
+                state: active ? t('action.on') : t('action.off'),
+              });
           return (
             <span
               key={src.key}
@@ -287,7 +279,7 @@ function SourcePicker({
                 }}
               >
                 <UiIcon name={src.icon} size={11} />
-                <span>{src.label}</span>
+                <span>{t(src.labelKey)}</span>
               </button>
             </span>
           );
@@ -319,6 +311,7 @@ function ThresholdPicker({
   onChange,
   onCommit,
 }: ThresholdPickerProps): React.JSX.Element {
+  const { t } = useI18n();
   const activePresetKey = getSensitivityPresetKey(threshold);
   const clampedSliderVal = Math.max(SLIDER_MIN, Math.min(SLIDER_MAX, threshold));
   const pct = Math.round(threshold * 100);
@@ -328,31 +321,37 @@ function ThresholdPicker({
       <div className="threshold-picker">
         {!compact && (
           <div className="threshold-picker-header">
-            <span>Sensitivity</span>
-            <span>{SENSITIVITY_PRESETS.find((p) => p.key === activePresetKey)?.hint}</span>
+            <span>{t('threshold.sensitivity')}</span>
+            <span>{t(`sensitivity.${activePresetKey}.hint`)}</span>
           </div>
         )}
         <div
           className={`segmented ${compact ? 'segmented--sm' : ''}`}
           role="group"
-          aria-label={`${ariaLabelPrefix} sensitivity`}
+          aria-label={t('threshold.aria', { prefix: ariaLabelPrefix })}
         >
           {SENSITIVITY_PRESETS.map((preset) => {
             const active = activePresetKey === preset.key;
+            const presetLabel = t(`sensitivity.${preset.key}.label`);
+            const presetHint = t(`sensitivity.${preset.key}.hint`);
             return (
               <button
                 key={preset.key}
                 type="button"
                 className={`segmented-btn ${active ? 'segmented-btn--active' : ''}`}
                 aria-pressed={active}
-                title={`${preset.label} (${Math.round(preset.value * 100)}%) — ${preset.hint}`}
+                title={t('threshold.presetTitle', {
+                  label: presetLabel,
+                  pct: Math.round(preset.value * 100),
+                  hint: presetHint,
+                })}
                 onClick={() => {
                   onChange(preset.value);
                   onCommit?.(preset.value);
                 }}
               >
                 <UiIcon name={SENSITIVITY_ICONS[preset.key]} size={compact ? 11 : 12} />
-                <span>{preset.label}</span>
+                <span>{presetLabel}</span>
               </button>
             );
           })}
@@ -365,7 +364,7 @@ function ThresholdPicker({
     <div className="threshold-picker">
       <div className="threshold-slider-row">
         <span className="muted" style={{ fontSize: 11, flexShrink: 0 }}>
-          {compact ? 'Threshold' : 'Match threshold'}
+          {compact ? t('threshold.compactLabel') : t('threshold.fullLabel')}
         </span>
         <input
           type="range"
@@ -374,7 +373,7 @@ function ThresholdPicker({
           max={SLIDER_MAX}
           step={SLIDER_STEP}
           value={clampedSliderVal}
-          aria-label={`${ariaLabelPrefix} threshold`}
+          aria-label={t('threshold.sliderAria', { prefix: ariaLabelPrefix })}
           onChange={(e) => {
             const next = parseFloat(e.target.value);
             if (Number.isFinite(next)) {
@@ -420,9 +419,82 @@ function ThresholdPicker({
 
 type PopupTabKey = 'my-rules' | 'new-rule' | 'builtin';
 
+const POPUP_NAMESPACES = ['common', 'popup'] as const;
+
 export function PopupApp(): React.JSX.Element {
-  const { resolvedTheme, toggleTheme } = useUiTheme();
+  const hasProvider = useHasI18nProvider();
   const [snapshot, setSnapshot] = useState<UiSnapshotResponse | null>(null);
+  const [localPref, setLocalPref] = useState<LocalePreference | undefined>(undefined);
+  const lastServerLangRef = useRef<LocalePreference | undefined>(undefined);
+  const lastLocalWriteAtRef = useRef(0);
+
+  const handleLocalLanguageChange = useCallback((next: LocalePreference) => {
+    lastLocalWriteAtRef.current = Date.now();
+    lastServerLangRef.current = next;
+    setLocalPref(next);
+  }, []);
+
+  const refresh = useCallback(async () => {
+    try {
+      const data = await fetchUiSnapshot();
+      setSnapshot(data);
+      const serverLang = data.settings.language;
+      if (
+        serverLang !== lastServerLangRef.current &&
+        Date.now() - lastLocalWriteAtRef.current > 2500
+      ) {
+        lastServerLangRef.current = serverLang;
+        setLocalPref(serverLang);
+      }
+    } catch {
+      // Extension background initializing
+    }
+  }, []);
+
+  const effectivePref = localPref ?? snapshot?.settings.language;
+
+  if (hasProvider) {
+    return (
+      <PopupAppInner
+        snapshot={snapshot}
+        setSnapshot={setSnapshot}
+        refresh={refresh}
+        onLanguageChange={handleLocalLanguageChange}
+      />
+    );
+  }
+
+  return (
+    <I18nProvider
+      namespaces={POPUP_NAMESPACES}
+      preference={effectivePref}
+      onPreferenceChange={handleLocalLanguageChange}
+    >
+      <PopupAppInner
+        snapshot={snapshot}
+        setSnapshot={setSnapshot}
+        refresh={refresh}
+        onLanguageChange={handleLocalLanguageChange}
+      />
+    </I18nProvider>
+  );
+}
+
+interface PopupAppInnerProps {
+  snapshot: UiSnapshotResponse | null;
+  setSnapshot: React.Dispatch<React.SetStateAction<UiSnapshotResponse | null>>;
+  refresh: () => Promise<void>;
+  onLanguageChange: (next: LocalePreference) => void;
+}
+
+function PopupAppInner({
+  snapshot,
+  setSnapshot,
+  refresh,
+  onLanguageChange,
+}: PopupAppInnerProps): React.JSX.Element {
+  const { t } = useI18n();
+  const { resolvedTheme, toggleTheme } = useUiTheme();
   const [acceptingConsent, setAcceptingConsent] = useState(false);
   const [activeTab, setActiveTab] = useState<PopupTabKey>('my-rules');
   const [quickType, setQuickType] = useState<RuleType>('filter');
@@ -442,15 +514,6 @@ export function PopupApp(): React.JSX.Element {
   const draftThresholdsRef = useRef<Record<string, number>>({});
   const commitTimersRef = useRef<Map<string, number>>(new Map());
   const lastCommittedRef = useRef<Map<string, number>>(new Map());
-
-  const refresh = useCallback(async () => {
-    try {
-      const data = await fetchUiSnapshot();
-      setSnapshot(data);
-    } catch {
-      // Extension background initializing
-    }
-  }, []);
 
   useEffect(() => {
     void refresh();
@@ -488,13 +551,16 @@ export function PopupApp(): React.JSX.Element {
           prev.visual === res.anyVisual ? prev : { ...prev, visual: res.anyVisual }
         );
         if (!res.anyVisual) {
-          setQuickVisualHint('Thumbnails auto-off for non-visual topic');
+          setQuickVisualHint(t('visualHint.nonVisual'));
         } else {
           const nonVis = res.perKeyword.filter((p) => !p.visual).map((p) => p.keyword);
           const vis = res.perKeyword.filter((p) => p.visual).map((p) => p.keyword);
           if (nonVis.length > 0 && vis.length > 0) {
             setQuickVisualHint(
-              `Thumbnails active for ${vis.slice(0, 2).join(', ')} (skipping ${nonVis.slice(0, 2).join(', ')})`
+              t('visualHint.mixed', {
+                vis: vis.slice(0, 2).join(', '),
+                nonVis: nonVis.slice(0, 2).join(', '),
+              })
             );
           } else {
             setQuickVisualHint(null);
@@ -503,7 +569,7 @@ export function PopupApp(): React.JSX.Element {
       });
     }, 180);
     return () => window.clearTimeout(timer);
-  }, [quickKeywords]);
+  }, [quickKeywords, t]);
 
   const toggleMaster = async (enabled: boolean) => {
     await saveSettings({ masterEnabled: enabled });
@@ -745,7 +811,10 @@ export function PopupApp(): React.JSX.Element {
     });
     if (duplicate) {
       setQuickDuplicateWarning(
-        `A ${duplicate.type === 'filter' ? 'Hide' : 'Highlight'} rule with these keywords ("${duplicate.name}") already exists.`
+        t('duplicate.exists', {
+          type: duplicate.type === 'filter' ? t('action.hide') : t('action.highlight'),
+          name: duplicate.name,
+        })
       );
       return;
     }
@@ -800,7 +869,7 @@ export function PopupApp(): React.JSX.Element {
       <div className="popup-root">
         <div className="popup-body">
           <div className="card-soft muted" style={{ fontSize: 12, textAlign: 'center' }}>
-            Getting everything ready...
+            {t('app.loading')}
           </div>
         </div>
       </div>
@@ -815,6 +884,10 @@ export function PopupApp(): React.JSX.Element {
         busy={acceptingConsent}
         onAgree={handleAcceptConsent}
         onOpenFullScreen={openDashboardTab}
+        onLanguageChange={async (next) => {
+          onLanguageChange(next);
+          await refresh();
+        }}
       />
     );
   }
@@ -826,14 +899,15 @@ export function PopupApp(): React.JSX.Element {
   const advancedMode = settings.advancedMode;
   const enabledBuiltInCount = countEnabledBuiltInRules(settings);
   const visionState = snapshot
-    ? getVisionAvailability(settings, modelStatus)
+    ? getVisionAvailability(settings, modelStatus, t)
     : { available: true, disabledReason: null };
   const visionAvailable = visionState.available;
   const visionDisabledReason = visionState.disabledReason;
   const visionActive = visionAvailable;
+  const localizedBuiltInRules = getLocalizedBuiltInRules(t);
 
   const themeToggleLabel =
-    resolvedTheme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode';
+    resolvedTheme === 'dark' ? t('theme.toLight') : t('theme.toDark');
 
   return (
     <div className="popup-root">
@@ -845,8 +919,8 @@ export function PopupApp(): React.JSX.Element {
               target="_blank"
               rel="noopener noreferrer"
               className="brand-icon-link"
-              aria-label="Visit Picalu website (picalu.app)"
-              title="Visit Picalu website (picalu.app)"
+              aria-label={t('header.visitWebsite')}
+              title={t('header.visitWebsite')}
             >
               <BrandIcon
                 size={22}
@@ -855,7 +929,7 @@ export function PopupApp(): React.JSX.Element {
                 modelState={modelStatus.state}
               />
             </a>
-            <span>Picalu</span>
+            <span>{t('app.name')}</span>
             {advancedMode && modelStatus && (
               <span
                 className={`badge ${
@@ -867,10 +941,10 @@ export function PopupApp(): React.JSX.Element {
                 }`}
               >
                 {modelStatus.activeBackend === 'webgpu'
-                  ? 'WebGPU'
+                  ? t('header.backendWebgpu')
                   : modelStatus.activeBackend === 'wasm'
-                    ? 'WASM'
-                    : 'Keyword'}
+                    ? t('header.backendWasm')
+                    : t('header.backendKeyword')}
               </span>
             )}
           </div>
@@ -878,11 +952,11 @@ export function PopupApp(): React.JSX.Element {
           <div className="popup-header-actions">
             <label
               className="switch switch--power"
-              title={masterEnabled ? 'Pause Picalu' : 'Turn Picalu on'}
+              title={masterEnabled ? t('header.pausePicalu') : t('header.turnOnPicalu')}
             >
               <input
                 type="checkbox"
-                aria-label={masterEnabled ? 'Disable Picalu' : 'Enable Picalu'}
+                aria-label={masterEnabled ? t('header.disablePicalu') : t('header.enablePicalu')}
                 checked={masterEnabled}
                 onChange={(e) => void toggleMaster(e.target.checked)}
               />
@@ -894,24 +968,21 @@ export function PopupApp(): React.JSX.Element {
             </label>
             <button type="button" className="btn btn-sm" onClick={openDashboardTab}>
               <UiIcon name="layout-dashboard" size={13} />
-              <span>Dashboard</span>
+              <span>{t('header.dashboard')}</span>
             </button>
           </div>
         </div>
 
         {masterEnabled && modelStatus?.state === 'not_downloaded' && (
           <div className="banner banner-soft popup-setup-banner">
-            <span>
-              Word matching is ready! Set up Smart AI to also understand related topics and
-              thumbnails.
-            </span>
+            <span>{t('setupBanner.text')}</span>
             <button
               type="button"
               className="btn btn-sm btn-primary"
               onClick={openDashboardTab}
             >
               <UiIcon name="sparkles" size={13} />
-              <span>Set up Smart AI</span>
+              <span>{t('setupBanner.cta')}</span>
             </button>
           </div>
         )}
@@ -928,37 +999,40 @@ export function PopupApp(): React.JSX.Element {
             <div className="popup-download-header">
               <span>
                 {modelStatus.state === 'deleting'
-                  ? `Deleting downloaded models (${modelStatus.downloadProgress}%)...`
+                  ? t('download.deleting', { pct: modelStatus.downloadProgress })
                   : modelStatus.state === 'paused'
-                    ? `Smart AI download paused · ${modelStatus.downloadProgress}%`
+                    ? t('download.paused', { pct: modelStatus.downloadProgress })
                     : modelStatus.state === 'downloading'
-                      ? `Downloading Smart AI · ${modelStatus.downloadProgress}%`
-                      : `Getting Smart AI ready · ${modelStatus.downloadProgress}%`}
+                      ? t('download.downloading', { pct: modelStatus.downloadProgress })
+                      : t('download.loading', { pct: modelStatus.downloadProgress })}
               </span>
             </div>
             {modelStatus.downloadDetails && modelStatus.state !== 'deleting' && (() => {
               const loadingPhase = modelStatus.downloadDetails.phase ?? modelStatus.loadPhase;
               const loadingLabel =
                 loadingPhase === 'initializing_vision'
-                  ? 'Loading Vision AI'
+                  ? t('download.phaseVision')
                   : loadingPhase === 'warming_up'
-                    ? 'Finalizing Smart AI'
-                    : 'Loading Text AI';
+                    ? t('download.phaseWarmup')
+                    : t('download.phaseText');
               return (
                 <div className="popup-download-meta">
                   {formatCompactBytes(modelStatus.downloadDetails.loadedBytes)} /{' '}
                   {formatCompactBytes(modelStatus.downloadDetails.totalBytes)}
                   {modelStatus.state === 'downloading'
-                    ? ` · ${formatCompactSpeed(modelStatus.downloadDetails.speedBytesPerSec)} · ${formatCompactEta(modelStatus.downloadDetails.etaSeconds)}`
+                    ? ` · ${formatCompactSpeed(modelStatus.downloadDetails.speedBytesPerSec)} · ${formatCompactEta(modelStatus.downloadDetails.etaSeconds, t)}`
                     : modelStatus.state === 'paused'
-                      ? ` · ${modelStatus.downloadDetails.completedFiles}/${modelStatus.downloadDetails.totalFiles} files`
+                      ? ` · ${t('download.filesCount', {
+                          completed: modelStatus.downloadDetails.completedFiles,
+                          total: modelStatus.downloadDetails.totalFiles,
+                        })}`
                       : ` · ${loadingLabel}`}
                 </div>
               );
             })()}
             {!modelStatus.downloadDetails && modelStatus.state === 'loading' && (
               <div className="popup-download-meta">
-                {modelStatus.downloadFile || 'Loading local cache...'}
+                {modelStatus.downloadFile || t('download.loadingCache')}
               </div>
             )}
             <div className="progress-bar">
@@ -979,7 +1053,7 @@ export function PopupApp(): React.JSX.Element {
             {masterEnabled &&
               (modelStatus.state === 'loading' || modelStatus.state === 'downloading') && (
                 <div className="muted" style={{ fontSize: 11 }}>
-                  Video &amp; Shorts checks will start automatically once Smart AI is ready.
+                  {t('download.checksPauseNote')}
                 </div>
               )}
             {modelStatus.state !== 'deleting' && (
@@ -994,7 +1068,7 @@ export function PopupApp(): React.JSX.Element {
                       }
                     >
                       <UiIcon name="pause" size={12} />
-                      <span>Pause</span>
+                      <span>{t('action.pause')}</span>
                     </button>
                   )}
                 {modelStatus.state === 'paused' && (
@@ -1008,7 +1082,7 @@ export function PopupApp(): React.JSX.Element {
                     }
                   >
                     <UiIcon name="play" size={12} />
-                    <span>Resume</span>
+                    <span>{t('action.resume')}</span>
                   </button>
                 )}
                 <button
@@ -1019,7 +1093,7 @@ export function PopupApp(): React.JSX.Element {
                   }
                 >
                   <UiIcon name="x" size={12} />
-                  <span>Cancel</span>
+                  <span>{t('action.cancel')}</span>
                 </button>
               </div>
             )}
@@ -1029,9 +1103,9 @@ export function PopupApp(): React.JSX.Element {
         {pageStats ? (
           <div className="popup-stats-section">
             <div className="popup-stats-header">
-              <span className="field-label">This page</span>
+              <span className="field-label">{t('stats.thisPage')}</span>
               <span className="badge badge-neutral" style={{ fontSize: 10, padding: '1px 7px' }}>
-                {formatPageTypeLabel(pageStats.pageType)}
+                {formatPageTypeLabel(pageStats.pageType, t)}
               </span>
             </div>
             <div className={`stats-grid ${advancedMode ? 'stats-grid--4' : ''}`}>
@@ -1039,22 +1113,22 @@ export function PopupApp(): React.JSX.Element {
                 <div className="stat-value" style={{ color: 'var(--hide)' }}>
                   {pageStats.videosBlocked}
                 </div>
-                <div className="stat-label">Hidden</div>
+                <div className="stat-label">{t('stats.hidden')}</div>
               </div>
               <div className="stat-tile">
                 <div className="stat-value" style={{ color: 'var(--accent)' }}>
                   {pageStats.videosHighlighted}
                 </div>
-                <div className="stat-label">Highlighted</div>
+                <div className="stat-label">{t('stats.highlighted')}</div>
               </div>
               <div className="stat-tile">
                 <div className="stat-value">{pageStats.videosScanned}</div>
-                <div className="stat-label">Checked</div>
+                <div className="stat-label">{t('stats.checked')}</div>
               </div>
               {advancedMode && (
                 <div className="stat-tile">
                   <div className="stat-value">{pageStats.avgInferenceMs}ms</div>
-                  <div className="stat-label">Latency</div>
+                  <div className="stat-label">{t('stats.latency')}</div>
                 </div>
               )}
             </div>
@@ -1062,16 +1136,16 @@ export function PopupApp(): React.JSX.Element {
         ) : (
           <div className="card-soft popup-open-yt">
             <span className="muted" style={{ fontSize: 12 }}>
-              Live page stats appear on YouTube
+              {t('stats.openYtHint')}
             </span>
             <button type="button" className="btn btn-sm btn-primary" onClick={openYouTubeTab}>
               <UiIcon name="youtube" size={14} />
-              <span>Open YouTube</span>
+              <span>{t('stats.openYtBtn')}</span>
             </button>
           </div>
         )}
 
-        <div className="segmented popup-tabs" role="tablist" aria-label="Popup sections">
+        <div className="segmented popup-tabs" role="tablist" aria-label={t('tabs.aria')}>
           <button
             type="button"
             id="popup-tab-my-rules"
@@ -1084,7 +1158,7 @@ export function PopupApp(): React.JSX.Element {
             onClick={() => setActiveTab('my-rules')}
           >
             <UiIcon name="list-filter" size={12} />
-            <span>My Rules</span>
+            <span>{t('tabs.myRules')}</span>
             {snapshot.rules.length > 0 && (
               <span className="popup-tab-count">{snapshot.rules.length}</span>
             )}
@@ -1101,7 +1175,7 @@ export function PopupApp(): React.JSX.Element {
             onClick={() => setActiveTab('new-rule')}
           >
             <UiIcon name="plus" size={12} />
-            <span>New Rule</span>
+            <span>{t('tabs.newRule')}</span>
           </button>
           <button
             type="button"
@@ -1115,7 +1189,7 @@ export function PopupApp(): React.JSX.Element {
             onClick={() => setActiveTab('builtin')}
           >
             <UiIcon name="shield-check" size={12} />
-            <span>Built-in Rules</span>
+            <span>{t('tabs.builtin')}</span>
           </button>
         </div>
       </div>
@@ -1123,7 +1197,7 @@ export function PopupApp(): React.JSX.Element {
       <div className="popup-body">
         {!masterEnabled && (
           <div className="card-soft muted" style={{ fontSize: 12, textAlign: 'center' }}>
-            Paused right now. Flip the switch above whenever you want it back on.
+            {t('pausedBanner')}
           </div>
         )}
 
@@ -1136,7 +1210,9 @@ export function PopupApp(): React.JSX.Element {
           >
             <div className="popup-section-header">
               <span className="field-label">
-                My Rules {snapshot.rules.length > 0 ? `(${snapshot.rules.length})` : ''}
+                {snapshot.rules.length > 0
+                  ? t('myRules.headingCount', { count: snapshot.rules.length })
+                  : t('myRules.heading')}
               </span>
               {snapshot.rules.length > 0 && (
                 <button
@@ -1146,21 +1222,21 @@ export function PopupApp(): React.JSX.Element {
                   onClick={openDashboardTab}
                 >
                   <UiIcon name="pencil" size={11} />
-                  <span>Edit all</span>
+                  <span>{t('myRules.editAll')}</span>
                 </button>
               )}
             </div>
 
             {snapshot.rules.length === 0 ? (
               <div className="card-soft muted popup-empty-state">
-                <span>No rules added yet. Create a rule to hide or highlight topics on YouTube.</span>
+                <span>{t('myRules.empty')}</span>
                 <button
                   type="button"
                   className="btn btn-sm btn-primary"
                   onClick={() => setActiveTab('new-rule')}
                 >
                   <UiIcon name="plus" size={13} />
-                  <span>Create a rule</span>
+                  <span>{t('myRules.createFirst')}</span>
                 </button>
               </div>
             ) : (
@@ -1185,7 +1261,7 @@ export function PopupApp(): React.JSX.Element {
                       <form
                         key={rule.id}
                         className="rule-row rule-row--stack rule-row--editing"
-                        aria-label={`Edit ${rule.name}`}
+                        aria-label={t('edit.formAria', { name: rule.name })}
                         onSubmit={(e) => void handleInlineEditSave(e, rule)}
                         onKeyDown={(e) => {
                           if (e.key === 'Escape') {
@@ -1197,14 +1273,14 @@ export function PopupApp(): React.JSX.Element {
                         <div className="rule-edit-header">
                           <span className="rule-edit-heading">
                             <UiIcon name="pencil" size={12} />
-                            <span>Edit topic</span>
+                            <span>{t('edit.heading')}</span>
                           </span>
                           <button
                             type="button"
                             className="btn btn-ghost btn-icon"
                             onClick={cancelEditingRule}
-                            title="Cancel editing"
-                            aria-label={`Cancel editing ${rule.name}`}
+                            title={t('edit.cancelTitle')}
+                            aria-label={t('edit.cancelAria', { name: rule.name })}
                           >
                             <UiIcon name="x" size={13} />
                           </button>
@@ -1232,7 +1308,7 @@ export function PopupApp(): React.JSX.Element {
                             }
                           >
                             <UiIcon name="eye-off" size={12} />
-                            <span>Hide</span>
+                            <span>{t('action.hide')}</span>
                           </button>
                           <button
                             type="button"
@@ -1253,14 +1329,14 @@ export function PopupApp(): React.JSX.Element {
                             }
                           >
                             <UiIcon name="sparkles" size={12} />
-                            <span>Highlight</span>
+                            <span>{t('action.highlight')}</span>
                           </button>
                         </div>
 
                         <input
                           className="input input--sm"
-                          placeholder="Rule label (optional)"
-                          aria-label={`Edit ${rule.name} label`}
+                          placeholder={t('edit.labelPlaceholder')}
+                          aria-label={t('edit.labelAria', { name: rule.name })}
                           value={editDraft.name}
                           onChange={(e) =>
                             setEditDraft((prev) => (prev ? { ...prev, name: e.target.value } : prev))
@@ -1269,8 +1345,8 @@ export function PopupApp(): React.JSX.Element {
 
                         <input
                           className="input input--sm"
-                          placeholder="Keywords, phrases, or channels (comma-separated)"
-                          aria-label={`Edit ${rule.name} keywords`}
+                          placeholder={t('edit.keywordsPlaceholder')}
+                          aria-label={t('edit.keywordsAria', { name: rule.name })}
                           value={editDraft.keywordsText}
                           onChange={(e) =>
                             setEditDraft((prev) =>
@@ -1284,7 +1360,7 @@ export function PopupApp(): React.JSX.Element {
                           compact
                           threshold={editDraft.threshold}
                           advancedMode={advancedMode}
-                          ariaLabelPrefix={`Edit ${rule.name}`}
+                          ariaLabelPrefix={t('edit.ariaPrefix', { name: rule.name })}
                           onChange={(val) =>
                             setEditDraft((prev) => (prev ? { ...prev, threshold: val } : prev))
                           }
@@ -1293,7 +1369,7 @@ export function PopupApp(): React.JSX.Element {
                         <SourcePicker
                           compact
                           modalities={editDraft.modalities}
-                          ariaLabelPrefix={`Edit ${rule.name}`}
+                          ariaLabelPrefix={t('edit.ariaPrefix', { name: rule.name })}
                           visionAvailable={visionAvailable}
                           visionDisabledReason={visionDisabledReason}
                           onToggle={(key, nextVal) =>
@@ -1311,7 +1387,7 @@ export function PopupApp(): React.JSX.Element {
                         {editDraft.type === 'highlighter' && (
                           <GlowColorPicker
                             color={editDraft.glowColor}
-                            ariaLabelPrefix={`Edit ${rule.name}`}
+                            ariaLabelPrefix={t('edit.ariaPrefix', { name: rule.name })}
                             onChange={(hex) =>
                               setEditDraft((prev) => (prev ? { ...prev, glowColor: hex } : prev))
                             }
@@ -1321,12 +1397,12 @@ export function PopupApp(): React.JSX.Element {
                         {advancedMode && (
                           <div className="rule-edit-surfaces">
                             <span className="muted" style={{ fontSize: 11 }}>
-                              Surfaces
+                              {t('edit.surfaces')}
                             </span>
                             <div
                               className="rule-edit-surface-grid"
                               role="group"
-                              aria-label={`Edit ${rule.name} surfaces`}
+                              aria-label={t('edit.surfacesAria', { name: rule.name })}
                             >
                               {visibleSurfaces.map((surf) => {
                                 const active = Boolean(editDraft.surfaces[surf.key]);
@@ -1348,7 +1424,7 @@ export function PopupApp(): React.JSX.Element {
                                     }
                                   >
                                     <UiIcon name={active ? 'check' : 'plus'} size={10} />
-                                    <span>{surf.label}</span>
+                                    <span>{t(surf.labelKey)}</span>
                                   </button>
                                 );
                               })}
@@ -1363,7 +1439,7 @@ export function PopupApp(): React.JSX.Element {
                             onClick={cancelEditingRule}
                           >
                             <UiIcon name="x" size={12} />
-                            <span>Cancel</span>
+                            <span>{t('action.cancel')}</span>
                           </button>
                           <button
                             type="submit"
@@ -1371,7 +1447,7 @@ export function PopupApp(): React.JSX.Element {
                             disabled={!canSaveEdit}
                           >
                             <UiIcon name="check" size={12} />
-                            <span>Save changes</span>
+                            <span>{t('action.saveChanges')}</span>
                           </button>
                         </div>
                       </form>
@@ -1392,7 +1468,7 @@ export function PopupApp(): React.JSX.Element {
                                 rule.type === 'filter' ? 'badge-hide' : 'badge-highlight'
                               }`}
                             >
-                              {rule.type === 'filter' ? 'Hide' : 'Highlight'}
+                              {rule.type === 'filter' ? t('action.hide') : t('action.highlight')}
                             </span>
                             <span
                               style={{
@@ -1420,8 +1496,8 @@ export function PopupApp(): React.JSX.Element {
                             type="button"
                             className="btn btn-ghost btn-icon"
                             onClick={() => startEditingRule(rule)}
-                            title="Edit rule"
-                            aria-label={`Edit ${rule.name}`}
+                            title={t('rule.editTitle')}
+                            aria-label={t('rule.editAria', { name: rule.name })}
                           >
                             <UiIcon name="pencil" size={13} />
                           </button>
@@ -1429,8 +1505,8 @@ export function PopupApp(): React.JSX.Element {
                             type="button"
                             className="btn btn-ghost btn-icon"
                             onClick={() => void deleteRule(rule.id)}
-                            title="Remove"
-                            aria-label={`Remove ${rule.name}`}
+                            title={t('action.remove')}
+                            aria-label={t('rule.removeAria', { name: rule.name })}
                           >
                             <UiIcon name="trash" size={13} />
                           </button>
@@ -1477,7 +1553,7 @@ export function PopupApp(): React.JSX.Element {
               onSubmit={(e) => void handleQuickAdd(e)}
             >
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                <strong style={{ fontSize: 13 }}>New Rule</strong>
+                <strong style={{ fontSize: 13 }}>{t('newRule.heading')}</strong>
                 {snapshot?.activeWatchContext && (
                   <button
                     type="button"
@@ -1487,7 +1563,7 @@ export function PopupApp(): React.JSX.Element {
                     title={snapshot.activeWatchContext.title}
                   >
                     <UiIcon name="video" size={12} />
-                    <span>+ From this video</span>
+                    <span>{t('newRule.fromVideo')}</span>
                   </button>
                 )}
               </div>
@@ -1502,7 +1578,7 @@ export function PopupApp(): React.JSX.Element {
                   }}
                 >
                   <UiIcon name="eye-off" size={13} />
-                  <span>Hide topic</span>
+                  <span>{t('newRule.hideTopic')}</span>
                 </button>
                 <button
                   type="button"
@@ -1515,14 +1591,14 @@ export function PopupApp(): React.JSX.Element {
                   }}
                 >
                   <UiIcon name="sparkles" size={13} />
-                  <span>Highlight topic</span>
+                  <span>{t('newRule.highlightTopic')}</span>
                 </button>
               </div>
 
               {advancedMode && (
                 <input
                   className="input"
-                  placeholder="Custom rule label (optional)"
+                  placeholder={t('newRule.labelPlaceholder')}
                   value={quickName}
                   onChange={(e) => setQuickName(e.target.value)}
                 />
@@ -1532,8 +1608,8 @@ export function PopupApp(): React.JSX.Element {
                 className="input"
                 placeholder={
                   quickType === 'filter'
-                    ? 'e.g. spoilers, politics, spiders'
-                    : 'e.g. woodworking, coding, jazz'
+                    ? t('newRule.keywordsHidePlaceholder')
+                    : t('newRule.keywordsHighlightPlaceholder')
                 }
                 value={quickKeywords}
                 onChange={(e) => {
@@ -1546,13 +1622,13 @@ export function PopupApp(): React.JSX.Element {
               <ThresholdPicker
                 threshold={quickThreshold}
                 advancedMode={advancedMode}
-                ariaLabelPrefix="New topic"
+                ariaLabelPrefix={t('newRule.ariaPrefix')}
                 onChange={setQuickThreshold}
               />
 
               <SourcePicker
                 modalities={quickModalities}
-                ariaLabelPrefix="New topic"
+                ariaLabelPrefix={t('newRule.ariaPrefix')}
                 hint={visionAvailable ? quickVisualHint : null}
                 visionAvailable={visionAvailable}
                 visionDisabledReason={visionDisabledReason}
@@ -1568,7 +1644,7 @@ export function PopupApp(): React.JSX.Element {
               {quickType === 'highlighter' && (
                 <GlowColorPicker
                   color={quickColor}
-                  ariaLabelPrefix="New topic"
+                  ariaLabelPrefix={t('newRule.ariaPrefix')}
                   onChange={setQuickColor}
                 />
               )}
@@ -1587,7 +1663,9 @@ export function PopupApp(): React.JSX.Element {
                 }
               >
                 <UiIcon name={quickType === 'filter' ? 'eye-off' : 'sparkles'} size={13} />
-                <span>{quickType === 'filter' ? 'Hide this topic' : 'Highlight this topic'}</span>
+                <span>
+                  {quickType === 'filter' ? t('newRule.submitHide') : t('newRule.submitHighlight')}
+                </span>
               </button>
             </form>
           </div>
@@ -1601,16 +1679,19 @@ export function PopupApp(): React.JSX.Element {
             className="popup-tab-panel"
           >
             <div className="popup-section-header">
-              <span className="field-label">Built-in Rules</span>
+              <span className="field-label">{t('builtin.heading')}</span>
               <span
                 className={`badge ${enabledBuiltInCount > 0 ? 'badge-highlight' : 'badge-neutral'}`}
               >
-                {enabledBuiltInCount}/{BUILT_IN_RULES.length} active
+                {t('builtin.activeCount', {
+                  enabled: enabledBuiltInCount,
+                  total: BUILT_IN_RULES.length,
+                })}
               </span>
             </div>
 
             <div id="popup-builtin-rules" className="popup-builtin-list">
-              {BUILT_IN_RULES.map((def) => {
+              {localizedBuiltInRules.map((def) => {
                 const enabled = isBuiltInRuleEnabled(def, settings);
                 const showVisionNote = def.engineKind === 'hybrid' && enabled && !visionActive;
                 return (
@@ -1623,24 +1704,28 @@ export function PopupApp(): React.JSX.Element {
                               def.type === 'filter' ? 'badge-hide' : 'badge-highlight'
                             }`}
                           >
-                            {def.type === 'filter' ? 'Hide' : 'Highlight'}
+                            {def.type === 'filter' ? t('action.hide') : t('action.highlight')}
                           </span>
-                          <span>{def.name}</span>
+                          <span>{def.localizedName}</span>
                           <span className="badge badge-neutral builtin-surface-badge">
-                            {def.popupSurfaceLabel}
+                            {def.localizedPopupSurfaceLabel}
                           </span>
                         </div>
                         <div className="rule-row-keywords" style={{ whiteSpace: 'normal' }}>
-                          {def.shortDescription}
+                          {def.localizedShortDescription}
                         </div>
                       </div>
                       <label
                         className="switch"
-                        title={enabled ? `Disable ${def.name}` : `Enable ${def.name}`}
+                        title={
+                          enabled
+                            ? t('builtin.toggleDisable', { name: def.localizedName })
+                            : t('builtin.toggleEnable', { name: def.localizedName })
+                        }
                       >
                         <input
                           type="checkbox"
-                          aria-label={def.name}
+                          aria-label={def.localizedName}
                           checked={enabled}
                           onChange={(e) => void toggleBuiltInRule(def.settingKey, e.target.checked)}
                         />
@@ -1648,10 +1733,7 @@ export function PopupApp(): React.JSX.Element {
                       </label>
                     </div>
                     {showVisionNote && (
-                      <div className="builtin-ai-note">
-                        18+ flags &amp; text active now — enable Visual Smart AI in Dashboard to also
-                        screen thumbnails &amp; Watch frames.
-                      </div>
+                      <div className="builtin-ai-note">{t('builtin.visionNote')}</div>
                     )}
                   </div>
                 );
@@ -1671,16 +1753,25 @@ export function PopupApp(): React.JSX.Element {
             />
             <span className="switch-track" />
           </span>
-          <span>Advanced mode</span>
+          <span>{t('footer.advancedMode')}</span>
         </label>
         <div className="popup-footer-meta">
+          <LanguageSelect
+            compact
+            placement="up"
+            className="lang-select--popup"
+            onChanged={async (next) => {
+              onLanguageChange(next);
+              await refresh();
+            }}
+          />
           <a
             href={REPO_URL}
             target="_blank"
             rel="noopener noreferrer"
             className="btn btn-sm btn-ghost btn-icon"
-            title="Open Picalu GitHub repository"
-            aria-label="Open Picalu GitHub repository"
+            title={t('footer.githubTitle')}
+            aria-label={t('footer.githubTitle')}
           >
             <UiIcon name="github" size={14} />
           </a>
@@ -1689,8 +1780,8 @@ export function PopupApp(): React.JSX.Element {
             target="_blank"
             rel="noopener noreferrer"
             className="btn btn-sm btn-ghost btn-icon"
-            title="Report a bug on GitHub Issues"
-            aria-label="Report a bug on GitHub Issues"
+            title={t('footer.issuesTitle')}
+            aria-label={t('footer.issuesTitle')}
           >
             <UiIcon name="bug" size={14} />
           </a>

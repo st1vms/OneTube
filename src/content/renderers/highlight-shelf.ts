@@ -1,3 +1,4 @@
+import { applyContentDir, getContentLocale, tc } from '../../shared/i18n/content-runtime';
 import { formatMatchReason } from '../../shared/match-reason';
 import type { RuleMatch, VideoCardInput, VideoEvaluationResult } from '../../shared/types';
 import {
@@ -728,12 +729,14 @@ export class HighlightShelfController {
     if (matchedHighlighters.length > 1) {
       const countPill = document.createElement('span');
       countPill.className = 'ytai-shelf-match-count';
-      countPill.textContent = `${matchedHighlighters.length} rules matched`;
+      countPill.textContent = tc('shelf.rulesMatchedCount', {
+        count: matchedHighlighters.length,
+      });
       reloc.footerEl.appendChild(countPill);
     }
     for (const hl of matchedHighlighters) {
       const pillColor = hl.glowColor || '#38bdf8';
-      const reason = formatMatchReason(hl);
+      const reason = formatMatchReason(hl, tc);
       const pill = document.createElement('span');
       pill.className = 'ytai-shelf-rule-pill';
       pill.setAttribute('data-ytai-rule-id', hl.ruleId);
@@ -991,8 +994,8 @@ export class HighlightShelfController {
     const menuBtn = document.createElement('button');
     menuBtn.type = 'button';
     menuBtn.className = 'ytai-shelf-menu-btn';
-    menuBtn.setAttribute('aria-label', 'Action menu');
-    menuBtn.title = 'More actions';
+    menuBtn.setAttribute('aria-label', tc('shelf.actionMenuAria'));
+    menuBtn.title = tc('shelf.moreActionsTitle');
     menuBtn.appendChild(createContentIcon('more-vertical', 15));
     menuBtn.addEventListener('click', (e) => {
       e.preventDefault();
@@ -1528,6 +1531,7 @@ export class HighlightShelfController {
       el.className = `ytai-shelf ${
         this.orientation === 'vertical' ? 'ytai-shelf--vertical' : 'ytai-shelf--horizontal'
       }`;
+      applyContentDir(el);
       el.addEventListener('wheel', this.handleShelfWheel, { passive: false });
 
       const header = document.createElement('div');
@@ -1537,7 +1541,7 @@ export class HighlightShelfController {
       const titleWrap = document.createElement('div');
       titleWrap.className = 'ytai-shelf-title';
       titleWrap.textContent =
-        this.orientation === 'vertical' ? 'Highlighted Up Next' : 'Highlighted for you';
+        this.orientation === 'vertical' ? tc('shelf.titleUpNext') : tc('shelf.titleForYou');
 
       const countBadge = document.createElement('span');
       countBadge.className = 'ytai-shelf-count';
@@ -1721,6 +1725,7 @@ export class HighlightShelfController {
     toast.setAttribute('data-ytai-role', 'highlight-toast');
     toast.setAttribute('role', 'status');
     toast.setAttribute('aria-live', 'polite');
+    applyContentDir(toast);
     isolateHoverEvents(toast);
 
     const jumpBtn = document.createElement('button');
@@ -1728,8 +1733,8 @@ export class HighlightShelfController {
     jumpBtn.className = 'ytai-highlight-toast-main';
     jumpBtn.title =
       this.orientation === 'vertical'
-        ? 'Jump to Highlighted Up Next'
-        : 'Jump to Highlighted for you';
+        ? tc('shelf.jumpToUpNext')
+        : tc('shelf.jumpToForYou');
     jumpBtn.addEventListener('click', (e) => {
       e.preventDefault();
       e.stopPropagation();
@@ -1746,7 +1751,7 @@ export class HighlightShelfController {
     const action = document.createElement('span');
     action.className = 'ytai-highlight-toast-action';
     const actionLabel = document.createElement('span');
-    actionLabel.textContent = 'View';
+    actionLabel.textContent = tc('shelf.view');
     action.append(actionLabel, createContentIcon('arrow-up', 12));
 
     jumpBtn.append(dot, label, action);
@@ -1754,8 +1759,8 @@ export class HighlightShelfController {
     const dismissBtn = document.createElement('button');
     dismissBtn.type = 'button';
     dismissBtn.className = 'ytai-highlight-toast-close';
-    dismissBtn.setAttribute('aria-label', 'Dismiss new highlighted results notification');
-    dismissBtn.title = 'Dismiss';
+    dismissBtn.setAttribute('aria-label', tc('shelf.dismissAria'));
+    dismissBtn.title = tc('shelf.dismiss');
     dismissBtn.appendChild(createContentIcon('x', 13));
     dismissBtn.addEventListener('click', (e) => {
       e.preventDefault();
@@ -1776,9 +1781,10 @@ export class HighlightShelfController {
 
   private syncToastContent(): void {
     if (!this.toastLabelEl) return;
+    if (this.toastEl) applyContentDir(this.toastEl);
     const count = this.unseenOffscreenIds.size;
     const text =
-      count === 1 ? '1 new highlighted result' : `${count} new highlighted results`;
+      count === 1 ? tc('shelf.newResultOne') : tc('shelf.newResultMany', { count });
     if (this.toastLabelEl.textContent !== text) {
       this.toastLabelEl.textContent = text;
     }
@@ -1788,10 +1794,10 @@ export class HighlightShelfController {
     if (this.toastActionEl) {
       const nextDir: 'up' | 'down' =
         this.getShelfOffscreenDirection() === 'below' ? 'down' : 'up';
-      if (this.toastArrowDirection !== nextDir) {
+      if (this.toastArrowDirection !== nextDir || this.toastActionEl.textContent !== tc('shelf.view')) {
         this.toastArrowDirection = nextDir;
         const actionLabel = document.createElement('span');
-        actionLabel.textContent = 'View';
+        actionLabel.textContent = tc('shelf.view');
         this.toastActionEl.replaceChildren(
           actionLabel,
           createContentIcon(nextDir === 'down' ? 'arrow-down' : 'arrow-up', 12)
@@ -1883,15 +1889,38 @@ export class HighlightShelfController {
 
   private syncToggleButton(): void {
     if (!this.toggleBtnEl) return;
-    if (this.toggleBtnCollapsedState === this.collapsed) return;
+    const expectedLocale = getContentLocale();
+    if (
+      this.toggleBtnCollapsedState === this.collapsed &&
+      this.toggleBtnEl.dataset.ytaiLocale === expectedLocale
+    ) {
+      return;
+    }
     this.toggleBtnCollapsedState = this.collapsed;
+    this.toggleBtnEl.dataset.ytaiLocale = expectedLocale;
     const labelEl = document.createElement('span');
-    labelEl.textContent = this.collapsed ? 'Expand' : 'Collapse';
+    labelEl.textContent = this.collapsed ? tc('shelf.expand') : tc('shelf.collapse');
     this.toggleBtnEl.setAttribute('aria-expanded', String(!this.collapsed));
     this.toggleBtnEl.replaceChildren(
       createContentIcon(this.collapsed ? 'chevron-down' : 'chevron-up', 13),
       labelEl
     );
+  }
+
+  public refreshLocale(): void {
+    if (this.shelfEl) {
+      applyContentDir(this.shelfEl);
+      const titleWrap = this.shelfEl.querySelector<HTMLElement>('.ytai-shelf-title');
+      if (titleWrap && this.countBadgeEl) {
+        const expectedTitle =
+          this.orientation === 'vertical' ? tc('shelf.titleUpNext') : tc('shelf.titleForYou');
+        titleWrap.replaceChildren(document.createTextNode(expectedTitle), this.countBadgeEl);
+      }
+    }
+    this.syncToggleButton();
+    if (this.toastVisible) {
+      this.syncToastContent();
+    }
   }
 
   private toggleCollapsed(): void {
@@ -2266,7 +2295,9 @@ export class HighlightShelfController {
     if (matchedHighlighters.length > 1) {
       const countPill = document.createElement('span');
       countPill.className = 'ytai-shelf-match-count';
-      countPill.textContent = `${matchedHighlighters.length} rules matched`;
+      countPill.textContent = tc('shelf.rulesMatchedCount', {
+        count: matchedHighlighters.length,
+      });
       thumbLink.appendChild(countPill);
     }
 
@@ -2274,10 +2305,10 @@ export class HighlightShelfController {
       const shortBadge = document.createElement('span');
       shortBadge.className = 'ytai-shelf-short-badge';
       shortBadge.setAttribute('data-ytai-role', 'short-badge');
-      shortBadge.setAttribute('aria-label', 'YouTube Short');
-      shortBadge.title = 'YouTube Short';
+      shortBadge.setAttribute('aria-label', tc('shelf.shortBadgeAria'));
+      shortBadge.title = tc('shelf.shortBadgeAria');
       const shortText = document.createElement('span');
-      shortText.textContent = 'Short';
+      shortText.textContent = tc('shelf.shortBadgeLabel');
       shortBadge.append(createContentIcon('play', 10), shortText);
       thumbLink.appendChild(shortBadge);
     }
@@ -2355,7 +2386,7 @@ export class HighlightShelfController {
       tagsRow.className = 'ytai-shelf-tags';
       for (const hl of matchedHighlighters) {
         const pillColor = hl.glowColor || '#38bdf8';
-        const reason = formatMatchReason(hl);
+        const reason = formatMatchReason(hl, tc);
         const pill = document.createElement('span');
         pill.className = 'ytai-shelf-rule-pill';
         pill.setAttribute('data-ytai-rule-id', hl.ruleId);

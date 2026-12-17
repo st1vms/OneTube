@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { useI18n } from '../../shared/i18n/react';
 import {
   getCpuOnlyModelGuidance,
   MODEL_CATALOG,
@@ -32,30 +33,6 @@ interface ModelsViewProps {
   onRefresh: () => Promise<void>;
 }
 
-const FRIENDLY_PACK_COPY: Record<
-  ModelPackId,
-  { title: string; summary: string; tag: string }
-> = {
-  'multilingual-lite': {
-    title: 'Recommended (Smart & Visual)',
-    summary:
-      'Understands titles, captions, thumbnails, and video scenes across 100+ languages (EmbeddingGemma + multilingual SigLIP 2).',
-    tag: 'Best for most computers',
-  },
-  'text-only-lite': {
-    title: 'Fast & Lightweight (Text Only)',
-    summary:
-      'Smallest download (~209 MB) for older laptops. Smart EmbeddingGemma matching on titles, channels, descriptions, and captions across 100+ languages.',
-    tag: 'Lowest memory',
-  },
-  'multilingual-balanced': {
-    title: 'High Precision (q8 Text + WebGPU Visual)',
-    summary:
-      'Higher-precision 8-bit EmbeddingGemma text AI + FP16 WebGPU (or q4 CPU fallback) SigLIP 2 visual scanning for maximum accuracy.',
-    tag: 'Highest precision',
-  },
-};
-
 function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return '0 MB';
   if (bytes < 1024 * 1024) {
@@ -72,13 +49,17 @@ function formatSpeed(bytesPerSec: number): string {
   return `${(bytesPerSec / (1024 * 1024)).toFixed(1)} MB/s`;
 }
 
-function formatEta(etaSeconds: number | null | undefined, state: ModelStatus['state']): string {
-  if (state === 'paused') return 'Paused';
-  if (state === 'loading') return 'Initializing';
+function formatEta(
+  etaSeconds: number | null | undefined,
+  state: ModelStatus['state'],
+  t: (k: string) => string
+): string {
+  if (state === 'paused') return t('models.eta.paused');
+  if (state === 'loading') return t('models.eta.loading');
   if (etaSeconds === null || etaSeconds === undefined || !Number.isFinite(etaSeconds)) {
-    return 'Calculating...';
+    return t('models.eta.calculating');
   }
-  if (etaSeconds <= 1) return 'Almost done';
+  if (etaSeconds <= 1) return t('models.eta.almostDone');
   if (etaSeconds < 60) return `~${Math.round(etaSeconds)}s`;
   const mins = Math.floor(etaSeconds / 60);
   const secs = Math.round(etaSeconds % 60);
@@ -87,48 +68,58 @@ function formatEta(etaSeconds: number | null | undefined, state: ModelStatus['st
 
 function formatDownloadPhaseLabel(
   phase: ModelDownloadPhase | undefined,
-  state: ModelStatus['state']
+  state: ModelStatus['state'],
+  t: (k: string) => string
 ): string {
-  if (state === 'paused') return 'Download paused — progress saved locally';
-  if (state === 'deleting') return 'Removing cached model files';
+  if (state === 'paused') return t('models.phase.paused');
+  if (state === 'deleting') return t('models.phase.deleting');
   switch (phase) {
     case 'preparing':
-      return 'Preparing Smart AI download...';
+      return t('models.phase.preparing');
     case 'paused':
-      return 'Download paused — progress saved locally';
+      return t('models.phase.paused');
     case 'verifying':
-      return 'Verifying cached files...';
+      return t('models.phase.verifying');
     case 'initializing_text':
-      return 'Initializing EmbeddingGemma text engine...';
+      return t('models.phase.initializingText');
     case 'initializing_vision':
-      return 'Initializing SigLIP 2 vision engine...';
+      return t('models.phase.initializingVision');
     case 'warming_up':
-      return 'Finalizing Smart AI runtime & rules...';
+      return t('models.phase.warmingUp');
     default:
-      return state === 'loading' ? 'Loading local AI runtime...' : 'Downloading model weights in parallel...';
+      return state === 'loading'
+        ? t('models.phase.loadingRuntime')
+        : t('models.phase.downloadingParallel');
   }
 }
 
-function fileStatusLabel(f: DownloadFileProgress): string {
+function fileStatusLabel(
+  f: DownloadFileProgress,
+  t: (k: string, p?: Record<string, string | number>) => string
+): string {
   switch (f.status) {
     case 'cached':
-      return 'Cached';
+      return t('models.fileStatus.cached');
     case 'done':
-      return 'Done';
+      return t('models.fileStatus.done');
     case 'downloading':
       return f.speedBytesPerSec && f.speedBytesPerSec > 0
         ? formatSpeed(f.speedBytesPerSec)
         : `${f.progress}%`;
     case 'paused':
-      return `Paused (${f.progress}%)`;
+      return t('models.fileStatus.paused', { pct: f.progress });
     case 'error':
-      return 'Error';
+      return t('models.fileStatus.error');
     default:
-      return 'Queued';
+      return t('models.fileStatus.queued');
   }
 }
 
-function friendlyStatusCopy(status: ModelStatus, aiEnabled: boolean): {
+function friendlyStatusCopy(
+  status: ModelStatus,
+  aiEnabled: boolean,
+  t: (k: string, p?: Record<string, string | number>) => string
+): {
   title: string;
   detail: string;
   badgeText: string;
@@ -136,17 +127,17 @@ function friendlyStatusCopy(status: ModelStatus, aiEnabled: boolean): {
 } {
   if (status.state === 'deleting') {
     return {
-      title: 'Deleting downloaded models...',
-      detail: status.downloadFile || 'Removing cached AI model weights from local browser storage.',
+      title: t('models.status.deletingTitle'),
+      detail: status.downloadFile || t('models.status.deletingDetail'),
       badgeText: `${status.downloadProgress}%`,
       badgeClass: 'badge-hide',
     };
   }
   if (!aiEnabled && status.state !== 'paused' && status.state !== 'downloading') {
     return {
-      title: 'Word matching only',
-      detail: 'Smart AI is turned off. Exact and similar keywords still work instantaneously.',
-      badgeText: 'Basic Mode',
+      title: t('models.status.aiOffTitle'),
+      detail: t('models.status.aiOffDetail'),
+      badgeText: t('models.status.aiOffBadge'),
       badgeClass: 'badge-neutral',
     };
   }
@@ -154,56 +145,56 @@ function friendlyStatusCopy(status: ModelStatus, aiEnabled: boolean): {
     case 'ready':
       return {
         title: status.visionReady
-          ? 'Smart AI is ready (Text + Visual)'
-          : 'Smart AI is ready (Text Only)',
+          ? t('models.status.readyBothTitle')
+          : t('models.status.readyTextTitle'),
         detail: status.warning
-          ? `Text AI is active, but visual scanning could not load: ${status.warning}`
-          : 'AI analysis runs on your device with no developer servers or tracking.',
-        badgeText: status.visionReady ? 'Text + Visual' : 'Ready',
+          ? t('models.status.readyWarningDetail', { warning: status.warning })
+          : t('models.status.readyDetail'),
+        badgeText: status.visionReady
+          ? t('models.status.readyBothBadge')
+          : t('models.status.readyTextBadge'),
         badgeClass: 'badge-success',
       };
     case 'downloading':
       return {
-        title: 'Downloading Smart AI...',
-        detail: 'Parallel resumable download — pause, resume, or cancel anytime without losing progress.',
+        title: t('models.status.downloadingTitle'),
+        detail: t('models.status.downloadingDetail'),
         badgeText: `${status.downloadProgress}%`,
         badgeClass: 'badge-highlight',
       };
     case 'paused':
       return {
-        title: 'Smart AI download paused',
-        detail: 'Progress is saved locally on your computer. Resume anytime or cancel to clear partial files.',
-        badgeText: `Paused · ${status.downloadProgress}%`,
+        title: t('models.status.pausedTitle'),
+        detail: t('models.status.pausedDetail'),
+        badgeText: t('models.status.pausedBadge', { pct: status.downloadProgress }),
         badgeClass: 'badge-warn',
       };
     case 'loading':
       return {
-        title: 'Switching / warming up Smart AI...',
-        detail: status.downloadFile || 'Loading local model files into memory.',
+        title: t('models.status.loadingTitle'),
+        detail: status.downloadFile || t('models.status.loadingDetail'),
         badgeText: `${Math.max(1, status.downloadProgress)}%`,
         badgeClass: 'badge-highlight',
       };
     case 'not_downloaded':
       return {
-        title: 'Smart AI is ready to set up',
-        detail:
-          'Word matching already works. Pick a mode below to download Smart AI once for visual and related-topic matching.',
-        badgeText: 'Not set up yet',
+        title: t('models.status.notDownloadedTitle'),
+        detail: t('models.status.notDownloadedDetail'),
+        badgeText: t('models.status.notDownloadedBadge'),
         badgeClass: 'badge-warn',
       };
     case 'error':
       return {
-        title: 'Smart AI ran into a snag',
-        detail:
-          'Word matching is still working normally. Click Retry Loading below or choose another mode.',
-        badgeText: 'Needs attention',
+        title: t('models.status.errorTitle'),
+        detail: t('models.status.errorDetail'),
+        badgeText: t('models.status.errorBadge'),
         badgeClass: 'badge-hide',
       };
     default:
       return {
-        title: 'Checking Smart AI...',
-        detail: 'One moment while we check your local files.',
-        badgeText: 'Checking',
+        title: t('models.status.checkingTitle'),
+        detail: t('models.status.checkingDetail'),
+        badgeText: t('models.status.checkingBadge'),
         badgeClass: 'badge-neutral',
       };
   }
@@ -216,6 +207,7 @@ export function ModelsView({
   advancedMode,
   onRefresh,
 }: ModelsViewProps): React.JSX.Element {
+  const { t } = useI18n();
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [filesExpanded, setFilesExpanded] = useState<boolean>(true);
   const [cacheFeedback, setCacheFeedback] = useState<{
@@ -297,7 +289,7 @@ export function ModelsView({
       await onRefresh();
       setCacheFeedback({
         kind: 'info',
-        text: 'Cleared cached video and topic embeddings.',
+        text: t('models.feedback.embeddingsCleared'),
       });
     } finally {
       setBusyAction(null);
@@ -313,23 +305,31 @@ export function ModelsView({
       if (res?.error) {
         setCacheFeedback({
           kind: 'warn',
-          text: `Could not completely clear downloaded models: ${res.error}`,
+          text: t('models.feedback.modelsPartialError', { error: res.error }),
         });
       } else if (res && res.deletedFiles > 0) {
         setCacheFeedback({
           kind: 'info',
-          text: `Deleted ${res.deletedFiles} downloaded model file${res.deletedFiles === 1 ? '' : 's'} (${formatBytes(res.freedBytes)} freed).`,
+          text:
+            res.deletedFiles === 1
+              ? t('models.feedback.modelsDeletedOne', { size: formatBytes(res.freedBytes) })
+              : t('models.feedback.modelsDeletedMany', {
+                  count: res.deletedFiles,
+                  size: formatBytes(res.freedBytes),
+                }),
         });
       } else {
         setCacheFeedback({
           kind: 'info',
-          text: 'Downloaded model cache is already empty (0 files).',
+          text: t('models.feedback.modelsAlreadyEmpty'),
         });
       }
     } catch (err) {
       setCacheFeedback({
         kind: 'warn',
-        text: `Failed to delete models: ${err instanceof Error ? err.message : String(err)}`,
+        text: t('models.feedback.modelsDeleteFailed', {
+          error: err instanceof Error ? err.message : String(err),
+        }),
       });
     } finally {
       setBusyAction(null);
@@ -341,7 +341,7 @@ export function ModelsView({
     MODEL_CATALOG['text-only-lite'],
     MODEL_CATALOG['multilingual-balanced'],
   ];
-  const statusCopy = friendlyStatusCopy(modelStatus, settings.aiEnabled);
+  const statusCopy = friendlyStatusCopy(modelStatus, settings.aiEnabled, t);
   const cpuGuidance = getCpuOnlyModelGuidance(modelStatus);
   const cachedPacks = modelStatus.cachedPacks ?? [];
   const cacheFileCount = modelStatus.cacheFileCount ?? 0;
@@ -359,16 +359,19 @@ export function ModelsView({
   const hasAnyInstalledPack = packs.some((p) => isPackInstalled(p.id));
   const packCardStates = packs.map((pack) => ({
     pack,
-    state: resolveModelPackCardState({
-      pack,
-      selectedPackId: settings.modelPack,
-      aiEnabled: settings.aiEnabled,
-      modelStatus,
-      isDeleting,
-      isModelBusy,
-      busyAction,
-      hasAnyInstalledPack,
-    }),
+    state: resolveModelPackCardState(
+      {
+        pack,
+        selectedPackId: settings.modelPack,
+        aiEnabled: settings.aiEnabled,
+        modelStatus,
+        isDeleting,
+        isModelBusy,
+        busyAction,
+        hasAnyInstalledPack,
+      },
+      t
+    ),
   }));
   const selectedPackCardState =
     packCardStates.find((entry) => entry.pack.id === settings.modelPack)?.state ??
@@ -386,7 +389,8 @@ export function ModelsView({
 
   const downloadDetails = modelStatus.downloadDetails;
   const activePack = MODEL_CATALOG[downloadDetails?.packId ?? modelStatus.modelPack];
-  const activePackCopy = FRIENDLY_PACK_COPY[activePack?.id ?? modelStatus.modelPack];
+  const activePackId = activePack?.id ?? modelStatus.modelPack;
+  const activePackTitle = activePack ? t(`modelPack.${activePackId}.title`) : t('models.packFallbackTitle');
   const showRichTransferPanel =
     modelStatus.state === 'downloading' ||
     modelStatus.state === 'paused' ||
@@ -424,20 +428,19 @@ export function ModelsView({
     <>
       <div className="section-header">
         <div className="section-header-top">
-          <h1 className="section-title">Smart AI</h1>
+          <h1 className="section-title">{t('models.title')}</h1>
           {advancedMode && (
             <div className="section-header-actions">
               <span className="badge badge-neutral">
-                Build:{' '}
-                {modelStatus.buildMode === 'bundled' ? 'Offline Bundled' : 'Chrome Web Store Slim'}
+                {t('models.buildLabel')}{' '}
+                {modelStatus.buildMode === 'bundled'
+                  ? t('models.buildBundled')
+                  : t('models.buildCws')}
               </span>
             </div>
           )}
         </div>
-        <p className="section-subtitle">
-          AI analysis runs on your device with no developer servers or tracking. Your rules and
-          activity history are never sent to the developer.
-        </p>
+        <p className="section-subtitle">{t('models.subtitle')}</p>
       </div>
 
       <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
@@ -457,8 +460,11 @@ export function ModelsView({
             </div>
             {advancedMode && (
               <div className="muted" style={{ fontSize: 11, marginTop: 4 }}>
-                Model: <code>{modelStatus.modelId}</code> · WebGPU:{' '}
-                {modelStatus.webgpuAvailable ? 'Supported' : 'Unavailable (WASM SIMD)'} · Active:{' '}
+                {t('models.tech.model')} <code>{modelStatus.modelId}</code> · {t('models.tech.webgpu')}{' '}
+                {modelStatus.webgpuAvailable
+                  ? t('models.tech.webgpuSupported')
+                  : t('models.tech.webgpuUnavailable')}{' '}
+                · {t('models.tech.active')}{' '}
                 <strong>
                   {modelStatus.activeBackend === 'wasm' &&
                   modelStatus.wasmThreads &&
@@ -468,17 +474,21 @@ export function ModelsView({
                   {modelStatus.textBackend &&
                   modelStatus.visionReady &&
                   modelStatus.textBackend !== modelStatus.activeBackend
-                    ? ` (Text: ${
+                    ? ` (${t('models.tech.text')} ${
                         modelStatus.textBackend === 'wasm' &&
                         modelStatus.wasmThreads &&
                         modelStatus.wasmThreads > 1
                           ? `wasm (${modelStatus.wasmThreads}T)`
                           : modelStatus.textBackend
-                      } · Vision: ${modelStatus.activeBackend})`
+                      } · ${t('models.tech.vision')} ${modelStatus.activeBackend})`
                     : ''}
                 </strong>{' '}
-                · Vision:{' '}
-                <strong>{modelStatus.visionReady ? 'Active' : 'Inactive'}</strong>
+                · {t('models.tech.visionLabel')}{' '}
+                <strong>
+                  {modelStatus.visionReady
+                    ? t('models.tech.visionActive')
+                    : t('models.tech.visionInactive')}
+                </strong>
               </div>
             )}
           </div>
@@ -490,10 +500,10 @@ export function ModelsView({
             <div className="download-header">
               <div className="download-title-group">
                 <strong style={{ fontSize: 13 }}>
-                  {activePackCopy?.title ?? 'Smart AI Pack'} · {modelStatus.downloadProgress}%
+                  {activePackTitle} · {modelStatus.downloadProgress}%
                 </strong>
                 <span className="muted" style={{ fontSize: 12 }}>
-                  {formatDownloadPhaseLabel(effectivePhase, modelStatus.state)}
+                  {formatDownloadPhaseLabel(effectivePhase, modelStatus.state, t)}
                   {modelStatus.downloadFile ? ` — ${modelStatus.downloadFile}` : ''}
                 </span>
               </div>
@@ -507,7 +517,7 @@ export function ModelsView({
                     onClick={() => void handlePauseDownload()}
                   >
                     <UiIcon name="pause" size={12} />
-                    <span>Pause</span>
+                    <span>{t('action.pause')}</span>
                   </button>
                 )}
                 {modelStatus.state === 'paused' && (
@@ -518,7 +528,7 @@ export function ModelsView({
                     onClick={() => void handleResumeDownload(downloadDetails?.packId ?? modelStatus.modelPack)}
                   >
                     <UiIcon name="play" size={12} />
-                    <span>Resume</span>
+                    <span>{t('action.resume')}</span>
                   </button>
                 )}
                 <button
@@ -528,12 +538,12 @@ export function ModelsView({
                   onClick={() => void handleCancelDownload()}
                 >
                   <UiIcon name="x" size={12} />
-                  <span>Cancel</span>
+                  <span>{t('models.cancel')}</span>
                 </button>
               </div>
             </div>
 
-            <div className="download-stepper" role="list" aria-label="Setup stages">
+            <div className="download-stepper" role="list" aria-label={t('models.stepperAria')}>
               <span
                 role="listitem"
                 className={`download-step ${
@@ -548,7 +558,7 @@ export function ModelsView({
                   name={stageDownloadDone ? 'check' : modelStatus.state === 'paused' ? 'pause' : 'download'}
                   size={11}
                 />
-                <span>1. Download Weights</span>
+                <span>{t('models.step1')}</span>
               </span>
               <span
                 role="listitem"
@@ -565,7 +575,7 @@ export function ModelsView({
                   size={11}
                   spin={stageTextActive}
                 />
-                <span>2. Load Text AI</span>
+                <span>{t('models.step2')}</span>
               </span>
               {hasVisionStage && (
                 <span
@@ -583,7 +593,7 @@ export function ModelsView({
                     size={11}
                     spin={stageVisionActive}
                   />
-                  <span>3. Load Vision AI</span>
+                  <span>{t('models.step3')}</span>
                 </span>
               )}
             </div>
@@ -609,76 +619,80 @@ export function ModelsView({
                   <div className="download-metric-tile">
                     <span className="download-metric-label">
                       <UiIcon name="download" size={11} />
-                      <span>Downloaded</span>
+                      <span>{t('models.metric.downloaded')}</span>
                     </span>
                     <span className="download-metric-value">
                       {isLoadingState && allBytesDownloaded
-                        ? `${formatBytes(downloadDetails.totalBytes)} cached`
+                        ? t('models.metric.cachedVal', { size: formatBytes(downloadDetails.totalBytes) })
                         : `${formatBytes(downloadDetails.loadedBytes)} / ${formatBytes(downloadDetails.totalBytes)}`}
                     </span>
                     <span className="download-metric-sub">
                       {isLoadingState && allBytesDownloaded
-                        ? '100% downloaded'
-                        : `${downloadedBytesPct}% complete`}
+                        ? t('models.metric.downloadedPct100')
+                        : t('models.metric.downloadedPct', { pct: downloadedBytesPct })}
                     </span>
                   </div>
 
                   <div className="download-metric-tile">
                     <span className="download-metric-label">
                       <UiIcon name="zap" size={11} />
-                      <span>Speed</span>
+                      <span>{t('models.metric.speed')}</span>
                     </span>
                     <span className="download-metric-value">
                       {modelStatus.state === 'paused'
-                        ? 'Paused'
+                        ? t('models.eta.paused')
                         : isLoadingState
-                          ? 'Local cache'
+                          ? t('models.metric.localCache')
                           : formatSpeed(downloadDetails.speedBytesPerSec)}
                     </span>
                     <span className="download-metric-sub">
                       {modelStatus.state === 'downloading'
-                        ? `${Math.max(1, downloadDetails.activeConnections)} parallel stream${downloadDetails.activeConnections === 1 ? '' : 's'}`
+                        ? Math.max(1, downloadDetails.activeConnections) === 1
+                          ? t('models.metric.parallelOne')
+                          : t('models.metric.parallelMany', {
+                              count: Math.max(1, downloadDetails.activeConnections),
+                            })
                         : modelStatus.state === 'paused'
-                          ? 'Saved on disk'
+                          ? t('models.metric.savedOnDisk')
                           : effectivePhase === 'initializing_vision'
-                            ? 'Loading Vision AI'
+                            ? t('models.metric.loadingVision')
                             : effectivePhase === 'warming_up'
-                              ? 'Finalizing rules'
-                              : 'Loading Text AI'}
+                              ? t('models.metric.finalizingRules')
+                              : t('models.metric.loadingText')}
                     </span>
                   </div>
 
                   <div className="download-metric-tile">
                     <span className="download-metric-label">
                       <UiIcon name="clock" size={11} />
-                      <span>Time Left</span>
+                      <span>{t('models.metric.timeLeft')}</span>
                     </span>
                     <span className="download-metric-value">
-                      {formatEta(downloadDetails.etaSeconds, modelStatus.state)}
+                      {formatEta(downloadDetails.etaSeconds, modelStatus.state, t)}
                     </span>
                     <span className="download-metric-sub">
                       {modelStatus.state === 'paused'
-                        ? 'Resume anytime'
+                        ? t('models.metric.resumeAnytime')
                         : isLoadingState
-                          ? 'Preparing runtime'
-                          : 'Estimated'}
+                          ? t('models.metric.preparingRuntime')
+                          : t('models.metric.estimated')}
                     </span>
                   </div>
 
                   <div className="download-metric-tile">
                     <span className="download-metric-label">
                       <UiIcon name="file-text" size={11} />
-                      <span>Files</span>
+                      <span>{t('models.metric.files')}</span>
                     </span>
                     <span className="download-metric-value">
                       {downloadDetails.completedFiles} / {downloadDetails.totalFiles}
                     </span>
                     <span className="download-metric-sub">
                       {downloadDetails.cachedFiles > 0
-                        ? `${downloadDetails.cachedFiles} from cache`
+                        ? t('models.metric.fromCache', { count: downloadDetails.cachedFiles })
                         : isLoadingState
-                          ? 'All files ready'
-                          : 'Hugging Face Hub'}
+                          ? t('models.metric.allFilesReady')
+                          : t('models.metric.hfHub')}
                     </span>
                   </div>
                 </div>
@@ -698,11 +712,14 @@ export function ModelsView({
                           className={`download-chevron ${filesExpanded ? 'download-chevron--open' : ''}`}
                         />
                         <span>
-                          File Breakdown ({downloadDetails.completedFiles}/{downloadDetails.totalFiles} ready)
+                          {t('models.filesBreakdown', {
+                            completed: downloadDetails.completedFiles,
+                            total: downloadDetails.totalFiles,
+                          })}
                         </span>
                       </span>
                       <span className="muted" style={{ fontSize: 11 }}>
-                        {filesExpanded ? 'Hide' : 'Show'}
+                        {filesExpanded ? t('models.filesHide') : t('models.filesShow')}
                       </span>
                     </button>
 
@@ -745,7 +762,7 @@ export function ModelsView({
                                     }`}
                                     style={{ padding: '1px 6px', fontSize: 10 }}
                                   >
-                                    {fileStatusLabel(file)}
+                                    {fileStatusLabel(file, t)}
                                   </span>
                                 </span>
                               </div>
@@ -794,7 +811,7 @@ export function ModelsView({
 
         {modelStatus.warning && (
           <div className="banner banner-warn">
-            <strong>Vision AI Notice:</strong> {modelStatus.warning}
+            <strong>{t('models.visionNoticePrefix')}</strong> {modelStatus.warning}
           </div>
         )}
 
@@ -810,7 +827,7 @@ export function ModelsView({
             }}
           >
             <div style={{ flex: '1 1 260px', minWidth: 0 }}>
-              <strong>Details:</strong> {modelStatus.error}
+              <strong>{t('models.errorDetailsPrefix')}</strong> {modelStatus.error}
             </div>
             {settings.aiEnabled && modelStatus.state === 'error' && (
               <button
@@ -821,7 +838,9 @@ export function ModelsView({
               >
                 <UiIcon name="refresh-cw" size={13} />
                 <span>
-                  {selectedPackCardState?.isInstalled ? 'Retry Loading' : 'Retry Download'}
+                  {selectedPackCardState?.isInstalled
+                    ? t('modelPack.btn.retryLoad')
+                    : t('modelPack.btn.retryDownload')}
                 </span>
               </button>
             )}
@@ -841,15 +860,15 @@ export function ModelsView({
             }}
           >
             <div>
-              <div style={{ fontWeight: 600, fontSize: 13 }}>Active Smart AI model</div>
+              <div style={{ fontWeight: 600, fontSize: 13 }}>{t('models.activeModelLabel')}</div>
               <div className="muted" style={{ fontSize: 12 }}>
-                Switch instantly between installed models or download another mode.
+                {t('models.activeModelDesc')}
               </div>
             </div>
             <select
               className="select"
               style={{ width: 'auto', minWidth: 260 }}
-              aria-label="Active Smart AI model"
+              aria-label={t('models.activeModelLabel')}
               value={settings.modelPack}
               disabled={isModelBusy || busyAction !== null}
               onChange={(e) => {
@@ -859,14 +878,11 @@ export function ModelsView({
                 }
               }}
             >
-              {packCardStates.map(({ pack, state: cardState }) => {
-                const copy = FRIENDLY_PACK_COPY[pack.id];
-                return (
-                  <option key={pack.id} value={pack.id}>
-                    {copy.title} ({cardState.dropdownSuffix})
-                  </option>
-                );
-              })}
+              {packCardStates.map(({ pack, state: cardState }) => (
+                <option key={pack.id} value={pack.id}>
+                  {t(`modelPack.${pack.id}.title`)} ({cardState.dropdownSuffix})
+                </option>
+              ))}
             </select>
           </div>
         )}
@@ -881,9 +897,9 @@ export function ModelsView({
           }}
         >
           <div>
-            <div style={{ fontWeight: 600, fontSize: 13 }}>Use Smart AI understanding</div>
+            <div style={{ fontWeight: 600, fontSize: 13 }}>{t('models.useSmartAiLabel')}</div>
             <div className="muted" style={{ fontSize: 12 }}>
-              Turn off if you only want simple exact-word matching.
+              {t('models.useSmartAiDesc')}
             </div>
           </div>
           <label className="switch">
@@ -900,27 +916,22 @@ export function ModelsView({
 
       <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-          <strong>Choose Smart AI Mode</strong>
+          <strong>{t('models.chooseModeTitle')}</strong>
           {hasAnyInstalledPack && (
             <span className="muted" style={{ fontSize: 12 }}>
-              Installed models switch locally without re-downloading
+              {t('models.installedSwitchHint')}
             </span>
           )}
         </div>
         {cpuGuidance.showNotice && (
           <div className="banner banner-soft" style={{ fontSize: 12, lineHeight: 1.45 }}>
             <div>
-              <strong>CPU-only device detected (WebGPU unavailable):</strong> Smart AI will run on
-              your CPU (WASM). For the fastest setup and smoothest browsing, we recommend{' '}
-              <strong>Fast &amp; Lightweight (Text Only, ~209 MB)</strong>.{' '}
-              <strong>Recommended (Smart &amp; Visual, ~572 MB)</strong> also works on CPU, though
-              thumbnail and frame scanning will take longer.
+              <strong>{t('models.cpuNoticeLead')}</strong> {t('models.cpuNoticeBody')}
             </div>
           </div>
         )}
         <div className="grid-2">
           {packCardStates.map(({ pack, state: cardState }) => {
-            const copy = FRIENDLY_PACK_COPY[pack.id];
             const {
               isSelected,
               isBundled,
@@ -958,26 +969,26 @@ export function ModelsView({
                       gap: 6,
                     }}
                   >
-                    <strong>{copy.title}</strong>
+                    <strong>{t(`modelPack.${pack.id}.title`)}</strong>
                     <span className="badge badge-neutral">~{pack.estimatedDownloadMb} MB</span>
                   </div>
                   <p className="muted" style={{ fontSize: 12, margin: '6px 0 8px' }}>
-                    {copy.summary}
+                    {t(`modelPack.${pack.id}.summary`)}
                   </p>
                   <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                    <span className="badge badge-highlight">{copy.tag}</span>
+                    <span className="badge badge-highlight">{t(`modelPack.${pack.id}.tag`)}</span>
                     {cpuGuidance.showNotice && pack.id === cpuGuidance.recommendedPackId && (
-                      <span className="badge badge-success">Best for CPU-only</span>
+                      <span className="badge badge-success">{t('models.bestForCpu')}</span>
                     )}
                     {statusBadge && (
                       <span className={`badge ${statusBadgeClass}`}>{statusBadge}</span>
                     )}
                     {isBundled ? (
-                      <span className="badge badge-success">Built-in Offline</span>
+                      <span className="badge badge-success">{t('models.builtInOffline')}</span>
                     ) : (
                       isInstalled && (
                         <span className="badge badge-success" title={installedBadgeTooltip}>
-                          Installed
+                          {t('models.installed')}
                         </span>
                       )
                     )}
@@ -1012,16 +1023,9 @@ export function ModelsView({
           }}
         >
           {modelStatus.buildMode === 'bundled'
-            ? 'This bundled build includes Smart AI model files locally and does not connect to Hugging Face. '
-            : <>Downloading a Smart AI pack connects directly to Hugging Face (
-                <code>huggingface.co</code> / <code>hf.co</code>) to fetch public ONNX model files
-                into browser storage. Hugging Face receives your IP address and standard browser
-                request headers—never your rules, YouTube data, or activity.{' '}
-              </>}
-          EmbeddingGemma-300M is provided under Google&apos;s Gemma Terms of Use (
-          <code>ai.google.dev/gemma/terms</code>) and Prohibited Use Policy (
-          <code>ai.google.dev/gemma/prohibited_use_policy</code>); SigLIP 2 Base is licensed under
-          Apache License 2.0.
+            ? t('models.disclosureBundled')
+            : t('models.disclosureCws')}{' '}
+          {t('models.disclosureTerms')}
         </div>
       </div>
 
@@ -1030,12 +1034,10 @@ export function ModelsView({
           <div style={{ flex: '1 1 280px' }}>
             <div className="request-policy-title">
               <UiIcon name="shield-check" size={16} />
-              <span>YouTube Requests &amp; Privacy</span>
+              <span>{t('models.requests.title')}</span>
             </div>
             <div className="muted" style={{ fontSize: 12, marginTop: 4, lineHeight: 1.45 }}>
-              Picalu relies on passive YouTube page data first, sends background card lookups
-              without cookies, only enriches visible cards, and applies automatic rate limits.
-              Tune how much background enrichment Picalu performs while you browse.
+              {t('models.requests.subtitle')}
             </div>
           </div>
           <span
@@ -1048,10 +1050,10 @@ export function ModelsView({
             }`}
           >
             {settings.pageDataOnlyMode
-              ? 'Page-Data Only'
+              ? t('models.requests.badgePageData')
               : settings.lowTrafficMode
-                ? 'Low-Traffic (Recommended)'
-                : 'Standard (Rate-Limited)'}
+                ? t('models.requests.badgeLowTraffic')
+                : t('models.requests.badgeStandard')}
           </span>
         </div>
 
@@ -1064,32 +1066,32 @@ export function ModelsView({
             <div className="request-toggle-top">
               <div style={{ flex: 1, minWidth: 0 }}>
                 <div className="request-toggle-heading">
-                  <span>Page-Data-Only mode</span>
+                  <span>{t('models.requests.pageDataTitle')}</span>
                   <span
                     className={`badge ${
                       settings.pageDataOnlyMode ? 'badge-success' : 'badge-neutral'
                     }`}
                   >
-                    {settings.pageDataOnlyMode ? 'No background lookups' : 'Off by default'}
+                    {settings.pageDataOnlyMode
+                      ? t('models.requests.pageDataActive')
+                      : t('models.requests.pageDataOff')}
                   </span>
                 </div>
                 <div className="muted" style={{ fontSize: 12, marginTop: 4, lineHeight: 1.45 }}>
-                  Stops all background <code>www.youtube.com</code> metadata and caption requests
-                  while browsing Feed, Search, Up Next, Shorts, and Watch, and automatically
-                  unregisters Picalu&apos;s header rule while enabled.
+                  {t('models.requests.pageDataDesc')}
                 </div>
               </div>
               <label
                 className="switch"
                 title={
                   settings.pageDataOnlyMode
-                    ? 'Disable Page-Data-Only mode'
-                    : 'Enable Page-Data-Only mode'
+                    ? t('models.requests.pageDataDisableTitle')
+                    : t('models.requests.pageDataEnableTitle')
                 }
               >
                 <input
                   type="checkbox"
-                  aria-label="Page-Data-Only mode"
+                  aria-label={t('models.requests.pageDataTitle')}
                   checked={Boolean(settings.pageDataOnlyMode)}
                   onChange={(e) => void updateSetting({ pageDataOnlyMode: e.target.checked })}
                 />
@@ -1101,27 +1103,16 @@ export function ModelsView({
               <div className="request-tradeoff-col">
                 <span className="request-tradeoff-label request-tradeoff-label--on">
                   <UiIcon name="check" size={11} />
-                  <span>Turn On when</span>
+                  <span>{t('models.requests.turnOnWhen')}</span>
                 </span>
-                <span>
-                  You want to stop background <code>www.youtube.com</code> lookups while browsing for
-                  the lowest network footprint, lowest rate-limit risk, and fastest scrolling.
-                  Picalu relies on data already loaded in the YouTube page (titles, channels, page
-                  snippets, Live &amp; 18+ badges, and Watch/Shorts metadata) and may still fetch
-                  thumbnails from <code>i.ytimg.com</code>, request captions for the video you are
-                  watching from within the YouTube page, and run Live Rule Sandbox lookups you start.
-                </span>
+                <span>{t('models.requests.pageDataOnBody')}</span>
               </div>
               <div className="request-tradeoff-col">
                 <span className="request-tradeoff-label request-tradeoff-label--off">
                   <UiIcon name="sliders" size={11} />
-                  <span>Turn Off when</span>
+                  <span>{t('models.requests.turnOffWhen')}</span>
                 </span>
-                <span>
-                  You want Picalu to look up full video descriptions, uploader tags, YouTube
-                  categories, and card captions for visible cards whenever YouTube&apos;s feed HTML
-                  does not include them.
-                </span>
+                <span>{t('models.requests.pageDataOffBody')}</span>
               </div>
             </div>
           </div>
@@ -1134,26 +1125,24 @@ export function ModelsView({
             <div className="request-toggle-top">
               <div style={{ flex: 1, minWidth: 0 }}>
                 <div className="request-toggle-heading">
-                  <span>Low-Traffic mode</span>
-                  <span className="badge badge-highlight">Recommended</span>
+                  <span>{t('models.requests.lowTrafficTitle')}</span>
+                  <span className="badge badge-highlight">{t('models.requests.recommended')}</span>
                 </div>
                 <div className="muted" style={{ fontSize: 12, marginTop: 4, lineHeight: 1.45 }}>
-                  Applies stricter pacing &amp; per-page budgets, scans 1 cover thumbnail per
-                  visible card instead of 4 keyframes, and skips secondary <code>/next</code>{' '}
-                  structured-info lookups on feed cards.
+                  {t('models.requests.lowTrafficDesc')}
                 </div>
               </div>
               <label
                 className="switch"
                 title={
                   settings.lowTrafficMode
-                    ? 'Disable Low-Traffic mode'
-                    : 'Enable Low-Traffic mode'
+                    ? t('models.requests.lowTrafficDisableTitle')
+                    : t('models.requests.lowTrafficEnableTitle')
                 }
               >
                 <input
                   type="checkbox"
-                  aria-label="Low-Traffic mode"
+                  aria-label={t('models.requests.lowTrafficTitle')}
                   checked={Boolean(settings.lowTrafficMode)}
                   onChange={(e) => void updateSetting({ lowTrafficMode: e.target.checked })}
                 />
@@ -1165,34 +1154,21 @@ export function ModelsView({
               <div className="request-tradeoff-col">
                 <span className="request-tradeoff-label request-tradeoff-label--on">
                   <UiIcon name="check" size={11} />
-                  <span>Turn On when</span>
+                  <span>{t('models.requests.turnOnWhen')}</span>
                 </span>
-                <span>
-                  You want the recommended balance of accuracy and minimal YouTube traffic—gentler
-                  background request pacing, lower bandwidth, and single-cover thumbnail scanning
-                  (<code>mqdefault.jpg</code>).
-                </span>
+                <span>{t('models.requests.lowTrafficOnBody')}</span>
               </div>
               <div className="request-tradeoff-col">
                 <span className="request-tradeoff-label request-tradeoff-label--off">
                   <UiIcon name="sliders" size={11} />
-                  <span>Turn Off when</span>
+                  <span>{t('models.requests.turnOffWhen')}</span>
                 </span>
-                <span>
-                  You want multi-frame thumbnail scanning (cover + 3 mid-video keyframes) and extra{' '}
-                  <code>/next</code> structured video info (attached Games, Shows, Locations, and
-                  Content-ID Music) on visible cards—still cookieless and rate-limited.
-                </span>
+                <span>{t('models.requests.lowTrafficOffBody')}</span>
               </div>
             </div>
 
             {settings.pageDataOnlyMode && (
-              <div className="request-policy-note muted">
-                While <strong>Page-Data-Only mode</strong> is On, background{' '}
-                <code>www.youtube.com</code> lookups are already disabled;{' '}
-                <strong>Low-Traffic mode</strong> still controls whether visual Smart AI scans 1
-                cover thumbnail or 4 keyframes from <code>i.ytimg.com</code>.
-              </div>
+              <div className="request-policy-note muted">{t('models.requests.bothOnNote')}</div>
             )}
           </div>
         </div>
@@ -1202,12 +1178,12 @@ export function ModelsView({
         <div className="grid-2">
           <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <strong>Hardware &amp; Sampling</strong>
-              <span className="badge badge-neutral">Advanced</span>
+              <strong>{t('models.hardware.title')}</strong>
+              <span className="badge badge-neutral">{t('guide.advancedBadge')}</span>
             </div>
 
             <div className="field">
-              <label className="field-label">Hardware Backend</label>
+              <label className="field-label">{t('models.hardware.backendLabel')}</label>
               <select
                 className="select"
                 value={settings.backendPreference}
@@ -1216,15 +1192,16 @@ export function ModelsView({
                   void updateSetting({ backendPreference: e.target.value as HardwareBackend })
                 }
               >
-                <option value="auto">Auto (WebGPU with WASM SIMD fallback)</option>
-                <option value="webgpu">Prefer WebGPU (GPU accelerated)</option>
-                <option value="wasm">Force WASM SIMD (CPU only)</option>
+                <option value="auto">{t('models.hardware.auto')}</option>
+                <option value="webgpu">{t('models.hardware.webgpu')}</option>
+                <option value="wasm">{t('models.hardware.wasm')}</option>
               </select>
             </div>
 
             <div className="field">
               <label className="field-label">
-                Watch Video Frame Sampling Rate: <strong>{settings.watchSampleFps} FPS</strong>
+                {t('models.hardware.fpsLabel')}{' '}
+                <strong>{t('models.hardware.fpsUnit', { fps: settings.watchSampleFps })}</strong>
               </label>
               <input
                 type="range"
@@ -1236,40 +1213,42 @@ export function ModelsView({
                   void updateSetting({ watchSampleFps: parseFloat(e.target.value) })
                 }
               />
-              <span className="field-hint">
-                0.5 FPS checks 1 video frame every 2 seconds; higher rates respond faster but use
-                more battery.
-              </span>
+              <span className="field-hint">{t('models.hardware.fpsHint')}</span>
             </div>
           </div>
 
           <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <strong>Local Cache &amp; Storage</strong>
-              <span className="badge badge-neutral">Advanced</span>
+              <strong>{t('models.cache.title')}</strong>
+              <span className="badge badge-neutral">{t('guide.advancedBadge')}</span>
             </div>
 
             <div style={{ display: 'flex', flexDirection: 'column', gap: 6, fontSize: 13 }}>
               <div>
-                Downloaded model files:{' '}
+                {t('models.cache.modelFiles')}{' '}
                 <strong>
-                  {cacheFileCount} file{cacheFileCount === 1 ? '' : 's'} (
-                  {formatBytes(cacheTotalBytes)})
+                  {cacheFileCount === 1
+                    ? t('models.cache.fileOne', { size: formatBytes(cacheTotalBytes) })
+                    : t('models.cache.fileMany', {
+                        count: cacheFileCount,
+                        size: formatBytes(cacheTotalBytes),
+                      })}
                 </strong>
               </div>
               <div>
-                Cached video embeddings: <strong>{cacheStats.cachedVideos}</strong> /{' '}
+                {t('models.cache.videoEmbeddings')} <strong>{cacheStats.cachedVideos}</strong> /{' '}
                 {settings.maxCachedVideos}
               </div>
               <div>
-                Cached topic embeddings: <strong>{cacheStats.cachedRules}</strong>
+                {t('models.cache.topicEmbeddings')} <strong>{cacheStats.cachedRules}</strong>
               </div>
               <div>
-                Stored activity entries: <strong>{cacheStats.logEntries}</strong> /{' '}
+                {t('models.cache.activityEntries')} <strong>{cacheStats.logEntries}</strong> /{' '}
                 {settings.maxLogEntries}
               </div>
               <div>
-                Diagnostic log events: <strong>{cacheStats.diagnosticLogEntries ?? 0}</strong> /{' '}
+                {t('models.cache.diagEvents')}{' '}
+                <strong>{cacheStats.diagnosticLogEntries ?? 0}</strong> /{' '}
                 {settings.maxDiagnosticEntries}
               </div>
             </div>
@@ -1277,7 +1256,7 @@ export function ModelsView({
             {isDeleting && (
               <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
                 <div className="muted" style={{ fontSize: 12 }}>
-                  {modelStatus.downloadFile || 'Deleting downloaded model files...'} (
+                  {modelStatus.downloadFile || t('models.cache.deletingFallback')} (
                   {modelStatus.downloadProgress}%)
                 </div>
                 <div className="progress-bar">
@@ -1314,7 +1293,9 @@ export function ModelsView({
                   spin={busyAction === 'embeddings'}
                 />
                 <span>
-                  {busyAction === 'embeddings' ? 'Clearing...' : 'Clear Embedding Cache'}
+                  {busyAction === 'embeddings'
+                    ? t('models.cache.clearing')
+                    : t('models.cache.clearEmbeddings')}
                 </span>
               </button>
               <button
@@ -1330,8 +1311,8 @@ export function ModelsView({
                 />
                 <span>
                   {isDeleting
-                    ? `Deleting (${modelStatus.downloadProgress}%)...`
-                    : 'Delete Downloaded Models'}
+                    ? t('models.cache.deletingModels', { pct: modelStatus.downloadProgress })
+                    : t('models.cache.deleteModels')}
                 </span>
               </button>
             </div>

@@ -204,6 +204,16 @@ const AD_ELEMENT_SELECTOR = [
   AD_STRUCTURAL_ELEMENT_SELECTOR,
   '[aria-label="Sponsored" i]',
   '[aria-label="Sponsorizzato" i]',
+  '[aria-label="Patrocinado" i]',
+  '[aria-label="Sponsorisé" i]',
+  '[aria-label="Anzeige" i]',
+  '[aria-label="Gesponsert" i]',
+  '[aria-label="スポンサー" i]',
+  '[aria-label="광고" i]',
+  '[aria-label="赞助" i]',
+  '[aria-label="贊助" i]',
+  '[aria-label="إعلان" i]',
+  '[aria-label="ממומן" i]',
 ].join(', ');
 
 const MIX_OR_COLLECTION_CARD_SELECTOR = [

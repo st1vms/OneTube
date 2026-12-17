@@ -88,6 +88,90 @@ function discoverBundledModels(modelsRoot) {
   return discovered;
 }
 
+function writeExtensionLocales(outDir) {
+  const catalogsRoot = path.join(SRC, 'shared', 'i18n', 'catalogs');
+  if (!fs.existsSync(catalogsRoot)) {
+    throw new Error(`[build] Missing i18n catalogs directory at ${catalogsRoot}`);
+  }
+
+  const localeDirs = fs
+    .readdirSync(catalogsRoot, { withFileTypes: true })
+    .filter((d) => d.isDirectory())
+    .map((d) => d.name)
+    .sort();
+
+  const contentCommonPrefixes = [
+    'app.name',
+    'action.',
+    'matchReason.',
+    'modality.',
+    'builtin.hideShortsAds.',
+    'builtin.hideNsfw.',
+  ];
+
+  const builtLocales = [];
+  for (const localeCode of localeDirs) {
+    const dir = path.join(catalogsRoot, localeCode);
+    const manifestPath = path.join(dir, 'manifest.json');
+    const commonPath = path.join(dir, 'common.json');
+    const contentPath = path.join(dir, 'content.json');
+    if (!fs.existsSync(manifestPath) || !fs.existsSync(commonPath) || !fs.existsSync(contentPath)) {
+      continue;
+    }
+
+    const manifestJson = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+    const extDescription = String(manifestJson.extDescription ?? '').trim();
+    const actionTitle = String(manifestJson.actionTitle ?? 'Picalu').trim() || 'Picalu';
+    if (!extDescription) {
+      throw new Error(`[build] Missing extDescription in ${manifestPath}`);
+    }
+    if (extDescription.length > 132) {
+      throw new Error(
+        `[build] Manifest description for ${localeCode} exceeds 132 characters (${extDescription.length})`
+      );
+    }
+
+    const chromeLocale = localeCode.replace(/-/g, '_');
+    const chromeLocaleDir = path.join(outDir, '_locales', chromeLocale);
+    fs.mkdirSync(chromeLocaleDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(chromeLocaleDir, 'messages.json'),
+      JSON.stringify(
+        {
+          extDescription: { message: extDescription },
+          actionTitle: { message: actionTitle },
+        },
+        null,
+        2
+      )
+    );
+
+    const commonJson = JSON.parse(fs.readFileSync(commonPath, 'utf8'));
+    const contentJson = JSON.parse(fs.readFileSync(contentPath, 'utf8'));
+    const mergedContentBundle = {};
+    for (const [k, v] of Object.entries(commonJson)) {
+      if (contentCommonPrefixes.some((p) => (p.endsWith('.') ? k.startsWith(p) : k === p))) {
+        mergedContentBundle[k] = v;
+      }
+    }
+    Object.assign(mergedContentBundle, contentJson);
+
+    const contentBundleDir = path.join(outDir, 'locales', localeCode);
+    fs.mkdirSync(contentBundleDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(contentBundleDir, 'content-bundle.json'),
+      JSON.stringify(mergedContentBundle)
+    );
+
+    builtLocales.push(localeCode);
+  }
+
+  if (!builtLocales.includes('en')) {
+    throw new Error('[build] Canonical English (en) locale catalog missing.');
+  }
+  return builtLocales;
+}
+
 function writeManifest(outDir, mode) {
   const hostPermissions = [
     'https://www.youtube.com/*',
@@ -101,20 +185,15 @@ function writeManifest(outDir, mode) {
     );
   }
 
-  const description =
-    'Filter and highlight YouTube videos with your own rules. AI runs on your device, with no developer servers or tracking.';
-  if (description.length > 132) {
-    throw new Error(`Manifest description exceeds 132 characters (${description.length})`);
-  }
-
   const manifest = {
     manifest_version: 3,
     name: 'Picalu',
     short_name: 'Picalu',
+    default_locale: 'en',
     version: MANIFEST_VERSION,
     ...(MANIFEST_VERSION !== APP_VERSION ? { version_name: APP_VERSION } : {}),
     minimum_chrome_version: '116',
-    description,
+    description: '__MSG_extDescription__',
     icons: {
       16: 'icons/icon16.png',
       32: 'icons/icon32.png',
@@ -122,7 +201,7 @@ function writeManifest(outDir, mode) {
       128: 'icons/icon128.png',
     },
     action: {
-      default_title: 'Picalu',
+      default_title: '__MSG_actionTitle__',
       default_popup: 'ui/popup/index.html',
       default_icon: {
         16: 'icons/icon16.png',
@@ -339,6 +418,8 @@ async function runBuild() {
   }
 
   writeManifest(OUT_DIR, modeArg);
+  const builtLocales = writeExtensionLocales(OUT_DIR);
+  console.log(`[build] Generated _locales & content bundles for ${builtLocales.length} locale(s)`);
   fs.writeFileSync(
     path.join(OUT_DIR, 'build-meta.json'),
     JSON.stringify(
@@ -347,6 +428,7 @@ async function runBuild() {
         mode: modeArg,
         builtAt: new Date().toISOString(),
         bundledModels,
+        locales: builtLocales,
       },
       null,
       2

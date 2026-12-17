@@ -1,3 +1,4 @@
+import { isLocalePreference } from './i18n/locales';
 import {
   DEFAULT_RULE_THRESHOLD,
   DEFAULT_SETTINGS,
@@ -223,7 +224,11 @@ export async function appendRulesAtomic(newRules: Rule[]): Promise<Rule[]> {
 export async function getSettings(): Promise<ExtensionSettings> {
   const data = await chrome.storage.local.get(STORAGE_KEYS.SETTINGS);
   const raw = data[STORAGE_KEYS.SETTINGS] as Partial<ExtensionSettings> | undefined;
-  return { ...DEFAULT_SETTINGS, ...(raw ?? {}) };
+  return {
+    ...DEFAULT_SETTINGS,
+    ...(raw ?? {}),
+    language: isLocalePreference(raw?.language) ? raw.language : DEFAULT_SETTINGS.language,
+  };
 }
 
 export async function saveSettings(patch: Partial<ExtensionSettings>): Promise<ExtensionSettings> {

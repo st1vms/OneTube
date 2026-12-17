@@ -10,6 +10,7 @@ import {
   type SimWatchVideo,
 } from '../data/site-content';
 import { EyeOffIcon, PlayIcon, SparklesIcon } from './Icons';
+import { useWebsiteI18n } from '../useWebsiteI18n';
 
 type SurfaceTab = 'feed' | 'shorts' | 'watch';
 
@@ -63,7 +64,13 @@ function matchesTarget(target: MatchableItem, rule: SimRule): boolean {
 }
 
 export function InteractiveSimulator(): React.JSX.Element {
+  const { t } = useWebsiteI18n();
   const [surface, setSurface] = useState<SurfaceTab>('feed');
+
+  const getRuleLabel = (rule: SimRule) =>
+    rule.custom ? rule.label : t(`sim.rule.${rule.id}.label`);
+  const getRuleNote = (rule: SimRule) =>
+    rule.builtinNote ? t(`sim.rule.${rule.id}.note`) : undefined;
   const [rules, setRules] = useState<SimRule[]>(INITIAL_SIM_RULES);
   const [customText, setCustomText] = useState('');
   const [customMode, setCustomMode] = useState<'hide' | 'highlight'>('hide');
@@ -190,24 +197,45 @@ export function InteractiveSimulator(): React.JSX.Element {
     .find((q) => q.reelIndex < safeShortIndex);
   const nextQueuedShort = queuedShorts.find((q) => q.reelIndex > safeShortIndex);
 
-  let queueBarLabel = `${queuedShorts.length} Highlighted`;
-  let queuePositionSubtitle = `Before #1 · ${upcomingQueueCount} ahead`;
+  let queueBarLabel = t('sim.queueBarHighlighted', { total: queuedShorts.length });
+  let queuePositionSubtitle = t('sim.queuePosBeforeFirst', { ahead: upcomingQueueCount });
   if (queuedShorts.length > 0) {
     if (playingQueueIdx !== -1) {
-      queueBarLabel = `#${playingQueueIdx + 1}/${queuedShorts.length} · ${queuedShorts.length} Highlighted · ${upcomingQueueCount} ahead`;
+      queueBarLabel = t('sim.queueBarPlaying', {
+        index: playingQueueIdx + 1,
+        total: queuedShorts.length,
+        ahead: upcomingQueueCount,
+      });
       queuePositionSubtitle =
         upcomingQueueCount > 0
-          ? `Playing #${playingQueueIdx + 1} of ${queuedShorts.length} · ${upcomingQueueCount} ahead`
-          : `Playing #${playingQueueIdx + 1} of ${queuedShorts.length} · end of list`;
+          ? t('sim.queuePosPlayingAhead', {
+              index: playingQueueIdx + 1,
+              total: queuedShorts.length,
+              ahead: upcomingQueueCount,
+            })
+          : t('sim.queuePosPlayingEnd', {
+              index: playingQueueIdx + 1,
+              total: queuedShorts.length,
+            });
     } else if (passedQueueCount === 0) {
-      queueBarLabel = `${queuedShorts.length} Highlighted`;
-      queuePositionSubtitle = `Before #1 · ${upcomingQueueCount} ahead`;
+      queueBarLabel = t('sim.queueBarHighlighted', { total: queuedShorts.length });
+      queuePositionSubtitle = t('sim.queuePosBeforeFirst', { ahead: upcomingQueueCount });
     } else if (upcomingQueueCount === 0) {
-      queueBarLabel = `${queuedShorts.length} Highlighted · ${upcomingQueueCount} ahead`;
-      queuePositionSubtitle = `Past all ${queuedShorts.length} · scroll down for more`;
+      queueBarLabel = t('sim.queueBarAhead', {
+        total: queuedShorts.length,
+        ahead: upcomingQueueCount,
+      });
+      queuePositionSubtitle = t('sim.queuePosPastAll', { total: queuedShorts.length });
     } else {
-      queueBarLabel = `${queuedShorts.length} Highlighted · ${upcomingQueueCount} ahead`;
-      queuePositionSubtitle = `Between #${passedQueueCount} & #${passedQueueCount + 1} · ${upcomingQueueCount} ahead`;
+      queueBarLabel = t('sim.queueBarAhead', {
+        total: queuedShorts.length,
+        ahead: upcomingQueueCount,
+      });
+      queuePositionSubtitle = t('sim.queuePosBetween', {
+        passed: passedQueueCount,
+        next: passedQueueCount + 1,
+        ahead: upcomingQueueCount,
+      });
     }
   }
 
@@ -289,15 +317,17 @@ export function InteractiveSimulator(): React.JSX.Element {
         {showMask && hideRule && (
           <div className="hatched-mask-overlay">
             <EyeOffIcon size={22} />
-            <div className="mask-rule-name">Hidden by {hideRule.label}</div>
-            <div className="mask-reason">{video.modalityLabel}</div>
-            {hasConflict && <span className="pill pill-warn">Filter overrides Highlight</span>}
+            <div className="mask-rule-name">
+              {t('sim.hiddenBy', { label: getRuleLabel(hideRule) })}
+            </div>
+            <div className="mask-reason">{t(`sim.feed.${video.id}.modality`)}</div>
+            {hasConflict && <span className="pill pill-warn">{t('sim.conflictOverride')}</span>}
             <button
               type="button"
               className="reveal-btn"
               onClick={() => toggleReveal(video.id)}
             >
-              Reveal anyway
+              {t('hero.revealAnyway')}
             </button>
           </div>
         )}
@@ -308,34 +338,36 @@ export function InteractiveSimulator(): React.JSX.Element {
             className="yt-rehide-chip"
             onClick={() => toggleReveal(video.id)}
           >
-            Hide again
+            {t('hero.hideAgain')}
           </button>
         )}
 
         <div className={`sim-thumb mini-thumb accent-${video.thumbGradient}`}>
-          <span className="sim-thumb-tag">{video.category}</span>
+          <span className="sim-thumb-tag">{t(`sim.feed.${video.id}.category`)}</span>
           <PlayIcon size={28} />
           <span className="mini-duration">{video.duration}</span>
         </div>
 
         <div className="sim-card-body">
-          <h3 className="sim-card-title">{video.title}</h3>
+          <h3 className="sim-card-title">{t(`sim.feed.${video.id}.title`)}</h3>
           <div className="sim-card-channel">
-            {video.channel} · {video.views}
+            {video.channel} · {t(`sim.feed.${video.id}.views`)}
           </div>
 
           <div className="mini-badge-row">
             {item.isHighlighted && highlightRule && (
               <span className="pill pill-accent">
-                {highlightRule.label} · {video.score.toFixed(2)}
+                {getRuleLabel(highlightRule)} · {video.score.toFixed(2)}
               </span>
             )}
             {isRevealedBlocked && hideRule && (
-              <span className="pill pill-hide">Revealed ({hideRule.label})</span>
+              <span className="pill pill-hide">
+                {t('sim.revealedLabel', { label: getRuleLabel(hideRule) })}
+              </span>
             )}
-            {hasConflict && <span className="pill pill-warn">Highlight suppressed</span>}
+            {hasConflict && <span className="pill pill-warn">{t('sim.conflictSuppressed')}</span>}
             {!item.isHighlighted && !item.isMasked && (
-              <span className="pill">Passed through</span>
+              <span className="pill">{t('sim.passedThrough')}</span>
             )}
 
             <button
@@ -346,14 +378,17 @@ export function InteractiveSimulator(): React.JSX.Element {
                 setOpenBreakdownId(isBreakdownOpen ? null : `${location}-${video.id}`)
               }
             >
-              {isBreakdownOpen ? 'Hide scores' : 'Inspect score'}
+              {isBreakdownOpen ? t('sim.hideScores') : t('sim.inspectScore')}
             </button>
           </div>
 
           {isBreakdownOpen && (
             <div className="breakdown-drawer">
-              Title/Channel: {video.breakdown.titleChannel.toFixed(2)} · Semantic:{' '}
-              {video.breakdown.semantic.toFixed(2)} · Visual: {video.breakdown.visual.toFixed(2)}
+              {t('sim.breakdown', {
+                title: video.breakdown.titleChannel.toFixed(2),
+                semantic: video.breakdown.semantic.toFixed(2),
+                visual: video.breakdown.visual.toFixed(2),
+              })}
             </div>
           )}
         </div>
@@ -374,15 +409,15 @@ export function InteractiveSimulator(): React.JSX.Element {
         {showMask && hideRule ? (
           <div className="yt-upnext-mask">
             <div className="yt-upnext-mask-text">
-              <strong>Hidden: {hideRule.label}</strong>
-              <span>{video.modalityLabel}</span>
+              <strong>{t('sim.hiddenPrefix', { label: getRuleLabel(hideRule) })}</strong>
+              <span>{t(`sim.watch.${video.id}.modality`)}</span>
             </div>
             <button
               type="button"
               className="reveal-btn"
               onClick={() => toggleUpNextReveal(video.id)}
             >
-              Reveal anyway
+              {t('hero.revealAnyway')}
             </button>
           </div>
         ) : (
@@ -397,18 +432,20 @@ export function InteractiveSimulator(): React.JSX.Element {
                 <span className="yt-upnext-dur">{video.duration}</span>
               </span>
               <span className="yt-upnext-info">
-                <span className="yt-upnext-title">{video.title}</span>
+                <span className="yt-upnext-title">{t(`sim.watch.${video.id}.title`)}</span>
                 <span className="yt-upnext-meta">
-                  {video.channel} · {video.views}
+                  {video.channel} · {t(`sim.watch.${video.id}.views`)}
                 </span>
                 <span className="yt-upnext-badges">
                   {item.isHighlighted && highlightRule && (
                     <span className="pill pill-accent">
-                      {Math.round(video.score * 100)}% · {highlightRule.label}
+                      {Math.round(video.score * 100)}% · {getRuleLabel(highlightRule)}
                     </span>
                   )}
                   {item.isMasked && revealed && hideRule && (
-                    <span className="pill pill-hide">Revealed ({hideRule.label})</span>
+                    <span className="pill pill-hide">
+                      {t('sim.revealedLabel', { label: getRuleLabel(hideRule) })}
+                    </span>
                   )}
                 </span>
               </span>
@@ -419,7 +456,7 @@ export function InteractiveSimulator(): React.JSX.Element {
                 className="reveal-btn"
                 onClick={() => toggleUpNextReveal(video.id)}
               >
-                Hide again
+                {t('hero.hideAgain')}
               </button>
             )}
           </div>
@@ -434,19 +471,18 @@ export function InteractiveSimulator(): React.JSX.Element {
         <div className="section-header">
           <span className="eyebrow">
             <span className="eyebrow-dot" />
-            Interactive Simulator
+            {t('sim.eyebrow')}
           </span>
-          <h2 className="section-title">Play with Picalu Before You Install</h2>
+          <h2 className="section-title">{t('sim.title')}</h2>
           <p className="section-subtitle">
-            Toggle topics, add your own Hide or Highlight keyword (try <code>sourdough</code> or{' '}
-            <code>jwst</code>), test conflict safety, and inspect Desktop Shorts and Watch playback
-            guards.
+            {t('sim.subtitlePre')} <code>sourdough</code> {t('sim.subtitleOr')} <code>jwst</code>
+            {t('sim.subtitlePost')}
           </p>
         </div>
 
         <div className="sim-shell">
           <div className="sim-topbar">
-            <div className="tablist" role="tablist" aria-label="YouTube surface simulations">
+            <div className="tablist" role="tablist" aria-label={t('sim.tabsAria')}>
               <button
                 type="button"
                 role="tab"
@@ -454,7 +490,7 @@ export function InteractiveSimulator(): React.JSX.Element {
                 className="tab-btn"
                 onClick={() => setSurface('feed')}
               >
-                Home Feed
+                {t('sim.tabFeed')}
               </button>
               <button
                 type="button"
@@ -463,7 +499,7 @@ export function InteractiveSimulator(): React.JSX.Element {
                 className="tab-btn"
                 onClick={() => setSurface('shorts')}
               >
-                Shorts Overlay
+                {t('sim.tabShorts')}
               </button>
               <button
                 type="button"
@@ -472,17 +508,21 @@ export function InteractiveSimulator(): React.JSX.Element {
                 className="tab-btn"
                 onClick={() => setSurface('watch')}
               >
-                Watch Monitor
+                {t('sim.tabWatch')}
               </button>
             </div>
 
             <div className="sim-stats-strip">
-              <span className="pill pill-accent">{highlightedShelfItems.length} Highlighted</span>
-              <span className="pill pill-hide">{maskedCount} Masked</span>
-              <span className="pill pill-warn">{conflictCount} Conflict Guarded</span>
+              <span className="pill pill-accent">
+                {t('sim.statHighlighted', { count: highlightedShelfItems.length })}
+              </span>
+              <span className="pill pill-hide">{t('sim.statMasked', { count: maskedCount })}</span>
+              <span className="pill pill-warn">
+                {t('sim.statConflict', { count: conflictCount })}
+              </span>
               {hasAnyOverride && (
                 <button type="button" className="reveal-btn" onClick={resetAllOverrides}>
-                  Hide all revealed
+                  {t('sim.hideAllRevealed')}
                 </button>
               )}
             </div>
@@ -490,7 +530,7 @@ export function InteractiveSimulator(): React.JSX.Element {
 
           <div className="sim-controls">
             <div>
-              <p className="control-group-title">Active Rules &amp; Built-in Presets</p>
+              <p className="control-group-title">{t('sim.activeRulesTitle')}</p>
               <div className="chip-wrap">
                 {rules.map((rule) => {
                   const activeClass = !rule.active
@@ -503,6 +543,7 @@ export function InteractiveSimulator(): React.JSX.Element {
 
                   const prefix =
                     rule.mode === 'highlight' ? '★ ' : rule.mode === 'hide' ? '✕ ' : '⚙ ';
+                  const label = getRuleLabel(rule);
 
                   return (
                     <span
@@ -513,19 +554,19 @@ export function InteractiveSimulator(): React.JSX.Element {
                         type="button"
                         className={`rule-chip${activeClass}`}
                         aria-pressed={rule.active}
-                        title={rule.builtinNote}
+                        title={getRuleNote(rule)}
                         onClick={() => toggleRule(rule.id)}
                       >
                         <span>
                           {prefix}
-                          {rule.label}
+                          {label}
                         </span>
                       </button>
                       {rule.custom && (
                         <button
                           type="button"
                           className="reveal-btn"
-                          aria-label={`Remove custom rule ${rule.label}`}
+                          aria-label={t('sim.removeRuleAria', { label })}
                           onClick={() => removeCustomRule(rule.id)}
                         >
                           ×
@@ -538,51 +579,49 @@ export function InteractiveSimulator(): React.JSX.Element {
             </div>
 
             <div>
-              <p className="control-group-title">Add Custom Keyword Rule</p>
+              <p className="control-group-title">{t('sim.addCustomTitle')}</p>
               <form className="custom-rule-form" onSubmit={handleAddCustomRule}>
                 <input
                   type="text"
                   className="text-input"
                   value={customText}
                   onChange={(e) => setCustomText(e.target.value)}
-                  placeholder="e.g. sourdough, jwst, shader"
-                  aria-label="Custom rule keyword"
+                  placeholder={t('sim.customPlaceholder')}
+                  aria-label={t('sim.customInputAria')}
                 />
-                <div className="mode-select" role="group" aria-label="Custom rule action">
+                <div className="mode-select" role="group" aria-label={t('sim.customActionAria')}>
                   <button
                     type="button"
                     className={customMode === 'hide' ? 'selected-hide' : ''}
                     onClick={() => setCustomMode('hide')}
                   >
-                    Hide
+                    {t('sim.actionHide')}
                   </button>
                   <button
                     type="button"
                     className={customMode === 'highlight' ? 'selected-highlight' : ''}
                     onClick={() => setCustomMode('highlight')}
                   >
-                    Highlight
+                    {t('sim.actionHighlight')}
                   </button>
                 </div>
                 <button type="submit" className="btn btn-primary btn-sm">
-                  Add Rule
+                  {t('sim.addRuleBtn')}
                 </button>
               </form>
             </div>
           </div>
 
           {surface === 'feed' && (
-            <div role="tabpanel" aria-label="Home Feed simulation">
+            <div role="tabpanel" aria-label={t('sim.feedTabPanelAria')}>
               {highlightedShelfItems.length > 0 && (
                 <div className="shelf-box">
                   <div className="shelf-header">
                     <span className="shelf-title">
                       <SparklesIcon size={17} />
-                      <span>Highlighted for you</span>
+                      <span>{t('sim.shelfTitle')}</span>
                     </span>
-                    <span className="pill pill-accent">
-                      Native cards relocated · Conflict-safe
-                    </span>
+                    <span className="pill pill-accent">{t('sim.shelfMeta')}</span>
                   </div>
                   <div className="feed-grid">
                     {highlightedShelfItems.map((item) => renderVideoCard(item, 'shelf'))}
@@ -597,15 +636,15 @@ export function InteractiveSimulator(): React.JSX.Element {
           )}
 
           {surface === 'shorts' && (
-            <div role="tabpanel" aria-label="Shorts Overlay simulation">
+            <div role="tabpanel" aria-label={t('sim.shortsTabPanelAria')}>
               <div className="shelf-header" style={{ marginBottom: 14 }}>
                 <span className="pill pill-accent">
-                  Desktop YouTube /shorts · Reel {safeShortIndex + 1} of {SIM_SHORTS_ITEMS.length}
+                  {t('sim.shortsBanner', {
+                    current: safeShortIndex + 1,
+                    total: SIM_SHORTS_ITEMS.length,
+                  })}
                 </span>
-                <span className="pill">
-                  Hide Ads in Shorts is optional (off by default) and does not block ad network
-                  requests
-                </span>
+                <span className="pill">{t('sim.shortsAdNote')}</span>
               </div>
 
               <div className="yt-shorts-desktop-stage">
@@ -618,7 +657,7 @@ export function InteractiveSimulator(): React.JSX.Element {
                         <div className="yt-shorts-highlight-pills">
                           <span className="pill pill-accent">
                             {Math.round(currentShort.short.score * 100)}% ·{' '}
-                            {currentShort.highlightRule.label}
+                            {getRuleLabel(currentShort.highlightRule)}
                           </span>
                         </div>
                       )}
@@ -628,8 +667,8 @@ export function InteractiveSimulator(): React.JSX.Element {
                           <div className="yt-shorts-highlight-pills">
                             <span className="pill pill-hide">
                               {currentShort.short.isSponsored
-                                ? `Ad · ${currentShort.hideRule.label}`
-                                : `${Math.round(currentShort.short.score * 100)}% · ${currentShort.hideRule.label}`}
+                                ? t('sim.adPill', { label: getRuleLabel(currentShort.hideRule) })
+                                : `${Math.round(currentShort.short.score * 100)}% · ${getRuleLabel(currentShort.hideRule)}`}
                             </span>
                           </div>
                           <button
@@ -637,7 +676,7 @@ export function InteractiveSimulator(): React.JSX.Element {
                             className="yt-rehide-chip"
                             onClick={() => toggleShortReveal(currentShort.short.id)}
                           >
-                            Hide again
+                            {t('hero.hideAgain')}
                           </button>
                         </>
                       )}
@@ -647,28 +686,30 @@ export function InteractiveSimulator(): React.JSX.Element {
                           <div className="yt-shorts-mask-card">
                             <EyeOffIcon size={24} />
                             <span className="pill pill-hide">
-                              {currentShort.short.isSponsored ? 'Ad Hidden' : 'Hidden'}
+                              {currentShort.short.isSponsored ? t('sim.adHidden') : t('sim.hidden')}
                             </span>
                             <div className="mask-rule-name">
-                              Blocked by rule: {currentShort.hideRule.label}
+                              {t('sim.blockedByRule', {
+                                label: getRuleLabel(currentShort.hideRule),
+                              })}
                               {!currentShort.short.isSponsored &&
-                                ` (${Math.round(currentShort.short.score * 100)}% match)`}
+                                ` ${t('sim.blockedMatchPct', { pct: Math.round(currentShort.short.score * 100) })}`}
                             </div>
                             <div className="mask-reason">
-                              {currentShort.short.modalityLabel}
+                              {t(`sim.short.${currentShort.short.id}.modality`)}
                               {currentShort.short.reasonDetail
-                                ? ` · ${currentShort.short.reasonDetail}`
+                                ? ` · ${t(`sim.short.${currentShort.short.id}.reasonDetail`)}`
                                 : ''}
                             </div>
                             {currentShort.hasConflict && (
-                              <span className="pill pill-warn">Filter overrides Highlight</span>
+                              <span className="pill pill-warn">{t('sim.conflictOverride')}</span>
                             )}
                             <button
                               type="button"
                               className="reveal-btn"
                               onClick={() => toggleShortReveal(currentShort.short.id)}
                             >
-                              Reveal / Continue
+                              {t('sim.revealContinue')}
                             </button>
                           </div>
                         </div>
@@ -676,13 +717,16 @@ export function InteractiveSimulator(): React.JSX.Element {
 
                       <div className="yt-shorts-reel-top">
                         <span className="pill">
-                          Shorts {safeShortIndex + 1}/{SIM_SHORTS_ITEMS.length}
+                          {t('sim.shortsCounter', {
+                            current: safeShortIndex + 1,
+                            total: SIM_SHORTS_ITEMS.length,
+                          })}
                         </span>
                         {currentShort.short.isSponsored && (
-                          <span className="pill pill-warn">Sponsored</span>
+                          <span className="pill pill-warn">{t('sim.sponsored')}</span>
                         )}
                         {currentShort.short.isNsfw && (
-                          <span className="pill pill-hide">18+ Flagged</span>
+                          <span className="pill pill-hide">{t('sim.nsfwFlagged')}</span>
                         )}
                       </div>
 
@@ -695,18 +739,26 @@ export function InteractiveSimulator(): React.JSX.Element {
                           <span className="yt-shorts-avatar" aria-hidden="true">
                             {currentShort.short.channel.slice(0, 2).toUpperCase()}
                           </span>
-                          <strong>{currentShort.short.channel}</strong>
-                          <span className="yt-shorts-sub-pill">Subscribe</span>
+                          <strong>
+                            {currentShort.short.isSponsored
+                              ? t(`sim.short.${currentShort.short.id}.channel`)
+                              : currentShort.short.channel}
+                          </strong>
+                          <span className="yt-shorts-sub-pill">{t('sim.subscribe')}</span>
                         </div>
-                        <h3 className="yt-shorts-reel-title">{currentShort.short.title}</h3>
-                        <div className="yt-shorts-reel-meta">{currentShort.short.views}</div>
+                        <h3 className="yt-shorts-reel-title">
+                          {t(`sim.short.${currentShort.short.id}.title`)}
+                        </h3>
+                        <div className="yt-shorts-reel-meta">
+                          {t(`sim.short.${currentShort.short.id}.views`)}
+                        </div>
                         <div className="yt-shorts-progress" aria-hidden="true">
                           <div className="yt-shorts-progress-bar" />
                         </div>
                       </div>
                     </article>
 
-                    <div className="yt-shorts-action-rail" aria-label="YouTube Shorts actions">
+                    <div className="yt-shorts-action-rail" aria-label={t('sim.shortsActionsAria')}>
                       <div className="yt-shorts-rail-item">
                         <span className="yt-shorts-rail-circle" aria-hidden="true">
                           ▲
@@ -717,7 +769,7 @@ export function InteractiveSimulator(): React.JSX.Element {
                         <span className="yt-shorts-rail-circle" aria-hidden="true">
                           ▼
                         </span>
-                        <span>Dislike</span>
+                        <span>{t('sim.dislike')}</span>
                       </div>
                       <div className="yt-shorts-rail-item">
                         <span className="yt-shorts-rail-circle" aria-hidden="true">
@@ -729,7 +781,7 @@ export function InteractiveSimulator(): React.JSX.Element {
                         <span className="yt-shorts-rail-circle" aria-hidden="true">
                           ↗
                         </span>
-                        <span>Share</span>
+                        <span>{t('sim.share')}</span>
                       </div>
                     </div>
                   </div>
@@ -738,25 +790,28 @@ export function InteractiveSimulator(): React.JSX.Element {
                     <button
                       type="button"
                       className="btn btn-secondary btn-sm"
-                      aria-label="Previous Short"
+                      aria-label={t('sim.prevShortAria')}
                       disabled={safeShortIndex === 0}
                       onClick={() => setActiveShortIndex((i) => Math.max(0, i - 1))}
                     >
-                      ↑ Previous Short
+                      {t('sim.prevShortBtn')}
                     </button>
                     <span className="pill">
-                      Slide {safeShortIndex + 1} / {SIM_SHORTS_ITEMS.length}
+                      {t('sim.slideCounter', {
+                        current: safeShortIndex + 1,
+                        total: SIM_SHORTS_ITEMS.length,
+                      })}
                     </span>
                     <button
                       type="button"
                       className="btn btn-secondary btn-sm"
-                      aria-label="Next Short"
+                      aria-label={t('sim.nextShortAria')}
                       disabled={safeShortIndex === SIM_SHORTS_ITEMS.length - 1}
                       onClick={() =>
                         setActiveShortIndex((i) => Math.min(SIM_SHORTS_ITEMS.length - 1, i + 1))
                       }
                     >
-                      ↓ Next Short
+                      {t('sim.nextShortBtn')}
                     </button>
                   </div>
                 </div>
@@ -764,7 +819,7 @@ export function InteractiveSimulator(): React.JSX.Element {
                 {queuedShorts.length > 0 && (
                   <aside
                     className="yt-shorts-queue-panel"
-                    aria-label="Highlighted Shorts Queue Panel"
+                    aria-label={t('sim.queuePanelAria')}
                   >
                     {queueDrawerOpen && (
                       <div className="yt-shorts-queue-drawer">
@@ -772,7 +827,7 @@ export function InteractiveSimulator(): React.JSX.Element {
                           <div className="yt-shorts-queue-header-main">
                             <div className="yt-shorts-queue-title">
                               <span className="yt-shorts-queue-dot" aria-hidden="true" />
-                              <span>Highlighted Shorts</span>
+                              <span>{t('sim.highlightedShortsTitle')}</span>
                               <span className="yt-shorts-queue-count">{queuedShorts.length}</span>
                             </div>
                             <div className="yt-shorts-queue-position">{queuePositionSubtitle}</div>
@@ -780,7 +835,7 @@ export function InteractiveSimulator(): React.JSX.Element {
                           <button
                             type="button"
                             className="yt-shorts-queue-close"
-                            aria-label="Close highlighted Shorts drawer"
+                            aria-label={t('sim.closeShortsDrawerAria')}
                             onClick={() => setQueueDrawerOpen(false)}
                           >
                             ×
@@ -803,8 +858,8 @@ export function InteractiveSimulator(): React.JSX.Element {
                                   <div key="you-are-here" className="yt-shorts-queue-marker">
                                     <span>
                                       {passedQueueCount === 0
-                                        ? 'You are here (above #1)'
-                                        : 'You are here'}
+                                        ? t('sim.youAreHereAbove')
+                                        : t('sim.youAreHere')}
                                     </span>
                                   </div>
                                 );
@@ -825,7 +880,7 @@ export function InteractiveSimulator(): React.JSX.Element {
                                   </span>
                                   <span className="yt-shorts-queue-item-body">
                                     <span className="yt-shorts-queue-item-title">
-                                      {q.short.title}
+                                      {t(`sim.short.${q.short.id}.title`)}
                                     </span>
                                     <span className="yt-shorts-queue-item-meta">
                                       <span>{q.short.channel}</span>
@@ -833,18 +888,18 @@ export function InteractiveSimulator(): React.JSX.Element {
                                         className={`yt-shorts-queue-status is-${isPlaying ? 'playing' : isPassed ? 'passed' : isNextTarget ? 'next' : 'upcoming'}`}
                                       >
                                         {isPlaying
-                                          ? 'Playing'
+                                          ? t('sim.statusPlaying')
                                           : isPassed
-                                            ? 'Passed'
+                                            ? t('sim.statusPassed')
                                             : isNextTarget
-                                              ? 'Up next'
-                                              : 'Ahead'}
+                                              ? t('sim.statusUpNext')
+                                              : t('sim.statusAhead')}
                                       </span>
                                     </span>
                                     {q.highlightRule && (
                                       <span className="pill pill-accent" style={{ fontSize: 10 }}>
                                         {Math.round(q.short.score * 100)}% ·{' '}
-                                        {q.highlightRule.label}
+                                        {getRuleLabel(q.highlightRule)}
                                       </span>
                                     )}
                                   </span>
@@ -855,7 +910,7 @@ export function InteractiveSimulator(): React.JSX.Element {
                             if (!markerInserted) {
                               rows.push(
                                 <div key="you-are-here-end" className="yt-shorts-queue-marker">
-                                  <span>You are here (scroll down for more)</span>
+                                  <span>{t('sim.youAreHereEnd')}</span>
                                 </div>
                               );
                             }
@@ -882,24 +937,24 @@ export function InteractiveSimulator(): React.JSX.Element {
                         <button
                           type="button"
                           className="yt-shorts-queue-nav-btn"
-                          aria-label="Previous highlighted Short"
+                          aria-label={t('sim.prevHighlightedAria')}
                           disabled={!prevQueuedShort}
                           onClick={() => {
                             if (prevQueuedShort) setActiveShortIndex(prevQueuedShort.reelIndex);
                           }}
                         >
-                          ⏮ Prev
+                          {t('sim.prevBtn')}
                         </button>
                         <button
                           type="button"
                           className="yt-shorts-queue-nav-btn is-primary"
-                          aria-label="Next highlighted Short"
+                          aria-label={t('sim.nextHighlightedAria')}
                           disabled={!nextQueuedShort}
                           onClick={() => {
                             if (nextQueuedShort) setActiveShortIndex(nextQueuedShort.reelIndex);
                           }}
                         >
-                          Next ⏭
+                          {t('sim.nextBtn')}
                         </button>
                       </div>
                     </div>
@@ -910,19 +965,19 @@ export function InteractiveSimulator(): React.JSX.Element {
           )}
 
           {surface === 'watch' && (
-            <div role="tabpanel" aria-label="Watch Monitor simulation" className="yt-watch-desktop">
+            <div role="tabpanel" aria-label={t('sim.watchTabPanelAria')} className="yt-watch-desktop">
               <div className="yt-watch-primary">
                 <div className="yt-watch-player-shell">
                   <div
                     className={`yt-watch-video-canvas accent-${activeWatchItem.video.thumbGradient}${activeWatchBlockRule ? ' is-blurred' : ''}`}
                   >
                     <div className="yt-watch-canvas-top">
-                      <span className="pill pill-accent">/watch Playback Monitor</span>
-                      <span className="pill pill-success">0.5 FPS · In-Memory Only</span>
+                      <span className="pill pill-accent">{t('sim.watchMonitorPill')}</span>
+                      <span className="pill pill-success">{t('sim.watchFpsPill')}</span>
                     </div>
 
                     <div className="yt-watch-caption-strip">
-                      <span>{activeWatchItem.video.captionExcerpt}</span>
+                      <span>{t(`sim.watch.${activeWatchItem.video.id}.caption`)}</span>
                     </div>
 
                     <div className="yt-watch-controls-bar">
@@ -931,10 +986,10 @@ export function InteractiveSimulator(): React.JSX.Element {
                       </div>
                       <div className="yt-watch-controls-row">
                         <span>
-                          {activeWatchBlockRule ? '⏸ Paused' : '▶ Playing'} · 04:12 /{' '}
-                          {activeWatchItem.video.duration}
+                          {activeWatchBlockRule ? t('sim.watchPaused') : t('sim.watchPlaying')} ·
+                          04:12 / {activeWatchItem.video.duration}
                         </span>
-                        <span>CC ON · Live Frame Guard</span>
+                        <span>{t('sim.watchCcPill')}</span>
                       </div>
                     </div>
                   </div>
@@ -942,20 +997,22 @@ export function InteractiveSimulator(): React.JSX.Element {
                   {activeWatchBlockRule && (
                     <div className="yt-watch-overlay">
                       <div className="yt-watch-dialog">
-                        <span className="pill pill-hide">Watch Filter Triggered</span>
+                        <span className="pill pill-hide">{t('sim.watchBadge')}</span>
                         <h3 className="yt-watch-dialog-title">
-                          Paused by rule: {activeWatchBlockRule.label}
+                          {t('sim.watchPausedBy', { label: getRuleLabel(activeWatchBlockRule) })}
                         </h3>
                         <span className="pill pill-hide">
                           {Math.round(activeWatchItem.video.score * 100)}% ·{' '}
-                          {activeWatchBlockRule.label}
+                          {getRuleLabel(activeWatchBlockRule)}
                         </span>
                         <p className="yt-watch-dialog-reason">
-                          {activeWatchItem.video.modalityLabel} (
-                          {Math.round(activeWatchItem.video.score * 100)}% confidence)
+                          {t('sim.watchConfidence', {
+                            modality: t(`sim.watch.${activeWatchItem.video.id}.modality`),
+                            pct: Math.round(activeWatchItem.video.score * 100),
+                          })}
                         </p>
                         <div className="yt-watch-dialog-excerpt">
-                          {activeWatchItem.video.captionExcerpt}
+                          {t(`sim.watch.${activeWatchItem.video.id}.caption`)}
                         </div>
                         <button
                           type="button"
@@ -964,7 +1021,7 @@ export function InteractiveSimulator(): React.JSX.Element {
                             dismissWatchRule(activeWatchItem.video.id, activeWatchBlockRule.id)
                           }
                         >
-                          Continue watching (dismiss until reloaded)
+                          {t('sim.watchContinue')}
                         </button>
                       </div>
                     </div>
@@ -973,52 +1030,55 @@ export function InteractiveSimulator(): React.JSX.Element {
 
                 <div className="yt-watch-meta-bar">
                   <h3 className="sim-card-title" style={{ fontSize: '1.08rem' }}>
-                    {activeWatchItem.video.title}
+                    {t(`sim.watch.${activeWatchItem.video.id}.title`)}
                   </h3>
                   <div className="yt-watch-status-row">
                     <span className="sim-card-channel">
-                      {activeWatchItem.video.channel} · {activeWatchItem.video.views}
+                      {activeWatchItem.video.channel} ·{' '}
+                      {t(`sim.watch.${activeWatchItem.video.id}.views`)}
                     </span>
 
                     <div className="mini-badge-row" style={{ marginTop: 0 }}>
                       {activeWatchBlockRule ? (
                         <span className="pill pill-hide">
-                          Paused by rule: {activeWatchBlockRule.label}
+                          {t('sim.watchPausedBy', { label: getRuleLabel(activeWatchBlockRule) })}
                         </span>
                       ) : dismissedWatchBlockRule ? (
                         <>
                           <span className="pill pill-warn">
-                            Dismissed for this video ({dismissedWatchBlockRule.label})
+                            {t('sim.watchDismissed', {
+                              label: getRuleLabel(dismissedWatchBlockRule),
+                            })}
                           </span>
                           <button
                             type="button"
                             className="reveal-btn"
                             onClick={() => restoreWatchGuard(activeWatchItem.video.id)}
                           >
-                            Re-enable guard
+                            {t('sim.watchReenable')}
                           </button>
                         </>
                       ) : activeWatchItem.highlightRule ? (
                         <span className="pill pill-accent">
-                          Highlighted: {activeWatchItem.highlightRule.label}
+                          {t('sim.watchHighlighted', {
+                            label: getRuleLabel(activeWatchItem.highlightRule),
+                          })}
                         </span>
                       ) : (
-                        <span className="pill pill-success">
-                          Playing cleanly — no active filter matched
-                        </span>
+                        <span className="pill pill-success">{t('sim.watchClean')}</span>
                       )}
                     </div>
                   </div>
                 </div>
               </div>
 
-              <aside className="yt-upnext-col" aria-label="Up Next sidebar">
+              <aside className="yt-upnext-col" aria-label={t('sim.upNextAria')}>
                 {upNextHighlighted.length > 0 && (
                   <div className="yt-upnext-shelf">
                     <div className="shelf-header" style={{ marginBottom: 10 }}>
                       <span className="shelf-title" style={{ fontSize: '0.88rem' }}>
                         <SparklesIcon size={15} />
-                        <span>Highlighted for you</span>
+                        <span>{t('sim.shelfTitle')}</span>
                       </span>
                       <span className="pill pill-accent">{upNextHighlighted.length}</span>
                     </div>
@@ -1030,7 +1090,7 @@ export function InteractiveSimulator(): React.JSX.Element {
 
                 <div className="yt-upnext-regular">
                   <p className="control-group-title" style={{ marginBottom: 10 }}>
-                    Up Next (click any video to test on /watch)
+                    {t('sim.upNextTitle')}
                   </p>
                   <div className="yt-upnext-list">
                     {upNextRegular.map((item) => renderUpNextItem(item, false))}

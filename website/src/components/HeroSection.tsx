@@ -1,9 +1,12 @@
 import React, { useState } from 'react';
 import { RELEASES_URL, REPO_URL } from '../data/site-content';
+import { getAssetSrc } from '../useSiteLocale';
+import { useWebsiteI18n } from '../useWebsiteI18n';
 import { GetForChromeButton } from './GetForChromeButton';
 import { EyeOffIcon, GitHubIcon, PlayIcon, SparklesIcon } from './Icons';
 
 export function HeroSection(): React.JSX.Element {
+  const { t } = useWebsiteI18n();
   const [picaluActive, setPicaluActive] = useState(true);
   const [revealedIds, setRevealedIds] = useState<string[]>([]);
 
@@ -15,18 +18,18 @@ export function HeroSection(): React.JSX.Element {
 
   const renderHeroCardStatus = (id: string) => {
     if (!picaluActive) {
-      return <span className="pill">Unfiltered slot</span>;
+      return <span className="pill">{t('hero.slotUnfiltered')}</span>;
     }
     if (revealedIds.includes(id)) {
       return (
         <>
-          <span className="pill pill-hide">Revealed</span>
+          <span className="pill pill-hide">{t('hero.statusRevealed')}</span>
           <button
             type="button"
             className="reveal-btn"
             onClick={() => toggleReveal(id)}
           >
-            Hide again
+            {t('hero.hideAgain')}
           </button>
         </>
       );
@@ -40,39 +43,35 @@ export function HeroSection(): React.JSX.Element {
         <div>
           <span className="eyebrow">
             <span className="eyebrow-dot" />
-            On-Device AI · No Tracking · Source-Available
+            {t('hero.eyebrow')}
           </span>
 
           <h1 className="hero-title">
             <span className="hero-title-lead">
               <img
-                src="./assets/icon128.png"
+                src={getAssetSrc('assets/icon128.png')}
                 alt=""
                 aria-hidden="true"
                 className="hero-brand-icon"
                 width={64}
                 height={64}
               />
-              Reclaim
+              {t('hero.titleLead')}
             </span>{' '}
-            Your YouTube Feed with{' '}
-            <span className="hero-title-accent">On-Device Intelligence</span>
+            {t('hero.titleMiddle')}{' '}
+            <span className="hero-title-accent">{t('hero.titleAccent')}</span>
           </h1>
 
-          <p className="hero-lead">
-            Picalu filters distractions, elevates favorite topics into glowing native shelves, and
-            monitors Shorts and Watch playback directly inside your Chromium browser—with no
-            developer servers, analytics, or telemetry.
-          </p>
+          <p className="hero-lead">{t('hero.lead')}</p>
 
           <div className="hero-ctas">
             <GetForChromeButton className="btn btn-primary" iconSize={17} />
             <a href="#install" className="btn btn-secondary">
-              Get Picalu
+              {t('hero.getPicalu')}
             </a>
             <a href="#demo" className="btn btn-secondary">
               <SparklesIcon size={17} />
-              <span>Try Live Simulator</span>
+              <span>{t('hero.trySim')}</span>
             </a>
             <a
               href={REPO_URL}
@@ -81,36 +80,36 @@ export function HeroSection(): React.JSX.Element {
               className="btn btn-ghost"
             >
               <GitHubIcon size={17} />
-              <span>Source Code</span>
+              <span>{t('hero.sourceCode')}</span>
             </a>
           </div>
 
           <div className="hero-metrics">
             <div className="metric-item">
-              <span className="metric-value">100+ Languages</span>
-              <span className="metric-label">EmbeddingGemma &amp; SigLIP 2</span>
+              <span className="metric-value">{t('hero.metric1Value')}</span>
+              <span className="metric-label">{t('hero.metric1Label')}</span>
             </div>
             <div className="metric-item">
-              <span className="metric-value">WebGPU + WASM</span>
-              <span className="metric-label">Hardware-accelerated in MV3</span>
+              <span className="metric-value">{t('hero.metric2Value')}</span>
+              <span className="metric-label">{t('hero.metric2Label')}</span>
             </div>
             <div className="metric-item">
-              <span className="metric-value">0 Developer Servers</span>
+              <span className="metric-value">{t('hero.metric3Value')}</span>
               <span className="metric-label">
                 <a href={RELEASES_URL} target="_blank" rel="noopener noreferrer">
-                  Prebuilt Releases
+                  {t('hero.metric3Link')}
                 </a>{' '}
-                &amp; auditable code
+                {t('hero.metric3Tail')}
               </span>
             </div>
           </div>
         </div>
 
-        <div className="hero-stage" aria-label="Interactive Picalu feed preview">
+        <div className="hero-stage" aria-label={t('hero.stageAria')}>
           <div className="hero-stage-bar">
             <div className="stage-title-group">
               <span className={`status-dot${picaluActive ? '' : ' paused'}`} />
-              <span>{picaluActive ? 'Picalu Active on Home Feed' : 'Picalu Paused (Raw Feed)'}</span>
+              <span>{picaluActive ? t('hero.stageActive') : t('hero.stagePaused')}</span>
             </div>
 
             <button
@@ -122,7 +121,7 @@ export function HeroSection(): React.JSX.Element {
               }}
               aria-pressed={picaluActive}
             >
-              <span>{picaluActive ? 'Active · Click to Pause' : 'Paused · Click to Resume'}</span>
+              <span>{picaluActive ? t('hero.powerActive') : t('hero.powerPaused')}</span>
             </button>
           </div>
 
@@ -133,13 +132,13 @@ export function HeroSection(): React.JSX.Element {
                 <span className="mini-duration">18:42</span>
               </div>
               <div className="mini-body">
-                <h2 className="mini-card-title">JWST Maps Carbon in a Distant Exoplanet</h2>
-                <div className="mini-card-meta">Deep Sky Observatory · 412K views</div>
+                <h2 className="mini-card-title">{t('hero.card1Title')}</h2>
+                <div className="mini-card-meta">{t('hero.card1Meta')}</div>
                 <div className="mini-badge-row">
                   {picaluActive ? (
-                    <span className="pill pill-accent">Highlighted · Semantic 0.91</span>
+                    <span className="pill pill-accent">{t('hero.card1Badge')}</span>
                   ) : (
-                    <span className="pill">Unfiltered slot</span>
+                    <span className="pill">{t('hero.slotUnfiltered')}</span>
                   )}
                 </div>
               </div>
@@ -149,14 +148,14 @@ export function HeroSection(): React.JSX.Element {
               {isMasked('hero-spoiler') && (
                 <div className="hatched-mask-overlay">
                   <EyeOffIcon size={22} />
-                  <div className="mask-rule-name">Masked: Game Spoilers</div>
-                  <div className="mask-reason">Title Keyword · 1.00</div>
+                  <div className="mask-rule-name">{t('hero.card2MaskedRule')}</div>
+                  <div className="mask-reason">{t('hero.card2MaskedReason')}</div>
                   <button
                     type="button"
                     className="reveal-btn"
                     onClick={() => toggleReveal('hero-spoiler')}
                   >
-                    Reveal anyway
+                    {t('hero.revealAnyway')}
                   </button>
                 </div>
               )}
@@ -165,8 +164,8 @@ export function HeroSection(): React.JSX.Element {
                 <span className="mini-duration">24:10</span>
               </div>
               <div className="mini-body">
-                <h2 className="mini-card-title">Final Boss &amp; Secret Ending Explained!</h2>
-                <div className="mini-card-meta">LoreVault Gaming · 680K views</div>
+                <h2 className="mini-card-title">{t('hero.card2Title')}</h2>
+                <div className="mini-card-meta">{t('hero.card2Meta')}</div>
                 <div className="mini-badge-row">
                   {renderHeroCardStatus('hero-spoiler')}
                 </div>
@@ -177,14 +176,14 @@ export function HeroSection(): React.JSX.Element {
               {isMasked('hero-drama') && (
                 <div className="hatched-mask-overlay">
                   <EyeOffIcon size={22} />
-                  <div className="mask-rule-name">Masked: Clickbait &amp; Drama</div>
-                  <div className="mask-reason">Semantic + Title · 0.94</div>
+                  <div className="mask-rule-name">{t('hero.card3MaskedRule')}</div>
+                  <div className="mask-reason">{t('hero.card3MaskedReason')}</div>
                   <button
                     type="button"
                     className="reveal-btn"
                     onClick={() => toggleReveal('hero-drama')}
                   >
-                    Reveal anyway
+                    {t('hero.revealAnyway')}
                   </button>
                 </div>
               )}
@@ -193,8 +192,8 @@ export function HeroSection(): React.JSX.Element {
                 <span className="mini-duration">10:04</span>
               </div>
               <div className="mini-body">
-                <h2 className="mini-card-title">EXPOSED!! Everything Went GONE WRONG</h2>
-                <div className="mini-card-meta">Daily Hype Clips · 1.2M views</div>
+                <h2 className="mini-card-title">{t('hero.card3Title')}</h2>
+                <div className="mini-card-meta">{t('hero.card3Meta')}</div>
                 <div className="mini-badge-row">
                   {renderHeroCardStatus('hero-drama')}
                 </div>
@@ -207,10 +206,10 @@ export function HeroSection(): React.JSX.Element {
                 <span className="mini-duration">14:19</span>
               </div>
               <div className="mini-body">
-                <h2 className="mini-card-title">Bill Evans &amp; Minor Ninth Piano Voicings</h2>
-                <div className="mini-card-meta">Harmonic Studio · 198K views</div>
+                <h2 className="mini-card-title">{t('hero.card4Title')}</h2>
+                <div className="mini-card-meta">{t('hero.card4Meta')}</div>
                 <div className="mini-badge-row">
-                  <span className="pill">Normal feed card</span>
+                  <span className="pill">{t('hero.normalCard')}</span>
                 </div>
               </div>
             </article>

@@ -1,8 +1,9 @@
 import React, { useEffect, useState } from 'react';
+import { useI18n } from '../../shared/i18n/react';
 import { UiIcon, type UiIconName } from '../shared/Icons';
 import {
-  DASHBOARD_TAB_GUIDES,
-  GLOBAL_QUICK_TIPS,
+  getLocalizedGlobalQuickTips,
+  getLocalizedTabGuide,
   type DashboardTabKey,
   type GuideSection,
 } from './guide-content';
@@ -46,6 +47,7 @@ export function GuidePanel({
   onToggleCollapsed,
   onEnableAdvancedMode,
 }: GuidePanelProps): React.JSX.Element {
+  const { t } = useI18n();
   // Follow the active Dashboard tab automatically, while still allowing users
   // to peek at another tab's guide without leaving an unsaved draft.
   const [viewedTab, setViewedTab] = useState<DashboardTabKey>(activeTab);
@@ -65,13 +67,14 @@ export function GuidePanel({
           aria-controls="dash-guide-panel"
         >
           <UiIcon name="book-open" size={13} />
-          <span>Show Guide &amp; Tips</span>
+          <span>{t('guide.showBtn')}</span>
         </button>
       </div>
     );
   }
 
-  const guide = DASHBOARD_TAB_GUIDES[viewedTab];
+  const guide = getLocalizedTabGuide(viewedTab, t);
+  const quickTips = getLocalizedGlobalQuickTips(t);
   const visibleSections = guide.sections.filter((sec) => !sec.advancedOnly || advancedMode);
   const hiddenAdvancedSections = guide.sections.filter((sec) => sec.advancedOnly && !advancedMode);
 
@@ -79,11 +82,11 @@ export function GuidePanel({
     <aside
       id="dash-guide-panel"
       className="dash-guide"
-      aria-label="Instructions and tips"
+      aria-label={t('guide.aria')}
     >
       <div className="dash-guide-header">
         <div>
-          <div className="dash-guide-eyebrow">Instructions &amp; Tips</div>
+          <div className="dash-guide-eyebrow">{t('guide.eyebrow')}</div>
           <h2 className="dash-guide-title">{guide.heading}</h2>
         </div>
         <button
@@ -92,18 +95,18 @@ export function GuidePanel({
           onClick={() => onToggleCollapsed(true)}
           aria-expanded="true"
           aria-controls="dash-guide-panel"
-          title="Collapse instructions panel"
+          title={t('guide.hideTitle')}
         >
           <UiIcon name="panel-right-close" size={13} />
-          <span>Hide</span>
+          <span>{t('guide.hideBtn')}</span>
         </button>
       </div>
 
       <p className="dash-guide-intro">{guide.intro}</p>
 
-      <div className="segmented segmented--sm dash-guide-tabs" role="tablist" aria-label="Guide topics">
+      <div className="segmented segmented--sm dash-guide-tabs" role="tablist" aria-label={t('guide.tabsAria')}>
         {GUIDE_TAB_ORDER.map((tabKey) => {
-          const spec = DASHBOARD_TAB_GUIDES[tabKey];
+          const spec = getLocalizedTabGuide(tabKey, t);
           const isSelected = viewedTab === tabKey;
           return (
             <button
@@ -153,12 +156,13 @@ export function GuidePanel({
         {hiddenAdvancedSections.length > 0 && (
           <div className="dash-guide-callout">
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
-              <strong style={{ fontSize: 12 }}>Want deeper tuning tools?</strong>
-              <span className="badge badge-highlight">Advanced</span>
+              <strong style={{ fontSize: 12 }}>{t('guide.advancedCalloutTitle')}</strong>
+              <span className="badge badge-highlight">{t('guide.advancedBadge')}</span>
             </div>
             <p className="muted" style={{ margin: 0, fontSize: 12 }}>
-              Turn on <strong>Advanced mode</strong> in the bottom-left sidebar to unlock{' '}
-              {hiddenAdvancedSections.map((s) => s.title).join(', ')}.
+              {t('guide.advancedCalloutBody', {
+                sections: hiddenAdvancedSections.map((s) => s.title).join(', '),
+              })}
             </p>
             {onEnableAdvancedMode && (
               <button
@@ -168,7 +172,7 @@ export function GuidePanel({
                 onClick={() => void onEnableAdvancedMode()}
               >
                 <UiIcon name="sliders" size={13} />
-                <span>Enable Advanced mode</span>
+                <span>{t('guide.enableAdvancedBtn')}</span>
               </button>
             )}
           </div>
@@ -176,9 +180,9 @@ export function GuidePanel({
       </div>
 
       <div className="dash-guide-footer">
-        <div className="dash-guide-footer-title">Always Handy</div>
+        <div className="dash-guide-footer-title">{t('guide.alwaysHandy')}</div>
         <ul className="dash-guide-list dash-guide-list--compact">
-          {GLOBAL_QUICK_TIPS.map((tip, idx) => (
+          {quickTips.map((tip, idx) => (
             <li key={idx}>
               {tip.label && <strong>{tip.label}: </strong>}
               <span>{tip.text}</span>

@@ -1,3 +1,5 @@
+import type { LocalePreference } from './i18n/locales';
+
 export type RuleType = 'filter' | 'highlighter';
 export type SurfaceType = 'feed' | 'sidebar' | 'shorts' | 'watch';
 export type MatchModality =
@@ -205,6 +207,7 @@ export interface ExtensionSettings {
   maxCachedVideos: number;
   modelPack: ModelPackId;
   aiEnabled: boolean;
+  language: LocalePreference;
   diagnosticLoggingEnabled: boolean;
   maxDiagnosticEntries: number;
 }
@@ -375,6 +378,8 @@ export interface DiagnosticRuntimeState {
   youtubeRateLimitBackoffRemainingMs?: number;
   pageDataOnlyMode?: boolean;
   lowTrafficMode?: boolean;
+  languagePreference?: LocalePreference;
+  resolvedLocale?: string;
   pass2Queues: {
     meta: number;
     attr: number;
@@ -520,6 +525,7 @@ export const DEFAULT_SETTINGS: ExtensionSettings = {
   maxCachedVideos: 5000,
   modelPack: 'multilingual-lite',
   aiEnabled: true,
+  language: 'auto',
   diagnosticLoggingEnabled: true,
   maxDiagnosticEntries: 4000,
 };

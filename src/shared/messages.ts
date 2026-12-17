@@ -1,3 +1,4 @@
+import type { SupportedLocale } from './i18n/locales';
 import type {
   ActivityLogEntry,
   CacheStats,
@@ -348,6 +349,10 @@ export type UiRequestMessage =
   | {
       type: 'UI_CLASSIFY_KEYWORDS_VISUAL';
       keywords: string[];
+    }
+  | {
+      type: 'GET_CONTENT_LOCALE_BUNDLE';
+      locale: SupportedLocale;
     };
 
 export interface UiClassifyKeywordsVisualResponse {

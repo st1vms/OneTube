@@ -1,9 +1,18 @@
 import React, { useState } from 'react';
 import { AI_PACK_OPTIONS } from '../data/site-content';
+import { useWebsiteI18n } from '../useWebsiteI18n';
 
 export function SmartAiShowcase(): React.JSX.Element {
+  const { t } = useWebsiteI18n();
   const [selectedPackId, setSelectedPackId] = useState<string>('multilingual-lite');
   const activePack = AI_PACK_OPTIONS.find((p) => p.id === selectedPackId) ?? AI_PACK_OPTIONS[2];
+
+  const getPackSizeLabel = (pack: (typeof AI_PACK_OPTIONS)[number]) => {
+    const numMatch = /\d+/.exec(pack.sizeLabel);
+    return numMatch
+      ? t(`ai.pack.${pack.id}.sizeLabel`, { mb: numMatch[0] })
+      : t(`ai.pack.${pack.id}.sizeLabel`);
+  };
 
   return (
     <section className="section" id="ai">
@@ -11,59 +20,52 @@ export function SmartAiShowcase(): React.JSX.Element {
         <div className="section-header">
           <span className="eyebrow">
             <span className="eyebrow-dot" />
-            On-Device Smart AI
+            {t('ai.eyebrow')}
           </span>
-          <h2 className="section-title">From Instant Keywords to Multimodal Vision</h2>
-          <p className="section-subtitle">
-            Stay lightweight in Basic keyword mode, or opt into quantized ONNX models running in an
-            MV3 offscreen Web Worker via WebGPU or WASM SIMD.
-          </p>
+          <h2 className="section-title">{t('ai.title')}</h2>
+          <p className="section-subtitle">{t('ai.subtitle')}</p>
         </div>
 
-        <div className="pipeline-track" aria-label="On-device inference pipeline">
+        <div className="pipeline-track" aria-label={t('ai.pipelineAria')}>
           <div className="pipeline-step">
-            <div className="pipeline-num">01 · READ</div>
+            <div className="pipeline-num">{t('ai.step1Num')}</div>
             <h3 className="bento-title" style={{ fontSize: '1rem' }}>
-              Passive YouTube Data
+              {t('ai.step1Title')}
             </h3>
             <p className="bento-desc" style={{ fontSize: '0.86rem' }}>
-              Reads page cards first; cookieless background requests fetch missing captions or
-              thumbnails under Low-Traffic pacing.
+              {t('ai.step1Desc')}
             </p>
           </div>
           <div className="pipeline-step">
-            <div className="pipeline-num">02 · WORKER</div>
+            <div className="pipeline-num">{t('ai.step2Num')}</div>
             <h3 className="bento-title" style={{ fontSize: '1rem' }}>
-              MV3 Offscreen Engine
+              {t('ai.step2Title')}
             </h3>
             <p className="bento-desc" style={{ fontSize: '0.86rem' }}>
-              Bundled ONNX Runtime Web WASM/WebGPU executes inside a hidden offscreen Web Worker—zero
-              remote scripts.
+              {t('ai.step2Desc')}
             </p>
           </div>
           <div className="pipeline-step">
-            <div className="pipeline-num">03 · SCORE</div>
+            <div className="pipeline-num">{t('ai.step3Num')}</div>
             <h3 className="bento-title" style={{ fontSize: '1rem' }}>
-              EmbeddingGemma &amp; SigLIP 2
+              {t('ai.step3Title')}
             </h3>
             <p className="bento-desc" style={{ fontSize: '0.86rem' }}>
-              Computes multilingual semantic text and thumbnail/frame embeddings locally and caches
-              video vectors in IndexedDB.
+              {t('ai.step3Desc')}
             </p>
           </div>
           <div className="pipeline-step">
-            <div className="pipeline-num">04 · ACT</div>
+            <div className="pipeline-num">{t('ai.step4Num')}</div>
             <h3 className="bento-title" style={{ fontSize: '1rem' }}>
-              Highlight, Mask, or Pause
+              {t('ai.step4Title')}
             </h3>
             <p className="bento-desc" style={{ fontSize: '0.86rem' }}>
-              Relocates highlights into shelves, masks filtered cards with Reveal anyway, or pauses
-              matching Watch playback.
+              {t('ai.step4Desc')}
             </p>
           </div>
         </div>
 
-        <div className="pack-grid" role="radiogroup" aria-label="Smart AI model packs">
+        <div className="pack-grid" role="radiogroup" aria-label={t('ai.packsAria')}>
           {AI_PACK_OPTIONS.map((pack) => {
             const isSelected = pack.id === activePack.id;
             return (
@@ -75,11 +77,13 @@ export function SmartAiShowcase(): React.JSX.Element {
                 className={`pack-btn${isSelected ? ' selected' : ''}`}
                 onClick={() => setSelectedPackId(pack.id)}
               >
-                <span className={`pill${isSelected ? ' pill-accent' : ''}`}>{pack.badge}</span>
-                <strong style={{ fontSize: '1rem' }}>{pack.label}</strong>
-                <span className="pack-size">{pack.sizeLabel}</span>
+                <span className={`pill${isSelected ? ' pill-accent' : ''}`}>
+                  {t(`ai.pack.${pack.id}.badge`)}
+                </span>
+                <strong style={{ fontSize: '1rem' }}>{t(`ai.pack.${pack.id}.label`)}</strong>
+                <span className="pack-size">{getPackSizeLabel(pack)}</span>
                 <span style={{ fontSize: '0.83rem', color: 'var(--text-muted)' }}>
-                  {pack.languages}
+                  {t(`ai.pack.${pack.id}.languages`)}
                 </span>
               </button>
             );
@@ -89,15 +93,15 @@ export function SmartAiShowcase(): React.JSX.Element {
         <div className="pack-detail-panel">
           <div>
             <h3 className="bento-title" style={{ marginBottom: 8 }}>
-              {activePack.label}
+              {t(`ai.pack.${activePack.id}.label`)}
             </h3>
             <p className="bento-desc" style={{ marginBottom: 12 }}>
-              {activePack.description}
+              {t(`ai.pack.${activePack.id}.description`)}
             </p>
             <div className="chip-wrap">
-              {activePack.modalities.map((mod) => (
-                <span key={mod} className="pill pill-accent">
-                  {mod}
+              {activePack.modalities.map((_, modIdx) => (
+                <span key={modIdx} className="pill pill-accent">
+                  {t(`ai.pack.${activePack.id}.mod${modIdx}`)}
                 </span>
               ))}
             </div>
@@ -114,14 +118,12 @@ export function SmartAiShowcase(): React.JSX.Element {
               gap: 8,
             }}
           >
-            <strong style={{ fontSize: '0.9rem' }}>Hardware &amp; Network Note</strong>
+            <strong style={{ fontSize: '0.9rem' }}>{t('ai.hardwareNetworkTitle')}</strong>
             <span style={{ fontSize: '0.85rem', color: 'var(--text-muted)' }}>
-              {activePack.hardwareNote}
+              {t(`ai.pack.${activePack.id}.hardwareNote`)}
             </span>
             <span style={{ fontSize: '0.82rem', color: 'var(--text-subtle)' }}>
-              {activePack.id === 'basic-keyword'
-                ? 'Requires zero model downloads and connects only to YouTube.'
-                : 'In the Chrome Web Store slim build, static ONNX weights download once from Hugging Face into local Cache Storage. Bundled builds include weights with no Hugging Face permission.'}
+              {activePack.id === 'basic-keyword' ? t('ai.noteBasic') : t('ai.noteSmart')}
             </span>
           </div>
         </div>

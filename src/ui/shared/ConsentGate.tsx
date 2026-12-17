@@ -1,4 +1,6 @@
 import React from 'react';
+import type { LocalePreference } from '../../shared/i18n/locales';
+import { useI18n } from '../../shared/i18n/react';
 import {
   NON_AFFILIATION_DISCLAIMER,
   PRIVACY_POLICY_URL,
@@ -6,6 +8,7 @@ import {
 } from '../../shared/legal';
 import { APP_VERSION } from '../../shared/version';
 import { UiIcon } from './Icons';
+import { LanguageSelect } from './LanguageSelect';
 
 export interface ConsentGateProps {
   variant: 'full' | 'compact';
@@ -13,6 +16,7 @@ export interface ConsentGateProps {
   busy?: boolean;
   onAgree: () => Promise<void> | void;
   onOpenFullScreen?: () => void;
+  onLanguageChange?: (next: LocalePreference) => Promise<void> | void;
 }
 
 export function ConsentGate({
@@ -21,7 +25,9 @@ export function ConsentGate({
   busy = false,
   onAgree,
   onOpenFullScreen,
+  onLanguageChange,
 }: ConsentGateProps): React.JSX.Element {
+  const { t } = useI18n();
   const isCompact = variant === 'compact';
 
   return (
@@ -38,57 +44,46 @@ export function ConsentGate({
             </span>
             <div>
               <h1 id="picalu-consent-title" className="consent-title">
-                Welcome to Picalu
+                {t('consent.title')}
               </h1>
               <div className="muted" style={{ fontSize: isCompact ? 11.5 : 13 }}>
-                Before Picalu processes any YouTube page, please review how it works.
+                {t('consent.subtitle')}
               </div>
             </div>
-            <span className="badge badge-neutral" style={{ marginLeft: 'auto', fontSize: 11 }}>
-              v{APP_VERSION}
-            </span>
+            <div className="consent-header-meta">
+              <LanguageSelect compact placement="down" onChanged={onLanguageChange} />
+              <span className="badge badge-neutral" style={{ fontSize: 11 }}>
+                v{APP_VERSION}
+              </span>
+            </div>
           </div>
         </div>
 
         <ul className="consent-list">
           <li>
-            <strong>Reads YouTube pages:</strong> When you browse <code>www.youtube.com</code>,
-            Picalu reads video titles, channel names, descriptions, tags, categories, captions and
-            transcripts, thumbnails, and—when watch-page visual filtering is enabled—downscaled
-            video frames sampled in memory (never saved).
+            <strong>{t('consent.item1.title')}</strong> {t('consent.item1.body')}
           </li>
           <li>
-            <strong>Sends its own requests to YouTube:</strong> Picalu sends requests to{' '}
-            <code>youtube.com</code> and <code>i.ytimg.com</code> to retrieve public video details,
-            captions, and thumbnails. Some requests to <code>youtube.com</code> include your
-            browser&apos;s YouTube cookies (thumbnail requests do not).{' '}
-            {buildMode === 'bundled'
-              ? 'This bundled build includes Smart AI models locally and does not connect to Hugging Face.'
-              : 'If you later choose to download an optional Smart AI model pack, Picalu downloads public model files directly from Hugging Face.'}
+            <strong>{t('consent.item2.title')}</strong> {t('consent.item2.bodyPrefix')}{' '}
+            {buildMode === 'bundled' ? t('consent.item2.bundled') : t('consent.item2.cws')}
           </li>
           <li>
-            <strong>Keeps local history &amp; caches on your device:</strong> Picalu stores your
-            rules, settings, cached embeddings, toggleable diagnostic logs, and a local{' '}
-            <strong>Activity history</strong> of the videos it hides, highlights, or pauses inside
-            your browser profile. You can view or clear them anytime, or uninstall Picalu to remove
-            all stored data.
+            <strong>{t('consent.item3.title')}</strong> {t('consent.item3.body')}
           </li>
           <li>
-            <strong>Sends nothing to the developer:</strong> Keyword matching and AI analysis run on
-            your device. Picalu has no developer servers, analytics, telemetry, or advertising, and
-            sends nothing to the developer.
+            <strong>{t('consent.item4.title')}</strong> {t('consent.item4.body')}
           </li>
         </ul>
 
         <div className="consent-links">
           <a href={PRIVACY_POLICY_URL} target="_blank" rel="noopener noreferrer">
-            Privacy Policy
+            {t('consent.privacyPolicy')}
           </a>
           <span className="muted" aria-hidden="true">
             ·
           </span>
           <a href={TERMS_OF_USE_URL} target="_blank" rel="noopener noreferrer">
-            Terms of Use
+            {t('consent.termsOfUse')}
           </a>
         </div>
 
@@ -100,20 +95,18 @@ export function ConsentGate({
             onClick={() => void onAgree()}
           >
             <UiIcon name={busy ? 'loader' : 'check'} size={14} spin={busy} />
-            <span>{busy ? 'Saving...' : 'Agree and continue'}</span>
+            <span>{busy ? t('consent.agreeing') : t('consent.agree')}</span>
           </button>
           {isCompact && onOpenFullScreen && (
             <button type="button" className="btn btn-sm" onClick={onOpenFullScreen}>
               <UiIcon name="layout-dashboard" size={13} />
-              <span>Open full screen</span>
+              <span>{t('consent.openFullScreen')}</span>
             </button>
           )}
         </div>
 
         <p className="consent-footnote muted">
-          Picalu stays inactive and does not process YouTube pages until you select{' '}
-          <strong>Agree and continue</strong>. By continuing, you agree to the Picalu Terms of Use
-          and acknowledge the Privacy Policy. {NON_AFFILIATION_DISCLAIMER}
+          {t('consent.footnote')} {NON_AFFILIATION_DISCLAIMER}
         </p>
       </div>
     </div>

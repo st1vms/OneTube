@@ -1,11 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   computeDiagnosticHints,
-  DIAGNOSTIC_DISCLAIMER_FULL,
-  DIAGNOSTIC_DISCLAIMER_REDACTED,
-  DIAGNOSTIC_SENSITIVE_CHECKBOX_LABEL,
-  DIAGNOSTIC_SENSITIVE_CHECKBOX_NOTE,
+  getLocalizedDiagnosticUiCopy,
 } from '../../shared/diagnostics';
+import { useI18n } from '../../shared/i18n/react';
 import { formatMatchReason } from '../../shared/match-reason';
 import { saveSettings } from '../../shared/storage';
 import type {
@@ -41,20 +39,26 @@ interface LogsViewProps {
   onRefreshSnapshot: () => Promise<void>;
 }
 
-function formatActivityMatchSummary(entry: ActivityLogEntry): {
+function formatActivityMatchSummary(
+  entry: ActivityLogEntry,
+  t: (k: string, p?: Record<string, string | number>) => string
+): {
   heading: string;
   detail?: string;
 } {
-  const formatted = formatMatchReason({
-    ruleId: entry.ruleId,
-    ruleName: entry.ruleName,
-    ruleType: entry.action === 'highlighted' ? 'highlighter' : 'filter',
-    score: entry.score,
-    modality: entry.modality,
-    matchSource: entry.matchSource,
-    matchedExcerpt: entry.matchedExcerpt,
-    matchDetail: entry.matchDetail,
-  });
+  const formatted = formatMatchReason(
+    {
+      ruleId: entry.ruleId,
+      ruleName: entry.ruleName,
+      ruleType: entry.action === 'highlighted' ? 'highlighter' : 'filter',
+      score: entry.score,
+      modality: entry.modality,
+      matchSource: entry.matchSource,
+      matchedExcerpt: entry.matchedExcerpt,
+      matchDetail: entry.matchDetail,
+    },
+    t
+  );
   return { heading: formatted.heading, detail: formatted.detail };
 }
 
@@ -76,14 +80,17 @@ function buildActivityVideoHref(
   return `https://www.youtube.com/watch?v=${encodeURIComponent(clean)}`;
 }
 
-function friendlyActionLabel(action: ActivityLogEntry['action']): string {
+function friendlyActionLabel(
+  action: ActivityLogEntry['action'],
+  t: (k: string) => string
+): string {
   switch (action) {
     case 'blocked':
-      return 'Hidden';
+      return t('logs.action.blocked');
     case 'highlighted':
-      return 'Highlighted';
+      return t('logs.action.highlighted');
     case 'watch_paused':
-      return 'Paused';
+      return t('logs.action.watch_paused');
   }
 }
 
@@ -118,6 +125,8 @@ export function LogsView({
   advancedMode,
   onRefreshSnapshot,
 }: LogsViewProps): React.JSX.Element {
+  const { t, formatDateTime } = useI18n();
+  const diagUiCopy = getLocalizedDiagnosticUiCopy(t);
   const [logs, setLogs] = useState<ActivityLogEntry[]>([]);
   const [query, setQuery] = useState('');
   const [actionFilter, setActionFilter] = useState<'all' | ActivityLogEntry['action']>('all');
@@ -219,7 +228,7 @@ export function LogsView({
     setExpandedDiagKeys(new Set());
     await loadDiagLogs();
     await onRefreshSnapshot();
-    setExportFeedback('Diagnostic logs cleared.');
+    setExportFeedback(t('logs.diag.cleared'));
   };
 
   const handleExportDiagnostics = async (mode: 'download' | 'copy') => {
@@ -229,19 +238,20 @@ export function LogsView({
       const redactionMode: DiagnosticRedactionMode = includeUnredacted ? 'full' : 'redacted';
       const exported = await requestExportDiagnostics(redactionMode);
       if (!exported?.bundle?.summary) {
-        throw new Error(
-          'Diagnostic bundle was empty — try reloading Picalu in chrome://extensions.'
-        );
+        throw new Error(t('logs.diag.exportEmpty'));
       }
       const { filename, bundle } = exported;
       const jsonText = JSON.stringify(bundle, null, 2);
+      const modeLabel =
+        redactionMode === 'full' ? t('logs.diag.modeFull') : t('logs.diag.modeRedacted');
 
       if (mode === 'copy') {
         await navigator.clipboard.writeText(jsonText);
         setExportFeedback(
-          `Copied ${bundle.summary.totalEvents} diagnostic event(s) (${
-            redactionMode === 'full' ? 'unredacted sensitive' : 'privacy-safe redacted'
-          }) to clipboard.`
+          t('logs.diag.copied', {
+            count: bundle.summary.totalEvents,
+            mode: modeLabel,
+          })
         );
       } else {
         const blob = new Blob([jsonText], { type: 'application/json' });
@@ -252,13 +262,19 @@ export function LogsView({
         a.click();
         URL.revokeObjectURL(url);
         setExportFeedback(
-          `Exported ${filename} (${bundle.summary.totalEvents} events, ${
-            redactionMode === 'full' ? 'unredacted sensitive' : 'privacy-safe redacted'
-          }).`
+          t('logs.diag.exported', {
+            filename,
+            count: bundle.summary.totalEvents,
+            mode: modeLabel,
+          })
         );
       }
     } catch (err) {
-      setExportFeedback(`Export failed: ${err instanceof Error ? err.message : String(err)}`);
+      setExportFeedback(
+        t('logs.diag.exportFailed', {
+          error: err instanceof Error ? err.message : String(err),
+        })
+      );
     } finally {
       setExportBusy(false);
     }
@@ -300,7 +316,7 @@ export function LogsView({
       <div className="section-header">
         <div className="section-header-top">
           <h1 className="section-title">
-            {advancedMode ? 'Activity & Diagnostics' : 'Recent Activity'}
+            {advancedMode ? t('logs.title.advanced') : t('logs.title.basic')}
           </h1>
           <div className="section-header-actions">
             <button
@@ -312,18 +328,15 @@ export function LogsView({
               }}
             >
               <UiIcon name="refresh-cw" size={13} />
-              <span>Refresh</span>
+              <span>{t('action.refresh')}</span>
             </button>
             <button type="button" className="btn btn-sm btn-hide" onClick={() => void handleClear()}>
               <UiIcon name="trash" size={13} />
-              <span>Clear History</span>
+              <span>{t('logs.clearHistory')}</span>
             </button>
           </div>
         </div>
-        <p className="section-subtitle">
-          See what was hidden, highlighted, or paused and why it matched. Stored privately on this
-          device only.
-        </p>
+        <p className="section-subtitle">{t('logs.subtitle')}</p>
       </div>
 
       {liveHints.length > 0 && (
@@ -331,8 +344,8 @@ export function LogsView({
           className="banner banner-soft"
           style={{ flexDirection: 'column', alignItems: 'flex-start', gap: 6, fontSize: 12 }}
         >
-          <strong>Automated Troubleshooting Check</strong>
-          <ul style={{ margin: 0, paddingLeft: 18, display: 'flex', flexDirection: 'column', gap: 3 }}>
+          <strong>{t('logs.troubleshootingTitle')}</strong>
+          <ul style={{ margin: 0, paddingInlineStart: 18, display: 'flex', flexDirection: 'column', gap: 3 }}>
             {liveHints.map((hint, idx) => (
               <li key={idx} style={{ lineHeight: 1.4 }}>
                 {hint}
@@ -344,9 +357,9 @@ export function LogsView({
 
       <div className="dash-stats-section">
         <div className="dash-stats-header">
-          <span className="field-label">All-Time Stats</span>
+          <span className="field-label">{t('logs.statsTitle')}</span>
           <span className="muted" style={{ fontSize: 11 }}>
-            Cumulative totals across all YouTube pages (separate from current-page Popup counts)
+            {t('logs.statsNote')}
           </span>
         </div>
         <div
@@ -357,33 +370,33 @@ export function LogsView({
             <div className="stat-value" style={{ color: 'var(--hide)' }}>
               {stats.videosBlocked}
             </div>
-            <div className="stat-label">Total Hidden</div>
+            <div className="stat-label">{t('logs.stats.totalHidden')}</div>
           </div>
           <div className="stat-tile">
             <div className="stat-value" style={{ color: 'var(--accent)' }}>
               {stats.videosHighlighted}
             </div>
-            <div className="stat-label">Total Highlighted</div>
+            <div className="stat-label">{t('logs.stats.totalHighlighted')}</div>
           </div>
           <div className="stat-tile">
             <div className="stat-value" style={{ color: 'var(--warn)' }}>
               {stats.watchPauses}
             </div>
-            <div className="stat-label">Paused on Watch</div>
+            <div className="stat-label">{t('logs.stats.pausedOnWatch')}</div>
           </div>
           {advancedMode && (
             <>
               <div className="stat-tile">
                 <div className="stat-value">{stats.videosScanned}</div>
-                <div className="stat-label">Total Scanned</div>
+                <div className="stat-label">{t('logs.stats.totalScanned')}</div>
               </div>
               <div className="stat-tile">
                 <div className="stat-value">{stats.cacheHitRate}%</div>
-                <div className="stat-label">Cache Hit Rate</div>
+                <div className="stat-label">{t('logs.stats.cacheHitRate')}</div>
               </div>
               <div className="stat-tile">
                 <div className="stat-value">{stats.avgInferenceMs}ms</div>
-                <div className="stat-label">Avg Latency</div>
+                <div className="stat-label">{t('logs.stats.avgLatency')}</div>
               </div>
             </>
           )}
@@ -403,20 +416,20 @@ export function LogsView({
           >
             <div>
               <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                <strong>Diagnostic Logging &amp; Export</strong>
-                <span className="badge badge-neutral">Advanced</span>
+                <strong>{t('logs.diag.title')}</strong>
+                <span className="badge badge-neutral">{t('guide.advancedBadge')}</span>
                 <span className={`badge ${diagEnabled ? 'badge-success' : 'badge-neutral'}`}>
-                  {diagEnabled ? `Recording · ${diagTotal} events` : 'Paused'}
+                  {diagEnabled
+                    ? t('logs.diag.recording', { count: diagTotal })
+                    : t('logs.diag.paused')}
                 </span>
               </div>
               <div className="muted" style={{ fontSize: 12, marginTop: 3 }}>
-                Records local AI model setup, WebGPU/WASM status, Pass 1/2 metadata &amp; keyframe
-                scoring, YouTube categories, caption/frame checks, DOM events, and errors locally
-                on this device so you can export a structured troubleshooting bundle.
+                {t('logs.diag.desc')}
               </div>
             </div>
 
-            <label className="switch" title="Toggle local diagnostic logging">
+            <label className="switch" title={t('logs.diag.toggleTitle')}>
               <input
                 type="checkbox"
                 checked={diagEnabled}
@@ -431,12 +444,10 @@ export function LogsView({
             style={{ flexDirection: 'column', alignItems: 'flex-start', gap: 8, fontSize: 12 }}
           >
             <strong>
-              {includeUnredacted
-                ? 'Sensitive Data Warning — Unredacted Personal Content Enabled'
-                : 'Privacy Disclaimer — Privacy-Safe Redacted Export (Default)'}
+              {includeUnredacted ? t('logs.diag.warningTitle') : t('logs.diag.redactedTitle')}
             </strong>
             <div style={{ lineHeight: 1.45 }}>
-              {includeUnredacted ? DIAGNOSTIC_DISCLAIMER_FULL : DIAGNOSTIC_DISCLAIMER_REDACTED}
+              {includeUnredacted ? diagUiCopy.disclaimerFull : diagUiCopy.disclaimerRedacted}
             </div>
             <div
               style={{
@@ -459,13 +470,13 @@ export function LogsView({
                   onChange={(e) => setIncludeUnredacted(e.target.checked)}
                   style={{ marginTop: 2 }}
                 />
-                <span>{DIAGNOSTIC_SENSITIVE_CHECKBOX_LABEL}</span>
+                <span>{diagUiCopy.sensitiveCheckboxLabel}</span>
               </label>
               <div
                 className={includeUnredacted ? undefined : 'muted'}
-                style={{ paddingLeft: 22, fontSize: 11.5, lineHeight: 1.4 }}
+                style={{ paddingInlineStart: 22, fontSize: 11.5, lineHeight: 1.4 }}
               >
-                {DIAGNOSTIC_SENSITIVE_CHECKBOX_NOTE}
+                {diagUiCopy.sensitiveCheckboxNote}
               </div>
             </div>
           </div>
@@ -480,10 +491,10 @@ export function LogsView({
               <UiIcon name={exportBusy ? 'loader' : 'download'} size={13} spin={exportBusy} />
               <span>
                 {exportBusy
-                  ? 'Preparing export...'
+                  ? t('logs.diag.preparing')
                   : includeUnredacted
-                    ? 'Export Unredacted Log (.json)'
-                    : 'Export Diagnostic Log (.json)'}
+                    ? t('logs.diag.exportUnredacted')
+                    : t('logs.diag.exportRedacted')}
               </span>
             </button>
             <button
@@ -493,11 +504,13 @@ export function LogsView({
               onClick={() => void handleExportDiagnostics('copy')}
             >
               <UiIcon name="copy" size={13} />
-              <span>{includeUnredacted ? 'Copy Unredacted JSON' : 'Copy JSON'}</span>
+              <span>
+                {includeUnredacted ? t('logs.diag.copyUnredacted') : t('logs.diag.copyRedacted')}
+              </span>
             </button>
             <button type="button" className="btn btn-sm" onClick={() => void loadDiagLogs()}>
               <UiIcon name="refresh-cw" size={13} />
-              <span>Refresh Events</span>
+              <span>{t('logs.diag.refreshEvents')}</span>
             </button>
             <button
               type="button"
@@ -505,7 +518,7 @@ export function LogsView({
               onClick={() => void handleClearDiagLogs()}
             >
               <UiIcon name="trash" size={13} />
-              <span>Clear Diagnostic Logs</span>
+              <span>{t('logs.diag.clearLogs')}</span>
             </button>
             {exportFeedback && (
               <span className="muted" style={{ fontSize: 12 }}>
@@ -518,7 +531,7 @@ export function LogsView({
             <input
               className="input"
               style={{ flex: 1, minWidth: 200 }}
-              placeholder="Filter diagnostic events, messages, or JSON payload..."
+              placeholder={t('logs.diag.filterPlaceholder')}
               value={diagQuery}
               onChange={(e) => setDiagQuery(e.target.value)}
             />
@@ -528,11 +541,11 @@ export function LogsView({
               value={diagLevel}
               onChange={(e) => setDiagLevel(e.target.value as typeof diagLevel)}
             >
-              <option value="all">All Levels</option>
-              <option value="error">Errors</option>
-              <option value="warn">Warnings</option>
-              <option value="info">Info</option>
-              <option value="debug">Debug</option>
+              <option value="all">{t('logs.diag.allLevels')}</option>
+              <option value="error">{t('logs.diag.errors')}</option>
+              <option value="warn">{t('logs.diag.warnings')}</option>
+              <option value="info">{t('logs.diag.info')}</option>
+              <option value="debug">{t('logs.diag.debug')}</option>
             </select>
             <select
               className="select"
@@ -540,13 +553,13 @@ export function LogsView({
               value={diagCategory}
               onChange={(e) => setDiagCategory(e.target.value as typeof diagCategory)}
             >
-              <option value="all">All Categories</option>
-              <option value="model">Model</option>
-              <option value="eval">Evaluation</option>
-              <option value="network">Network</option>
-              <option value="dom">DOM / UI</option>
-              <option value="lifecycle">Lifecycle</option>
-              <option value="settings">Settings</option>
+              <option value="all">{t('logs.diag.allCategories')}</option>
+              <option value="model">{t('logs.diag.catModel')}</option>
+              <option value="eval">{t('logs.diag.catEval')}</option>
+              <option value="network">{t('logs.diag.catNetwork')}</option>
+              <option value="dom">{t('logs.diag.catDom')}</option>
+              <option value="lifecycle">{t('logs.diag.catLifecycle')}</option>
+              <option value="settings">{t('logs.diag.catSettings')}</option>
             </select>
             <select
               className="select"
@@ -554,29 +567,29 @@ export function LogsView({
               value={diagSource}
               onChange={(e) => setDiagSource(e.target.value as typeof diagSource)}
             >
-              <option value="all">All Sources</option>
-              <option value="worker">Worker</option>
-              <option value="sw">Service Worker</option>
-              <option value="offscreen">Offscreen</option>
-              <option value="content">Content Script</option>
-              <option value="ui">Dashboard / UI</option>
+              <option value="all">{t('logs.diag.allSources')}</option>
+              <option value="worker">{t('logs.diag.srcWorker')}</option>
+              <option value="sw">{t('logs.diag.srcSw')}</option>
+              <option value="offscreen">{t('logs.diag.srcOffscreen')}</option>
+              <option value="content">{t('logs.diag.srcContent')}</option>
+              <option value="ui">{t('logs.diag.srcUi')}</option>
             </select>
           </div>
 
           {filteredDiag.length === 0 ? (
             <div className="muted" style={{ padding: '16px 0', textAlign: 'center', fontSize: 12 }}>
-              No diagnostic events match the current filter.
+              {t('logs.diag.empty')}
             </div>
           ) : (
             <div style={{ overflowX: 'auto', maxHeight: 380, overflowY: 'auto' }}>
               <table className="log-table">
                 <thead>
                   <tr>
-                    <th>Time</th>
-                    <th>Level</th>
-                    <th>Source / Category</th>
-                    <th>Event &amp; Message</th>
-                    <th>Data (click to expand)</th>
+                    <th>{t('logs.diag.colTime')}</th>
+                    <th>{t('logs.diag.colLevel')}</th>
+                    <th>{t('logs.diag.colSourceCat')}</th>
+                    <th>{t('logs.diag.colEventMsg')}</th>
+                    <th>{t('logs.diag.colData')}</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -635,8 +648,8 @@ export function LogsView({
                               }
                               title={
                                 isExpanded
-                                  ? 'Click to collapse JSON payload'
-                                  : 'Click to expand full JSON payload'
+                                  ? t('logs.diag.collapseJson')
+                                  : t('logs.diag.expandJson')
                               }
                             >
                               {isExpanded
@@ -662,7 +675,7 @@ export function LogsView({
           <input
             className="input"
             style={{ flex: 1, minWidth: 220 }}
-            placeholder="Search by video title, channel, topic, ID, or match source..."
+            placeholder={t('logs.activity.searchPlaceholder')}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
           />
@@ -672,35 +685,34 @@ export function LogsView({
             value={actionFilter}
             onChange={(e) => setActionFilter(e.target.value as typeof actionFilter)}
           >
-            <option value="all">Everything</option>
-            <option value="blocked">Hidden</option>
-            <option value="highlighted">Highlighted</option>
-            <option value="watch_paused">Paused</option>
+            <option value="all">{t('logs.activity.everything')}</option>
+            <option value="blocked">{t('logs.action.blocked')}</option>
+            <option value="highlighted">{t('logs.action.highlighted')}</option>
+            <option value="watch_paused">{t('logs.action.watch_paused')}</option>
           </select>
         </div>
 
         {filtered.length === 0 ? (
           <div className="muted" style={{ padding: '20px 0', textAlign: 'center', fontSize: 13 }}>
-            Nothing here yet. Once you browse YouTube with a topic enabled, matches will show up
-            here.
+            {t('logs.activity.empty')}
           </div>
         ) : (
           <div style={{ overflowX: 'auto' }}>
             <table className="log-table">
               <thead>
                 <tr>
-                  <th>Time</th>
-                  <th>Action</th>
-                  <th>Video</th>
-                  <th>Topic</th>
-                  <th>Matched by</th>
-                  {advancedMode && <th>Score</th>}
+                  <th>{t('logs.activity.colTime')}</th>
+                  <th>{t('logs.activity.colAction')}</th>
+                  <th>{t('logs.activity.colVideo')}</th>
+                  <th>{t('logs.activity.colTopic')}</th>
+                  <th>{t('logs.activity.colMatchedBy')}</th>
+                  {advancedMode && <th>{t('logs.activity.colScore')}</th>}
                 </tr>
               </thead>
               <tbody>
                 {filtered.map((item) => {
                   const href = buildActivityVideoHref(item.videoId, item.surface);
-                  const reason = formatActivityMatchSummary(item);
+                  const reason = formatActivityMatchSummary(item, t);
                   const extraRuleCount =
                     item.matchedRuleCount && item.matchedRuleCount > 1
                       ? item.matchedRuleCount - 1
@@ -708,7 +720,7 @@ export function LogsView({
                   return (
                     <tr key={item.id ?? `${item.timestamp}-${item.videoId}`}>
                       <td className="muted" style={{ whiteSpace: 'nowrap' }}>
-                        {new Date(item.timestamp).toLocaleTimeString([], {
+                        {formatDateTime(item.timestamp, {
                           hour: '2-digit',
                           minute: '2-digit',
                         })}
@@ -723,7 +735,7 @@ export function LogsView({
                                 : 'badge-hide'
                           }`}
                         >
-                          {friendlyActionLabel(item.action)}
+                          {friendlyActionLabel(item.action, t)}
                         </span>
                       </td>
                       <td>
@@ -745,10 +757,12 @@ export function LogsView({
                         {extraRuleCount > 0 && (
                           <span
                             className="badge badge-neutral"
-                            style={{ marginLeft: 6, fontSize: 10 }}
-                            title={`${item.matchedRuleCount} rules of this type matched this video`}
+                            style={{ marginInlineStart: 6, fontSize: 10 }}
+                            title={t('logs.activity.extraRulesTitle', {
+                              count: item.matchedRuleCount ?? 0,
+                            })}
                           >
-                            +{extraRuleCount} more
+                            {t('logs.activity.extraRulesMore', { count: extraRuleCount })}
                           </span>
                         )}
                       </td>

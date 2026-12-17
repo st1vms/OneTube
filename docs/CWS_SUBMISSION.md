@@ -46,7 +46,7 @@ Use this document as the copy-and-paste reference when filling out the Chrome We
 ### Extension Name
 `Picalu`
 
-### Manifest Description (`manifest.json` — 119 / 132 chars)
+### Manifest Description (`manifest.json` — `__MSG_extDescription__`, English 119 / 132 chars, `default_locale: "en"` with 21 `_locales/` translations)
 `Filter and highlight YouTube videos with your own rules. AI runs on your device, with no developer servers or tracking.`
 
 ### Privacy Policy URL (Developer Dashboard Field)
@@ -87,7 +87,7 @@ Picalu is an independent extension and is not affiliated with, endorsed by, or s
 Use these concise, accurate justifications in the Chrome Web Store Developer Dashboard:
 
 ### `storage`
-> Stores rules and settings (plus local cumulative counts) in `chrome.storage.local`.
+> Stores rules, settings (including interface language preference, mirrored to `ytai_ui_lang` in extension `localStorage`), and cumulative counts in `chrome.storage.local`.
 
 ### `unlimitedStorage`
 > Stores optional downloaded AI models (about 209 to 796 MB) and local caches (embedding cache, Activity history, and diagnostic logs).

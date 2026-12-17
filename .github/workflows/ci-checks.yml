@@ -39,11 +39,17 @@ jobs:
       - name: Typecheck
         run: npm run typecheck
 
-      - name: Run unit tests
-        run: npm test
+      - name: Validate i18n catalogs
+        run: node scripts/validate-i18n.mjs
+
+      - name: Build CWS extension
+        run: npm run build:cws
 
       - name: Build landing page
         run: npm run build:website
+
+      - name: Run unit tests
+        run: npm test
 
   npm-audit:
     name: Node Audit Security Scan

@@ -21,7 +21,7 @@ Because the Picalu extension processes your information on your own device, we d
 
 ## 3. Information Picalu Processes on Your Device
 
-**3.1 Your rules and settings.** Topic labels, keywords, channel names, match thresholds, the YouTube surfaces and sources each rule uses, highlight colors, built-in rule toggles (such as "Hide Ads in Shorts" and "Hide NSFW Content"), Smart AI and hardware preferences, network settings (Low-Traffic and Page-Data-Only modes), interface preferences, and a record that you accepted the first-run notice and when.
+**3.1 Your rules and settings.** Topic labels, keywords, channel names, match thresholds, the YouTube surfaces and sources each rule uses, highlight colors, built-in rule toggles (such as "Hide Ads in Shorts" and "Hide NSFW Content"), Smart AI and hardware preferences, network settings (Low-Traffic and Page-Data-Only modes), interface preferences (including Light/Dark theme and interface language preference), and a record that you accepted the first-run notice and when.
 
 **3.2 YouTube page content and video information.** When you browse www.youtube.com, Picalu reads the YouTube pages you open, including the data those pages receive from YouTube, to identify the videos and Shorts displayed. For those videos it processes video IDs, titles, channel names and links, descriptions, tags, categories, structured information (such as game, show, location, and chapters), captions and transcripts, age-restriction and sponsored-content labels, and thumbnails.
 
@@ -44,7 +44,7 @@ Everything Picalu keeps is stored in your browser profile on your device:
 - chrome.storage.local: your rules, settings, and cumulative counts.
 - IndexedDB: cached embeddings for videos you encountered (stored with each video ID up to the limit you set, 5,000 videos by default), rules, channels, and built-in AI startup anchor vectors (kept locally for fast reloads); Activity history (up to the limit you set, 1,000 entries by default); diagnostic logs (up to 4,000 entries by default); and temporary progress data while a model pack downloads.
 - Cache Storage: downloaded AI model files.
-- localStorage: minor interface state, such as your Light/Dark theme preference and whether the Guide panel is collapsed.
+- localStorage: minor interface state, such as your Light/Dark theme preference (`ytai_ui_theme`), interface language preference (`ytai_ui_lang`), and whether the Guide panel is collapsed.
 
 Information retrieved from YouTube is also held briefly in memory while Picalu runs. Frames and images are processed in memory only. Stored information remains until it is replaced under these limits, you delete it, or you uninstall Picalu; your browser removes the extension's storage when you uninstall it. Because the embedding cache and Activity history list videos that appeared on your YouTube pages, they reflect part of your YouTube browsing.
 
@@ -84,7 +84,7 @@ Content you post in public GitHub issues or on community Discord channels is vis
 
 **10.2 No cookies, trackers, or third-party assets.** The Website sets no cookies and uses no analytics, telemetry, advertising scripts, tracking pixels, external embeds, or remote font/asset CDNs. The interactive simulator on the Website runs entirely in your browser using built-in sample data and does not send any information anywhere.
 
-**10.3 Local theme preference.** If you toggle between Dark and Light mode on the Website, your choice is saved in your browser's `localStorage` under the key `picalu_site_theme` so the site remembers your preferred appearance across visits. This storage is strictly functional, never leaves your device, is not used for tracking, and can be cleared at any time in your browser's site-data settings.
+**10.3 Local theme and language preferences.** If you toggle between Dark and Light mode or select a display language on the Website, your choices are saved in your browser's `localStorage` under the keys `picalu_site_theme` and `picalu_site_lang` so the site remembers your preferred appearance and language across visits (a one-time language-suggestion dismissal is kept only in `sessionStorage` for your current tab). This storage is strictly functional, never leaves your device, is not used for tracking, and can be cleared at any time in your browser's site-data settings.
 
 **10.4 External links.** The Website links to external services such as GitHub, Discord, the Chrome Web Store, and Google's Gemma terms. Once you follow an external link, the privacy policy of that third-party service governs your visit.
 
@@ -117,7 +117,7 @@ The use of information received from Google APIs will adhere to the Chrome Web S
 - Turn off diagnostic logging, and clear Activity history and diagnostic logs (Dashboard > Activity & Diagnostics).
 - Clear cached embeddings or delete downloaded model files (Dashboard > Smart AI, Advanced mode).
 - Delete individual rules or all rules (Dashboard > My Topics).
-- Clear the Website's local theme preference (picalu_site_theme) at any time through your browser's site-data settings.
+- Clear the Website's local theme and language preferences (`picalu_site_theme` and `picalu_site_lang`) at any time through your browser's site-data settings.
 - Uninstall Picalu to remove everything it has stored.
 
 ## 14. Your Rights

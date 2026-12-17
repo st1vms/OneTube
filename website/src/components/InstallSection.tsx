@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { RELEASES_URL, REPO_URL } from '../data/site-content';
+import { useWebsiteI18n } from '../useWebsiteI18n';
 import { GetForChromeButton } from './GetForChromeButton';
 
 const SLIM_BUILD_CMD = `git clone ${REPO_URL}.git
@@ -16,6 +17,7 @@ npm run fetch-models
 npm run build:bundled`;
 
 export function InstallSection(): React.JSX.Element {
+  const { t } = useWebsiteI18n();
   const [buildTab, setBuildTab] = useState<'cws' | 'bundled'>('cws');
   const [copied, setCopied] = useState(false);
 
@@ -39,39 +41,38 @@ export function InstallSection(): React.JSX.Element {
         <div className="section-header">
           <span className="eyebrow">
             <span className="eyebrow-dot" />
-            Install &amp; Build
+            {t('install.eyebrow')}
           </span>
-          <h2 className="section-title">Ready in Minutes on Any Chromium Browser</h2>
-          <p className="section-subtitle">
-            Download a prebuilt GitHub Release archive or build either the Slim or Bundled package
-            yourself. Compatible with Chrome, Brave, Edge, and Vivaldi (Chromium 116+).
-          </p>
+          <h2 className="section-title">{t('install.title')}</h2>
+          <p className="section-subtitle">{t('install.subtitle')}</p>
         </div>
 
         <div className="install-grid">
           <article className="install-card">
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-              <h3 className="bento-title">Prebuilt GitHub Releases</h3>
-              <span className="pill pill-accent">CWS Slim &amp; Bundled</span>
+              <h3 className="bento-title">{t('install.releasesTitle')}</h3>
+              <span className="pill pill-accent">{t('install.releasesPill')}</span>
             </div>
             <p className="bento-desc">
-              Choose <code>picalu-cws</code> for a compact package with optional Hugging Face model
-              downloads, or <code>picalu-bundled</code> with quantized models embedded offline.
+              {t('install.releasesDescPre')} <code>picalu-cws</code> {t('install.releasesDescMid')}{' '}
+              <code>picalu-bundled</code> {t('install.releasesDescPost')}
             </p>
             <ol className="step-list">
               <li>
-                Download the latest <code>.zip</code> or <code>.tar.gz</code> archive from GitHub
-                Releases and extract it.
+                {t('install.step1Pre')} <code>.zip</code> {t('install.step1Mid')}{' '}
+                <code>.tar.gz</code> {t('install.step1Post')}
               </li>
               <li>
-                Open <code>chrome://extensions</code> (or <code>edge://extensions</code>,{' '}
-                <code>brave://extensions</code>).
+                {t('install.step2Pre')} <code>chrome://extensions</code> {t('install.step2Or')}{' '}
+                <code>edge://extensions</code>, <code>brave://extensions</code>).
               </li>
               <li>
-                Enable <strong>Developer mode</strong> in the top-right corner.
+                {t('install.step3Pre')} <strong>{t('install.step3Bold')}</strong>{' '}
+                {t('install.step3Post')}
               </li>
               <li>
-                Click <strong>Load unpacked</strong> and select the extracted folder.
+                {t('install.step4Pre')} <strong>{t('install.step4Bold')}</strong>{' '}
+                {t('install.step4Post')}
               </li>
             </ol>
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10, marginTop: 'auto' }}>
@@ -82,7 +83,7 @@ export function InstallSection(): React.JSX.Element {
                 rel="noopener noreferrer"
                 className="btn btn-secondary btn-sm"
               >
-                Download from GitHub Releases
+                {t('install.downloadReleases')}
               </a>
               <a
                 href={REPO_URL}
@@ -90,15 +91,15 @@ export function InstallSection(): React.JSX.Element {
                 rel="noopener noreferrer"
                 className="btn btn-ghost btn-sm"
               >
-                Inspect Repository
+                {t('install.inspectRepo')}
               </a>
             </div>
           </article>
 
           <article className="install-card">
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-              <h3 className="bento-title">Build from Source</h3>
-              <div className="tablist" role="tablist" aria-label="Build flavor">
+              <h3 className="bento-title">{t('install.buildTitle')}</h3>
+              <div className="tablist" role="tablist" aria-label={t('install.buildFlavorAria')}>
                 <button
                   type="button"
                   role="tab"
@@ -106,7 +107,7 @@ export function InstallSection(): React.JSX.Element {
                   className="tab-btn"
                   onClick={() => setBuildTab('cws')}
                 >
-                  Slim Build
+                  {t('install.slimTab')}
                 </button>
                 <button
                   type="button"
@@ -115,22 +116,20 @@ export function InstallSection(): React.JSX.Element {
                   className="tab-btn"
                   onClick={() => setBuildTab('bundled')}
                 >
-                  Bundled Build
+                  {t('install.bundledTab')}
                 </button>
               </div>
             </div>
 
             <p className="bento-desc">
-              {buildTab === 'cws'
-                ? 'Produces dist/picalu-cws-v<version>/ with bundled ONNX WASM binaries and optional Smart AI downloads.'
-                : 'Downloads EmbeddingGemma-300M & SigLIP 2 weights into ./models/ and embeds them in dist/picalu-bundled-v<version>/.'}
+              {buildTab === 'cws' ? t('install.slimDesc') : t('install.bundledDesc')}
             </p>
 
             <div className="code-block-wrap">
               <div className="code-block-header">
                 <span>{buildTab === 'cws' ? 'bash · build:cws' : 'bash · build:bundled'}</span>
                 <button type="button" className="copy-btn" onClick={handleCopy}>
-                  {copied ? 'Copied!' : 'Copy'}
+                  {copied ? t('install.copied') : t('install.copy')}
                 </button>
               </div>
               <pre className="code-pre">

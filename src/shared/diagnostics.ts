@@ -1,3 +1,4 @@
+import type { TranslateFn } from './i18n/interpolate';
 import {
   buildActiveBuiltInEngineRules,
   hasAnyEnabledBuiltInRule,
@@ -34,6 +35,20 @@ export const DIAGNOSTIC_SENSITIVE_CHECKBOX_LABEL =
 
 export const DIAGNOSTIC_SENSITIVE_CHECKBOX_NOTE =
   'Optional — enable only when troubleshooting a content-specific false positive or missed video that requires exact titles or keywords to reproduce. Never sent anywhere automatically (applies only to the JSON you export/copy now and resets when you leave this tab). Avoid uploading unredacted files to public issue trackers.';
+
+export function getLocalizedDiagnosticUiCopy(t: TranslateFn): {
+  disclaimerRedacted: string;
+  disclaimerFull: string;
+  sensitiveCheckboxLabel: string;
+  sensitiveCheckboxNote: string;
+} {
+  return {
+    disclaimerRedacted: t('diagnostics.disclaimerRedacted'),
+    disclaimerFull: t('diagnostics.disclaimerFull'),
+    sensitiveCheckboxLabel: t('diagnostics.sensitiveLabel'),
+    sensitiveCheckboxNote: t('diagnostics.sensitiveNote'),
+  };
+}
 
 const SENSITIVE_ID_KEYS = new Set([
   'videoId',
