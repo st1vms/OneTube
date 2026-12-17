@@ -1,5 +1,6 @@
 import React from 'react';
 import { CHROME_WEB_STORE_URL } from '../data/site-content';
+import { useWebsiteI18n } from '../useWebsiteI18n';
 import { ChromeIcon } from './Icons';
 
 export interface GetForChromeButtonProps {
@@ -15,6 +16,9 @@ export function GetForChromeButton({
   className = 'btn btn-primary',
   iconSize = 17,
 }: GetForChromeButtonProps): React.JSX.Element {
+  const { t } = useWebsiteI18n();
+  const label = t('cta.getForChrome');
+
   if (CHROME_WEB_STORE_URL) {
     return (
       <a
@@ -24,7 +28,7 @@ export function GetForChromeButton({
         className={className}
       >
         <ChromeIcon size={iconSize} />
-        <span>Get for Chrome</span>
+        <span>{label}</span>
       </a>
     );
   }
@@ -34,11 +38,11 @@ export function GetForChromeButton({
       type="button"
       className={className}
       aria-disabled="true"
-      title="Chrome Web Store link coming soon"
+      title={t('cta.comingSoonTitle')}
       onClick={(e) => e.preventDefault()}
     >
       <ChromeIcon size={iconSize} />
-      <span>Get for Chrome</span>
+      <span>{label}</span>
     </button>
   );
 }

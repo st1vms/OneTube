@@ -1,3 +1,4 @@
+import type { TranslateFn } from './i18n/interpolate';
 import { computeRuleSetHash } from './storage';
 import {
   NSFW_RULE_ID,
@@ -28,6 +29,45 @@ export interface BuiltInRuleDefinition {
   description: string;
 }
 
+export interface LocalizedBuiltInRuleDefinition extends BuiltInRuleDefinition {
+  localizedName: string;
+  localizedPopupSurfaceLabel: string;
+  localizedEngineBadgeLabel: string;
+  localizedShortDescription: string;
+  localizedDescription: string;
+}
+
+export function getLocalizedBuiltInRuleCategories(
+  t: TranslateFn
+): ReadonlyArray<{ key: 'all' | BuiltInRuleCategory; label: string }> {
+  return [
+    { key: 'all', label: t('builtin.cat.all') },
+    { key: 'ads', label: t('builtin.cat.ads') },
+    { key: 'safety', label: t('builtin.cat.safety') },
+  ];
+}
+
+export function getLocalizedBuiltInRules(
+  t: TranslateFn
+): readonly LocalizedBuiltInRuleDefinition[] {
+  return BUILT_IN_RULES.map((def) => {
+    const isShortsAd = def.id === SHORTS_AD_RULE_ID;
+    return {
+      ...def,
+      localizedName: t(isShortsAd ? 'builtin.hideShortsAds.name' : 'builtin.hideNsfw.name'),
+      localizedPopupSurfaceLabel: t(isShortsAd ? 'surface.shorts' : 'surface.all'),
+      localizedEngineBadgeLabel: t(
+        isShortsAd ? 'builtin.hideShortsAds.engineBadge' : 'builtin.hideNsfw.engineBadge'
+      ),
+      localizedShortDescription: t(
+        isShortsAd ? 'builtin.hideShortsAds.shortDesc' : 'builtin.hideNsfw.shortDesc'
+      ),
+      localizedDescription: t(
+        isShortsAd ? 'builtin.hideShortsAds.desc' : 'builtin.hideNsfw.desc'
+      ),
+    };
+  });
+}
 export const BUILT_IN_RULE_CATEGORIES: ReadonlyArray<{
   key: 'all' | BuiltInRuleCategory;
   label: string;

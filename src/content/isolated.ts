@@ -1,6 +1,12 @@
 import { computeEffectiveRuleSetHash, getEffectiveRules } from '../shared/builtin-rules';
 import { mergeStructuredVideoInfo } from '../shared/description-utils';
 import { classifyYouTubePageType, DiagnosticBuffer } from '../shared/diagnostics';
+import {
+  getContentLocale,
+  setContentLocaleBundle,
+  type ContentLocaleBundle,
+} from '../shared/i18n/content-runtime';
+import { resolveLocalePreference, type LocalePreference } from '../shared/i18n/locales';
 import { hasAcceptedConsent } from '../shared/legal';
 import {
   MAIN_WORLD_CHANNEL,
@@ -52,6 +58,55 @@ let hasReceivedInitialRules = false;
 let modelLoading = false;
 let currentSettings: ExtensionSettings = { ...DEFAULT_SETTINGS };
 const preDispatchedEarlyShortIds = new Set<string>();
+let contentLocaleSyncSeq = 0;
+
+function refreshActiveScannersForLocale(): void {
+  if (!hasReceivedInitialRules || !consentAccepted) return;
+  const effectiveEnabled = isScannerExecutionEnabled();
+  feedScanner.onRulesOrSettingsUpdated(currentRuleSetHash, effectiveEnabled);
+  sidebarScanner.onRulesOrSettingsUpdated(currentRuleSetHash, effectiveEnabled);
+  shortsScanner.onRulesOrSettingsUpdated(
+    currentRuleSetHash,
+    effectiveEnabled,
+    effectiveEnabled && currentSettings.hideShortsAds
+  );
+  watchMonitor.onRulesOrSettingsUpdated(
+    { ...currentSettings, masterEnabled: effectiveEnabled },
+    currentRuleSetHash,
+    currentEffectiveRules
+  );
+}
+
+async function syncContentLocale(preference: LocalePreference | undefined): Promise<void> {
+  const target = resolveLocalePreference(preference);
+  if (target === getContentLocale()) return;
+  const seq = ++contentLocaleSyncSeq;
+  if (target === 'en') {
+    setContentLocaleBundle('en', null);
+    refreshActiveScannersForLocale();
+    return;
+  }
+  try {
+    if (typeof chrome !== 'undefined' && typeof chrome.runtime?.sendMessage === 'function') {
+      const resp = (await chrome.runtime.sendMessage({
+        type: 'GET_CONTENT_LOCALE_BUNDLE',
+        locale: target,
+      })) as { locale?: string; bundle?: ContentLocaleBundle | null } | undefined;
+      if (seq !== contentLocaleSyncSeq) return;
+      if (resp && resp.bundle) {
+        setContentLocaleBundle(target, resp.bundle);
+        refreshActiveScannersForLocale();
+        return;
+      }
+    }
+  } catch {
+    // Fall back to English bundle if service worker is unavailable
+  }
+  if (seq === contentLocaleSyncSeq) {
+    setContentLocaleBundle(target, null);
+    refreshActiveScannersForLocale();
+  }
+}
 
 function isScannerExecutionEnabled(): boolean {
   return (
@@ -397,7 +452,8 @@ function applyRulesOrSettingsUpdate(
     nextSettings.aiEnabled === prevSettings.aiEnabled &&
     nextSettings.modelPack === prevSettings.modelPack &&
     nextSettings.backendPreference === prevSettings.backendPreference &&
-    nextSettings.watchSampleFps === prevSettings.watchSampleFps;
+    nextSettings.watchSampleFps === prevSettings.watchSampleFps &&
+    nextSettings.language === prevSettings.language;
 
   hasReceivedInitialRules = true;
   consentAccepted = nextConsented;
@@ -405,6 +461,7 @@ function applyRulesOrSettingsUpdate(
   currentSettings = nextSettings;
   currentRuleSetHash = nextRuleSetHash;
   contentDiag.setEnabled(nextConsented && (currentSettings.diagnosticLoggingEnabled ?? true));
+  void syncContentLocale(currentSettings.language);
 
   const scannerEnabled = isScannerExecutionEnabled();
   syncLocalFastPathConfigs(scannerEnabled);
@@ -1011,7 +1068,8 @@ if (typeof chrome !== 'undefined' && chrome.storage?.onChanged) {
         nextSettings.aiEnabled !== currentSettings.aiEnabled ||
         nextSettings.modelPack !== currentSettings.modelPack ||
         nextSettings.backendPreference !== currentSettings.backendPreference ||
-        nextSettings.watchSampleFps !== currentSettings.watchSampleFps;
+        nextSettings.watchSampleFps !== currentSettings.watchSampleFps ||
+        nextSettings.language !== currentSettings.language;
       if (hashDiffers || settingsDiffer) {
         currentEffectiveRules = getEffectiveRules(nextUserRules, nextSettings);
         const triggersModelLoad =
@@ -1045,6 +1103,7 @@ if (typeof chrome !== 'undefined' && chrome.storage?.local?.get) {
         currentRuleSetHash = computeEffectiveRuleSetHash(currentUserRules, loadedSettings);
         hasReceivedInitialRules = true;
         contentDiag.setEnabled(loadedSettings.diagnosticLoggingEnabled ?? true);
+        void syncContentLocale(loadedSettings.language);
         syncLocalFastPathConfigs();
         activateAfterConsent();
       }

@@ -1,3 +1,4 @@
+import { applyContentDir, getContentLocale, tc } from '../../shared/i18n/content-runtime';
 import { formatMatchReason } from '../../shared/match-reason';
 import type { RuleMatch, VideoEvaluationResult } from '../../shared/types';
 import { getMatchedHighlighters } from './highlight-shelf';
@@ -25,7 +26,7 @@ const MAX_TIMELINE_IDS = 300;
 
 function buildHighlightPill(match: RuleMatch, extraClass = ''): HTMLSpanElement {
   const glow = match.glowColor ?? '#38bdf8';
-  const reason = formatMatchReason(match);
+  const reason = formatMatchReason(match, tc);
   const pill = document.createElement('span');
   pill.className = extraClass ? `ytai-inline-pill ${extraClass}` : 'ytai-inline-pill';
   pill.style.background = glow;
@@ -45,12 +46,15 @@ function buildHighlightPill(match: RuleMatch, extraClass = ''): HTMLSpanElement 
 }
 
 function computeShortsHighlightSig(matched: RuleMatch[]): string {
-  return matched
-    .map(
-      (m) =>
-        `${m.ruleId}:${m.ruleName}:${Math.round(m.score * 100)}:${m.glowColor ?? ''}:${m.matchSource ?? ''}:${m.matchedExcerpt ?? ''}:${m.matchDetail ?? ''}`
-    )
-    .join(',');
+  return (
+    `${getContentLocale()}|` +
+    matched
+      .map(
+        (m) =>
+          `${m.ruleId}:${m.ruleName}:${Math.round(m.score * 100)}:${m.glowColor ?? ''}:${m.matchSource ?? ''}:${m.matchedExcerpt ?? ''}:${m.matchDetail ?? ''}`
+      )
+      .join(',')
+  );
 }
 
 /**
@@ -634,7 +638,8 @@ export class ShortsHighlightQueueController {
     root.id = 'ytai-shorts-highlight-queue';
     root.className = 'ytai-shorts-queue-root';
     root.setAttribute('data-ytai-role', 'shorts-highlight-queue');
-    root.setAttribute('aria-label', 'Highlighted Shorts queue');
+    root.setAttribute('aria-label', tc('shorts.queueAria'));
+    applyContentDir(root);
 
     // Prevent wheel scroll inside the floating drawer from scrolling the Shorts player behind it
     root.addEventListener(
@@ -661,7 +666,7 @@ export class ShortsHighlightQueueController {
     const titleWrap = document.createElement('div');
     titleWrap.className = 'ytai-shorts-queue-title';
     const titleText = document.createElement('span');
-    titleText.textContent = 'Highlighted Shorts';
+    titleText.textContent = tc('shorts.title');
     const countBadge = document.createElement('span');
     countBadge.className = 'ytai-shorts-queue-count';
     titleWrap.append(createContentIcon('sparkles', 14), titleText, countBadge);
@@ -676,8 +681,8 @@ export class ShortsHighlightQueueController {
     closeBtn.type = 'button';
     closeBtn.className = 'ytai-shorts-queue-close';
     closeBtn.setAttribute('data-ytai-role', 'shorts-queue-close');
-    closeBtn.setAttribute('aria-label', 'Close highlighted Shorts list');
-    closeBtn.title = 'Collapse';
+    closeBtn.setAttribute('aria-label', tc('shorts.closeAria'));
+    closeBtn.title = tc('shorts.collapse');
     closeBtn.appendChild(createContentIcon('x', 14));
     closeBtn.addEventListener('click', (e) => {
       e.preventDefault();
@@ -746,7 +751,7 @@ export class ShortsHighlightQueueController {
     prevBtn.className = 'ytai-shorts-queue-nav-btn ytai-shorts-queue-prev';
     prevBtn.setAttribute('data-ytai-role', 'shorts-queue-prev');
     const prevLabel = document.createElement('span');
-    prevLabel.textContent = 'Prev';
+    prevLabel.textContent = tc('shorts.prev');
     prevBtn.append(createContentIcon('skip-back', 13), prevLabel);
     prevBtn.addEventListener('click', (e) => {
       e.preventDefault();
@@ -759,7 +764,7 @@ export class ShortsHighlightQueueController {
     nextBtn.className = 'ytai-shorts-queue-nav-btn ytai-shorts-queue-next';
     nextBtn.setAttribute('data-ytai-role', 'shorts-queue-next');
     const nextLabel = document.createElement('span');
-    nextLabel.textContent = 'Next';
+    nextLabel.textContent = tc('shorts.next');
     nextBtn.append(nextLabel, createContentIcon('skip-forward', 13));
     nextBtn.addEventListener('click', (e) => {
       e.preventDefault();
@@ -832,17 +837,39 @@ export class ShortsHighlightQueueController {
       '#38bdf8';
 
     this.rootEl!.style.setProperty('--ytai-glow-color', accentGlow);
+    if (this.rootEl) {
+      applyContentDir(this.rootEl);
+      this.rootEl.setAttribute('aria-label', tc('shorts.queueAria'));
+      const headerTitle = this.rootEl.querySelector('.ytai-shorts-queue-title > span:not(.ytai-shorts-queue-count)');
+      if (headerTitle) headerTitle.textContent = tc('shorts.title');
+      const closeBtn = this.rootEl.querySelector<HTMLElement>('[data-ytai-role="shorts-queue-close"]');
+      if (closeBtn) {
+        closeBtn.setAttribute('aria-label', tc('shorts.closeAria'));
+        closeBtn.title = tc('shorts.collapse');
+      }
+      const prevLbl = this.prevBtnEl?.querySelector('span');
+      if (prevLbl) prevLbl.textContent = tc('shorts.prev');
+      const nextLbl = this.nextBtnEl?.querySelector('span');
+      if (nextLbl) nextLbl.textContent = tc('shorts.next');
+    }
     if (this.toggleDotEl) {
       this.toggleDotEl.style.background = accentGlow;
     }
     if (this.toggleLabelEl) {
       const total = ordered.length;
       if (playingIdx !== -1) {
-        this.toggleLabelEl.textContent = `#${playingIdx + 1}/${total} · ${total} Highlighted · ${upcomingCount} ahead`;
+        this.toggleLabelEl.textContent = tc('shorts.barPlaying', {
+          index: playingIdx + 1,
+          total,
+          ahead: upcomingCount,
+        });
       } else if (upcomingCount === total) {
-        this.toggleLabelEl.textContent = `${total} Highlighted`;
+        this.toggleLabelEl.textContent = tc('shorts.barCount', { total });
       } else {
-        this.toggleLabelEl.textContent = `${total} Highlighted · ${upcomingCount} ahead`;
+        this.toggleLabelEl.textContent = tc('shorts.barAhead', {
+          total,
+          ahead: upcomingCount,
+        });
       }
     }
     if (this.drawerCountEl) {
@@ -853,14 +880,22 @@ export class ShortsHighlightQueueController {
       if (playingIdx !== -1) {
         this.drawerPositionEl.textContent =
           upcomingCount > 0
-            ? `Playing #${playingIdx + 1} of ${total} · ${upcomingCount} ahead`
-            : `Playing #${playingIdx + 1} of ${total} · end of list`;
+            ? tc('shorts.posPlayingAhead', {
+                index: playingIdx + 1,
+                total,
+                ahead: upcomingCount,
+              })
+            : tc('shorts.posPlayingEnd', { index: playingIdx + 1, total });
       } else if (passedCount === 0) {
-        this.drawerPositionEl.textContent = `Before #1 · ${upcomingCount} ahead`;
+        this.drawerPositionEl.textContent = tc('shorts.posBeforeFirst', { ahead: upcomingCount });
       } else if (upcomingCount === 0) {
-        this.drawerPositionEl.textContent = `Past all ${total} · scroll down for more`;
+        this.drawerPositionEl.textContent = tc('shorts.posPastAll', { total });
       } else {
-        this.drawerPositionEl.textContent = `Between #${passedCount} & #${passedCount + 1} · ${upcomingCount} ahead`;
+        this.drawerPositionEl.textContent = tc('shorts.posBetween', {
+          passed: passedCount,
+          next: passedCount + 1,
+          ahead: upcomingCount,
+        });
       }
     }
     if (this.toggleBtnEl) {
@@ -879,34 +914,38 @@ export class ShortsHighlightQueueController {
     if (this.prevBtnEl) {
       if (prevTarget) {
         this.prevBtnEl.disabled = false;
-        const previewTitle = prevTarget.title || prevTarget.channelName || 'Highlighted Short';
-        const ruleName = prevTarget.result.topHighlighter?.ruleName ?? 'Highlighted';
-        this.prevBtnEl.title = `Previous highlighted Short: ${previewTitle} (${ruleName})`;
+        const previewTitle =
+          prevTarget.title || prevTarget.channelName || tc('shorts.fallbackTitle');
+        const ruleName =
+          prevTarget.result.topHighlighter?.ruleName ?? tc('shorts.highlightedFallback');
+        this.prevBtnEl.title = tc('shorts.prevTooltip', { title: previewTitle, ruleName });
         this.prevBtnEl.setAttribute(
           'aria-label',
-          `Previous highlighted Short: ${previewTitle}`
+          tc('shorts.prevAria', { title: previewTitle })
         );
       } else {
         this.prevBtnEl.disabled = true;
-        this.prevBtnEl.title = 'No earlier highlighted Shorts';
-        this.prevBtnEl.setAttribute('aria-label', 'No earlier highlighted Shorts');
+        this.prevBtnEl.title = tc('shorts.noEarlier');
+        this.prevBtnEl.setAttribute('aria-label', tc('shorts.noEarlier'));
       }
     }
 
     if (this.nextBtnEl) {
       if (nextTarget) {
         this.nextBtnEl.disabled = false;
-        const previewTitle = nextTarget.title || nextTarget.channelName || 'Highlighted Short';
-        const ruleName = nextTarget.result.topHighlighter?.ruleName ?? 'Highlighted';
-        this.nextBtnEl.title = `Next highlighted Short: ${previewTitle} (${ruleName})`;
+        const previewTitle =
+          nextTarget.title || nextTarget.channelName || tc('shorts.fallbackTitle');
+        const ruleName =
+          nextTarget.result.topHighlighter?.ruleName ?? tc('shorts.highlightedFallback');
+        this.nextBtnEl.title = tc('shorts.nextTooltip', { title: previewTitle, ruleName });
         this.nextBtnEl.setAttribute(
           'aria-label',
-          `Next highlighted Short: ${previewTitle}`
+          tc('shorts.nextAria', { title: previewTitle })
         );
       } else {
         this.nextBtnEl.disabled = true;
-        this.nextBtnEl.title = 'No upcoming highlighted Shorts';
-        this.nextBtnEl.setAttribute('aria-label', 'No upcoming highlighted Shorts');
+        this.nextBtnEl.title = tc('shorts.noUpcoming');
+        this.nextBtnEl.setAttribute('aria-label', tc('shorts.noUpcoming'));
       }
     }
 
@@ -915,6 +954,7 @@ export class ShortsHighlightQueueController {
     }
 
     const renderSig = [
+      getContentLocale(),
       this.activeVideoId ?? '',
       `${this.activeAnchorPrevId ?? ''}:${this.activeAnchorNextId ?? ''}`,
       nextTargetId ?? '',
@@ -956,7 +996,7 @@ export class ShortsHighlightQueueController {
       if (!markerInserted && relation === 'upcoming') {
         frag.appendChild(
           buildPositionMarker(
-            passedCount === 0 ? 'You are here (above #1)' : 'You are here'
+            passedCount === 0 ? tc('shorts.youAreHereAbove') : tc('shorts.youAreHere')
           )
         );
         markerInserted = true;
@@ -976,7 +1016,7 @@ export class ShortsHighlightQueueController {
       const img = document.createElement('img');
       img.className = 'ytai-shorts-queue-thumb';
       img.src = item.thumbnailUrl;
-      img.alt = item.title || 'Highlighted Short';
+      img.alt = item.title || tc('shorts.fallbackTitle');
       img.loading = 'lazy';
       const indexBadge = document.createElement('span');
       indexBadge.className = 'ytai-shorts-queue-index';
@@ -988,7 +1028,7 @@ export class ShortsHighlightQueueController {
 
       const titleLine = document.createElement('div');
       titleLine.className = 'ytai-shorts-queue-item-title';
-      titleLine.textContent = item.title || item.channelName || 'Highlighted Short';
+      titleLine.textContent = item.title || item.channelName || tc('shorts.fallbackTitle');
       body.appendChild(titleLine);
 
       const metaLine = document.createElement('div');
@@ -1009,12 +1049,12 @@ export class ShortsHighlightQueueController {
             ? 'ytai-shorts-queue-status ytai-shorts-queue-status--next'
             : 'ytai-shorts-queue-status ytai-shorts-queue-status--upcoming';
       status.textContent = isPlaying
-        ? 'Playing'
+        ? tc('shorts.statusPlaying')
         : isPassed
-          ? 'Passed'
+          ? tc('shorts.statusPassed')
           : isNextTarget
-            ? 'Up next'
-            : 'Ahead';
+            ? tc('shorts.statusUpNext')
+            : tc('shorts.statusAhead');
       if (isPlaying) {
         status.style.color = getReadablePillTextColor(glow);
       }
@@ -1057,7 +1097,7 @@ export class ShortsHighlightQueueController {
     }
 
     if (!markerInserted) {
-      frag.appendChild(buildPositionMarker('You are here (scroll down for more)'));
+      frag.appendChild(buildPositionMarker(tc('shorts.youAreHereEnd')));
     }
 
     this.listEl.replaceChildren(frag);

@@ -1,8 +1,19 @@
-import React, { useMemo } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import privacyPolicyMarkdown from '../../../PRIVACY_POLICY.md?raw';
+import { I18nProvider } from '../../../src/shared/i18n/react';
+import { SITE_LANG_STORAGE_KEY, SupportedLocale } from '../../../src/shared/i18n/locales';
 import { APP_VERSION, PRIVACY_POLICY_URL, REPO_URL, TERMS_OF_USE_URL } from '../data/site-content';
+import { detectInitialSiteLocale, getLocalizedHref } from '../useSiteLocale';
+import { useWebsiteI18n } from '../useWebsiteI18n';
 import { Footer } from './Footer';
 import { Navbar } from './Navbar';
+
+const LOCALIZED_PRIVACY_LOADERS = import.meta.glob('../../../docs/privacy/PRIVACY_POLICY.*.md', {
+  query: '?raw',
+  import: 'default',
+}) as Record<string, () => Promise<string>>;
+
+const REGEX_DIACRITICS = /[\u0300-\u036f]/g;
 
 interface PolicyHeading {
   id: string;
@@ -15,11 +26,14 @@ type PolicyBlock =
   | { type: 'p'; lines: string[] }
   | { type: 'ul'; items: string[] };
 
-function slugifyHeading(text: string): string {
-  return text
+function slugifyHeading(text: string, idx: number): string {
+  const slug = text
     .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '-')
+    .normalize('NFKD')
+    .replace(REGEX_DIACRITICS, '')
+    .replace(/[^\p{L}\p{N}]+/gu, '-')
     .replace(/^-+|-+$/g, '');
+  return slug || `section-${idx + 1}`;
 }
 
 function parsePrivacyMarkdown(raw: string): { blocks: PolicyBlock[]; toc: PolicyHeading[] } {
@@ -63,7 +77,7 @@ function parsePrivacyMarkdown(raw: string): { blocks: PolicyBlock[]; toc: Policy
       flushParagraph();
       flushList();
       const text = trimmed.slice(3).trim();
-      const id = slugifyHeading(text);
+      const id = slugifyHeading(text, toc.length);
       toc.push({ id, text });
       blocks.push({ type: 'h2', id, text });
       continue;
@@ -132,26 +146,57 @@ export interface PrivacyPageProps {
   theme: 'dark' | 'light';
   onToggleTheme: () => void;
   version?: string;
+  locale?: SupportedLocale;
 }
 
-export function PrivacyPage({
+function PrivacyPageContent({
   theme,
   onToggleTheme,
-  version = APP_VERSION,
-}: PrivacyPageProps): React.JSX.Element {
-  const { blocks, toc } = useMemo(() => parsePrivacyMarkdown(privacyPolicyMarkdown), []);
+  version,
+}: Omit<PrivacyPageProps, 'locale'>): React.JSX.Element {
+  const { locale, t } = useWebsiteI18n();
+  const [markdown, setMarkdown] = useState<string>(privacyPolicyMarkdown);
+
+  useEffect(() => {
+    if (locale === 'en') {
+      setMarkdown(privacyPolicyMarkdown);
+      return;
+    }
+    const loader = LOCALIZED_PRIVACY_LOADERS[`../../../docs/privacy/PRIVACY_POLICY.${locale}.md`];
+    if (!loader) {
+      setMarkdown(privacyPolicyMarkdown);
+      return;
+    }
+    let cancelled = false;
+    loader()
+      .then((raw) => {
+        if (!cancelled && typeof raw === 'string' && raw.trim().length > 0) {
+          setMarkdown(raw);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setMarkdown(privacyPolicyMarkdown);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [locale]);
+
+  const { blocks, toc } = useMemo(() => parsePrivacyMarkdown(markdown), [markdown]);
+  const homeHref = getLocalizedHref(locale, 'index');
+  const englishPrivacyHref = getLocalizedHref('en', 'privacy');
 
   return (
     <>
       <a href="#privacy-main" className="skip-link">
-        Skip to Privacy Policy
+        {t('skipToPrivacy')}
       </a>
 
       <Navbar theme={theme} onToggleTheme={onToggleTheme} variant="privacy" version={version} />
 
       <main id="privacy-main" className="container privacy-layout">
-        <aside className="privacy-toc" aria-label="Privacy policy sections">
-          <span className="pill pill-accent">Legal Reference</span>
+        <aside className="privacy-toc" aria-label={t('privacyPage.tocAria')}>
+          <span className="pill pill-accent">{t('privacyPage.badge')}</span>
           <ul className="privacy-toc-list">
             {toc.map((heading) => (
               <li key={heading.id}>
@@ -167,7 +212,7 @@ export function PrivacyPage({
               rel="noopener noreferrer"
               className="btn btn-secondary btn-sm"
             >
-              View on GitHub
+              {t('privacyPage.viewOnGithub')}
             </a>
             <a
               href={TERMS_OF_USE_URL}
@@ -175,15 +220,24 @@ export function PrivacyPage({
               rel="noopener noreferrer"
               className="btn btn-ghost btn-sm"
             >
-              Terms of Use
+              {t('privacyPage.termsOfUse')}
             </a>
-            <a href="./" className="btn btn-ghost btn-sm">
-              Back to Landing Page
+            <a href={homeHref} className="btn btn-ghost btn-sm">
+              {t('privacyPage.backToLanding')}
             </a>
           </div>
         </aside>
 
         <article className="privacy-article">
+          {locale !== 'en' && (
+            <div className="privacy-translation-banner" role="note">
+              <span>{t('privacyPage.translationNote')}</span>
+              <a href={englishPrivacyHref} className="btn btn-secondary btn-sm">
+                PRIVACY_POLICY.md (English)
+              </a>
+            </div>
+          )}
+
           {blocks.map((block, idx) => {
             if (block.type === 'h1') {
               return <h1 key={`b-${idx}`}>{block.text}</h1>;
@@ -220,5 +274,33 @@ export function PrivacyPage({
 
       <Footer />
     </>
+  );
+}
+
+export function PrivacyPage({
+  theme,
+  onToggleTheme,
+  version = APP_VERSION,
+  locale: forcedLocale,
+}: PrivacyPageProps): React.JSX.Element {
+  const [siteLocale, setSiteLocale] = useState<SupportedLocale>(() =>
+    detectInitialSiteLocale(forcedLocale)
+  );
+
+  return (
+    <I18nProvider
+      namespaces={['common', 'website']}
+      preference={forcedLocale ?? siteLocale}
+      forcedLocale={forcedLocale}
+      storageKey={SITE_LANG_STORAGE_KEY}
+      applyToDocument={true}
+      onPreferenceChange={(nextPref) => {
+        if (nextPref !== 'auto') {
+          setSiteLocale(nextPref);
+        }
+      }}
+    >
+      <PrivacyPageContent theme={theme} onToggleTheme={onToggleTheme} version={version} />
+    </I18nProvider>
   );
 }

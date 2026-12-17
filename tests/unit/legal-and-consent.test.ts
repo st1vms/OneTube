@@ -261,11 +261,16 @@ describe('First-Run Disclosure, Consent Gate & Legal Compliance', () => {
     const thirdParty = fs.readFileSync(path.resolve('THIRD_PARTY_LICENSES.txt'), 'utf8');
     const gemmaTerms = fs.readFileSync(path.resolve('GEMMA_TERMS_OF_USE.txt'), 'utf8');
 
-    // Approved manifest description <= 132 chars, no "100% local"
+    // Approved manifest description <= 132 chars via _locales/en/messages.json, no "100% local"
+    const enManifestCatalog = JSON.parse(
+      fs.readFileSync(path.resolve('src/shared/i18n/catalogs/en/manifest.json'), 'utf8')
+    );
     const expectedDesc =
       'Filter and highlight YouTube videos with your own rules. AI runs on your device, with no developer servers or tracking.';
     expect(expectedDesc.length).toBeLessThanOrEqual(132);
-    expect(buildScript).toContain(expectedDesc);
+    expect(enManifestCatalog.extDescription).toBe(expectedDesc);
+    expect(buildScript).toContain("default_locale: 'en'");
+    expect(buildScript).toContain("description: '__MSG_extDescription__'");
     expect(buildScript).toContain("'GEMMA_TERMS_OF_USE.txt'");
     expect(buildScript).toContain("run_at: 'document_start'");
 

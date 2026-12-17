@@ -1,4 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import type { TranslateFn } from '../../shared/i18n/interpolate';
+import { useI18n } from '../../shared/i18n/react';
 import { formatMatchReason } from '../../shared/match-reason';
 import type { TestRuleResultPayload } from '../../shared/messages';
 import { getVisionAvailability } from '../../shared/model-catalog';
@@ -69,9 +71,9 @@ interface DraftState {
   };
 }
 
-function sensitivityLabel(threshold: number): string {
+function sensitivityLabel(threshold: number, t: TranslateFn): string {
   const key = getSensitivityPresetKey(threshold);
-  return SENSITIVITY_PRESETS.find((p) => p.key === key)?.label ?? 'Balanced';
+  return t(`sensitivity.${key}.label`);
 }
 
 function createEmptyDraft(type: RuleType = 'filter'): DraftState {
@@ -113,8 +115,9 @@ export function RulesView({
   advancedMode,
   onRefresh,
 }: RulesViewProps): React.JSX.Element {
+  const { t } = useI18n();
   const { available: visionAvailable, disabledReason: visionDisabledReason } =
-    getVisionAvailability(settings, modelStatus);
+    getVisionAvailability(settings, modelStatus, t);
   const [draft, setDraft] = useState<DraftState>(() => createEmptyDraft('filter'));
   const [visualAutoHint, setVisualAutoHint] = useState<string | null>(null);
   const visualManualOverrideRef = useRef(false);
@@ -161,15 +164,16 @@ export function RulesView({
           return { ...prev, modalities: { ...prev.modalities, visual: res.anyVisual } };
         });
         if (!res.anyVisual) {
-          setVisualAutoHint(
-            'Thumbnails auto-disabled: these keywords are not visual (you can re-enable manually anytime).'
-          );
+          setVisualAutoHint(t('rules.editor.visualAutoOff'));
         } else {
           const vis = res.perKeyword.filter((p) => p.visual).map((p) => p.keyword);
           const nonVis = res.perKeyword.filter((p) => !p.visual).map((p) => p.keyword);
           if (vis.length > 0 && nonVis.length > 0) {
             setVisualAutoHint(
-              `Thumbnails stay on for visual topic(s) (${vis.slice(0, 3).join(', ')}); non-visual (${nonVis.slice(0, 3).join(', ')}) are skipped automatically.`
+              t('rules.editor.visualAutoMixed', {
+                vis: vis.slice(0, 3).join(', '),
+                nonVis: nonVis.slice(0, 3).join(', '),
+              })
             );
           } else {
             setVisualAutoHint(null);
@@ -223,7 +227,10 @@ export function RulesView({
     if (duplicate) {
       setDuplicateWarning({
         rule: duplicate,
-        message: `A ${duplicate.type === 'filter' ? 'Hide' : 'Highlight'} topic with the same keywords ("${duplicate.name}") already exists.`,
+        message: t('rules.editor.duplicate', {
+          type: duplicate.type === 'filter' ? t('action.hide') : t('action.highlight'),
+          name: duplicate.name,
+        }),
       });
       return;
     }
@@ -316,7 +323,7 @@ export function RulesView({
       await appendRulesAtomic(sanitized);
       await onRefresh();
     } catch {
-      alert('Could not read that rules file.');
+      alert(t('rules.importError'));
     } finally {
       e.target.value = '';
     }
@@ -410,7 +417,7 @@ export function RulesView({
     const rule =
       preset === 'spoilers'
         ? createNewRule({
-            name: 'Spoilers & Leaks',
+            name: t('rules.exampleSpoilersName'),
             type: 'filter',
             keywords: ['spoiler', 'ending explained', 'leaked finale'],
             threshold: DEFAULT_RULE_THRESHOLD,
@@ -423,7 +430,7 @@ export function RulesView({
             },
           })
         : createNewRule({
-            name: 'Music',
+            name: t('rules.exampleMusicName'),
             type: 'highlighter',
             keywords: ['music'],
             threshold: DEFAULT_RULE_THRESHOLD,
@@ -443,7 +450,10 @@ export function RulesView({
     if (duplicate) {
       setDuplicateWarning({
         rule: duplicate,
-        message: `Example "${rule.name}" already matches your existing "${duplicate.name}" topic.`,
+        message: t('rules.exampleDuplicate', {
+          example: rule.name,
+          existing: duplicate.name,
+        }),
       });
       return;
     }
@@ -464,7 +474,7 @@ export function RulesView({
     <>
       <div className="section-header">
         <div className="section-header-top">
-          <h1 className="section-title">My Topics</h1>
+          <h1 className="section-title">{t('rules.title')}</h1>
           <div className="section-header-actions">
             <button
               type="button"
@@ -472,7 +482,7 @@ export function RulesView({
               onClick={() => void addStarterRule('spoilers')}
             >
               <UiIcon name="eye-off" size={13} />
-              <span>+ Example: Hide Spoilers</span>
+              <span>{t('rules.exampleSpoilers')}</span>
             </button>
             <button
               type="button"
@@ -480,17 +490,17 @@ export function RulesView({
               onClick={() => void addStarterRule('music')}
             >
               <UiIcon name="sparkles" size={13} />
-              <span>+ Example: Highlight Music</span>
+              <span>{t('rules.exampleMusic')}</span>
             </button>
             {advancedMode && (
               <>
                 <button type="button" className="btn btn-sm" onClick={handleExport}>
                   <UiIcon name="download" size={13} />
-                  <span>Export JSON</span>
+                  <span>{t('rules.exportJson')}</span>
                 </button>
                 <label className="btn btn-sm" style={{ margin: 0 }}>
                   <UiIcon name="upload" size={13} />
-                  <span>Import JSON</span>
+                  <span>{t('rules.importJson')}</span>
                   <input
                     type="file"
                     accept="application/json"
@@ -502,10 +512,7 @@ export function RulesView({
             )}
           </div>
         </div>
-        <p className="section-subtitle">
-          Tell YouTube what you want to hide or highlight. Works in any language, privately on your
-          device.
-        </p>
+        <p className="section-subtitle">{t('rules.subtitle')}</p>
       </div>
 
       <div className={advancedMode ? 'grid-2' : ''}>
@@ -515,7 +522,7 @@ export function RulesView({
           onSubmit={(e) => void handleSave(e)}
         >
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-            <strong>{draft.id ? 'Edit Topic' : 'Add a New Topic'}</strong>
+            <strong>{draft.id ? t('rules.editor.edit') : t('rules.editor.add')}</strong>
             {draft.id && (
               <button
                 type="button"
@@ -532,7 +539,7 @@ export function RulesView({
                 }}
               >
                 <UiIcon name="x" size={13} />
-                <span>Cancel</span>
+                <span>{t('action.cancel')}</span>
               </button>
             )}
           </div>
@@ -551,7 +558,7 @@ export function RulesView({
               }}
             >
               <UiIcon name="eye-off" size={14} />
-              <span>Hide videos about this</span>
+              <span>{t('rules.editor.hideBtn')}</span>
             </button>
             <button
               type="button"
@@ -568,21 +575,19 @@ export function RulesView({
               }}
             >
               <UiIcon name="sparkles" size={14} />
-              <span>Highlight &amp; pin to top</span>
+              <span>{t('rules.editor.highlightBtn')}</span>
             </button>
           </div>
 
           <div className="field">
-            <label className="field-label">
-              Topics, keywords, or channel names (any language)
-            </label>
+            <label className="field-label">{t('rules.editor.keywordsLabel')}</label>
             <textarea
               className="textarea"
               rows={2}
               placeholder={
                 draft.type === 'filter'
-                  ? 'e.g. spiders, tarantula, spoilers'
-                  : 'e.g. woodworking, coffee roasting, jazz piano'
+                  ? t('rules.editor.keywordsHidePlaceholder')
+                  : t('rules.editor.keywordsHighlightPlaceholder')
               }
               value={draft.keywordsText}
               onChange={(e) => {
@@ -591,7 +596,7 @@ export function RulesView({
               }}
               required
             />
-            <span className="field-hint">Separate multiple words or phrases with commas.</span>
+            <span className="field-hint">{t('rules.editor.keywordsHint')}</span>
             {!advancedMode && visualAutoHint && (
               <span className="field-hint" style={{ color: 'var(--accent)' }}>
                 {visualAutoHint}
@@ -601,7 +606,7 @@ export function RulesView({
 
           {draft.type === 'highlighter' && (
             <div className="field">
-              <label className="field-label">Highlight glow color</label>
+              <label className="field-label">{t('rules.editor.glowLabel')}</label>
               <div className="swatch-row">
                 {DEFAULT_GLOW_PRESETS.map((hex) => (
                   <button
@@ -614,7 +619,7 @@ export function RulesView({
                     }`}
                     style={{ background: hex }}
                     onClick={() => setDraft({ ...draft, glowColor: hex })}
-                    aria-label={`Glow color ${hex}`}
+                    aria-label={t('rules.editor.glowColorAria', { hex })}
                   >
                     <UiIcon name="check" size={12} className="swatch-check" />
                   </button>
@@ -630,7 +635,7 @@ export function RulesView({
                           isCustom ? 'color-picker-swatch--active' : ''
                         }`}
                         style={isCustom ? { background: draft.glowColor } : undefined}
-                        title="Pick any custom color"
+                        title={t('rules.editor.glowCustomTitle')}
                       >
                         <UiIcon
                           name={isCustom ? 'check' : 'plus'}
@@ -641,7 +646,7 @@ export function RulesView({
                           type="color"
                           value={draft.glowColor}
                           onChange={(e) => setDraft({ ...draft, glowColor: e.target.value })}
-                          aria-label="Custom highlight color"
+                          aria-label={t('rules.editor.glowCustomAria')}
                         />
                       </label>
                       <span className="color-hex-tag">{draft.glowColor.toUpperCase()}</span>
@@ -655,7 +660,7 @@ export function RulesView({
           {!advancedMode && (
             <>
               <div className="field">
-                <label className="field-label">Match sensitivity</label>
+                <label className="field-label">{t('rules.editor.sensitivityLabel')}</label>
                 <div className="segmented">
                   {SENSITIVITY_PRESETS.map((preset) => (
                     <button
@@ -667,12 +672,12 @@ export function RulesView({
                       onClick={() => setDraft({ ...draft, threshold: preset.value })}
                     >
                       <UiIcon name={SENSITIVITY_ICONS[preset.key]} size={13} />
-                      <span>{preset.label}</span>
+                      <span>{t(`sensitivity.${preset.key}.label`)}</span>
                     </button>
                   ))}
                 </div>
                 <span className="field-hint">
-                  {SENSITIVITY_PRESETS.find((p) => p.key === activePresetKey)?.hint}
+                  {t(`sensitivity.${activePresetKey}.hint`)}
                 </span>
               </div>
 
@@ -688,7 +693,7 @@ export function RulesView({
                       })
                     }
                   />
-                  Also pause &amp; blur if this shows up while watching a video
+                  {t('rules.editor.watchCheckbox')}
                 </label>
               )}
             </>
@@ -697,14 +702,14 @@ export function RulesView({
           {advancedMode && (
             <div className="advanced-callout">
               <span className="badge badge-highlight" style={{ alignSelf: 'flex-start' }}>
-                Advanced Options
+                {t('rules.editor.advancedOptions')}
               </span>
 
               <div className="field">
-                <label className="field-label">Custom Rule Name (optional)</label>
+                <label className="field-label">{t('rules.editor.customNameLabel')}</label>
                 <input
                   className="input"
-                  placeholder="Auto-named from first keyword if blank"
+                  placeholder={t('rules.editor.customNamePlaceholder')}
                   value={draft.name}
                   onChange={(e) => setDraft({ ...draft, name: e.target.value })}
                 />
@@ -712,7 +717,7 @@ export function RulesView({
 
               <div className="field">
                 <label className="field-label">
-                  Exact Confidence Threshold: <strong>{Math.round(draft.threshold * 100)}%</strong>
+                  {t('rules.editor.thresholdLabel')} <strong>{Math.round(draft.threshold * 100)}%</strong>
                 </label>
                 <input
                   type="range"
@@ -725,15 +730,15 @@ export function RulesView({
               </div>
 
               <div className="field">
-                <label className="field-label">Target YouTube Surfaces</label>
+                <label className="field-label">{t('rules.editor.surfacesLabel')}</label>
                 <div className="checkbox-row">
                   {(
                     [
-                      ['feed', 'Home / Subs / Search'],
-                      ['sidebar', 'Up Next Sidebar'],
-                      ['shorts', 'Preloaded Shorts'],
+                      ['feed', t('surface.homeSubsSearch')],
+                      ['sidebar', t('surface.upNextSidebar')],
+                      ['shorts', t('surface.preloadedShorts')],
                       ...(draft.type === 'filter'
-                        ? ([['watch', 'Watch Playback (/watch)']] as const)
+                        ? ([['watch', t('surface.watchPlaybackPath')]] as const)
                         : []),
                     ] as const
                   ).map(([key, label]) => (
@@ -755,7 +760,7 @@ export function RulesView({
               </div>
 
               <div className="field">
-                <label className="field-label">Match Modalities</label>
+                <label className="field-label">{t('rules.editor.modalitiesLabel')}</label>
                 <div className="checkbox-row">
                   <label className="checkbox-item">
                     <input
@@ -768,11 +773,11 @@ export function RulesView({
                         }))
                       }
                     />
-                    Title &amp; Channel
+                    {t('source.titleAndChannel')}
                   </label>
                   <label
                     className="checkbox-item"
-                    title="Matches YouTube Category, attached Game / Show / Podcast / Course / Location video info, Live, and Mix status"
+                    title={t('source.youtubeCategoryTooltip')}
                   >
                     <input
                       type="checkbox"
@@ -784,7 +789,7 @@ export function RulesView({
                         }))
                       }
                     />
-                    YouTube Category
+                    {t('source.youtubeCategory')}
                   </label>
                   <label className="checkbox-item">
                     <input
@@ -797,7 +802,7 @@ export function RulesView({
                         }))
                       }
                     />
-                    Descriptions &amp; Tags
+                    {t('source.descriptionsAndTags')}
                   </label>
                   <label
                     className={`checkbox-item${!visionAvailable ? ' checkbox-item--disabled' : ''}`}
@@ -820,7 +825,7 @@ export function RulesView({
                         }));
                       }}
                     />
-                    Thumbnails &amp; Video Frames
+                    {t('source.thumbnailsAndFrames')}
                   </label>
                   <label className="checkbox-item">
                     <input
@@ -833,7 +838,7 @@ export function RulesView({
                         }))
                       }
                     />
-                    Captions &amp; Transcript
+                    {t('source.captionsAndTranscript')}
                   </label>
                 </div>
                 {visionAvailable && visualAutoHint && (
@@ -843,7 +848,7 @@ export function RulesView({
                 )}
                 {!hasAnyActiveModality && (
                   <span className="field-hint" style={{ color: 'var(--hide)' }}>
-                    Enable at least one Match Modality to test or save this topic.
+                    {t('rules.editor.enableOneModality')}
                   </span>
                 )}
               </div>
@@ -869,7 +874,7 @@ export function RulesView({
                 onClick={() => loadIntoDraft(duplicateWarning.rule)}
               >
                 <UiIcon name="pencil" size={12} />
-                <span>Edit existing</span>
+                <span>{t('rules.editor.editExisting')}</span>
               </button>
             </div>
           )}
@@ -885,10 +890,10 @@ export function RulesView({
             />
             <span>
               {draft.id
-                ? 'Save Changes'
+                ? t('rules.editor.saveChanges')
                 : draft.type === 'filter'
-                  ? 'Save Hidden Topic'
-                  : 'Save Highlighted Topic'}
+                  ? t('rules.editor.saveHide')
+                  : t('rules.editor.saveHighlight')}
             </span>
           </button>
         </form>
@@ -896,15 +901,13 @@ export function RulesView({
         {advancedMode && (
           <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <strong>Live Rule Sandbox</strong>
-              <span className="badge badge-neutral">Advanced</span>
+              <strong>{t('rules.sandbox.title')}</strong>
+              <span className="badge badge-neutral">{t('guide.advancedBadge')}</span>
             </div>
             <p className="muted" style={{ margin: 0, fontSize: 12, lineHeight: 1.45 }}>
-              Tests the rule you&apos;re typing in{' '}
-              <strong>{draft.id ? 'Edit Topic' : 'Add a New Topic'}</strong> on the left —{' '}
-              <strong>no need to save it first</strong>. Enter topics or keywords on the left, then
-              paste a YouTube video or Short URL (or manual text/image) below to preview exact
-              per-source scores locally.
+              {t('rules.sandbox.intro', {
+                mode: draft.id ? t('rules.editor.edit') : t('rules.editor.add'),
+              })}
             </p>
             <div
               className="banner banner-soft"
@@ -922,45 +925,44 @@ export function RulesView({
               {trimmedDraftKeywords ? (
                 <span>
                   <strong>
-                    Testing live draft from left panel{draft.id ? '' : ' (unsaved)'}:
+                    {t('rules.sandbox.bannerTesting', {
+                      unsaved: draft.id ? '' : t('rules.sandbox.unsaved'),
+                    })}
                   </strong>{' '}
                   <code>{draftKeywordPreview}</code> ·{' '}
-                  {draft.type === 'filter' ? 'Hide' : 'Highlight'} ·{' '}
+                  {draft.type === 'filter' ? t('action.hide') : t('action.highlight')} ·{' '}
                   {Math.round(draft.threshold * 100)}%
                 </span>
               ) : (
                 <span>
-                  <strong>Step 1:</strong> Type a topic or keyword in{' '}
-                  <strong>{draft.id ? 'Edit Topic' : 'Add a New Topic'}</strong> on the left (no
-                  need to click Save). <strong>Step 2:</strong> Paste a YouTube URL or sample text
-                  below and click Test.
+                  {t('rules.sandbox.bannerStep1', {
+                    mode: draft.id ? t('rules.editor.edit') : t('rules.editor.add'),
+                  })}
                 </span>
               )}
             </div>
 
             <div className="field">
-              <label className="field-label">YouTube Video URL (recommended)</label>
+              <label className="field-label">{t('rules.sandbox.urlLabel')}</label>
               <input
                 className="input"
                 type="url"
-                placeholder="https://www.youtube.com/watch?v=... or /shorts/..."
+                placeholder={t('rules.sandbox.urlPlaceholder')}
                 value={testUrl}
                 onChange={(e) => setTestUrl(e.target.value)}
               />
-              <span className="field-hint">
-                Scores title, channel, category, description &amp; tags, thumbnail, and captions
-                directly from YouTube.
-              </span>
+              <span className="field-hint">{t('rules.sandbox.urlHint')}</span>
             </div>
 
             <div className="field">
               <label className="field-label">
-                Or Manual Title / Caption Text {testUrl.trim() ? '(ignored while URL is set)' : ''}
+                {t('rules.sandbox.manualTextLabel')}{' '}
+                {testUrl.trim() ? t('rules.sandbox.manualTextIgnored') : ''}
               </label>
               <textarea
                 className="textarea"
                 rows={2}
-                placeholder="Paste a video title or caption snippet in any language..."
+                placeholder={t('rules.sandbox.manualTextPlaceholder')}
                 value={testText}
                 onChange={(e) => setTestText(e.target.value)}
                 disabled={Boolean(testUrl.trim())}
@@ -968,7 +970,7 @@ export function RulesView({
             </div>
 
             <div className="field">
-              <label className="field-label">Or Manual Sample Thumbnail / Frame Image</label>
+              <label className="field-label">{t('rules.sandbox.manualImageLabel')}</label>
               <input
                 type="file"
                 accept="image/*"
@@ -978,22 +980,21 @@ export function RulesView({
             </div>
 
             <div className="field source-chips-host">
-              <label className="field-label">Active Sandbox Sources (synced with Match Modalities)</label>
-              <div className="source-chips" role="group" aria-label="Sandbox active sources">
+              <label className="field-label">{t('rules.sandbox.activeSourcesLabel')}</label>
+              <div className="source-chips" role="group" aria-label={t('rules.sandbox.activeSourcesAria')}>
                 {(
                   [
-                    ['text', 'Title'],
-                    ['category', 'Category'],
-                    ['description', 'Desc/Tags'],
-                    ['visual', 'Thumbnails'],
-                    ['captions', 'Captions'],
+                    ['text', t('source.title.label')],
+                    ['category', t('source.category.label')],
+                    ['description', t('source.description.label')],
+                    ['visual', t('source.visual.label')],
+                    ['captions', t('source.captions.label')],
                   ] as const
                 ).map(([key, label]) => {
                   const isDisabled = key === 'visual' && !visionAvailable;
                   const active = !isDisabled && draft.modalities[key];
                   const tooltipText = isDisabled
-                    ? (visionDisabledReason ??
-                      'Enable a visual Smart AI model (Recommended or High Precision) in Dashboard → Smart AI for vision recognition.')
+                    ? (visionDisabledReason ?? t('vision.disabled.textOnly'))
                     : undefined;
                   return (
                     <span
@@ -1029,10 +1030,7 @@ export function RulesView({
                   );
                 })}
               </div>
-              <span className="field-hint">
-                Highlighted chips are active — click any chip to toggle it on or off (synced with
-                Match Modalities).
-              </span>
+              <span className="field-hint">{t('rules.sandbox.activeSourcesHint')}</span>
             </div>
 
             <button
@@ -1040,9 +1038,9 @@ export function RulesView({
               className="btn btn-primary"
               title={
                 !trimmedDraftKeywords
-                  ? 'Type at least one topic or keyword in the left panel first (no need to save).'
+                  ? t('rules.sandbox.needKeywordsTitle')
                   : !hasAnyActiveModality
-                    ? 'Select at least one Match Modality / source above to run a test.'
+                    ? t('rules.sandbox.needSourceTitle')
                     : undefined
               }
               disabled={
@@ -1057,30 +1055,27 @@ export function RulesView({
               <span>
                 {testing
                   ? testUrl.trim()
-                    ? 'Fetching video & evaluating locally...'
-                    : 'Evaluating locally...'
+                    ? t('rules.sandbox.testingUrl')
+                    : t('rules.sandbox.testingLocal')
                   : testUrl.trim()
-                    ? 'Test YouTube Video URL'
-                    : 'Test Draft Rule'}
+                    ? t('rules.sandbox.testUrlBtn')
+                    : t('rules.sandbox.testDraftBtn')}
               </span>
             </button>
             {trimmedDraftKeywords && !hasAnyActiveModality && (
               <span className="field-hint" style={{ color: 'var(--hide)' }}>
-                Select at least one Match Modality / source above to test this rule.
+                {t('rules.sandbox.needSourceHint')}
               </span>
             )}
             {!trimmedDraftKeywords && (
-              <span className="field-hint">
-                Type at least one topic or keyword in the left panel first — no need to save the
-                rule before testing.
-              </span>
+              <span className="field-hint">{t('rules.sandbox.needKeywordsHint')}</span>
             )}
 
             {testResult && (
               <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
                 {testResult.error && (
                   <div className="banner banner-warn">
-                    <strong>Error:</strong> {testResult.error}
+                    <strong>{t('rules.sandbox.errorPrefix')}</strong> {testResult.error}
                   </div>
                 )}
 
@@ -1120,9 +1115,9 @@ export function RulesView({
                         {testResult.videoMeta.title}
                       </div>
                       <div className="muted" style={{ fontSize: 11, marginTop: 2 }}>
-                        {testResult.videoMeta.channelName || 'Unknown channel'}
+                        {testResult.videoMeta.channelName || t('rules.sandbox.unknownChannel')}
                         {testResult.videoMeta.category
-                          ? ` · Category: ${testResult.videoMeta.category}`
+                          ? ` · ${t('rules.sandbox.metaCategory', { category: testResult.videoMeta.category })}`
                           : ''}
                         {testResult.videoMeta.structuredInfo &&
                         testResult.videoMeta.structuredInfo.length > 0
@@ -1131,20 +1126,24 @@ export function RulesView({
                               .map((info) => {
                                 const prefix =
                                   info.kind === 'game'
-                                    ? 'Game'
+                                    ? t('rules.sandbox.metaGame')
                                     : info.kind === 'location'
-                                      ? 'Location'
-                                      : 'Info';
+                                      ? t('rules.sandbox.metaLocation')
+                                      : t('rules.sandbox.metaInfo');
                                 return ` · ${prefix}: ${info.label}`;
                               })
                               .join('')
                           : ''}
-                        {testResult.videoMeta.hasDescription ? ' · Description' : ''}
+                        {testResult.videoMeta.hasDescription ? ` · ${t('rules.sandbox.metaDescription')}` : ''}
                         {testResult.videoMeta.tagsCount
-                          ? ` · ${testResult.videoMeta.tagsCount} tag${testResult.videoMeta.tagsCount === 1 ? '' : 's'}`
+                          ? ` · ${
+                              testResult.videoMeta.tagsCount === 1
+                                ? t('rules.sandbox.metaTagOne', { count: 1 })
+                                : t('rules.sandbox.metaTagMany', { count: testResult.videoMeta.tagsCount })
+                            }`
                           : ''}
                         {testResult.videoMeta.captionLanguage
-                          ? ` · Captions (${testResult.videoMeta.captionLanguage})`
+                          ? ` · ${t('rules.sandbox.metaCaptions', { lang: testResult.videoMeta.captionLanguage })}`
                           : ''}
                       </div>
                     </div>
@@ -1159,17 +1158,18 @@ export function RulesView({
                       <strong>
                         {testResult.match
                           ? (() => {
-                              const reason = formatMatchReason(testResult.match);
-                              return `Triggered — ${reason.heading} (${Math.round(
-                                testResult.match.score * 100
-                              )}%)${reason.detail ? ` · ${reason.detail}` : ''}`;
+                              const reason = formatMatchReason(testResult.match, t);
+                              return `${t('rules.sandbox.triggered', {
+                                heading: reason.heading,
+                                pct: Math.round(testResult.match.score * 100),
+                              })}${reason.detail ? ` · ${reason.detail}` : ''}`;
                             })()
-                          : `Below threshold (≥ ${Math.round(
-                              draft.threshold * 100
-                            )}%) — would not trigger`}
+                          : t('rules.sandbox.belowThreshold', {
+                              pct: Math.round(draft.threshold * 100),
+                            })}
                       </strong>
                       <span className="muted" style={{ fontSize: 11 }}>
-                        Evaluated locally in {testResult.inferenceMs} ms
+                        {t('rules.sandbox.evaluatedIn', { ms: testResult.inferenceMs })}
                       </span>
                     </div>
 
@@ -1177,77 +1177,77 @@ export function RulesView({
                       {(
                         [
                           {
-                            label: 'Title',
+                            label: t('rules.sandbox.row.title'),
                             score: testResult.titleScore,
-                            detail: testResult.titleModality ?? 'No match',
+                            detail: testResult.titleModality ?? t('rules.sandbox.detail.noMatch'),
                             emptyLabel:
                               testResult.titleModality === 'Title & Channel unchecked'
-                                ? 'Not active'
-                                : 'Not provided',
+                                ? t('rules.sandbox.empty.notActive')
+                                : t('rules.sandbox.empty.notProvided'),
                           },
                           {
-                            label: 'Channel Name',
+                            label: t('rules.sandbox.row.channel'),
                             score: testResult.channelScore,
-                            detail: testResult.channelModality ?? 'No match',
+                            detail: testResult.channelModality ?? t('rules.sandbox.detail.noMatch'),
                             emptyLabel:
                               testResult.channelModality === 'Title & Channel unchecked'
-                                ? 'Not active'
-                                : 'Not provided',
+                                ? t('rules.sandbox.empty.notActive')
+                                : t('rules.sandbox.empty.notProvided'),
                           },
                           {
-                            label: 'YouTube Category',
+                            label: t('rules.sandbox.row.category'),
                             score: testResult.categoryScore ?? null,
-                            detail: testResult.categoryDetail ?? 'Not available',
+                            detail: testResult.categoryDetail ?? t('rules.sandbox.detail.notAvailable'),
                             emptyLabel:
                               testResult.categoryDetail === 'YouTube Category unchecked'
-                                ? 'Not active'
-                                : 'None',
+                                ? t('rules.sandbox.empty.notActive')
+                                : t('rules.sandbox.empty.none'),
                           },
                           {
-                            label: 'Description & Tags',
+                            label: t('rules.sandbox.row.description'),
                             score: testResult.descriptionScore ?? null,
                             detail:
                               testResult.descriptionDetail ??
                               testResult.descriptionModality ??
-                              'Not available',
+                              t('rules.sandbox.detail.notAvailable'),
                             emptyLabel:
                               testResult.descriptionDetail === 'Descriptions & Tags unchecked'
-                                ? 'Not active'
-                                : 'None',
+                                ? t('rules.sandbox.empty.notActive')
+                                : t('rules.sandbox.empty.none'),
                           },
                           {
-                            label: 'Thumbnail',
+                            label: t('rules.sandbox.row.thumbnail'),
                             score: testResult.imageScore,
                             detail:
                               testResult.visionDetail ??
                               (testResult.imageScore !== null
-                                ? 'SigLIP 2 visual'
-                                : 'Vision AI inactive'),
+                                ? t('rules.sandbox.detail.siglipVisual')
+                                : t('rules.sandbox.detail.visionInactive')),
                             emptyLabel:
                               testResult.visionDetail === 'Thumbnails & Video Frames unchecked'
-                                ? 'Not active'
+                                ? t('rules.sandbox.empty.notActive')
                                 : testResult.visionDetail?.startsWith('Skipped')
-                                  ? 'Skipped'
-                                  : 'Not available',
+                                  ? t('rules.sandbox.empty.skipped')
+                                  : t('rules.sandbox.empty.notAvailable'),
                           },
                           {
-                            label: 'Captions',
+                            label: t('rules.sandbox.row.captions'),
                             score: testResult.captionsScore,
                             detail:
                               testResult.captionsDetail ??
                               (testResult.captionsAvailable && testResult.captionExcerpt
                                 ? `${formatTimestamp(testResult.captionTimestampSec)} · "${testResult.captionExcerpt.slice(0, 60)}"`
                                 : testResult.captionsAvailable
-                                  ? 'Scanned captions'
-                                  : 'No captions available'),
+                                  ? t('rules.sandbox.detail.scannedCaptions')
+                                  : t('rules.sandbox.detail.noCaptionsAvail')),
                             emptyLabel:
                               testResult.videoMeta?.captionsStatus === 'fetch_blocked'
-                                ? 'Blocked'
+                                ? t('rules.sandbox.empty.blocked')
                                 : testResult.videoMeta?.captionsStatus === 'no_tracks'
-                                  ? 'No tracks'
+                                  ? t('rules.sandbox.empty.noTracks')
                                   : testResult.captionsDetail
-                                    ? 'Not active'
-                                    : 'No captions',
+                                    ? t('rules.sandbox.empty.notActive')
+                                    : t('rules.sandbox.empty.noCaptions'),
                           },
                         ] as const
                       ).map((row) => {
@@ -1309,11 +1309,10 @@ export function RulesView({
       </div>
 
       <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-        <strong>Saved Topics ({rules.length})</strong>
+        <strong>{t('rules.savedHeading', { count: rules.length })}</strong>
         {rules.length === 0 ? (
           <div className="muted" style={{ padding: '14px 0', fontSize: 13 }}>
-            You haven&apos;t added any topics yet. Try adding one above or click one of the example
-            buttons to see it in action.
+            {t('rules.savedEmpty')}
           </div>
         ) : (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
@@ -1329,13 +1328,13 @@ export function RulesView({
                         rule.type === 'filter' ? 'badge-hide' : 'badge-highlight'
                       }`}
                     >
-                      {rule.type === 'filter' ? 'Hide' : 'Highlight'}
+                      {rule.type === 'filter' ? t('action.hide') : t('action.highlight')}
                     </span>
                     <span>{rule.name}</span>
                     <span className="badge badge-neutral">
                       {advancedMode
                         ? `≥ ${Math.round(rule.threshold * 100)}%`
-                        : sensitivityLabel(rule.threshold)}
+                        : sensitivityLabel(rule.threshold, t)}
                     </span>
                   </div>
                   <div className="rule-row-keywords" style={{ whiteSpace: 'normal', marginTop: 4 }}>
@@ -1343,16 +1342,21 @@ export function RulesView({
                   </div>
                   {advancedMode ? (
                     <div className="muted" style={{ fontSize: 11, marginTop: 3 }}>
-                      Surfaces:{' '}
+                      {t('rules.metaSurfaces')}{' '}
                       {Object.entries(rule.surfaces)
                         .filter(([k, v]) => v && (rule.type === 'filter' || k !== 'watch'))
-                        .map(([k]) => k)
-                        .join(', ') || 'none'}{' '}
-                      · Modalities:{' '}
-                      {Object.entries(rule.modalities)
-                        .filter(([, v]) => v)
-                        .map(([k]) => k)
-                        .join(', ') || 'none'}
+                        .map(([k]) => t(`surface.${k}`))
+                        .join(', ') || t('rules.metaNone')}{' '}
+                      · {t('rules.metaModalities')}{' '}
+                      {[
+                        rule.modalities.text && t('source.title.label'),
+                        rule.modalities.category !== false && t('source.category.label'),
+                        rule.modalities.description !== false && t('source.description.label'),
+                        rule.modalities.visual && t('source.visual.label'),
+                        rule.modalities.captions && t('source.captions.label'),
+                      ]
+                        .filter(Boolean)
+                        .join(', ') || t('rules.metaNone')}
                     </div>
                   ) : (
                     (() => {
@@ -1364,15 +1368,15 @@ export function RulesView({
                         !rule.modalities.captions;
                       if (!hasCustomSources) return null;
                       const activeLabels = [
-                        rule.modalities.text && 'Title',
-                        rule.modalities.category !== false && 'Category',
-                        rule.modalities.description !== false && 'Desc/Tags',
-                        rule.modalities.visual && 'Thumbnails',
-                        rule.modalities.captions && 'Captions',
+                        rule.modalities.text && t('source.title.label'),
+                        rule.modalities.category !== false && t('source.category.label'),
+                        rule.modalities.description !== false && t('source.description.label'),
+                        rule.modalities.visual && t('source.visual.label'),
+                        rule.modalities.captions && t('source.captions.label'),
                       ].filter(Boolean);
                       return (
                         <div className="muted" style={{ fontSize: 11, marginTop: 3 }}>
-                          Sources: {activeLabels.join(', ') || 'none'}
+                          {t('rules.metaSources')} {activeLabels.join(', ') || t('rules.metaNone')}
                         </div>
                       );
                     })()
@@ -1390,7 +1394,7 @@ export function RulesView({
                   </label>
                   <button type="button" className="btn btn-sm" onClick={() => loadIntoDraft(rule)}>
                     <UiIcon name="pencil" size={12} />
-                    <span>Edit</span>
+                    <span>{t('action.edit')}</span>
                   </button>
                   <button
                     type="button"
@@ -1398,7 +1402,7 @@ export function RulesView({
                     onClick={() => void handleDelete(rule.id)}
                   >
                     <UiIcon name="trash" size={12} />
-                    <span>Remove</span>
+                    <span>{t('action.remove')}</span>
                   </button>
                 </div>
               </div>

@@ -1,3 +1,5 @@
+import type { TranslateFn } from '../../shared/i18n/interpolate';
+
 /**
  * Single source of truth for the Dashboard right-hand "Guide & Tips" side panel.
  *
@@ -403,14 +405,44 @@ export const DASHBOARD_TAB_GUIDES: Record<DashboardTabKey, TabGuideSpec> = {
   },
 };
 
+export function getLocalizedTabGuide(
+  tab: DashboardTabKey,
+  t: TranslateFn
+): TabGuideSpec {
+  const base = DASHBOARD_TAB_GUIDES[tab];
+  return {
+    tab,
+    shortLabel: t(`${tab}.shortLabel`),
+    heading: t(`${tab}.heading`),
+    intro: t(`${tab}.intro`),
+    sections: base.sections.map((section) => ({
+      ...section,
+      title: t(`${tab}.${section.id}.title`),
+      badge: section.badge ? t(`${tab}.${section.id}.badge`) : undefined,
+      summary: section.summary ? t(`${tab}.${section.id}.summary`) : undefined,
+      items: section.items.map((item, idx) => ({
+        label: item.label ? t(`${tab}.${section.id}.item${idx}.label`) : undefined,
+        text: t(`${tab}.${section.id}.item${idx}.text`),
+      })),
+    })),
+  };
+}
+
+export function getLocalizedGlobalQuickTips(t: TranslateFn): GuideItem[] {
+  return GLOBAL_QUICK_TIPS.map((tip, idx) => ({
+    label: tip.label ? t(`global.${idx}.label`) : undefined,
+    text: t(`global.${idx}.text`),
+  }));
+}
+
 export const GLOBAL_QUICK_TIPS: GuideItem[] = [
   {
     label: 'Popup tabs, theme & icon states',
     text: 'The Picalu icon in the toolbar and UI header reflects live status at a glance: blue when active, yellow-dot busy while Smart AI is downloading, loading, or clearing cache (checks pause cleanly until ready), and grey when Picalu is turned off. Click the Picalu icon in the Popup or Dashboard header to visit the official website (picalu.app). Click the toolbar icon to see live "This page" counts (or "Open YouTube" from other tabs), switch across the My Rules, New Rule, and Built-in Rules tabs, or toggle Picalu, Light/Dark theme, and Advanced mode in the pinned footer.',
   },
   {
-    label: 'Light/Dark theme & GitHub links',
-    text: 'The Popup and Dashboard follow your browser\'s Light or Dark mode automatically. Click the Sun/Moon button (in the Popup footer or Dashboard sidebar header) to override it anytime. Use the GitHub and Bug buttons in the Popup footer or bottom-left Dashboard sidebar to visit the repository or report an issue.',
+    label: 'Language, Light/Dark theme & GitHub links',
+    text: 'Choose Auto (Browser) or any of 21 supported interface languages (including RTL Arabic and Hebrew) in the Dashboard sidebar, Popup, or first-run screen—open YouTube overlays update live. The Popup and Dashboard also follow your browser\'s Light or Dark mode automatically; click the Sun/Moon button to override it anytime, or use the GitHub and Bug buttons to visit the repository or report an issue.',
   },
   {
     label: 'Advanced mode',

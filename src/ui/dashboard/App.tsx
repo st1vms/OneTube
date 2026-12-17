@@ -1,4 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
+import type { LocalePreference } from '../../shared/i18n/locales';
+import { I18nProvider, useHasI18nProvider, useI18n } from '../../shared/i18n/react';
 import {
   BUILT_IN_RULES,
   countEnabledBuiltInRules,
@@ -24,6 +26,7 @@ import { fetchUiSnapshot } from '../shared/api';
 import { BrandIcon } from '../shared/BrandIcon';
 import { ConsentGate } from '../shared/ConsentGate';
 import { UiIcon } from '../shared/Icons';
+import { LanguageSelect } from '../shared/LanguageSelect';
 import { useUiTheme } from '../shared/theme';
 import { BuiltInRulesView } from './BuiltInRulesView';
 import { GuidePanel } from './GuidePanel';
@@ -42,10 +45,63 @@ function readInitialGuideCollapsed(): boolean {
   }
 }
 
+const DASHBOARD_NAMESPACES = ['common', 'dashboard', 'guide'] as const;
+
 export function DashboardApp(): React.JSX.Element {
+  const hasProvider = useHasI18nProvider();
+  const [snapshot, setSnapshot] = useState<UiSnapshotResponse | null>(null);
+  const [localPref, setLocalPref] = useState<LocalePreference | undefined>(undefined);
+
+  const refresh = useCallback(async () => {
+    try {
+      const data = await fetchUiSnapshot();
+      setSnapshot(data);
+    } catch {
+      // Extension background initializing
+    }
+  }, []);
+
+  const effectivePref = localPref ?? snapshot?.settings.language;
+
+  if (hasProvider) {
+    return (
+      <DashboardAppInner
+        snapshot={snapshot}
+        refresh={refresh}
+        onLanguageChange={(next) => setLocalPref(next)}
+      />
+    );
+  }
+
+  return (
+    <I18nProvider
+      namespaces={DASHBOARD_NAMESPACES}
+      preference={effectivePref}
+      onPreferenceChange={(next) => setLocalPref(next)}
+    >
+      <DashboardAppInner
+        snapshot={snapshot}
+        refresh={refresh}
+        onLanguageChange={(next) => setLocalPref(next)}
+      />
+    </I18nProvider>
+  );
+}
+
+interface DashboardAppInnerProps {
+  snapshot: UiSnapshotResponse | null;
+  refresh: () => Promise<void>;
+  onLanguageChange: (next: LocalePreference) => void;
+}
+
+function DashboardAppInner({
+  snapshot,
+  refresh,
+  onLanguageChange,
+}: DashboardAppInnerProps): React.JSX.Element {
+  const { locale, t } = useI18n();
   const { resolvedTheme, toggleTheme } = useUiTheme();
   const [tab, setTab] = useState<DashboardTabKey>('rules');
-  const [snapshot, setSnapshot] = useState<UiSnapshotResponse | null>(null);
   const [guideCollapsed, setGuideCollapsed] = useState<boolean>(readInitialGuideCollapsed);
   const [legalModalOpen, setLegalModalOpen] = useState<boolean>(false);
   const [acceptingConsent, setAcceptingConsent] = useState<boolean>(false);
@@ -56,15 +112,6 @@ export function DashboardApp(): React.JSX.Element {
       window.localStorage.setItem(GUIDE_COLLAPSED_STORAGE_KEY, collapsed ? '1' : '0');
     } catch {
       // Ignore storage errors in restricted contexts
-    }
-  }, []);
-
-  const refresh = useCallback(async () => {
-    try {
-      const data = await fetchUiSnapshot();
-      setSnapshot(data);
-    } catch {
-      // Extension background initializing
     }
   }, []);
 
@@ -146,7 +193,7 @@ export function DashboardApp(): React.JSX.Element {
   if (!snapshot) {
     return (
       <div className="consent-screen">
-        <div className="card muted">Getting everything ready...</div>
+        <div className="card muted">{t('app.loading')}</div>
       </div>
     );
   }
@@ -158,6 +205,10 @@ export function DashboardApp(): React.JSX.Element {
         buildMode={snapshot.modelStatus.buildMode}
         busy={acceptingConsent}
         onAgree={handleAcceptConsent}
+        onLanguageChange={async (next) => {
+          onLanguageChange(next);
+          await refresh();
+        }}
       />
     );
   }
@@ -166,7 +217,7 @@ export function DashboardApp(): React.JSX.Element {
   const masterEnabled = snapshot.settings.masterEnabled ?? true;
   const enabledBuiltInCount = countEnabledBuiltInRules(snapshot.settings);
   const themeToggleLabel =
-    resolvedTheme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode';
+    resolvedTheme === 'dark' ? t('theme.toLight') : t('theme.toDark');
 
   return (
     <div className={`dash-shell ${guideCollapsed ? 'dash-shell--guide-collapsed' : ''}`}>
@@ -178,8 +229,8 @@ export function DashboardApp(): React.JSX.Element {
               target="_blank"
               rel="noopener noreferrer"
               className="brand-icon-link"
-              aria-label="Visit Picalu website (picalu.app)"
-              title="Visit Picalu website (picalu.app)"
+              aria-label={t('sidebar.visitWebsite')}
+              title={t('sidebar.visitWebsite')}
             >
               <BrandIcon
                 size={24}
@@ -189,13 +240,13 @@ export function DashboardApp(): React.JSX.Element {
               />
             </a>
             <span style={{ fontSize: 17, fontWeight: 800, letterSpacing: '-0.02em' }}>
-              Picalu
+              {t('app.name')}
             </span>
             <div className="dash-brand-actions">
               <span
                 className="badge badge-neutral"
                 style={{ fontSize: 11 }}
-                title={`Picalu v${APP_VERSION}`}
+                title={`${t('app.name')} v${APP_VERSION}`}
               >
                 v{APP_VERSION}
               </span>
@@ -211,7 +262,7 @@ export function DashboardApp(): React.JSX.Element {
             </div>
           </div>
           <div className="muted" style={{ fontSize: 12, marginTop: 3 }}>
-            Private, on-device YouTube AI filter &amp; highlighter
+            {t('app.tagline')}
           </div>
         </div>
 
@@ -225,15 +276,15 @@ export function DashboardApp(): React.JSX.Element {
           }}
         >
           <span style={{ fontWeight: 600, fontSize: 13 }}>
-            {masterEnabled ? 'Picalu is On' : 'Paused'}
+            {masterEnabled ? t('sidebar.statusOn') : t('sidebar.statusPaused')}
           </span>
           <label
             className="switch switch--power"
-            title={masterEnabled ? 'Pause Picalu' : 'Turn Picalu on'}
+            title={masterEnabled ? t('sidebar.pauseTitle') : t('sidebar.turnOnTitle')}
           >
             <input
               type="checkbox"
-              aria-label={masterEnabled ? 'Disable Picalu' : 'Enable Picalu'}
+              aria-label={masterEnabled ? t('sidebar.disableAria') : t('sidebar.enableAria')}
               checked={masterEnabled}
               onChange={(e) => void toggleMaster(e.target.checked)}
             />
@@ -253,7 +304,8 @@ export function DashboardApp(): React.JSX.Element {
           >
             <UiIcon name="list-filter" size={16} />
             <span className="dash-nav-label">
-              My Topics {snapshot && snapshot.rules.length > 0 ? `(${snapshot.rules.length})` : ''}
+              {t('sidebar.nav.topics')}{' '}
+              {snapshot && snapshot.rules.length > 0 ? `(${snapshot.rules.length})` : ''}
             </span>
           </button>
           <button
@@ -263,7 +315,7 @@ export function DashboardApp(): React.JSX.Element {
           >
             <UiIcon name="shield-check" size={16} />
             <span className="dash-nav-label">
-              Built-in Rules
+              {t('sidebar.nav.builtin')}
               {enabledBuiltInCount > 0 ? ` (${enabledBuiltInCount}/${BUILT_IN_RULES.length})` : ''}
             </span>
           </button>
@@ -273,7 +325,7 @@ export function DashboardApp(): React.JSX.Element {
             onClick={() => setTab('models')}
           >
             <UiIcon name="sparkles" size={16} />
-            <span className="dash-nav-label">Smart AI</span>
+            <span className="dash-nav-label">{t('sidebar.nav.models')}</span>
           </button>
           <button
             type="button"
@@ -282,7 +334,7 @@ export function DashboardApp(): React.JSX.Element {
           >
             <UiIcon name="activity" size={16} />
             <span className="dash-nav-label">
-              {advancedMode ? 'Activity & Diagnostics' : 'Recent Activity'}
+              {advancedMode ? t('sidebar.nav.activityDiagnostics') : t('sidebar.nav.activity')}
             </span>
           </button>
         </nav>
@@ -290,14 +342,14 @@ export function DashboardApp(): React.JSX.Element {
         <div style={{ marginTop: 'auto', display: 'flex', flexDirection: 'column', gap: 10 }}>
           {snapshot?.modelStatus.state === 'not_downloaded' && tab !== 'models' && (
             <div className="banner banner-soft" style={{ padding: 10 }}>
-              <span>Enable Smart AI to understand related topics &amp; thumbnails.</span>
+              <span>{t('sidebar.setupSmartAiText')}</span>
               <button
                 type="button"
                 className="btn btn-sm btn-primary"
                 onClick={() => setTab('models')}
               >
                 <UiIcon name="sparkles" size={13} />
-                <span>Set up Smart AI</span>
+                <span>{t('sidebar.setupSmartAiBtn')}</span>
               </button>
             </div>
           )}
@@ -314,19 +366,39 @@ export function DashboardApp(): React.JSX.Element {
               }}
             >
               <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                <span className="muted">Backend</span>
+                <span className="muted">{t('sidebar.backend')}</span>
                 <strong>{snapshot.modelStatus.activeBackend}</strong>
               </div>
               <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                <span className="muted">Model state</span>
+                <span className="muted">{t('sidebar.modelState')}</span>
                 <strong>{snapshot.modelStatus.state}</strong>
               </div>
               <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                <span className="muted">Avg latency</span>
+                <span className="muted">{t('sidebar.avgLatency')}</span>
                 <strong>{snapshot.stats.avgInferenceMs} ms</strong>
               </div>
             </div>
           )}
+
+          <div
+            className="card-soft"
+            style={{
+              padding: '9px 12px',
+              display: 'flex',
+              justifyContent: 'space-between',
+              alignItems: 'center',
+              gap: 8,
+            }}
+          >
+            <span style={{ fontWeight: 600, fontSize: 12 }}>{t('language.label')}</span>
+            <LanguageSelect
+              compact
+              onChanged={async (next) => {
+                onLanguageChange(next);
+                await refresh();
+              }}
+            />
+          </div>
 
           <div
             className="card-soft"
@@ -339,9 +411,9 @@ export function DashboardApp(): React.JSX.Element {
             }}
           >
             <div>
-              <div style={{ fontWeight: 600, fontSize: 12 }}>Advanced mode</div>
+              <div style={{ fontWeight: 600, fontSize: 12 }}>{t('sidebar.advancedMode')}</div>
               <div className="muted" style={{ fontSize: 11 }}>
-                {advancedMode ? 'All controls visible' : 'Tuning & dev tools'}
+                {advancedMode ? t('sidebar.advancedOn') : t('sidebar.advancedOff')}
               </div>
             </div>
             <label className="switch">
@@ -361,7 +433,7 @@ export function DashboardApp(): React.JSX.Element {
               onClick={() => setLegalModalOpen(true)}
             >
               <UiIcon name="file-text" size={13} />
-              <span>Privacy &amp; Legal</span>
+              <span>{t('sidebar.privacyLegal')}</span>
             </button>
             <div className="dash-links-row">
               <a
@@ -369,25 +441,23 @@ export function DashboardApp(): React.JSX.Element {
                 target="_blank"
                 rel="noopener noreferrer"
                 className="btn btn-sm btn-ghost dash-repo-btn"
-                title="Open Picalu GitHub repository"
+                title={t('sidebar.githubTitle')}
               >
                 <UiIcon name="github" size={14} />
-                <span>GitHub</span>
+                <span>{t('sidebar.github')}</span>
               </a>
               <a
                 href={ISSUES_URL}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="btn btn-sm btn-ghost btn-icon"
-                title="Report a bug on GitHub Issues"
-                aria-label="Report a bug on GitHub Issues"
+                title={t('sidebar.issuesTitle')}
+                aria-label={t('sidebar.issuesTitle')}
               >
                 <UiIcon name="bug" size={14} />
               </a>
             </div>
-            <div className="dash-legal-disclaimer">
-              Not affiliated with Google LLC or YouTube.
-            </div>
+            <div className="dash-legal-disclaimer">{t('app.nonAffiliationShort')}</div>
           </div>
         </div>
       </aside>
@@ -403,12 +473,12 @@ export function DashboardApp(): React.JSX.Element {
               aria-controls="dash-guide-panel"
             >
               <UiIcon name="book-open" size={13} />
-              <span>Show Guide &amp; Tips</span>
+              <span>{t('guide.showBtn')}</span>
             </button>
           </div>
         )}
         {!snapshot ? (
-          <div className="card muted">Getting everything ready...</div>
+          <div className="card muted">{t('app.loading')}</div>
         ) : tab === 'rules' ? (
           <RulesView
             rules={snapshot.rules}
@@ -473,111 +543,76 @@ export function DashboardApp(): React.JSX.Element {
             <div className="legal-modal-header">
               <h2 id="legal-modal-title" className="legal-modal-title">
                 <UiIcon name="file-text" size={16} />
-                <span>Privacy, Terms &amp; Licenses</span>
+                <span>{t('legal.title')}</span>
               </h2>
               <button
                 type="button"
                 className="btn btn-sm btn-ghost"
-                aria-label="Close Privacy and Legal dialog"
+                aria-label={t('legal.closeAria')}
                 onClick={() => setLegalModalOpen(false)}
               >
                 <UiIcon name="x" size={14} />
-                <span>Close</span>
+                <span>{t('action.close')}</span>
               </button>
             </div>
 
             <div className="legal-modal-body">
               <section className="legal-modal-section">
-                <h3>Independent Extension Disclaimer</h3>
-                <p>{NON_AFFILIATION_DISCLAIMER}</p>
+                <h3>{t('legal.section.disclaimer')}</h3>
+                <p>
+                  {locale === 'en' ? NON_AFFILIATION_DISCLAIMER : t('app.nonAffiliationFull')}
+                </p>
               </section>
 
               <section className="legal-modal-section">
-                <h3>Privacy &amp; Data Handling</h3>
+                <h3>{t('legal.section.privacy')}</h3>
                 <ul>
-                  <li>
-                    Keyword matching and AI analysis run on your device. Picalu operates no
-                    developer servers, contains no analytics, telemetry, or advertising, and sends
-                    nothing to the developer.
-                  </li>
-                  <li>
-                    When you browse <code>www.youtube.com</code>, Picalu reads YouTube pages
-                    (titles, channels, descriptions, tags, categories, captions/transcripts,
-                    thumbnails, and—when watch-page visual filtering is active—downscaled video
-                    frames analyzed in memory and never saved). Your rules, settings, cached
-                    embeddings, local Activity history of videos acted on, and toggleable diagnostic
-                    logs are stored in your browser profile (<code>chrome.storage.local</code>,
-                    IndexedDB, Cache Storage, and minor UI state in <code>localStorage</code>).
-                  </li>
-                  <li>
-                    Picalu connects only to <strong>YouTube</strong> (<code>youtube.com</code>,{' '}
-                    <code>i.ytimg.com</code>) to fetch public video info, captions, and thumbnails
-                    (some <code>youtube.com</code> requests include your browser&apos;s YouTube
-                    cookies; thumbnail requests do not; a browser network rule sets YouTube&apos;s
-                    Origin/Referer on Picalu&apos;s own background requests only) and, if you
-                    choose to download a Smart AI model pack in the Chrome Web Store build, to{' '}
-                    <strong>Hugging Face</strong> (<code>huggingface.co</code>,{' '}
-                    <code>*.huggingface.co</code>, <code>*.hf.co</code>), which receives your IP
-                    address and standard request headers—never your rules, YouTube data, or
-                    activity. Bundled builds do not connect to Hugging Face.
-                  </li>
-                  <li>
-                    Rule backups and diagnostic reports are exported only when you click Export or
-                    Copy and are never sent automatically. Diagnostic reports pseudonymize video
-                    IDs, titles, channels, excerpts, and rule keywords by default. Optional{' '}
-                    <strong>Hide Ads in Shorts</strong> (off by default) does not block ad network
-                    requests; it pauses, mutes, and masks Sponsored Shorts in the page. Optional{' '}
-                    <strong>Hide NSFW Content</strong> (off by default) is not a parental-control
-                    tool.
-                  </li>
+                  <li>{t('legal.privacy.item1')}</li>
+                  <li>{t('legal.privacy.item2')}</li>
+                  <li>{t('legal.privacy.item3')}</li>
+                  <li>{t('legal.privacy.item4')}</li>
                 </ul>
                 <div className="legal-modal-links">
                   <a href={PRIVACY_POLICY_URL} target="_blank" rel="noopener noreferrer">
-                    Read Privacy Policy
+                    {t('legal.readPrivacy')}
                   </a>
                   <span className="muted" aria-hidden="true">
                     ·
                   </span>
                   <a href={TERMS_OF_USE_URL} target="_blank" rel="noopener noreferrer">
-                    Read Terms of Use
+                    {t('legal.readTerms')}
                   </a>
                 </div>
               </section>
 
               <section className="legal-modal-section">
-                <h3>AI Model Licenses &amp; Use Terms</h3>
+                <h3>{t('legal.section.models')}</h3>
                 <ul>
                   <li>
-                    <strong>EmbeddingGemma-300M:</strong> {GEMMA_REQUIRED_NOTICE}. Use is also
-                    subject to Section 3.2 of the{' '}
+                    <strong>EmbeddingGemma-300M:</strong> {GEMMA_REQUIRED_NOTICE}.{' '}
+                    {locale !== 'en' && (
+                      <>
+                        <span>({t('app.gemmaNoticeHelper')}) </span>
+                      </>
+                    )}
                     <a href={GEMMA_TERMS_URL} target="_blank" rel="noopener noreferrer">
-                      Gemma Terms of Use
+                      {t('legal.models.gemmaLink')}
                     </a>{' '}
-                    and the{' '}
+                    ·{' '}
                     <a href={GEMMA_PROHIBITED_USE_URL} target="_blank" rel="noopener noreferrer">
-                      Gemma Prohibited Use Policy
+                      {t('legal.models.gemmaProhibitedLink')}
                     </a>
                     .
                   </li>
                   <li>
-                    <strong>SigLIP 2 Base:</strong> Licensed under the Apache License, Version 2.0.
+                    <strong>SigLIP 2 Base:</strong> {t('legal.models.siglip')}
                   </li>
                 </ul>
               </section>
 
               <section className="legal-modal-section">
-                <h3>Source-Available License &amp; Third-Party Open-Source Libraries</h3>
-                <p>
-                  Picalu is source-available (not open source) under the PolyForm Noncommercial
-                  License 1.0.0; packaged Chrome Web Store distributions are governed by the Picalu
-                  Terms of Use. Picalu bundles third-party open-source runtime libraries including{' '}
-                  <code>@huggingface/transformers</code> (Apache-2.0), <code>onnxruntime-web</code>{' '}
-                  &amp; <code>onnxruntime-common</code> (MIT), <code>React</code>,{' '}
-                  <code>ReactDOM</code> &amp; <code>scheduler</code> (MIT), and{' '}
-                  <code>@huggingface/jinja</code> (MIT). Complete notices and licenses are included
-                  in <code>NOTICE</code> and <code>THIRD_PARTY_LICENSES.txt</code> (plus{' '}
-                  <code>GEMMA_TERMS_OF_USE.txt</code> in bundled builds).
-                </p>
+                <h3>{t('legal.section.source')}</h3>
+                <p>{t('legal.source.body')}</p>
               </section>
             </div>
           </div>

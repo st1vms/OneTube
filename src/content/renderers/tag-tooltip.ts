@@ -1,3 +1,4 @@
+import { applyContentDir, tc } from '../../shared/i18n/content-runtime';
 import { formatMatchReason } from '../../shared/match-reason';
 import type { RuleMatch } from '../../shared/types';
 
@@ -32,7 +33,7 @@ function positionTagTooltip(tooltip: HTMLDivElement, anchor: HTMLElement): void 
 
 export function showTagTooltip(anchor: HTMLElement, match: RuleMatch): void {
   if (!anchor.isConnected) return;
-  const reason = formatMatchReason(match);
+  const reason = formatMatchReason(match, tc);
   const hostRoot =
     (typeof document.fullscreenElement === 'object' && document.fullscreenElement instanceof HTMLElement
       ? document.fullscreenElement
@@ -46,8 +47,11 @@ export function showTagTooltip(anchor: HTMLElement, match: RuleMatch): void {
     el.className = 'ytai-tag-tooltip';
     el.setAttribute('role', 'tooltip');
     el.setAttribute('data-ytai-role', 'tag-tooltip');
+    applyContentDir(el);
     hostRoot.appendChild(el);
     activeTooltipEl = el;
+  } else {
+    applyContentDir(activeTooltipEl);
   }
 
   activeTooltipAnchor = anchor;

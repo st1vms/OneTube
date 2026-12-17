@@ -1,73 +1,63 @@
 import React from 'react';
-import {
-  LOCAL_PRIVACY_PAGE_HREF,
-  PRIVACY_POLICY_URL,
-  TERMS_OF_USE_URL,
-} from '../data/site-content';
+import { PRIVACY_POLICY_URL, TERMS_OF_USE_URL } from '../data/site-content';
+import { getLocalizedHref } from '../useSiteLocale';
+import { useWebsiteI18n } from '../useWebsiteI18n';
 import { ShieldIcon } from './Icons';
 
 export function PrivacySection(): React.JSX.Element {
+  const { locale, t } = useWebsiteI18n();
+  const privacyHref = getLocalizedHref(locale, 'privacy');
+
   return (
     <section className="section" id="privacy">
       <div className="container">
         <div className="section-header">
           <span className="eyebrow">
             <span className="eyebrow-dot" />
-            Privacy &amp; Architecture
+            {t('privacySec.eyebrow')}
           </span>
-          <h2 className="section-title">Transparent Network &amp; Local Storage Boundaries</h2>
-          <p className="section-subtitle">
-            Picalu stays dormant behind a First-Run Consent Gate until you accept. Keyword matching
-            and AI inference run on your device, with zero developer servers or tracking.
-          </p>
+          <h2 className="section-title">{t('privacySec.title')}</h2>
+          <p className="section-subtitle">{t('privacySec.subtitle')}</p>
         </div>
 
         <div className="privacy-grid">
           <article className="privacy-card privacy-card-highlight">
-            <span className="pill pill-success">0 Bytes Sent</span>
+            <span className="pill pill-success">{t('privacySec.card1Pill')}</span>
             <h3 className="bento-title" style={{ fontSize: '1.05rem' }}>
-              No Developer Servers
+              {t('privacySec.card1Title')}
             </h3>
             <p className="bento-desc" style={{ fontSize: '0.88rem' }}>
-              The extension operates no backend servers and contains no analytics, telemetry, crash
-              reporters, or ad SDKs; exports are manual and pseudonymized by default. This static
-              website is hosted on GitHub Pages with no cookies or tracking.
+              {t('privacySec.card1Body')}
             </p>
           </article>
 
           <article className="privacy-card">
-            <span className="pill pill-accent">Your Browser Profile</span>
+            <span className="pill pill-accent">{t('privacySec.card2Pill')}</span>
             <h3 className="bento-title" style={{ fontSize: '1.05rem' }}>
-              On-Device Storage Only
+              {t('privacySec.card2Title')}
             </h3>
             <p className="bento-desc" style={{ fontSize: '0.88rem' }}>
-              Rules, settings, cached embeddings, Activity history, optional diagnostic logs, and
-              downloaded models live in local browser storage. Watch frames stay in memory only and
-              are never saved.
+              {t('privacySec.card2Body')}
             </p>
           </article>
 
           <article className="privacy-card">
-            <span className="pill">youtube.com · i.ytimg.com</span>
+            <span className="pill">{t('privacySec.card3Pill')}</span>
             <h3 className="bento-title" style={{ fontSize: '1.05rem' }}>
-              YouTube Connections
+              {t('privacySec.card3Title')}
             </h3>
             <p className="bento-desc" style={{ fontSize: '0.88rem' }}>
-              Passive page data first; cookieless, rate-limited lookups fetch missing details and
-              thumbnails. Low-Traffic mode is on by default, and Page-Data-Only mode stops
-              background lookups.
+              {t('privacySec.card3Body')}
             </p>
           </article>
 
           <article className="privacy-card">
-            <span className="pill">Opt-In · CWS Build</span>
+            <span className="pill">{t('privacySec.card4Pill')}</span>
             <h3 className="bento-title" style={{ fontSize: '1.05rem' }}>
-              Optional Hugging Face
+              {t('privacySec.card4Title')}
             </h3>
             <p className="bento-desc" style={{ fontSize: '0.88rem' }}>
-              Only if you click download for a Smart AI pack, static public model files download
-              from Hugging Face—never your rules or YouTube activity. Bundled builds do not connect
-              to Hugging Face.
+              {t('privacySec.card4Body')}
             </p>
           </article>
         </div>
@@ -79,18 +69,17 @@ export function PrivacySection(): React.JSX.Element {
             </div>
             <div>
               <strong style={{ display: 'block', fontSize: '1rem' }}>
-                Full Privacy Policy &amp; Terms of Use
+                {t('privacySec.ctaTitle')}
               </strong>
               <span style={{ fontSize: '0.88rem', color: 'var(--text-muted)' }}>
-                Read the complete Chrome Web Store Limited Use Privacy Policy and Terms directly on
-                this site or on GitHub.
+                {t('privacySec.ctaDesc')}
               </span>
             </div>
           </div>
 
           <div className="privacy-cta-actions">
-            <a href={LOCAL_PRIVACY_PAGE_HREF} className="btn btn-primary btn-sm">
-              Read Privacy Policy
+            <a href={privacyHref} className="btn btn-primary btn-sm">
+              {t('privacySec.readPolicy')}
             </a>
             <a
               href={PRIVACY_POLICY_URL}
@@ -98,7 +87,7 @@ export function PrivacySection(): React.JSX.Element {
               rel="noopener noreferrer"
               className="btn btn-secondary btn-sm"
             >
-              PRIVACY_POLICY.md
+              {t('privacySec.policyMd')}
             </a>
             <a
               href={TERMS_OF_USE_URL}
@@ -106,7 +95,7 @@ export function PrivacySection(): React.JSX.Element {
               rel="noopener noreferrer"
               className="btn btn-ghost btn-sm"
             >
-              Terms of Use
+              {t('privacySec.termsOfUse')}
             </a>
           </div>
         </div>

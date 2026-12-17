@@ -1,4 +1,10 @@
+import enCommon from './i18n/catalogs/en/common.json';
+import { interpolate, type TranslateFn } from './i18n/interpolate';
 import type { ExtensionSettings, ModelPackId, ModelStatus } from './types';
+
+const EN_COMMON_DICT = enCommon as Record<string, string>;
+const defaultEnT: TranslateFn = (key, params) =>
+  interpolate(EN_COMMON_DICT[key] ?? key, params);
 
 export type ModelKind = 'dual-multimodal' | 'text-embedding';
 
@@ -119,7 +125,8 @@ export interface VisionAvailability {
  */
 export function getVisionAvailability(
   settings: Pick<ExtensionSettings, 'aiEnabled' | 'modelPack'>,
-  modelStatus?: Pick<ModelStatus, 'state' | 'visionReady'> | null
+  modelStatus?: Pick<ModelStatus, 'state' | 'visionReady'> | null,
+  t: TranslateFn = defaultEnT
 ): VisionAvailability {
   const selectedPack = getModelPack(settings.modelPack);
   const available = Boolean(
@@ -137,35 +144,30 @@ export function getVisionAvailability(
   if (!settings.aiEnabled) {
     return {
       available: false,
-      disabledReason:
-        'Enable Smart AI with a visual model (Recommended or High Precision) in Dashboard → Smart AI for vision recognition.',
+      disabledReason: t('vision.disabled.aiOff'),
     };
   }
   if (!selectedPack.supportsVision) {
     return {
       available: false,
-      disabledReason:
-        'Enable a visual Smart AI model (Recommended or High Precision) in Dashboard → Smart AI for vision recognition.',
+      disabledReason: t('vision.disabled.textOnly'),
     };
   }
   if (modelStatus?.state === 'not_downloaded') {
     return {
       available: false,
-      disabledReason:
-        'Download and enable a visual Smart AI model (Recommended or High Precision) in Dashboard → Smart AI for vision recognition.',
+      disabledReason: t('vision.disabled.notDownloaded'),
     };
   }
   if (modelStatus?.state === 'paused') {
     return {
       available: false,
-      disabledReason:
-        'Resume downloading a visual Smart AI model (Recommended or High Precision) in Dashboard → Smart AI for vision recognition.',
+      disabledReason: t('vision.disabled.paused'),
     };
   }
   return {
     available: false,
-    disabledReason:
-      'Enable a visual Smart AI model (Recommended or High Precision) in Dashboard → Smart AI for vision recognition.',
+    disabledReason: t('vision.disabled.textOnly'),
   };
 }
 
@@ -209,7 +211,10 @@ export interface ModelPackCardState {
   installedBadgeTooltip?: string;
 }
 
-export function resolveModelPackCardState(input: ModelPackCardStateInput): ModelPackCardState {
+export function resolveModelPackCardState(
+  input: ModelPackCardStateInput,
+  t: TranslateFn = defaultEnT
+): ModelPackCardState {
   const {
     pack,
     selectedPackId,
@@ -247,86 +252,94 @@ export function resolveModelPackCardState(input: ModelPackCardStateInput): Model
   let statusBadge: string | null = null;
   let statusBadgeClass = 'badge-neutral';
   if (isReadyActive) {
-    statusBadge = 'Active';
+    statusBadge = t('modelPack.state.active');
     statusBadgeClass = 'badge-success';
   } else if (isPausedThis) {
-    statusBadge = `Paused (${modelStatus.downloadProgress}%)`;
+    statusBadge = t('modelPack.state.paused', { pct: modelStatus.downloadProgress });
     statusBadgeClass = 'badge-warn';
   } else if (needsVisionRetry) {
-    statusBadge = 'Vision Failed';
+    statusBadge = t('modelPack.state.visionFailed');
     statusBadgeClass = 'badge-warn';
   } else if (isErrorThis) {
-    statusBadge = 'Load Failed';
+    statusBadge = t('modelPack.state.loadFailed');
     statusBadgeClass = 'badge-hide';
   } else if (isAiOffSelected) {
-    statusBadge = 'Selected (AI Off)';
+    statusBadge = t('modelPack.state.selectedAiOff');
     statusBadgeClass = 'badge-neutral';
   }
 
   let buttonLabel: string;
   let buttonIcon: ModelPackButtonIcon;
   if (isDeleting) {
-    buttonLabel = 'Deleting models...';
+    buttonLabel = t('modelPack.btn.deleting');
     buttonIcon = 'loader';
   } else if (isReadyActive) {
-    buttonLabel = 'Active';
+    buttonLabel = t('modelPack.btn.active');
     buttonIcon = 'check';
   } else if (isPausedThis) {
-    buttonLabel = `Resume Download (${modelStatus.downloadProgress}%)`;
+    buttonLabel = t('modelPack.btn.resume', { pct: modelStatus.downloadProgress });
     buttonIcon = 'play';
   } else if (needsVisionRetry) {
-    buttonLabel = 'Retry Vision Setup';
+    buttonLabel = t('modelPack.btn.retryVision');
     buttonIcon = 'refresh-cw';
   } else if (isLoadingThis) {
     buttonLabel =
       modelStatus.state === 'loading'
-        ? `Loading (${modelStatus.downloadProgress}%)...`
-        : `Downloading (${modelStatus.downloadProgress}%)...`;
+        ? t('modelPack.btn.loading', { pct: modelStatus.downloadProgress })
+        : t('modelPack.btn.downloading', { pct: modelStatus.downloadProgress });
     buttonIcon = 'loader';
   } else if (isErrorThis) {
-    buttonLabel = isInstalled ? 'Retry Loading' : 'Retry Download';
+    buttonLabel = isInstalled ? t('modelPack.btn.retryLoad') : t('modelPack.btn.retryDownload');
     buttonIcon = 'refresh-cw';
   } else if (isAiOffSelected) {
-    buttonLabel = isInstalled ? 'Enable & Use' : 'Download & Enable';
+    buttonLabel = isInstalled
+      ? t('modelPack.btn.enableAndUse')
+      : t('modelPack.btn.downloadAndEnable');
     buttonIcon = isInstalled ? 'zap' : 'download';
   } else if (isSelected) {
     buttonLabel = isBundled
-      ? 'Use Built-in Mode'
+      ? t('modelPack.btn.useBuiltIn')
       : isInstalled
-        ? 'Load Installed Model'
-        : 'Download & Use';
+        ? t('modelPack.btn.loadInstalled')
+        : t('modelPack.btn.downloadAndUse');
     buttonIcon = isBundled ? 'zap' : isInstalled ? 'refresh-cw' : 'download';
   } else if (isBundled) {
-    buttonLabel = hasAnyInstalledPack ? 'Switch to Built-in Mode' : 'Use Built-in Mode';
+    buttonLabel = hasAnyInstalledPack
+      ? t('modelPack.btn.switchBuiltIn')
+      : t('modelPack.btn.useBuiltIn');
     buttonIcon = hasAnyInstalledPack ? 'arrow-left-right' : 'zap';
   } else if (isInstalled) {
-    buttonLabel = 'Switch to this Model';
+    buttonLabel = t('modelPack.btn.switchModel');
     buttonIcon = 'arrow-left-right';
   } else {
-    buttonLabel = hasAnyInstalledPack ? 'Download & Switch' : 'Download & Use';
+    buttonLabel = hasAnyInstalledPack
+      ? t('modelPack.btn.downloadAndSwitch')
+      : t('modelPack.btn.downloadAndUse');
     buttonIcon = 'download';
   }
 
   let dropdownSuffix: string;
   if (isErrorThis) {
     dropdownSuffix = isBundled
-      ? 'Built-in · Failed to load'
+      ? t('modelPack.dropdown.builtinFailed')
       : isInstalled
-        ? 'Installed · Failed to load'
-        : 'Failed to load';
+        ? t('modelPack.dropdown.installedFailed')
+        : t('modelPack.dropdown.failed');
   } else if (isAiOffSelected && isInstalled) {
-    dropdownSuffix = `${isBundled ? 'Built-in' : 'Installed'} · AI Off`;
+    dropdownSuffix = t('modelPack.dropdown.aiOff', {
+      source: isBundled ? t('modelPack.dropdown.builtin') : t('modelPack.dropdown.installed'),
+    });
   } else {
     dropdownSuffix = isBundled
-      ? 'Built-in'
+      ? t('modelPack.dropdown.builtin')
       : isInstalled
-        ? 'Installed'
-        : `Download ~${pack.estimatedDownloadMb} MB`;
+        ? t('modelPack.dropdown.installed')
+        : t('modelPack.dropdown.downloadSize', { mb: pack.estimatedDownloadMb });
   }
 
   const installedBadgeTooltip =
     isInstalled && !isBundled && pack.id === 'text-only-lite' && cachedPacks.includes('multilingual-lite')
-      ? 'Shares downloaded EmbeddingGemma weights with Recommended mode (no extra download needed).'
+      ? t('modelPack.installedTooltip')
       : undefined;
 
   return {
