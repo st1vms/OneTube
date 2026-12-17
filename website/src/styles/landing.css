@@ -248,8 +248,8 @@ input {
 .brand-logo {
   width: 34px;
   height: 34px;
-  border-radius: 9px;
-  box-shadow: 0 4px 14px rgba(2, 132, 199, 0.28);
+  flex-shrink: 0;
+  object-fit: contain;
 }
 
 .version-pill {
