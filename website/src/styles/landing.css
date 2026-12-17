@@ -426,6 +426,20 @@ input {
   font-weight: 850;
 }
 
+.hero-title-lead {
+  white-space: nowrap;
+}
+
+.hero-brand-icon {
+  display: inline-block;
+  width: 1.32em;
+  height: 1.32em;
+  object-fit: contain;
+  vertical-align: -0.12em;
+  margin: -0.18em 0.04em -0.18em -0.19em;
+  filter: drop-shadow(0 6px 14px rgba(2, 132, 199, 0.24));
+}
+
 .hero-title-accent {
   background: linear-gradient(120deg, var(--accent), #818cf8 65%, var(--accent-hover));
   -webkit-background-clip: text;

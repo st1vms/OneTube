@@ -62,6 +62,10 @@ describe('Picalu Landing Page & Gated Deployment', () => {
     expect(text).toContain('Transparent Network & Local Storage Boundaries');
     expect(text).toContain('Ready in Minutes on Any Chromium Browser');
 
+    const heroIcon = container.querySelector('#top h1.hero-title img.hero-brand-icon');
+    expect(heroIcon).not.toBeNull();
+    expect(heroIcon?.getAttribute('src')).toBe('./assets/icon128.png');
+
     // Compliance & accuracy invariants
     expect(text).toContain(GEMMA_REQUIRED_NOTICE);
     expect(text).toContain(NON_AFFILIATION_DISCLAIMER);
@@ -457,5 +461,10 @@ describe('Picalu Landing Page & Gated Deployment', () => {
 
     // Privacy article wraps long URLs cleanly on narrow screens
     expect(css).toMatch(/\.privacy-article\s+a\s*\{[^}]*overflow-wrap:\s*anywhere;/);
+
+    // Hero brand icon flows inline with the headline text and has no outer box-shadow
+    const heroIconRule = css.match(/\.hero-brand-icon\s*\{[^}]*\}/)?.[0] ?? '';
+    expect(heroIconRule).toContain('display: inline-block;');
+    expect(heroIconRule).not.toContain('box-shadow');
   });
 });

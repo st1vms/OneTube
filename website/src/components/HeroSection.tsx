@@ -44,7 +44,18 @@ export function HeroSection(): React.JSX.Element {
           </span>
 
           <h1 className="hero-title">
-            Reclaim Your YouTube Feed with{' '}
+            <span className="hero-title-lead">
+              <img
+                src="./assets/icon128.png"
+                alt=""
+                aria-hidden="true"
+                className="hero-brand-icon"
+                width={64}
+                height={64}
+              />
+              Reclaim
+            </span>{' '}
+            Your YouTube Feed with{' '}
             <span className="hero-title-accent">On-Device Intelligence</span>
           </h1>
 
