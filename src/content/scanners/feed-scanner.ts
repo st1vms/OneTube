@@ -269,6 +269,7 @@ export class CardSurfaceScanner {
   private readonly cardSelector: string;
   private readonly sponsoredCardSelector?: string;
   private readonly scanRootResolver: () => ParentNode | null;
+  private readonly sponsoredScanRootResolver?: () => ParentNode | null;
   private readonly deduplicateOriginal: () => boolean;
   private readonly shelf: HighlightShelfController;
   private readonly interactionMetaByVideoId = new Map<string, CardInteractionMetaItem>();
@@ -377,6 +378,10 @@ export class CardSurfaceScanner {
     }
   };
 
+  private isAnyRuleExecutionEnabled(): boolean {
+    return this.masterEnabled || this.hideSponsoredVideos;
+  }
+
   public setLocalFastPathConfig(rules: Rule[], aiEnabled: boolean): void {
     this.localRules = rules;
     this.localAiEnabled = aiEnabled;
@@ -387,6 +392,7 @@ export class CardSurfaceScanner {
     cardSelector: string;
     sponsoredCardSelector?: string;
     scanRootResolver?: () => ParentNode | null;
+    sponsoredScanRootResolver?: () => ParentNode | null;
     mountResolver: () => HTMLElement | ShelfMountPoint | null;
     deduplicateOriginal?: () => boolean;
     maxShelfItems?: () => number;
@@ -416,6 +422,7 @@ export class CardSurfaceScanner {
     this.cardSelector = options.cardSelector;
     this.sponsoredCardSelector = options.sponsoredCardSelector;
     this.scanRootResolver = options.scanRootResolver ?? (() => document);
+    this.sponsoredScanRootResolver = options.sponsoredScanRootResolver;
     this.deduplicateOriginal = options.deduplicateOriginal ?? (() => true);
     this.onRequestEvaluate = options.onRequestEvaluate;
     this.onSponsoredCardBlocked = options.onSponsoredCardBlocked;
@@ -603,26 +610,28 @@ export class CardSurfaceScanner {
     const scannedIds = new Set<string>();
     const blockedIds = new Set<string>();
     const highlightedIds = new Set<string>();
-    if (!this.active || !this.masterEnabled) {
+    if (!this.active || !this.isAnyRuleExecutionEnabled()) {
       return { scannedIds, blockedIds, highlightedIds };
     }
-    for (const rec of this.trackedByVideoId.values()) {
-      const res = rec.lastResult;
-      if (!res) continue;
-      if (this.ruleSetHash && res.ruleSetHash && res.ruleSetHash !== this.ruleSetHash) continue;
-      let hasVisibleEl = false;
-      for (const el of rec.elements) {
-        if (el.isConnected && !isInsideHiddenYouTubePage(el)) {
-          hasVisibleEl = true;
-          break;
+    if (this.masterEnabled) {
+      for (const rec of this.trackedByVideoId.values()) {
+        const res = rec.lastResult;
+        if (!res) continue;
+        if (this.ruleSetHash && res.ruleSetHash && res.ruleSetHash !== this.ruleSetHash) continue;
+        let hasVisibleEl = false;
+        for (const el of rec.elements) {
+          if (el.isConnected && !isInsideHiddenYouTubePage(el)) {
+            hasVisibleEl = true;
+            break;
+          }
         }
-      }
-      if (!hasVisibleEl) continue;
-      scannedIds.add(rec.videoId);
-      if (res.topFilter) {
-        blockedIds.add(rec.videoId);
-      } else if (res.topHighlighter) {
-        highlightedIds.add(rec.videoId);
+        if (!hasVisibleEl) continue;
+        scannedIds.add(rec.videoId);
+        if (res.topFilter) {
+          blockedIds.add(rec.videoId);
+        } else if (res.topHighlighter) {
+          highlightedIds.add(rec.videoId);
+        }
       }
     }
     if (this.hideSponsoredVideos) {
@@ -650,7 +659,7 @@ export class CardSurfaceScanner {
     const rec = this.trackedSponsoredById.get(spId);
     if (!rec || !rec.element.isConnected) return;
     removeRevealedBlockedState(rec.element);
-    if (!this.active || !this.masterEnabled || !this.hideSponsoredVideos) return;
+    if (!this.active || !this.hideSponsoredVideos) return;
     mountMaskOnCard(rec.element, {
       match: rec.match,
       allFilterMatches: [rec.match],
@@ -737,6 +746,12 @@ export class CardSurfaceScanner {
         (existingMappedId && existingMappedId.startsWith('ytai-ad-')
           ? existingMappedId
           : `ytai-ad-${++this.sponsoredAdSeq}`);
+      if (existingMappedId && existingMappedId !== spId) {
+        const prevSponsored = this.trackedSponsoredById.get(existingMappedId);
+        if (prevSponsored?.element === el) {
+          this.trackedSponsoredById.delete(existingMappedId);
+        }
+      }
       this.sponsoredIdByElement.set(el, spId);
 
       // If an organic tracked record previously lived on this DOM slot, detach it cleanly
@@ -939,6 +954,8 @@ export class CardSurfaceScanner {
         'role',
         'selected',
         'aria-selected',
+        'aria-label',
+        'is-ad',
         'data-ytai-music',
         'data-ytai-music-mix',
       ],
@@ -961,7 +978,7 @@ export class CardSurfaceScanner {
    * or when a tab returns from visibility/BFCache so cards revealed after `popstate` are scanned immediately.
    */
   public refresh(): void {
-    if (!this.active || !this.masterEnabled) return;
+    if (!this.active || !this.isAnyRuleExecutionEnabled()) return;
     this.scanNow();
     if (this.hasPendingOrMissingCards()) {
       this.scheduleUnevaluatedRetry(true);
@@ -977,7 +994,7 @@ export class CardSurfaceScanner {
   }
 
   private scheduleRootDiscoveryRetry(resetAttempts = false): void {
-    if (!this.active || !this.masterEnabled) return;
+    if (!this.active || !this.isAnyRuleExecutionEnabled()) return;
     if (resetAttempts) {
       this.clearRootRetryTimer();
     }
@@ -986,14 +1003,20 @@ export class CardSurfaceScanner {
     const delayMs = ROOT_PENDING_RETRY_DELAYS_MS[this.rootRetryAttempt];
     this.rootRetryTimer = window.setTimeout(() => {
       this.rootRetryTimer = null;
-      if (!this.active || !this.masterEnabled) return;
+      if (!this.active || !this.isAnyRuleExecutionEnabled()) return;
       this.rootRetryAttempt++;
-      if (this.trackedByVideoId.size > 0) {
+      const hasDiscovered =
+        this.trackedByVideoId.size > 0 ||
+        (this.hideSponsoredVideos && !this.masterEnabled && this.trackedSponsoredById.size > 0);
+      if (hasDiscovered) {
         this.clearRootRetryTimer();
         return;
       }
       this.scanNow();
-      if (this.trackedByVideoId.size === 0) {
+      const hasDiscoveredAfterScan =
+        this.trackedByVideoId.size > 0 ||
+        (this.hideSponsoredVideos && !this.masterEnabled && this.trackedSponsoredById.size > 0);
+      if (!hasDiscoveredAfterScan) {
         this.scheduleRootDiscoveryRetry(false);
       } else {
         this.clearRootRetryTimer();
@@ -1324,17 +1347,23 @@ export class CardSurfaceScanner {
     if (!this.active) return;
 
     if (!masterEnabled) {
-      this.clearAllRetryTimers();
+      this.clearRetryTimer();
       this.clearSearchContinuationGuard(true);
       this.clearStaleContinuationSpinners();
       this.shelf.clear();
-      this.clearAllSponsoredMasks();
+      if (!hideSponsoredVideos) {
+        this.clearRootRetryTimer();
+        this.clearAllSponsoredMasks();
+      }
       for (const rec of this.trackedByVideoId.values()) {
         for (const el of rec.elements) {
           removeMaskFromCard(el);
           removeRevealedBlockedState(el);
           removeInlineHighlight(el);
         }
+      }
+      if (hideSponsoredVideos) {
+        this.scanNow();
       }
       this.onPageStatsChanged?.();
       return;
@@ -1388,6 +1417,10 @@ export class CardSurfaceScanner {
       this.surface === 'sidebar' ||
       tag === 'YTD-COMPACT-VIDEO-RENDERER' ||
       tag === 'YTD-COMPACT-PROMOTED-VIDEO-RENDERER' ||
+      tag === 'YTD-COMPACT-PROMOTED-ITEM-RENDERER' ||
+      tag === 'YTD-COMPANION-SLOT-RENDERER' ||
+      tag === 'YTD-ACTION-COMPANION-AD-RENDERER' ||
+      tag === 'YTD-IMAGE-COMPANION-AD-RENDERER' ||
       tag === 'YTD-COMPACT-RADIO-RENDERER' ||
       tag === 'YTD-COMPACT-PLAYLIST-RENDERER' ||
       tag === 'YTD-WATCH-CARD-COMPACT-VIDEO-RENDERER'
@@ -1400,9 +1433,12 @@ export class CardSurfaceScanner {
       tag === 'YTD-PLAYLIST-RENDERER' ||
       (isSearchResultsPage() &&
         (tag === 'YTD-AD-SLOT-RENDERER' ||
+          tag === 'YTW-AD-SLOT-RENDERER' ||
           tag === 'YTD-IN-FEED-AD-LAYOUT-RENDERER' ||
           tag === 'YTD-PROMOTED-VIDEO-RENDERER' ||
           tag === 'YTD-PROMOTED-SPARKLES-WEB-RENDERER' ||
+          tag === 'YTD-PROMOTED-SPARKLES-TEXT-SEARCH-RENDERER' ||
+          tag === 'YTD-TEXT-IMAGE-NO-BUTTON-LAYOUT-RENDERER' ||
           tag === 'YTD-DISPLAY-AD-RENDERER' ||
           tag === 'YTD-SEARCH-PYV-RENDERER' ||
           (tag === 'YT-LOCKUP-VIEW-MODEL' &&
@@ -1783,9 +1819,22 @@ export class CardSurfaceScanner {
   }
 
   public scanNow(isRetrySweep = false): void {
-    if (!this.active || !this.masterEnabled) return;
+    if (!this.active || !this.isAnyRuleExecutionEnabled()) return;
 
     const scanRoot = this.scanRootResolver();
+    const sponsoredRoot = this.sponsoredScanRootResolver?.() ?? scanRoot;
+    if (sponsoredRoot) {
+      this.scanSponsoredCards(sponsoredRoot);
+    }
+    if (!this.masterEnabled) {
+      if (!sponsoredRoot || this.trackedSponsoredById.size === 0) {
+        this.scheduleRootDiscoveryRetry(false);
+      } else {
+        this.clearRootRetryTimer();
+      }
+      return;
+    }
+
     if (!scanRoot) {
       if (!this.lastScanMissingRootLogged) {
         this.lastScanMissingRootLogged = true;
@@ -2167,8 +2216,6 @@ export class CardSurfaceScanner {
         toEvaluate.push(targetRec.input);
       }
     }
-
-    this.scanSponsoredCards(scanRoot);
 
     if (this.trackedByVideoId.size === 0 && this.trackedSponsoredById.size === 0) {
       this.scheduleRootDiscoveryRetry(false);

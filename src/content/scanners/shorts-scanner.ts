@@ -175,8 +175,12 @@ export class PreloadedShortsScanner {
   private scanGeneration = 1;
   private lastDiagSig = '';
 
+  private isAnyRuleExecutionEnabled(): boolean {
+    return this.masterEnabled || this.hideShortsAds;
+  }
+
   private readonly handleGlobalMediaEvent = (event: Event): void => {
-    if (!this.active || !this.masterEnabled) return;
+    if (!this.active || !this.isAnyRuleExecutionEnabled()) return;
     const now = Date.now();
     const target = event.target;
     if (
@@ -245,7 +249,7 @@ export class PreloadedShortsScanner {
   };
 
   private readonly handleShortsScroll = (): void => {
-    if (!this.active || !this.masterEnabled) return;
+    if (!this.active || !this.isAnyRuleExecutionEnabled()) return;
     const prevLocked = this.lockedBlockedReel;
     // Immediately check viewport-dominant reel & #shorts-player host so scrolling off a blocked Short
     // releases the playback lock on the very first scroll frame instead of waiting for load/is-active!
@@ -667,7 +671,7 @@ export class PreloadedShortsScanner {
     const scannedIds = new Set<string>();
     const blockedIds = new Set<string>();
     const highlightedIds = new Set<string>();
-    if (!this.active || !this.masterEnabled) {
+    if (!this.active || !this.isAnyRuleExecutionEnabled()) {
       return { scannedIds, blockedIds, highlightedIds };
     }
     for (const rec of this.trackedByVideoId.values()) {
@@ -679,6 +683,7 @@ export class PreloadedShortsScanner {
         }
         continue;
       }
+      if (!this.masterEnabled) continue;
       const res = rec.lastResult;
       if (!res) continue;
       if (this.ruleSetHash && res.ruleSetHash && res.ruleSetHash !== this.ruleSetHash) continue;
@@ -688,6 +693,9 @@ export class PreloadedShortsScanner {
       } else if (res.topHighlighter) {
         highlightedIds.add(rec.videoId);
       }
+    }
+    if (!this.masterEnabled) {
+      return { scannedIds, blockedIds, highlightedIds };
     }
     for (const seq of this.sequenceByVideoId.values()) {
       if (scannedIds.has(seq.videoId)) continue;
@@ -1016,7 +1024,7 @@ export class PreloadedShortsScanner {
     this.observedShortsPlayer = playerEl;
     this.syncPlayerAdStateTracking();
     this.playerClassObserver = new MutationObserver(() => {
-      if (!this.active || !this.masterEnabled) return;
+      if (!this.active || !this.isAnyRuleExecutionEnabled()) return;
       const target = this.observedShortsPlayer;
       if (!target || !target.isConnected) return;
       const adStateNow = hasShortsPlayerAdState(target);
@@ -1192,7 +1200,7 @@ export class PreloadedShortsScanner {
       if (clearedAdBlock) {
         this.cleanRecycledReelsNow();
         this.enforcePausedOnBlockedActive();
-        if (this.active && this.masterEnabled) {
+        if (this.active && this.isAnyRuleExecutionEnabled()) {
           this.scheduleScan();
         }
       }
@@ -1201,7 +1209,7 @@ export class PreloadedShortsScanner {
     if (merged.isAd) {
       this.blockedResultsByVideoId.delete(videoId);
       this.highlightQueue.remove(videoId);
-      if (this.hideShortsAds && this.active && this.masterEnabled) {
+      if (this.hideShortsAds && this.active) {
         const tracked = this.trackedByVideoId.get(videoId);
         if (tracked && tracked.element.isConnected && this.isReelAd(tracked.element, videoId)) {
           removeHighlightedShortState(tracked.element);
@@ -1319,8 +1327,8 @@ export class PreloadedShortsScanner {
     }
     this.highlightQueue.updateMeta(videoId, merged.title, merged.channelName);
 
-    if (this.active && this.masterEnabled) {
-      if (seqMetaImproved) {
+    if (this.active && this.isAnyRuleExecutionEnabled()) {
+      if (seqMetaImproved && this.masterEnabled) {
         this.dispatchUpcomingSequenceShorts();
       }
       this.scheduleScan();
@@ -1347,17 +1355,24 @@ export class PreloadedShortsScanner {
 
     if (!masterEnabled) {
       this.blockedResultsByVideoId.clear();
-      for (const rec of this.trackedByVideoId.values()) {
+      this.highlightQueue.clear();
+      for (const [vid, rec] of [...this.trackedByVideoId]) {
+        if (rec.isAdBlock && hideShortsAds) continue;
         rec.blockedResult = undefined;
         removeMaskFromCard(rec.element);
         removeRevealedBlockedState(rec.element);
         removeHighlightedShortState(rec.element);
+        this.trackedByVideoId.delete(vid);
       }
-      this.trackedByVideoId.clear();
-      this.reportedAdKeys.clear();
-      this.lastDiagSig = '';
-      this.highlightQueue.clear();
-      this.releasePlaybackLock();
+      if (!hideShortsAds) {
+        this.reportedAdKeys.clear();
+        this.lastDiagSig = '';
+        this.releasePlaybackLock();
+        this.onPageStatsChanged?.();
+        return;
+      }
+      this.scanNow();
+      this.enforcePausedOnBlockedActive();
       this.onPageStatsChanged?.();
       return;
     }
@@ -2051,7 +2066,7 @@ export class PreloadedShortsScanner {
    * (zero AI worker latency, supports ads with or without an 11-char videoId, supports Reveal / Continue).
    */
   private applyShortsAdBlock(reel: HTMLElement, liveOwnId: string | null): boolean {
-    if (!this.active || !this.masterEnabled || !this.hideShortsAds || !reel.isConnected) {
+    if (!this.active || !this.hideShortsAds || !reel.isConnected) {
       return false;
     }
 
@@ -2258,7 +2273,7 @@ export class PreloadedShortsScanner {
    * are masked and muted on the exact mutation frame rather than waiting for the debounced scan.
    */
   private syncActiveAdNow(): void {
-    if (!this.active || !this.masterEnabled || !this.hideShortsAds) return;
+    if (!this.active || !this.hideShortsAds) return;
     const candidates = new Set<HTMLElement>();
     for (const el of document.querySelectorAll<HTMLElement>(YT_SELECTORS.activeShortsRenderer)) {
       if (isStandaloneShortsReelElement(el)) {
@@ -2606,7 +2621,7 @@ export class PreloadedShortsScanner {
     this.setSharedPlayerHidden(false);
     // If WE were actively holding #shorts-player paused for a previous blocked Short and the user
     // just scrolled onto an unblocked Short, resume playback immediately so it plays normally!
-    if (resumeIfUnlocked && wasLocked && this.active && this.masterEnabled) {
+    if (resumeIfUnlocked && wasLocked && this.active && this.isAnyRuleExecutionEnabled()) {
       this.resumeUnblockedPlayback();
     }
   }
@@ -3022,7 +3037,7 @@ export class PreloadedShortsScanner {
           this.trackedByVideoId.delete(prevIdOnReel!);
           this.revealedOnElement.delete(reel);
         }
-        if (this.hideShortsAds && this.masterEnabled) {
+        if (this.hideShortsAds) {
           this.applyShortsAdBlock(reel, liveOwnId);
         } else {
           removeMaskFromCard(reel);
@@ -3096,7 +3111,7 @@ export class PreloadedShortsScanner {
   }
 
   public scanNow(): void {
-    if (!this.active || !this.masterEnabled) return;
+    if (!this.active || !this.isAnyRuleExecutionEnabled()) return;
 
     this.syncObservedShortsPlayer();
     const reels = this.getShortsReels();
@@ -3244,6 +3259,10 @@ export class PreloadedShortsScanner {
         this.elementToVideoId.delete(reel);
         this.revealedOnElement.delete(reel);
         effectivePrevIdOnReel = null;
+      }
+
+      if (!this.masterEnabled) {
+        continue;
       }
 
       // Resolve this reel's authoritative videoId cleanly:
@@ -3642,20 +3661,22 @@ export class PreloadedShortsScanner {
       }
     }
 
-    if (domOrderedIds.length > 0) {
-      this.highlightQueue.syncTimelineOrder(domOrderedIds, { source: 'dom' });
-    }
-    this.syncActiveHighlightQueueState();
+    if (this.masterEnabled) {
+      if (domOrderedIds.length > 0) {
+        this.highlightQueue.syncTimelineOrder(domOrderedIds, { source: 'dom' });
+      }
+      this.syncActiveHighlightQueueState();
 
-    if (toEvaluate.length > 0) {
-      toEvaluate.sort(
-        (a, b) =>
-          a.priority - b.priority ||
-          (a.visualOrder ?? Number.MAX_SAFE_INTEGER) - (b.visualOrder ?? Number.MAX_SAFE_INTEGER)
-      );
-      this.onRequestEvaluate(toEvaluate);
+      if (toEvaluate.length > 0) {
+        toEvaluate.sort(
+          (a, b) =>
+            a.priority - b.priority ||
+            (a.visualOrder ?? Number.MAX_SAFE_INTEGER) - (b.visualOrder ?? Number.MAX_SAFE_INTEGER)
+        );
+        this.onRequestEvaluate(toEvaluate);
+      }
+      this.dispatchUpcomingSequenceShorts();
     }
-    this.dispatchUpcomingSequenceShorts();
     this.enforcePausedOnBlockedActive();
     this.emitScanDiagnostic(reels);
   }

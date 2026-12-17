@@ -3183,9 +3183,9 @@ async function handleContentMessage(tabId: number, msg: ContentToSwMessage): Pro
 
     case 'RECORD_SHORTS_AD_BLOCKED': {
       if (
+        !hasAcceptedConsent(cachedSettings) ||
         !cachedSettings.masterEnabled ||
-        !cachedSettings.hideShortsAds ||
-        isEvaluationPausedForModelLoad()
+        !cachedSettings.hideShortsAds
       ) {
         break;
       }

@@ -37,6 +37,7 @@ import {
   findFeedShelfMountPoint,
   findNativeCardMenuButton,
   findSidebarScanRoot,
+  findSidebarSponsoredScanRoot,
   findSidebarShelfMountTarget,
   hasVisibleOrganicShortsChannel,
   isSearchResultsPage,
@@ -10563,6 +10564,185 @@ describe('Visibility-First Top-to-Bottom Ordering & 0ms Stage 0 Fast Path', () =
       ).toBe(true);
     } finally {
       sbScanner.stop();
+    }
+  });
+
+  it('masks Feed/Search sponsored cards at 0ms while masterEnabled is false during modelLoading without dispatching organic cards', () => {
+    window.history.replaceState({}, '', '/results?search_query=vpn');
+    document.body.innerHTML = `
+      <ytd-search>
+        <div id="mount"></div>
+        <ytd-section-list-renderer>
+          <div id="contents">
+            <ytd-ad-slot-renderer id="modern-ad-slot">
+              <video-display-full-layout-view-model>
+                <a href="/watch?v=spLoad00001">Sponsored Cloud Offer</a>
+                <ytw-feed-ad-metadata-view-model>
+                  <span class="yt-core-attributed-string">Sponsored</span>
+                  <span>CloudBrand</span>
+                </ytw-feed-ad-metadata-view-model>
+              </video-display-full-layout-view-model>
+            </ytd-ad-slot-renderer>
+            <ytd-promoted-sparkles-text-search-renderer id="sparkles-ad">
+              <a id="video-title" href="https://www.googleadservices.com/pagead/aclk?adurl=https://example.com">Sparkles Search Ad</a>
+              <span class="badge-style-type-ad">Sponsored</span>
+            </ytd-promoted-sparkles-text-search-renderer>
+            <ytd-ad-slot-renderer id="empty-wrapper-slot">
+              <div id="rendering-content"></div>
+            </ytd-ad-slot-renderer>
+            <ytd-video-renderer id="organic-search-card">
+              <a id="video-title" href="/watch?v=orgLoad0001" title="Sponsored vs Ad Documentary">Sponsored vs Ad Documentary</a>
+              <ytd-channel-name><a href="/@Ad">Ad</a></ytd-channel-name>
+            </ytd-video-renderer>
+          </div>
+        </ytd-section-list-renderer>
+      </ytd-search>
+    `;
+
+    const evalBatches: VideoCardInput[][] = [];
+    const blockedEvents: Array<{ videoId: string; surface: string }> = [];
+    const scanner = new CardSurfaceScanner({
+      surface: 'feed',
+      cardSelector: YT_SELECTORS.feedCards,
+      sponsoredCardSelector: YT_SELECTORS.feedSponsoredCards,
+      scanRootResolver: findFeedScanRoot,
+      mountResolver: () => document.getElementById('mount'),
+      onRequestEvaluate: (videos) => evalBatches.push(videos),
+      onSponsoredCardBlocked: (info) => blockedEvents.push(info),
+    });
+
+    try {
+      scanner.start('hash-loading', false, true);
+      expect(document.getElementById('modern-ad-slot')!.getAttribute('data-ytai-masked')).toBe('true');
+      expect(document.getElementById('sparkles-ad')!.getAttribute('data-ytai-masked')).toBe('true');
+      expect(
+        document
+          .getElementById('sparkles-ad')!
+          .querySelector('.ytai-mask-overlay')!
+          .classList.contains('ytai-mask-overlay--search-row')
+      ).toBe(true);
+      expect(document.getElementById('empty-wrapper-slot')!.getAttribute('data-ytai-masked')).toBeNull();
+      expect(document.getElementById('organic-search-card')!.getAttribute('data-ytai-masked')).toBeNull();
+      expect(evalBatches).toHaveLength(0);
+      expect(blockedEvents).toHaveLength(2);
+      expect(scanner.getLivePageCounts().blockedIds.size).toBe(2);
+
+      // Turning Hide Sponsored Videos off clears masks cleanly even while masterEnabled remains false
+      scanner.onRulesOrSettingsUpdated('hash-loading', false, false);
+      expect(document.getElementById('modern-ad-slot')!.getAttribute('data-ytai-masked')).toBeNull();
+      expect(document.getElementById('sparkles-ad')!.getAttribute('data-ytai-masked')).toBeNull();
+      expect(scanner.getLivePageCounts().blockedIds.size).toBe(0);
+    } finally {
+      scanner.stop();
+      window.history.replaceState({}, '', '/');
+    }
+  });
+
+  it('masks and pauses Sponsored Shorts at 0ms while masterEnabled is false during modelLoading without dispatching organic Shorts', () => {
+    window.history.replaceState({}, '', '/shorts/spShort0001');
+    document.body.innerHTML = `
+      <ytd-shorts id="shorts-container">
+        <ytd-reel-video-renderer id="sponsored-reel" is-active>
+          <yt-ad-badge-view-model><span>Sponsored</span></yt-ad-badge-view-model>
+          <h2 class="title">Instant Sponsored Short</h2>
+          <video></video>
+        </ytd-reel-video-renderer>
+        <ytd-reel-video-renderer id="organic-reel">
+          <h2 class="title">Sponsored Documentary Short</h2>
+          <ytd-channel-name><a href="/@Creator">Creator</a></ytd-channel-name>
+          <a href="/shorts/orgShort001">orgShort001</a>
+        </ytd-reel-video-renderer>
+      </ytd-shorts>
+    `;
+    const videoEl = document.querySelector('#sponsored-reel video') as HTMLVideoElement;
+    let pausedCalls = 0;
+    Object.defineProperty(videoEl, 'paused', { value: false, configurable: true });
+    videoEl.pause = () => {
+      pausedCalls++;
+    };
+
+    const evalBatches: VideoCardInput[][] = [];
+    const adEvents: Array<{ videoId: string }> = [];
+    const scanner = new PreloadedShortsScanner(
+      (videos) => evalBatches.push(videos),
+      undefined,
+      (info) => adEvents.push(info)
+    );
+
+    try {
+      scanner.start('hash-shorts-loading', false, true);
+      expect(document.getElementById('sponsored-reel')!.getAttribute('data-ytai-masked')).toBe('true');
+      expect(document.getElementById('organic-reel')!.getAttribute('data-ytai-masked')).toBeNull();
+      expect(pausedCalls).toBeGreaterThan(0);
+      expect(evalBatches).toHaveLength(0);
+      expect(adEvents).toHaveLength(1);
+      expect(scanner.getLivePageCounts().blockedIds.size).toBe(1);
+
+      scanner.onRulesOrSettingsUpdated('hash-shorts-loading', false, false);
+      expect(document.getElementById('sponsored-reel')!.getAttribute('data-ytai-masked')).toBeNull();
+      expect(scanner.getLivePageCounts().blockedIds.size).toBe(0);
+    } finally {
+      scanner.stop();
+      window.history.replaceState({}, '', '/');
+    }
+  });
+
+  it('detects #player-ads companion cards on /watch and modern view-model Sponsored badges while guarding organic cards', () => {
+    window.history.replaceState({}, '', '/watch?v=watchMain01');
+    document.body.innerHTML = `
+      <ytd-watch-flexy>
+        <div id="secondary">
+          <div id="secondary-inner">
+            <div id="player-ads">
+              <ytd-companion-slot-renderer id="watch-companion-ad">
+                <a id="video-title" href="https://www.googleadservices.com/pagead/aclk?adurl=https://example.com">Companion Offer</a>
+                <yt-badge-view-model><span>Sponsored</span></yt-badge-view-model>
+              </ytd-companion-slot-renderer>
+            </div>
+            <div id="sb-mount"></div>
+            <div id="related">
+              <ytd-watch-next-secondary-results-renderer>
+                <div id="items">
+                  <yt-lockup-view-model id="upnext-ad-lockup">
+                    <a id="video-title" href="/watch?v=spSideLock1">Up Next Sponsored Card</a>
+                    <span class="yt-core-attributed-string">Sponsored · advertiser.example</span>
+                  </yt-lockup-view-model>
+                  <ytd-compact-video-renderer id="upnext-organic">
+                    <a id="video-title" href="/watch?v=orgSide0002">Ad Tech Talk</a>
+                    <ytd-channel-name><a href="/@Ad">Ad</a></ytd-channel-name>
+                  </ytd-compact-video-renderer>
+                </div>
+              </ytd-watch-next-secondary-results-renderer>
+            </div>
+          </div>
+        </div>
+      </ytd-watch-flexy>
+    `;
+
+    expect(detectSponsoredVideoCard(document.getElementById('watch-companion-ad'))).toBe('ad_renderer');
+    expect(detectSponsoredVideoCard(document.getElementById('upnext-ad-lockup'))).toBe('ad_badge_text');
+    expect(detectSponsoredVideoCard(document.getElementById('upnext-organic'))).toBeNull();
+
+    const evalBatches: VideoCardInput[][] = [];
+    const sbScanner = new CardSurfaceScanner({
+      surface: 'sidebar',
+      cardSelector: YT_SELECTORS.sidebarCards,
+      sponsoredCardSelector: YT_SELECTORS.sidebarSponsoredCards,
+      scanRootResolver: findSidebarScanRoot,
+      sponsoredScanRootResolver: findSidebarSponsoredScanRoot,
+      mountResolver: () => document.getElementById('sb-mount'),
+      onRequestEvaluate: (videos) => evalBatches.push(videos),
+    });
+
+    try {
+      sbScanner.start('hash-watch-player-ads', true, true);
+      expect(document.getElementById('watch-companion-ad')!.getAttribute('data-ytai-masked')).toBe('true');
+      expect(document.getElementById('upnext-ad-lockup')!.getAttribute('data-ytai-masked')).toBe('true');
+      expect(document.getElementById('upnext-organic')!.getAttribute('data-ytai-masked')).toBeNull();
+      expect(evalBatches.flat().map((v) => v.videoId)).toEqual(['orgSide0002']);
+    } finally {
+      sbScanner.stop();
+      window.history.replaceState({}, '', '/');
     }
   });
 });

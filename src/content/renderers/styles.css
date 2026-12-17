@@ -336,11 +336,19 @@ ytd-reel-video-ad-renderer[data-ytai-masked="true"],
 }
 
 ytd-ad-slot-renderer[data-ytai-masked="true"],
+ytw-ad-slot-renderer[data-ytai-masked="true"],
 ytd-in-feed-ad-layout-renderer[data-ytai-masked="true"],
 ytd-promoted-video-renderer[data-ytai-masked="true"],
 ytd-compact-promoted-video-renderer[data-ytai-masked="true"],
+ytd-compact-promoted-item-renderer[data-ytai-masked="true"],
 ytd-promoted-sparkles-web-renderer[data-ytai-masked="true"],
+ytd-promoted-sparkles-text-search-renderer[data-ytai-masked="true"],
+ytd-text-image-no-button-layout-renderer[data-ytai-masked="true"],
 ytd-display-ad-renderer[data-ytai-masked="true"],
+ytd-companion-slot-renderer[data-ytai-masked="true"],
+ytd-action-companion-ad-renderer[data-ytai-masked="true"],
+ytd-image-companion-ad-renderer[data-ytai-masked="true"],
+ytd-brand-video-singleton-renderer[data-ytai-masked="true"],
 ytd-search-pyv-renderer[data-ytai-masked="true"] {
   display: block !important;
   min-height: 94px !important;
