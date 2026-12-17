@@ -7,6 +7,7 @@ import {
   type Rule,
   type RuleType,
 } from './types';
+import { fallbackClassifyKeywordsVisual } from './visualizability';
 
 export const STORAGE_KEYS = {
   RULES: 'ytai_rules',
@@ -159,6 +160,15 @@ export function formatConflictKeywords(sharedKeywords: readonly string[], maxVis
   return `${sharedKeywords.slice(0, maxVisible).join(', ')}…`;
 }
 
+export function isRuleVisualAutoDisabled(
+  rule: Pick<Rule, 'keywords' | 'modalities' | 'visualAutoDisabled'>
+): boolean {
+  if (rule.modalities.visual) return false;
+  if (rule.visualAutoDisabled === true) return true;
+  if (rule.visualAutoDisabled === false) return false;
+  return rule.keywords.length > 0 && !fallbackClassifyKeywordsVisual(rule.keywords).anyVisual;
+}
+
 export function computeRuleSetHash(rules: Rule[]): string {
   const activeSignature = rules
     .filter((r) => r.enabled)
@@ -288,6 +298,7 @@ export async function updateRuleModalitiesAtomic(
           visual: patch.visual ?? r.modalities.visual,
           captions: patch.captions ?? r.modalities.captions,
         },
+        ...(patch.visual !== undefined ? { visualAutoDisabled: false } : {}),
         updatedAt: Date.now(),
       };
     });
@@ -381,6 +392,11 @@ export function createNewRule(partial: Partial<Rule> & Pick<Rule, 'name' | 'type
       visual: partial.modalities?.visual ?? true,
       captions: partial.modalities?.captions ?? true,
     },
+    ...(partial.modalities?.visual === false && partial.visualAutoDisabled === true
+      ? { visualAutoDisabled: true }
+      : partial.visualAutoDisabled === false
+        ? { visualAutoDisabled: false }
+        : {}),
     glowColor: partial.glowColor ?? '#38bdf8',
     createdAt: partial.createdAt ?? now,
     updatedAt: now,

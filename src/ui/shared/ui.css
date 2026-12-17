@@ -1861,7 +1861,8 @@ body:has(.popup-root) {
   color: var(--warn-text);
 }
 
-.rule-conflict-banner {
+.rule-conflict-banner,
+.rule-visual-auto-banner {
   flex-direction: row;
   align-items: flex-start;
   gap: 7px;
@@ -1871,16 +1872,19 @@ body:has(.popup-root) {
   line-height: 1.38;
 }
 
-.rule-conflict-banner .ui-icon {
+.rule-conflict-banner .ui-icon,
+.rule-visual-auto-banner .ui-icon {
   flex-shrink: 0;
   margin-top: 1px;
 }
 
-.rule-row:not(.rule-row--stack) > .rule-conflict-banner {
+.rule-row:not(.rule-row--stack) > .rule-conflict-banner,
+.rule-row:not(.rule-row--stack) > .rule-visual-auto-banner {
   flex: 1 0 100%;
 }
 
-.popup-root .rule-conflict-banner {
+.popup-root .rule-conflict-banner,
+.popup-root .rule-visual-auto-banner {
   padding: 6px 8px;
   font-size: 11px;
   line-height: 1.35;

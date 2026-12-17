@@ -1415,4 +1415,126 @@ describe('Dashboard Right-Hand Guide & Tips Side Panel', () => {
     const guideText = container.querySelector('#dash-guide-panel')?.textContent ?? '';
     expect(guideText).toContain('Hide rule takes precedence');
   });
+
+  it('displays a small banner in Dashboard editor (Simple & Advanced) and saved topic cards when Thumbnails is auto-disabled for non-visual-only keywords', async () => {
+    vi.useFakeTimers();
+    try {
+      const { store } = createMockChrome({ advancedMode: false });
+
+      root = createRoot(container);
+      await act(async () => {
+        root!.render(React.createElement(DashboardApp));
+      });
+      await act(async () => {
+        await Promise.resolve();
+      });
+
+      const nativeTextAreaSetter = Object.getOwnPropertyDescriptor(
+        window.HTMLTextAreaElement.prototype,
+        'value'
+      )?.set;
+      const getForm = () => container.querySelector<HTMLFormElement>('form.card')!;
+      const getKwTextarea = () => getForm().querySelector<HTMLTextAreaElement>('textarea')!;
+      const getSaveBtn = () => getForm().querySelector<HTMLButtonElement>('button[type="submit"]')!;
+
+      // 1. Simple mode: typing non-visual-only "music" shows the small banner in the editor
+      await act(async () => {
+        nativeTextAreaSetter?.call(getKwTextarea(), 'music');
+        getKwTextarea().dispatchEvent(new Event('input', { bubbles: true }));
+      });
+      await act(async () => {
+        vi.advanceTimersByTime(220);
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      const editorBannerSimple = getForm().querySelector<HTMLElement>('.rule-visual-auto-banner');
+      expect(editorBannerSimple).not.toBeNull();
+      expect(editorBannerSimple?.textContent).toContain(
+        'Non-visual keywords only — Thumbnails source has been auto-disabled.'
+      );
+
+      // Adding a visual keyword ("music, sunset") clears the banner
+      await act(async () => {
+        nativeTextAreaSetter?.call(getKwTextarea(), 'music, sunset');
+        getKwTextarea().dispatchEvent(new Event('input', { bubbles: true }));
+      });
+      await act(async () => {
+        vi.advanceTimersByTime(220);
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(getForm().querySelector('.rule-visual-auto-banner')).toBeNull();
+
+      // Switch back to non-visual-only "music, podcast" and save -> saved card displays the banner
+      await act(async () => {
+        nativeTextAreaSetter?.call(getKwTextarea(), 'music, podcast');
+        getKwTextarea().dispatchEvent(new Event('input', { bubbles: true }));
+      });
+      await act(async () => {
+        vi.advanceTimersByTime(220);
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(getForm().querySelector('.rule-visual-auto-banner')).not.toBeNull();
+
+      await act(async () => {
+        getSaveBtn().click();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      const savedRule = (store[STORAGE_KEYS.RULES] as Rule[])[0];
+      expect(savedRule.visualAutoDisabled).toBe(true);
+      expect(savedRule.modalities.visual).toBe(false);
+
+      const cardBanner = container.querySelector<HTMLElement>('.rule-row .rule-visual-auto-banner');
+      expect(cardBanner).not.toBeNull();
+      expect(cardBanner?.textContent).toContain(
+        'Non-visual keywords only — Thumbnails source has been auto-disabled.'
+      );
+
+      // 2. Starter non-visual example rule ("+ Example: Hide Spoilers") also shows the banner on its card
+      const spoilersBtn = [...container.querySelectorAll<HTMLButtonElement>('button')].find((b) =>
+        b.textContent?.includes('Example: Hide Spoilers')
+      )!;
+      await act(async () => {
+        spoilersBtn.click();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(container.querySelectorAll('.rule-row .rule-visual-auto-banner')).toHaveLength(2);
+
+      // 3. Switch to Advanced mode: editor keeps showing banner on non-visual keywords and hides it when manually toggled
+      const enableAdvBtn = [...container.querySelectorAll<HTMLButtonElement>('button')].find(
+        (b) => b.textContent === 'Enable Advanced mode'
+      )!;
+      await act(async () => {
+        enableAdvBtn.click();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      await act(async () => {
+        nativeTextAreaSetter?.call(getKwTextarea(), 'podcast');
+        getKwTextarea().dispatchEvent(new Event('input', { bubbles: true }));
+      });
+      await act(async () => {
+        vi.advanceTimersByTime(220);
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(getForm().querySelector('.rule-visual-auto-banner')).not.toBeNull();
+
+      const thumbCheckbox = [...getForm().querySelectorAll<HTMLLabelElement>('label.checkbox-item')]
+        .find((l) => l.textContent?.includes('Thumbnails & Video Frames'))!
+        .querySelector<HTMLInputElement>('input[type="checkbox"]')!;
+      expect(thumbCheckbox.checked).toBe(false);
+      await act(async () => {
+        thumbCheckbox.click();
+      });
+      expect(thumbCheckbox.checked).toBe(true);
+      expect(getForm().querySelector('.rule-visual-auto-banner')).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

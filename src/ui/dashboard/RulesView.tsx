@@ -13,6 +13,7 @@ import {
   findDuplicateRule,
   findOppositeTypeKeywordConflict,
   formatConflictKeywords,
+  isRuleVisualAutoDisabled,
   parseRuleKeywordsInput,
   toggleRuleAtomic,
   updateRuleAtomic,
@@ -75,6 +76,7 @@ interface DraftState {
     visual: boolean;
     captions: boolean;
   };
+  visualAutoDisabled: boolean;
 }
 
 function sensitivityLabel(threshold: number, t: TranslateFn): string {
@@ -104,6 +106,7 @@ function createEmptyDraft(type: RuleType = 'filter'): DraftState {
       visual: true,
       captions: true,
     },
+    visualAutoDisabled: false,
   };
 }
 
@@ -154,9 +157,13 @@ export function RulesView({
       visualManualOverrideRef.current = false;
       setVisualAutoHint(null);
       setDraft((prev) =>
-        prev.modalities.visual
+        prev.modalities.visual && !prev.visualAutoDisabled
           ? prev
-          : { ...prev, modalities: { ...prev.modalities, visual: true } }
+          : {
+              ...prev,
+              modalities: { ...prev.modalities, visual: true },
+              visualAutoDisabled: false,
+            }
       );
       return;
     }
@@ -167,11 +174,22 @@ export function RulesView({
       void requestClassifyKeywordsVisual(keywords).then((res) => {
         if (seq !== classifySeqRef.current || visualManualOverrideRef.current) return;
         setDraft((prev) => {
-          if (prev.id !== null || prev.modalities.visual === res.anyVisual) return prev;
-          return { ...prev, modalities: { ...prev.modalities, visual: res.anyVisual } };
+          if (prev.id !== null) return prev;
+          const nextAutoDisabled = !res.anyVisual;
+          if (
+            prev.modalities.visual === res.anyVisual &&
+            prev.visualAutoDisabled === nextAutoDisabled
+          ) {
+            return prev;
+          }
+          return {
+            ...prev,
+            modalities: { ...prev.modalities, visual: res.anyVisual },
+            visualAutoDisabled: nextAutoDisabled,
+          };
         });
         if (!res.anyVisual) {
-          setVisualAutoHint(t('rules.editor.visualAutoOff'));
+          setVisualAutoHint(null);
         } else {
           const vis = res.perKeyword.filter((p) => p.visual).map((p) => p.keyword);
           const nonVis = res.perKeyword.filter((p) => !p.visual).map((p) => p.keyword);
@@ -214,6 +232,7 @@ export function RulesView({
         visual: rule.modalities.visual,
         captions: rule.modalities.captions,
       },
+      visualAutoDisabled: isRuleVisualAutoDisabled(rule),
     });
     setTestResult(null);
   };
@@ -261,6 +280,8 @@ export function RulesView({
         glowColor: draft.glowColor,
         surfaces: resolvedSurfaces,
         modalities: draft.modalities,
+        visualAutoDisabled:
+          !draft.modalities.visual && draft.visualAutoDisabled ? true : false,
         createdAt: existing?.createdAt ?? Date.now(),
         updatedAt: Date.now(),
       };
@@ -271,6 +292,7 @@ export function RulesView({
         const classified = await requestClassifyKeywordsVisual(keywords);
         resolvedModalities.visual = classified.anyVisual;
       }
+      const visualAutoDisabled = !visualManualOverrideRef.current && !resolvedModalities.visual;
       const created = createNewRule({
         name: resolvedName,
         type: draft.type,
@@ -279,6 +301,7 @@ export function RulesView({
         glowColor: draft.glowColor,
         surfaces: resolvedSurfaces,
         modalities: resolvedModalities,
+        visualAutoDisabled,
       });
       await addRuleAtomic(created);
     }
@@ -438,6 +461,7 @@ export function RulesView({
               visual: false,
               captions: true,
             },
+            visualAutoDisabled: true,
           })
         : createNewRule({
             name: t('rules.exampleMusicName'),
@@ -453,6 +477,7 @@ export function RulesView({
               visual: false,
               captions: true,
             },
+            visualAutoDisabled: true,
           });
     const duplicate = findDuplicateRule(rules, {
       type: rule.type,
@@ -855,6 +880,7 @@ export function RulesView({
                         setDraft((prev) => ({
                           ...prev,
                           modalities: { ...prev.modalities, visual: checked },
+                          visualAutoDisabled: false,
                         }));
                       }}
                     />
@@ -920,6 +946,13 @@ export function RulesView({
                   keywords: formatConflictKeywords(draftPrecedenceConflict.sharedKeywords),
                 })}
               </span>
+            </div>
+          )}
+
+          {!draft.modalities.visual && draft.visualAutoDisabled && (
+            <div className="banner banner-soft rule-visual-auto-banner" role="status">
+              <UiIcon name="image" size={14} />
+              <span>{t('rule.visualAutoDisabled')}</span>
             </div>
           )}
 
@@ -1365,6 +1398,7 @@ export function RulesView({
           <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
             {rules.map((rule) => {
               const precedenceConflict = findOppositeTypeKeywordConflict(rules, rule);
+              const visualAutoDisabled = isRuleVisualAutoDisabled(rule);
               return (
               <div key={rule.id} className="rule-row" style={{ padding: '12px 14px' }}>
                 <div className="rule-row-info">
@@ -1465,6 +1499,12 @@ export function RulesView({
                         keywords: formatConflictKeywords(precedenceConflict.sharedKeywords),
                       })}
                     </span>
+                  </div>
+                )}
+                {visualAutoDisabled && (
+                  <div className="banner banner-soft rule-visual-auto-banner" role="status">
+                    <UiIcon name="image" size={13} />
+                    <span>{t('rule.visualAutoDisabled')}</span>
                   </div>
                 )}
               </div>

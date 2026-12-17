@@ -489,7 +489,11 @@ describe('Popup Rule Threshold Picker', () => {
         await Promise.resolve();
       });
       expect(getThumbBtn().getAttribute('aria-pressed')).toBe('false');
-      expect(container.textContent).toContain('Thumbnails auto-off for non-visual topic');
+      const autoBanner = container.querySelector<HTMLElement>('.rule-visual-auto-banner');
+      expect(autoBanner).not.toBeNull();
+      expect(autoBanner?.textContent).toContain(
+        'Non-visual keywords only — Thumbnails source has been auto-disabled.'
+      );
 
       // 2. Adding a visual keyword ("music, anime") auto-re-enables Thumbnails with partial-visual hint
       await act(async () => {
@@ -1316,5 +1320,107 @@ describe('Popup Rule Threshold Picker', () => {
       await Promise.resolve();
     });
     expect(container.querySelectorAll('#popup-panel-my-rules .rule-conflict-banner')).toHaveLength(0);
+  });
+
+  it('displays a small banner in Popup New Rule and saved cards when Thumbnails is auto-disabled for non-visual-only keywords', async () => {
+    vi.useFakeTimers();
+    try {
+      const legacyNonVisualRule = createNewRule({
+        name: 'Podcasts',
+        type: 'filter',
+        keywords: ['podcast', 'audiobook'],
+        modalities: {
+          text: true,
+          channel: true,
+          category: true,
+          description: true,
+          visual: false,
+          captions: true,
+        },
+      });
+      const manualOffVisualRule = createNewRule({
+        name: 'Cats manual off',
+        type: 'filter',
+        keywords: ['cats'],
+        modalities: {
+          text: true,
+          channel: true,
+          category: true,
+          description: true,
+          visual: false,
+          captions: true,
+        },
+        visualAutoDisabled: false,
+      });
+      const { store } = createMockChrome([legacyNonVisualRule, manualOffVisualRule], false);
+
+      root = createRoot(container);
+      await act(async () => {
+        root!.render(React.createElement(PopupApp));
+      });
+      await act(async () => {
+        await Promise.resolve();
+      });
+
+      // 1. Legacy non-visual saved rule shows the banner; manual-off visual rule does NOT
+      const initialCards = [...container.querySelectorAll<HTMLElement>('#popup-panel-my-rules .rule-row')];
+      expect(initialCards).toHaveLength(2);
+      expect(initialCards[0].querySelector('.rule-visual-auto-banner')?.textContent).toContain(
+        'Non-visual keywords only — Thumbnails source has been auto-disabled.'
+      );
+      expect(initialCards[1].querySelector('.rule-visual-auto-banner')).toBeNull();
+
+      // 2. New Rule tab shows the small banner when typing non-visual-only keyword "music", and saves with banner
+      await act(async () => {
+        clickPopupTab(container, 'New Rule');
+      });
+      const newForm = container.querySelector<HTMLFormElement>('#popup-panel-new-rule form.popup-new-rule-form')!;
+      const kwInput = newForm.querySelector<HTMLInputElement>('input[required]')!;
+      await act(async () => {
+        setInputValue(kwInput, 'music');
+      });
+      await act(async () => {
+        vi.advanceTimersByTime(220);
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      const newBanner = newForm.querySelector<HTMLElement>('.rule-visual-auto-banner');
+      expect(newBanner).not.toBeNull();
+      expect(newBanner?.textContent).toContain(
+        'Non-visual keywords only — Thumbnails source has been auto-disabled.'
+      );
+
+      const submitBtn = newForm.querySelector<HTMLButtonElement>('button[type="submit"]')!;
+      await act(async () => {
+        submitBtn.click();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      const savedMusicRule = (store[STORAGE_KEYS.RULES] as Rule[]).find((r) => r.name === 'Music')!;
+      expect(savedMusicRule.modalities.visual).toBe(false);
+      expect(savedMusicRule.visualAutoDisabled).toBe(true);
+
+      const updatedCards = [...container.querySelectorAll<HTMLElement>('#popup-panel-my-rules .rule-row')];
+      const musicCard = updatedCards.find((c) => c.textContent?.includes('Music'))!;
+      expect(musicCard.querySelector('.rule-visual-auto-banner')?.textContent).toContain(
+        'Non-visual keywords only — Thumbnails source has been auto-disabled.'
+      );
+
+      // 3. Re-enabling Thumbnails on that saved card clears the banner
+      const thumbBtn = [...musicCard.querySelectorAll<HTMLButtonElement>('[aria-label="Music sources"] button')].find(
+        (b) => b.textContent === 'Thumbnails'
+      )!;
+      await act(async () => {
+        thumbBtn.click();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      const refreshedCards = [...container.querySelectorAll<HTMLElement>('#popup-panel-my-rules .rule-row')];
+      const refreshedMusicCard = refreshedCards.find((c) => c.textContent?.includes('Music'))!;
+      expect(refreshedMusicCard.querySelector('.rule-visual-auto-banner')).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

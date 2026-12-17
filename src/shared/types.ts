@@ -83,6 +83,8 @@ export interface Rule {
     visual: boolean;
     captions: boolean;
   };
+  /** True when Thumbnails (`modalities.visual`) was automatically disabled because all rule keywords are non-visual */
+  visualAutoDisabled?: boolean;
   glowColor: string;
   createdAt: number;
   updatedAt: number;

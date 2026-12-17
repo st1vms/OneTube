@@ -26,6 +26,7 @@ import {
   findDuplicateRule,
   findOppositeTypeKeywordConflict,
   formatConflictKeywords,
+  isRuleVisualAutoDisabled,
   parseRuleKeywordsInput,
   saveSettings,
   toggleRuleAtomic,
@@ -155,6 +156,7 @@ interface InlineEditDraft {
   keywordsText: string;
   threshold: number;
   modalities: Required<Rule['modalities']>;
+  visualAutoDisabled: boolean;
   glowColor: string;
   surfaces: Rule['surfaces'];
 }
@@ -512,6 +514,7 @@ function PopupAppInner({
     ...DEFAULT_MODALITIES,
   });
   const [quickVisualHint, setQuickVisualHint] = useState<string | null>(null);
+  const [quickVisualAutoDisabled, setQuickVisualAutoDisabled] = useState(false);
   const [quickDuplicateWarning, setQuickDuplicateWarning] = useState<string | null>(null);
   const quickVisualManualRef = useRef(false);
   const quickClassifySeqRef = useRef(0);
@@ -545,6 +548,7 @@ function PopupAppInner({
       quickClassifySeqRef.current++;
       quickVisualManualRef.current = false;
       setQuickVisualHint(null);
+      setQuickVisualAutoDisabled(false);
       setQuickModalities((prev) => (prev.visual ? prev : { ...prev, visual: true }));
       return;
     }
@@ -558,8 +562,10 @@ function PopupAppInner({
           prev.visual === res.anyVisual ? prev : { ...prev, visual: res.anyVisual }
         );
         if (!res.anyVisual) {
-          setQuickVisualHint(t('visualHint.nonVisual'));
+          setQuickVisualAutoDisabled(true);
+          setQuickVisualHint(null);
         } else {
+          setQuickVisualAutoDisabled(false);
           const nonVis = res.perKeyword.filter((p) => !p.visual).map((p) => p.keyword);
           const vis = res.perKeyword.filter((p) => p.visual).map((p) => p.keyword);
           if (nonVis.length > 0 && vis.length > 0) {
@@ -623,6 +629,7 @@ function PopupAppInner({
                   visual: key === 'visual' ? nextValue : r.modalities.visual,
                   captions: key === 'captions' ? nextValue : r.modalities.captions,
                 },
+                ...(key === 'visual' ? { visualAutoDisabled: false } : {}),
               }
             : r
         ),
@@ -718,6 +725,7 @@ function PopupAppInner({
         visual: rule.modalities.visual,
         captions: rule.modalities.captions,
       },
+      visualAutoDisabled: isRuleVisualAutoDisabled(rule),
       glowColor: rule.glowColor || DEFAULT_GLOW_PRESETS[0],
       surfaces: {
         feed: rule.surfaces.feed,
@@ -775,6 +783,8 @@ function PopupAppInner({
       keywords,
       threshold: roundedThreshold,
       modalities: { ...editDraft.modalities },
+      visualAutoDisabled:
+        !editDraft.modalities.visual && editDraft.visualAutoDisabled ? true : false,
       glowColor: editDraft.glowColor,
       surfaces: resolvedSurfaces,
       updatedAt: Date.now(),
@@ -843,18 +853,21 @@ function PopupAppInner({
     const hasAnyVisibleQuickSource = SOURCE_OPTIONS.some((s) => resolvedModalities[s.key]);
     if (!hasAnyVisibleQuickSource) return;
 
+    const visualAutoDisabled = !quickVisualManualRef.current && !resolvedModalities.visual;
     const rule: Rule = createNewRule({
       name: label,
       type: quickType,
       keywords,
       threshold: quickThreshold,
       modalities: resolvedModalities,
+      visualAutoDisabled,
       glowColor: quickColor,
     });
     await addRuleAtomic(rule);
     quickVisualManualRef.current = false;
     quickClassifySeqRef.current++;
     setQuickVisualHint(null);
+    setQuickVisualAutoDisabled(false);
     setQuickName('');
     setQuickKeywords('');
     setQuickDuplicateWarning(null);
@@ -1402,11 +1415,19 @@ function PopupAppInner({
                                 ? {
                                     ...prev,
                                     modalities: { ...prev.modalities, [key]: nextVal },
+                                    ...(key === 'visual' ? { visualAutoDisabled: false } : {}),
                                   }
                                 : prev
                             )
                           }
                         />
+
+                        {!editDraft.modalities.visual && editDraft.visualAutoDisabled && (
+                          <div className="banner banner-soft rule-visual-auto-banner" role="status">
+                            <UiIcon name="image" size={12} />
+                            <span>{t('rule.visualAutoDisabled')}</span>
+                          </div>
+                        )}
 
                         {editDraft.type === 'highlighter' && (
                           <GlowColorPicker
@@ -1493,6 +1514,7 @@ function PopupAppInner({
 
                   const effectiveThreshold = draftThresholds[rule.id] ?? rule.threshold;
                   const precedenceConflict = findOppositeTypeKeywordConflict(snapshot.rules, rule);
+                  const visualAutoDisabled = isRuleVisualAutoDisabled(rule);
                   return (
                     <div key={rule.id} className="rule-row rule-row--stack">
                       <div className="rule-row-top">
@@ -1559,6 +1581,13 @@ function PopupAppInner({
                               keywords: formatConflictKeywords(precedenceConflict.sharedKeywords),
                             })}
                           </span>
+                        </div>
+                      )}
+
+                      {visualAutoDisabled && (
+                        <div className="banner banner-soft rule-visual-auto-banner" role="status">
+                          <UiIcon name="image" size={12} />
+                          <span>{t('rule.visualAutoDisabled')}</span>
                         </div>
                       )}
 
@@ -1685,10 +1714,18 @@ function PopupAppInner({
                   if (key === 'visual') {
                     quickVisualManualRef.current = true;
                     setQuickVisualHint(null);
+                    setQuickVisualAutoDisabled(false);
                   }
                   setQuickModalities((prev) => ({ ...prev, [key]: nextVal }));
                 }}
               />
+
+              {!quickModalities.visual && quickVisualAutoDisabled && (
+                <div className="banner banner-soft rule-visual-auto-banner" role="status">
+                  <UiIcon name="image" size={12} />
+                  <span>{t('rule.visualAutoDisabled')}</span>
+                </div>
+              )}
 
               {quickType === 'highlighter' && (
                 <GlowColorPicker
