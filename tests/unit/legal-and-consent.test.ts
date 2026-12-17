@@ -15,6 +15,7 @@ import {
   NON_AFFILIATION_DISCLAIMER,
   PRIVACY_POLICY_URL,
   TERMS_OF_USE_URL,
+  WEBSITE_URL,
 } from '../../src/shared/legal';
 import type { UiSnapshotResponse } from '../../src/shared/messages';
 import { STORAGE_KEYS } from '../../src/shared/storage';
@@ -221,6 +222,12 @@ describe('First-Run Disclosure, Consent Gate & Legal Compliance', () => {
     expect((store[STORAGE_KEYS.SETTINGS] as ExtensionSettings).consentAccepted).toBe(true);
     expect(container.querySelector('.consent-popup')).toBeNull();
     expect(container.querySelector('.popup-header')).not.toBeNull();
+    const popupBrandIcon = container.querySelector<HTMLImageElement>('.popup-header img.brand-icon');
+    expect(popupBrandIcon).not.toBeNull();
+    const popupBrandLink = popupBrandIcon?.closest<HTMLAnchorElement>('a');
+    expect(popupBrandLink?.getAttribute('href')).toBe(WEBSITE_URL);
+    expect(popupBrandLink?.target).toBe('_blank');
+    expect(popupBrandLink?.rel).toContain('noopener');
   });
 
   it('enforces fail-closed consent gating across main-world, isolated, and background service worker', () => {

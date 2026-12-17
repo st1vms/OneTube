@@ -1,11 +1,11 @@
 <p align="center">
-  <a href="https://st1vms.github.io/Picalu/">
+  <a href="https://picalu.app/">
     <img src="assets/banner_picalu.jpg" alt="Picalu — On-Device AI Feed Filter & Highlighter (On-Device AI · No Tracking)" width="100%" />
   </a>
 </p>
 
 <p align="center">
-  <a href="https://st1vms.github.io/Picalu/">
+  <a href="https://picalu.app/">
     <img src="https://img.shields.io/badge/Visit%20Website-Picalu-0284c7?style=for-the-badge" alt="Visit Website" />
   </a>
   &nbsp;
@@ -64,7 +64,7 @@ Creates a compact package bundling the local ONNX Runtime WASM binaries and inst
 
 ```bash
 npm run build:cws
-# Or build + create dist/picalu-cws-v<version_slug>.zip (e.g. dist/picalu-cws-v0_7_1.zip):
+# Or build + create dist/picalu-cws-v<version_slug>.zip (e.g. dist/picalu-cws-v0_7_2.zip):
 npm run package:cws
 ```
 

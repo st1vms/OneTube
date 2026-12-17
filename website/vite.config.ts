@@ -7,8 +7,8 @@ import { defineConfig, type Plugin } from 'vite';
 const WEBSITE_DIR = path.dirname(fileURLToPath(import.meta.url));
 const ROOT_DIR = path.resolve(WEBSITE_DIR, '..');
 const PACKAGE_JSON = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'package.json'), 'utf8'));
-const APP_VERSION = String(PACKAGE_JSON.version ?? '0.7.1').trim();
-const DEFAULT_SITE_URL = 'https://st1vms.github.io/Picalu/';
+const APP_VERSION = String(PACKAGE_JSON.version ?? '0.7.2').trim();
+const DEFAULT_SITE_URL = 'https://picalu.app/';
 
 const DEV_BRAND_ASSETS: Record<string, { filePath: string; contentType: string }> = {
   '/assets/icon32.png': {

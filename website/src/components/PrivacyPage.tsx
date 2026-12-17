@@ -137,7 +137,7 @@ export interface PrivacyPageProps {
 export function PrivacyPage({
   theme,
   onToggleTheme,
-  version = '0.7.1',
+  version = '0.7.2',
 }: PrivacyPageProps): React.JSX.Element {
   const { blocks, toc } = useMemo(() => parsePrivacyMarkdown(privacyPolicyMarkdown), []);
 
@@ -160,7 +160,7 @@ export function PrivacyPage({
             ))}
           </ul>
 
-          <div style={{ marginTop: 18, display: 'flex', flexDirection: 'column', gap: 8 }}>
+          <div className="privacy-toc-actions">
             <a
               href={PRIVACY_POLICY_URL}
               target="_blank"

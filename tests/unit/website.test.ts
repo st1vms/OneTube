@@ -50,7 +50,7 @@ describe('Picalu Landing Page & Gated Deployment', () => {
     root = createRoot(container);
     await act(async () => {
       root?.render(
-        React.createElement(LandingApp, { theme, onToggleTheme, version: '0.7.1' })
+        React.createElement(LandingApp, { theme, onToggleTheme, version: '0.7.2' })
       );
     });
 
@@ -61,6 +61,10 @@ describe('Picalu Landing Page & Gated Deployment', () => {
     expect(text).toContain('From Instant Keywords to Multimodal Vision');
     expect(text).toContain('Transparent Network & Local Storage Boundaries');
     expect(text).toContain('Ready in Minutes on Any Chromium Browser');
+
+    const heroIcon = container.querySelector('#top h1.hero-title img.hero-brand-icon');
+    expect(heroIcon).not.toBeNull();
+    expect(heroIcon?.getAttribute('src')).toBe('./assets/icon128.png');
 
     // Compliance & accuracy invariants
     expect(text).toContain(GEMMA_REQUIRED_NOTICE);
@@ -81,7 +85,18 @@ describe('Picalu Landing Page & Gated Deployment', () => {
       a.getAttribute('href')
     );
     expect(navHrefs).toContain('https://discord.gg/uF9PNcqjQe');
-    expect(readWorkspaceFile('README.md')).toContain('https://discord.gg/uF9PNcqjQe');
+    const readmeContent = readWorkspaceFile('README.md');
+    expect(readmeContent).toContain('https://discord.gg/uF9PNcqjQe');
+    expect(readmeContent).toContain('https://picalu.app/');
+    expect(readmeContent).not.toContain('https://st1vms.github.io/Picalu/');
+    expect(readWorkspaceFile('scripts/build-website.mjs')).toContain('https://picalu.app/');
+    expect(readWorkspaceFile('scripts/build-website.mjs')).not.toContain(
+      'https://st1vms.github.io/Picalu/'
+    );
+    expect(readWorkspaceFile('website/vite.config.ts')).toContain('https://picalu.app/');
+    expect(readWorkspaceFile('website/vite.config.ts')).not.toContain(
+      'https://st1vms.github.io/Picalu/'
+    );
 
     // Get for Chrome placeholder buttons in Navbar, Hero (#top), and Install (#install)
     const navChromeBtns = Array.from(container.querySelectorAll('header.navbar button')).filter(
@@ -118,7 +133,7 @@ describe('Picalu Landing Page & Gated Deployment', () => {
               currentTheme = currentTheme === 'dark' ? 'light' : 'dark';
               document.documentElement.dataset.theme = currentTheme;
             },
-            version: '0.7.1',
+            version: '0.7.2',
           })
         );
       });
@@ -168,7 +183,7 @@ describe('Picalu Landing Page & Gated Deployment', () => {
         React.createElement(LandingApp, {
           theme: 'dark',
           onToggleTheme: () => {},
-          version: '0.7.1',
+          version: '0.7.2',
         })
       );
     });
@@ -329,7 +344,7 @@ describe('Picalu Landing Page & Gated Deployment', () => {
         React.createElement(LandingApp, {
           theme: 'dark',
           onToggleTheme: () => {},
-          version: '0.7.1',
+          version: '0.7.2',
         })
       );
     });
@@ -358,16 +373,33 @@ describe('Picalu Landing Page & Gated Deployment', () => {
         React.createElement(PrivacyPage, {
           theme: 'dark',
           onToggleTheme: () => {},
-          version: '0.7.1',
+          version: '0.7.2',
         })
       );
     });
 
     const text = container.textContent ?? '';
     expect(text).toContain('Picalu Privacy Policy');
+    expect(text).toContain('December 17, 2026');
     expect(text).toContain('1. Summary');
-    expect(text).toContain('10. Chrome Web Store User Data Policy');
-    expect(text).toContain('16. Non-Affiliation');
+    expect(text).toContain('10. The Picalu Website (picalu.app)');
+    expect(text).toContain('11. International Data Transfers');
+    expect(text).toContain('12. Chrome Web Store User Data Policy');
+    expect(text).toContain('18. Non-Affiliation');
+    expect(text).toContain('GitHub Pages');
+    expect(text).toContain('picalu_site_theme');
+    expect(text).toContain('Discord');
+    expect(text).toContain('Gmail');
+    expect(text).toContain('EU–US Data Privacy Framework');
+
+    const articleLinks = Array.from(
+      container.querySelectorAll<HTMLAnchorElement>('.privacy-article a[href^="https://"]')
+    );
+    expect(articleLinks.length).toBeGreaterThan(0);
+    for (const link of articleLinks) {
+      const rawHref = link.getAttribute('href') ?? '';
+      expect(rawHref).not.toMatch(/[.,;)]$/);
+    }
 
     const hrefs = Array.from(container.querySelectorAll('a')).map((a) => a.getAttribute('href'));
     expect(hrefs).toContain(PRIVACY_POLICY_URL);
@@ -409,5 +441,30 @@ describe('Picalu Landing Page & Gated Deployment', () => {
     expect(deployWorkflow).toContain('actions/upload-pages-artifact@v5');
     expect(deployWorkflow).toContain('actions/deploy-pages@v5');
     expect(deployWorkflow).toContain('include-hidden-files: true');
+  });
+
+  it('enforces mobile-safe responsive CSS invariants without horizontal overflow or overlay clipping', () => {
+    const css = readWorkspaceFile('website/src/styles/landing.css');
+
+    // Single-column @media grids use minmax(0, 1fr) instead of bare 1fr to prevent track blowout
+    const mediaSection = css.slice(css.indexOf('@media (max-width: 1024px)'));
+    expect(mediaSection).not.toMatch(/grid-template-columns:\s*1fr\s*;/);
+    expect(mediaSection).toContain('grid-template-columns: minmax(0, 1fr);');
+
+    // Mobile Shorts layout stacks reel + action rail and uses fluid reel width
+    expect(css).toContain('flex-direction: column;');
+    expect(css).toContain('width: min(100%, 280px);');
+
+    // Watch Monitor overlays share a CSS grid cell so the dialog never clips on small viewports
+    expect(css).toMatch(/\.yt-watch-player-shell\s*\{[^}]*display:\s*grid;/);
+    expect(css).toMatch(/\.yt-watch-overlay\s*\{[^}]*grid-area:\s*1\s*\/\s*1;/);
+
+    // Privacy article wraps long URLs cleanly on narrow screens
+    expect(css).toMatch(/\.privacy-article\s+a\s*\{[^}]*overflow-wrap:\s*anywhere;/);
+
+    // Hero brand icon flows inline with the headline text and has no outer box-shadow
+    const heroIconRule = css.match(/\.hero-brand-icon\s*\{[^}]*\}/)?.[0] ?? '';
+    expect(heroIconRule).toContain('display: inline-block;');
+    expect(heroIconRule).not.toContain('box-shadow');
   });
 });

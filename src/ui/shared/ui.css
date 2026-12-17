@@ -751,6 +751,25 @@ a.btn:hover {
 }
 
 /* Brand Extension Icon */
+.brand-icon-link {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  border-radius: 6px;
+  text-decoration: none;
+  transition: transform 0.14s ease, filter 0.14s ease;
+}
+
+.brand-icon-link:hover {
+  transform: scale(1.06);
+  filter: brightness(1.06);
+}
+
+.brand-icon-link:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
 .brand-icon {
   display: block;
   flex-shrink: 0;

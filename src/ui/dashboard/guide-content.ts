@@ -406,7 +406,7 @@ export const DASHBOARD_TAB_GUIDES: Record<DashboardTabKey, TabGuideSpec> = {
 export const GLOBAL_QUICK_TIPS: GuideItem[] = [
   {
     label: 'Popup tabs, theme & icon states',
-    text: 'The Picalu icon in the toolbar and UI header reflects live status at a glance: blue when active, yellow-dot busy while Smart AI is downloading, loading, or clearing cache (checks pause cleanly until ready), and grey when Picalu is turned off. Click the toolbar icon to see live "This page" counts (or "Open YouTube" from other tabs), switch across the My Rules, New Rule, and Built-in Rules tabs, or toggle Picalu, Light/Dark theme, and Advanced mode in the pinned footer.',
+    text: 'The Picalu icon in the toolbar and UI header reflects live status at a glance: blue when active, yellow-dot busy while Smart AI is downloading, loading, or clearing cache (checks pause cleanly until ready), and grey when Picalu is turned off. Click the Picalu icon in the Popup or Dashboard header to visit the official website (picalu.app). Click the toolbar icon to see live "This page" counts (or "Open YouTube" from other tabs), switch across the My Rules, New Rule, and Built-in Rules tabs, or toggle Picalu, Light/Dark theme, and Advanced mode in the pinned footer.',
   },
   {
     label: 'Light/Dark theme & GitHub links',
