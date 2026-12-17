@@ -1,6 +1,6 @@
 # Picalu Terms of Use
 
-**Effective date:** December 15, 2026  
+**Effective date:** December 17, 2026  
 **Last updated:** December 17, 2026  
 **Publisher and licensor:** Stefano Raneri  
 **Contact:** stefano.maria.salvatore@gmail.com  
