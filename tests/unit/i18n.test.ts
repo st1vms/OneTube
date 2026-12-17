@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import React, { act } from 'react';
@@ -16,6 +17,7 @@ import {
 } from '../../src/shared/i18n/locales';
 import { I18nProvider } from '../../src/shared/i18n/react';
 import { GEMMA_REQUIRED_NOTICE } from '../../src/shared/legal';
+import { APP_VERSION } from '../../src/shared/version';
 import type { UiSnapshotResponse } from '../../src/shared/messages';
 import { STORAGE_KEYS } from '../../src/shared/storage';
 import { DEFAULT_SETTINGS, type ExtensionSettings, type Rule } from '../../src/shared/types';
@@ -377,9 +379,21 @@ describe('Picalu Localization (i18n) Engine, Catalogs, UI & SEO', () => {
     });
   });
 
-  it('ships complete _locales, content bundles, bundle isolation, and multi-locale website SEO files', () => {
-    const extDir = path.resolve('dist/picalu-cws-v0_7_3');
-    expect(fs.existsSync(path.join(extDir, 'manifest.json'))).toBe(true);
+  it(
+    'ships complete _locales, content bundles, bundle isolation, and multi-locale website SEO files',
+    () => {
+      const versionSlug = APP_VERSION.replace(/\./g, '_')
+        .replace(/[^a-zA-Z0-9_-]+/g, '-')
+        .replace(/^-+|-+$/g, '');
+      const extDir = path.resolve(`dist/picalu-cws-v${versionSlug}`);
+      const siteDir = path.resolve('dist/website');
+      if (!fs.existsSync(path.join(extDir, 'manifest.json'))) {
+        execFileSync('node', ['scripts/build.mjs', '--mode=cws'], { stdio: 'pipe' });
+      }
+      if (!fs.existsSync(path.join(siteDir, 'index.html'))) {
+        execFileSync('node', ['scripts/build-website.mjs'], { stdio: 'pipe' });
+      }
+      expect(fs.existsSync(path.join(extDir, 'manifest.json'))).toBe(true);
     const manifest = JSON.parse(fs.readFileSync(path.join(extDir, 'manifest.json'), 'utf8'));
     expect(manifest.default_locale).toBe('en');
     expect(manifest.description).toBe('__MSG_extDescription__');
@@ -410,7 +424,6 @@ describe('Picalu Localization (i18n) Engine, Catalogs, UI & SEO', () => {
       expect(fs.readFileSync(path.join(extDir, 'assets', f), 'utf8')).not.toContain('import.meta.glob');
     }
 
-    const siteDir = path.resolve('dist/website');
     for (const f of fs.readdirSync(path.join(siteDir, 'assets')).filter((n) => n.endsWith('.js'))) {
       expect(fs.readFileSync(path.join(siteDir, 'assets', f), 'utf8')).not.toContain('import.meta.glob');
     }
@@ -435,5 +448,7 @@ describe('Picalu Localization (i18n) Engine, Catalogs, UI & SEO', () => {
     expect((sitemap.match(/<url>/g) ?? []).length).toBe(SUPPORTED_LOCALES.length * 2);
     const robots = fs.readFileSync(path.join(siteDir, 'robots.txt'), 'utf8');
     expect(robots).toContain('Sitemap: https://picalu.app/sitemap.xml');
-  });
+    },
+    60_000
+  );
 });
