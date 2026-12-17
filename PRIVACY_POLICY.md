@@ -1,21 +1,23 @@
 # Picalu Privacy Policy
 
-**Effective date:** December 15, 2026  
-**Last updated:** December 15, 2026  
-**Publisher:** Stefano Raneri  
+**Effective date:** December 17, 2026  
+**Last updated:** December 17, 2026  
+**Publisher and controller:** Stefano Raneri (established in Italy)  
 **Contact:** stefano.maria.salvatore@gmail.com  
 
 ## 1. Summary
 
-Picalu is a browser extension for Chromium-based browsers (Manifest V3) that filters, highlights, deduplicates, and monitors YouTube content according to rules you set. It does not process any YouTube page until you accept its first-run notice by selecting "Agree and continue." Its keyword matching and AI analysis run on your device. We do not operate servers for Picalu, and the extension contains no analytics, telemetry, or advertising code. We never receive your rules, your activity history, or the YouTube content Picalu analyzes, and we do not sell or share that information.
+This Policy explains how Picalu—both the Picalu browser extension and the Picalu website at https://picalu.app (the "Website")—handles information.
 
-To work, Picalu connects to two outside services: YouTube, to retrieve information about the videos you see, and Hugging Face, only if you choose to download a Smart AI model pack. Section 6 explains what each of them receives.
+Picalu is a browser extension for Chromium-based browsers (Manifest V3) that filters, highlights, deduplicates, and monitors YouTube content according to rules you set. It does not process any YouTube page until you accept its first-run notice by selecting "Agree and continue." Its keyword matching and AI analysis run on your device. We do not operate servers for the extension, and neither the extension nor the Website contains analytics, telemetry, or advertising code. We never receive your rules, your activity history, or the YouTube content Picalu analyzes, and we do not sell or share that information.
+
+To work, the extension connects to two outside services: YouTube, to retrieve information about the videos you see, and Hugging Face, only if you choose to download a Smart AI model pack. Section 6 explains what each of them receives. The Website is a static site hosted on GitHub Pages with no cookies or tracking; Section 10 explains what happens when you visit it.
 
 ## 2. Who Is Responsible for This Policy
 
-Picalu is published by Stefano Raneri ("we," "us," or "our"). Questions about this Policy or about Picalu's data practices can be sent to stefano.maria.salvatore@gmail.com.
+Picalu and the Website are published by Stefano Raneri ("we," "us," or "our"), established in Italy. Questions about this Policy or about our data practices can be sent to stefano.maria.salvatore@gmail.com.
 
-Because Picalu processes your information on your own device, we do not collect or hold that information. We act as controller only for personal data you send us directly, as described in Section 9.
+Because the Picalu extension processes your information on your own device, we do not collect or hold that information. Under the EU General Data Protection Regulation ("GDPR"), we act as data controller only for personal data you send us directly (Section 9) and for making the Website available through our hosting provider (Section 10).
 
 ## 3. Information Picalu Processes on Your Device
 
@@ -42,7 +44,7 @@ Everything Picalu keeps is stored in your browser profile on your device:
 - chrome.storage.local: your rules, settings, and cumulative counts.
 - IndexedDB: cached embeddings for videos you encountered (stored with each video ID up to the limit you set, 5,000 videos by default), rules, channels, and built-in AI startup anchor vectors (kept locally for fast reloads); Activity history (up to the limit you set, 1,000 entries by default); diagnostic logs (up to 4,000 entries by default); and temporary progress data while a model pack downloads.
 - Cache Storage: downloaded AI model files.
-- localStorage: minor interface state, such as whether the Guide panel is collapsed.
+- localStorage: minor interface state, such as your Light/Dark theme preference and whether the Guide panel is collapsed.
 
 Information retrieved from YouTube is also held briefly in memory while Picalu runs. Frames and images are processed in memory only. Stored information remains until it is replaced under these limits, you delete it, or you uninstall Picalu; your browser removes the extension's storage when you uninstall it. Because the embedding cache and Activity history list videos that appeared on your YouTube pages, they reflect part of your YouTube browsing.
 
@@ -68,9 +70,36 @@ A diagnostic report contains technical information, including the Picalu version
 
 ## 9. Information You Send Us Directly
 
-If you contact us by email or report an issue on GitHub, we receive the information you choose to send, such as your email address or GitHub username, your message, and any diagnostic report or file you attach. We use it only to respond to you, to investigate and fix the problem you report, and to improve Picalu's reliability. Our legal basis is our legitimate interest in supporting Picalu and answering you, or taking steps at your request (Article 6(1)(f) and Article 6(1)(b) of the EU General Data Protection Regulation). We read a diagnostic report only when you send it to us for this purpose. We keep this information only as long as needed to handle your request and any follow-up, unless a longer period is required to establish, exercise, or defend legal claims. Content you post on GitHub is public and is also subject to GitHub's terms and privacy statement.
+If you contact us by email, report an issue on GitHub, or reach out through our Discord community, we receive the information you choose to send, such as your email address, GitHub or Discord username, your message, and any diagnostic report or file you attach. Providing this information is voluntary, though your contact details and message content are needed for us to reply or investigate your request.
 
-## 10. Chrome Web Store User Data Policy
+We use this information only to respond to you, investigate and fix the problem you report, and improve Picalu's reliability. Our legal basis under the GDPR is our legitimate interest in supporting Picalu and answering your inquiry, or taking steps at your request prior to entering into or performing an agreement (Article 6(1)(f) and Article 6(1)(b) GDPR). We read a diagnostic report only when you send it to us for this purpose, and we do not use personal data you send us for automated decision-making or profiling within the meaning of Article 22 GDPR.
+
+Support emails sent to stefano.maria.salvatore@gmail.com are processed through Google LLC's Gmail service, which acts as our email hosting provider. We retain direct email correspondence only as long as needed to handle your request and any follow-up—ordinarily deleting resolved support emails within 12 months—unless a longer period is required to establish, exercise, or defend legal claims.
+
+Content you post in public GitHub issues or on community Discord channels is visible to other users and is also governed by GitHub's General Privacy Statement (https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement) or Discord's Privacy Policy (https://discord.com/privacy), as applicable. Please do not post unredacted diagnostic reports or private information in public GitHub issues or community Discord channels.
+
+## 10. The Picalu Website (picalu.app)
+
+**10.1 Hosting and server logs.** The Website at https://picalu.app is a static site hosted directly on GitHub Pages, a hosting service operated by GitHub, Inc. (United States), with no separate CDN or proxy operated by us. When you visit the Website, your browser connects directly to GitHub Pages, which receives and may temporarily log your IP address and standard HTTP request metadata (such as the requested path, date and time, referrer URL, and browser user agent) in order to deliver the pages, prevent abuse, and maintain the security and reliability of the hosting service. We do not receive or have access to those server logs. Making the Website available through GitHub Pages is based on our legitimate interest in securely and reliably providing project documentation and download links (Article 6(1)(f) GDPR). GitHub's processing of hosting logs is further described in GitHub's General Privacy Statement (https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement).
+
+**10.2 No cookies, trackers, or third-party assets.** The Website sets no cookies and uses no analytics, telemetry, advertising scripts, tracking pixels, external embeds, or remote font/asset CDNs. The interactive simulator on the Website runs entirely in your browser using built-in sample data and does not send any information anywhere.
+
+**10.3 Local theme preference.** If you toggle between Dark and Light mode on the Website, your choice is saved in your browser's `localStorage` under the key `picalu_site_theme` so the site remembers your preferred appearance across visits. This storage is strictly functional, never leaves your device, is not used for tracking, and can be cleared at any time in your browser's site-data settings.
+
+**10.4 External links.** The Website links to external services such as GitHub, Discord, the Chrome Web Store, and Google's Gemma terms. Once you follow an external link, the privacy policy of that third-party service governs your visit.
+
+## 11. International Data Transfers
+
+GitHub, Inc. (which operates GitHub Pages and GitHub Issues), Google LLC (which operates Gmail), and Discord Inc. (if you contact us via Discord) are based in the United States. Accordingly, when you visit the Website or send us inquiries through those channels as described in Sections 9 and 10, personal data may be transferred to and processed in countries outside the European Economic Area ("EEA") and the United Kingdom.
+
+Those service providers rely on recognized transfer safeguards under Chapter V of the GDPR, including certification under the EU–US Data Privacy Framework (and the UK Extension thereto, where applicable) and/or the European Commission's Standard Contractual Clauses. Further details are available in each provider's privacy documentation:
+
+- GitHub: https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement
+- Google (Gmail / YouTube): https://policies.google.com/privacy
+- Discord: https://discord.com/privacy
+- Hugging Face (optional Smart AI model downloads in the extension): https://huggingface.co/privacy
+
+## 12. Chrome Web Store User Data Policy
 
 The use of information received from Google APIs will adhere to the Chrome Web Store User Data Policy, including the Limited Use requirements. In particular:
 
@@ -79,7 +108,7 @@ The use of information received from Google APIs will adhere to the Chrome Web S
 - Data is never sold; never used or transferred for personalized advertising; never transferred to advertising platforms, data brokers, or other information resellers; and never used to determine creditworthiness or for lending purposes.
 - We do not read your data, except a diagnostic report or other information you choose to send us for support (Section 9).
 
-## 11. Your Choices
+## 13. Your Choices
 
 - Turn Picalu off at any time with its main switch.
 - Use Low-Traffic mode (on by default) or Page-Data-Only mode to reduce or stop Picalu's background requests to YouTube (Dashboard > Smart AI).
@@ -88,24 +117,27 @@ The use of information received from Google APIs will adhere to the Chrome Web S
 - Turn off diagnostic logging, and clear Activity history and diagnostic logs (Dashboard > Activity & Diagnostics).
 - Clear cached embeddings or delete downloaded model files (Dashboard > Smart AI, Advanced mode).
 - Delete individual rules or all rules (Dashboard > My Topics).
+- Clear the Website's local theme preference (picalu_site_theme) at any time through your browser's site-data settings.
 - Uninstall Picalu to remove everything it has stored.
 
-## 12. Your Rights
+## 14. Your Rights
 
-Information on your device is under your control and can be viewed, exported, or deleted with the options in Section 11; we cannot access or delete it for you because we do not have it. For personal data you send us (Section 9), you may have the right, depending on where you live (including in the EU, the EEA, and the UK), to access, correct, delete, or restrict our use of it, to object to that use, and to receive it in a portable format. To exercise these rights, contact us at the address above. You may also lodge a complaint with a data protection authority, such as Italy's Garante per la protezione dei dati personali or the authority where you live or work.
+Information stored by the extension on your device is under your control and can be viewed, exported, or deleted with the options in Section 13; we cannot access or delete it for you because we do not have it. For personal data processed in connection with Sections 9 and 10, you may have the right, depending on where you live (including in the EU, the EEA, and the UK), to access, correct, delete, or restrict our use of it, to object on grounds relating to your particular situation to processing based on legitimate interests (Article 21 GDPR), and to receive data you provided in a portable format. Because we do not receive or have access to GitHub Pages server logs (Section 10.1), requests concerning those hosting logs should be directed to GitHub under its General Privacy Statement.
 
-## 13. Security
+To exercise your rights with respect to data we hold, contact us at the email address above. You also have the right to lodge a complaint with a supervisory data protection authority, such as Italy's Garante per la protezione dei dati personali (https://www.garanteprivacy.it) or the authority where you habitually reside, work, or where an alleged infringement occurred.
 
-Picalu's stored information is protected by your browser profile and device. Anyone with access to your browser profile may be able to see your rules and Activity history, so protect your device and profile accordingly.
+## 15. Security
 
-## 14. Children
+Picalu's stored information is protected by your browser profile and device. Anyone with access to your browser profile may be able to see your rules and Activity history, so protect your device and profile accordingly. The Website is served over HTTPS, and all network requests made by the extension use HTTPS.
+
+## 16. Children
 
 Picalu is a general-audience tool and is not directed to children. We do not knowingly receive personal information from children; if you believe a child has sent us personal information, contact us and we will delete it. Use of YouTube itself remains subject to YouTube's age requirements.
 
-## 15. Changes to This Policy
+## 17. Changes to This Policy
 
-If we change how Picalu handles information, for example by adding optional paid features, advertising, or any new network connection, we will update this Policy and its "Last updated" date and describe the change prominently in Picalu before it takes effect, asking for your consent where the law or Chrome Web Store policy requires it. The current version is published in the Picalu repository (github.com/st1vms/Picalu) and linked from the Chrome Web Store listing.
+If we change how Picalu or the Website handles information, for example by adding optional paid features, advertising, or any new network connection, we will update this Policy and its "Last updated" date and describe the change prominently in Picalu before it takes effect, asking for your consent where the law or Chrome Web Store policy requires it. The current version is published in the Picalu repository (github.com/st1vms/Picalu), on the Website (https://picalu.app/privacy.html), and linked from the Chrome Web Store listing.
 
-## 16. Non-Affiliation
+## 18. Non-Affiliation
 
 Picalu is an independent extension and is not affiliated with, endorsed by, or sponsored by Google LLC or YouTube. YouTube is a trademark of Google LLC.

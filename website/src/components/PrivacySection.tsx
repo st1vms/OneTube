@@ -29,8 +29,9 @@ export function PrivacySection(): React.JSX.Element {
               No Developer Servers
             </h3>
             <p className="bento-desc" style={{ fontSize: '0.88rem' }}>
-              Picalu operates no backend servers and contains no analytics, telemetry, crash
-              reporters, or ad SDKs. Exports are manual and pseudonymized by default.
+              The extension operates no backend servers and contains no analytics, telemetry, crash
+              reporters, or ad SDKs; exports are manual and pseudonymized by default. This static
+              website is hosted on GitHub Pages with no cookies or tracking.
             </p>
           </article>
 

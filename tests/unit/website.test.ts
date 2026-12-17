@@ -376,9 +376,26 @@ describe('Picalu Landing Page & Gated Deployment', () => {
 
     const text = container.textContent ?? '';
     expect(text).toContain('Picalu Privacy Policy');
+    expect(text).toContain('December 17, 2026');
     expect(text).toContain('1. Summary');
-    expect(text).toContain('10. Chrome Web Store User Data Policy');
-    expect(text).toContain('16. Non-Affiliation');
+    expect(text).toContain('10. The Picalu Website (picalu.app)');
+    expect(text).toContain('11. International Data Transfers');
+    expect(text).toContain('12. Chrome Web Store User Data Policy');
+    expect(text).toContain('18. Non-Affiliation');
+    expect(text).toContain('GitHub Pages');
+    expect(text).toContain('picalu_site_theme');
+    expect(text).toContain('Discord');
+    expect(text).toContain('Gmail');
+    expect(text).toContain('EU–US Data Privacy Framework');
+
+    const articleLinks = Array.from(
+      container.querySelectorAll<HTMLAnchorElement>('.privacy-article a[href^="https://"]')
+    );
+    expect(articleLinks.length).toBeGreaterThan(0);
+    for (const link of articleLinks) {
+      const rawHref = link.getAttribute('href') ?? '';
+      expect(rawHref).not.toMatch(/[.,;)]$/);
+    }
 
     const hrefs = Array.from(container.querySelectorAll('a')).map((a) => a.getAttribute('href'));
     expect(hrefs).toContain(PRIVACY_POLICY_URL);
