@@ -1231,4 +1231,72 @@ describe('Popup Rule Threshold Picker', () => {
       ytBanner.compareDocumentPosition(ytStats) & Node.DOCUMENT_POSITION_FOLLOWING
     ).toBeTruthy();
   });
+
+  it('shows Hide-precedence warning banner in New Rule and My Rules when Hide and Highlight share keywords', async () => {
+    const existingHide = createNewRule({
+      name: 'Spoilers',
+      type: 'filter',
+      keywords: ['spoilers', 'leaks'],
+    });
+    createMockChrome([existingHide], false);
+
+    root = createRoot(container);
+    await act(async () => {
+      root!.render(React.createElement(PopupApp));
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    // No conflict banner yet with only the Hide rule
+    expect(container.querySelectorAll('.rule-conflict-banner')).toHaveLength(0);
+
+    // Switch to New Rule -> Highlight topic -> type overlapping keyword "Spoilers"
+    await act(async () => {
+      clickPopupTab(container, 'New Rule');
+    });
+    const newRuleForm = container.querySelector<HTMLFormElement>('#popup-panel-new-rule form.popup-new-rule-form')!;
+    const highlightBtn = [...newRuleForm.querySelectorAll<HTMLButtonElement>('.segmented-btn')].find(
+      (b) => b.textContent?.includes('Highlight')
+    )!;
+    await act(async () => {
+      highlightBtn.click();
+    });
+    const kwInput = newRuleForm.querySelector<HTMLInputElement>('input.input')!;
+    await act(async () => {
+      setInputValue(kwInput, 'Spoilers, jazz');
+    });
+    const quickBanner = newRuleForm.querySelector<HTMLElement>('.rule-conflict-banner');
+    expect(quickBanner).not.toBeNull();
+    expect(quickBanner?.textContent).toContain('Spoilers');
+    expect(quickBanner?.textContent).toContain('Hide rule takes precedence');
+
+    // Submit creates the Highlight rule and switches to My Rules, showing banner on both cards
+    const submitBtn = newRuleForm.querySelector<HTMLButtonElement>('button[type="submit"]')!;
+    expect(submitBtn.disabled).toBe(false);
+    await act(async () => {
+      submitBtn.click();
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    const ruleCards = [...container.querySelectorAll<HTMLElement>('#popup-panel-my-rules .rule-row')];
+    expect(ruleCards).toHaveLength(2);
+    for (const card of ruleCards) {
+      const banner = card.querySelector<HTMLElement>('.rule-conflict-banner');
+      expect(banner).not.toBeNull();
+      expect(banner?.textContent).toContain('Hide rule takes precedence');
+    }
+
+    // Disabling one conflicting rule clears the warning banners
+    const toggleSwitch = ruleCards[0].querySelector<HTMLInputElement>('input[type="checkbox"]')!;
+    await act(async () => {
+      toggleSwitch.click();
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(container.querySelectorAll('#popup-panel-my-rules .rule-conflict-banner')).toHaveLength(0);
+  });
 });

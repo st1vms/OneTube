@@ -24,6 +24,9 @@ import {
   createNewRule,
   deleteRuleAtomic,
   findDuplicateRule,
+  findOppositeTypeKeywordConflict,
+  formatConflictKeywords,
+  parseRuleKeywordsInput,
   saveSettings,
   toggleRuleAtomic,
   updateRuleAtomic,
@@ -905,6 +908,11 @@ function PopupAppInner({
   const visionDisabledReason = visionState.disabledReason;
   const visionActive = visionAvailable;
   const localizedBuiltInRules = getLocalizedBuiltInRules(t);
+  const quickPrecedenceConflict = findOppositeTypeKeywordConflict(snapshot.rules, {
+    type: quickType,
+    keywords: parseRuleKeywordsInput(quickKeywords),
+    enabled: true,
+  });
 
   const themeToggleLabel =
     resolvedTheme === 'dark' ? t('theme.toLight') : t('theme.toDark');
@@ -1256,6 +1264,15 @@ function PopupAppInner({
                     const visibleSurfaces = SURFACE_OPTIONS.filter(
                       (s) => !s.filterOnly || editDraft.type === 'filter'
                     );
+                    const editPrecedenceConflict = findOppositeTypeKeywordConflict(
+                      snapshot.rules,
+                      {
+                        id: rule.id,
+                        type: editDraft.type,
+                        keywords: parsedEditKeywords,
+                        enabled: rule.enabled,
+                      }
+                    );
 
                     return (
                       <form
@@ -1432,6 +1449,19 @@ function PopupAppInner({
                           </div>
                         )}
 
+                        {editPrecedenceConflict && (
+                          <div className="banner banner-warn rule-conflict-banner" role="status">
+                            <UiIcon name="alert-triangle" size={12} />
+                            <span>
+                              {t('rule.conflict.hidePrecedence', {
+                                keywords: formatConflictKeywords(
+                                  editPrecedenceConflict.sharedKeywords
+                                ),
+                              })}
+                            </span>
+                          </div>
+                        )}
+
                         <div className="rule-edit-actions">
                           <button
                             type="button"
@@ -1455,6 +1485,7 @@ function PopupAppInner({
                   }
 
                   const effectiveThreshold = draftThresholds[rule.id] ?? rule.threshold;
+                  const precedenceConflict = findOppositeTypeKeywordConflict(snapshot.rules, rule);
                   return (
                     <div key={rule.id} className="rule-row rule-row--stack">
                       <div className="rule-row-top">
@@ -1512,6 +1543,17 @@ function PopupAppInner({
                           </button>
                         </div>
                       </div>
+
+                      {precedenceConflict && (
+                        <div className="banner banner-warn rule-conflict-banner" role="status">
+                          <UiIcon name="alert-triangle" size={12} />
+                          <span>
+                            {t('rule.conflict.hidePrecedence', {
+                              keywords: formatConflictKeywords(precedenceConflict.sharedKeywords),
+                            })}
+                          </span>
+                        </div>
+                      )}
 
                       <div className="rule-row-threshold">
                         <ThresholdPicker
@@ -1652,6 +1694,17 @@ function PopupAppInner({
               {quickDuplicateWarning && (
                 <div className="banner banner-warn" role="alert" style={{ fontSize: 11.5 }}>
                   <span>{quickDuplicateWarning}</span>
+                </div>
+              )}
+
+              {quickPrecedenceConflict && (
+                <div className="banner banner-warn rule-conflict-banner" role="status">
+                  <UiIcon name="alert-triangle" size={12} />
+                  <span>
+                    {t('rule.conflict.hidePrecedence', {
+                      keywords: formatConflictKeywords(quickPrecedenceConflict.sharedKeywords),
+                    })}
+                  </span>
                 </div>
               )}
 

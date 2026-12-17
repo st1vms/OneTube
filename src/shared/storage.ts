@@ -78,6 +78,86 @@ export function findDuplicateRule(
   return null;
 }
 
+export function parseRuleKeywordsInput(raw: string): string[] {
+  return raw
+    .split(/[,\n;]+/)
+    .map((k) => k.trim())
+    .filter(Boolean);
+}
+
+export interface OppositeTypeKeywordConflict {
+  conflictingRules: Rule[];
+  sharedKeywords: string[];
+}
+
+/**
+ * Finds existing rules of the opposite `type` (Hide vs Highlight) sharing at least one
+ * normalized keyword with `candidate`. Excludes `candidate.id` when editing an existing rule.
+ */
+export function findOppositeTypeKeywordConflict(
+  rules: readonly Rule[],
+  candidate: {
+    id?: string | null;
+    type: RuleType;
+    keywords: readonly string[];
+    enabled?: boolean;
+  },
+  options: { onlyEnabled?: boolean } = {}
+): OppositeTypeKeywordConflict | null {
+  const onlyEnabled = options.onlyEnabled ?? true;
+  if (onlyEnabled && candidate.enabled === false) return null;
+
+  const candidateKeywordMap = new Map<string, string>();
+  for (const raw of candidate.keywords) {
+    const trimmed = raw.trim();
+    if (!trimmed) continue;
+    const normalized = trimmed.toLocaleLowerCase();
+    if (!candidateKeywordMap.has(normalized)) {
+      candidateKeywordMap.set(normalized, trimmed);
+    }
+  }
+  if (candidateKeywordMap.size === 0) return null;
+
+  const conflictingRules: Rule[] = [];
+  const sharedKeywordMap = new Map<string, string>();
+
+  for (const rule of rules) {
+    if (candidate.id && rule.id === candidate.id) continue;
+    if (rule.type === candidate.type) continue;
+    if (onlyEnabled && !rule.enabled) continue;
+
+    let ruleMatches = false;
+    for (const raw of rule.keywords) {
+      const trimmed = raw.trim();
+      if (!trimmed) continue;
+      const normalized = trimmed.toLocaleLowerCase();
+      const candidateDisplay = candidateKeywordMap.get(normalized);
+      if (candidateDisplay !== undefined) {
+        ruleMatches = true;
+        if (!sharedKeywordMap.has(normalized)) {
+          sharedKeywordMap.set(normalized, candidateDisplay);
+        }
+      }
+    }
+    if (ruleMatches) {
+      conflictingRules.push(rule);
+    }
+  }
+
+  if (conflictingRules.length === 0) return null;
+  return {
+    conflictingRules,
+    sharedKeywords: [...sharedKeywordMap.values()],
+  };
+}
+
+export function formatConflictKeywords(sharedKeywords: readonly string[], maxVisible = 3): string {
+  if (sharedKeywords.length <= maxVisible) {
+    return sharedKeywords.join(', ');
+  }
+  return `${sharedKeywords.slice(0, maxVisible).join(', ')}…`;
+}
+
 export function computeRuleSetHash(rules: Rule[]): string {
   const activeSignature = rules
     .filter((r) => r.enabled)

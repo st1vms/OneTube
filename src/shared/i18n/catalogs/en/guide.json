@@ -11,7 +11,7 @@
   "rules.hide-vs-highlight.item2.label": "Multiple highlight rules",
   "rules.hide-vs-highlight.item2.text": "Videos matching the most highlight rules rank first and display a color-coded tag for every matched rule. Next come matches of your rarest rules, then progressively more common ones, so a single match of a specific rule is never buried below many matches of a frequent rule. Hover a tag in the highlight panel or on a highlighted Short to see why it matched.",
   "rules.hide-vs-highlight.item3.label": "Hide + Highlight conflicts",
-  "rules.hide-vs-highlight.item3.text": "Safety wins: a video or Short matching both is never placed in the Highlighted Shelf (or Highlighted Shorts queue) and stays masked in its original position. If an already-highlighted video later matches a Hide rule, it is removed from the Highlighted Shelf and returned to where it was, masked in place (click \"Reveal anyway\" to inspect it there).",
+  "rules.hide-vs-highlight.item3.text": "Safety wins: a video or Short matching both is never placed in the Highlighted Shelf (or Highlighted Shorts queue) and stays masked in its original position. If an already-highlighted video later matches a Hide rule, it is removed from the Highlighted Shelf and returned to where it was, masked in place (click \"Reveal anyway\" to inspect it there). When active Hide and Highlight topics share the same keyword(s), a small warning banner appears in the topic editor and on the conflicting topic cards reminding you that the Hide rule takes precedence.",
   "rules.sensitivity-and-keywords.title": "Keywords & Match Sensitivity",
   "rules.sensitivity-and-keywords.badge": "Tuning",
   "rules.sensitivity-and-keywords.item0.label": "Keywords & channels",

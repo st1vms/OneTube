@@ -11,7 +11,7 @@
   "rules.hide-vs-highlight.item2.label": "多項醒目顯示規則",
   "rules.hide-vs-highlight.item2.text": "符合最多醒目顯示規則的影片會排在最前面，並為每項符合的規則顯示彩色標籤。其次依規則稀有度排序，越罕見的規則越優先，再接著較常見的規則，確保特定規則的單一符合結果不會被高頻規則的大量結果淹沒。將滑鼠懸停在醒目面板或醒目 Short 的標籤上即可查看符合原因。",
   "rules.hide-vs-highlight.item3.label": "隱藏 + 醒目顯示衝突",
-  "rules.hide-vs-highlight.item3.text": "安全優先：同時符合兩類規則的影片或 Short 絕不會放入「為你醒目精選」區塊（或「醒目 Shorts」佇列），而是留在原位保持遮罩。若先前已醒目顯示的影片之後符合了隱藏規則，它會從醒目區塊移除並回到原本位置就地遮罩（點擊「仍要顯示」即可於原處檢視）。",
+  "rules.hide-vs-highlight.item3.text": "安全優先：同時符合兩類規則的影片或 Short 絕不會放入「為你醒目精選」區塊（或「醒目 Shorts」佇列），而是留在原位保持遮罩。若先前已醒目顯示的影片之後符合了隱藏規則，它會從醒目區塊移除並回到原本位置就地遮罩（點擊「仍要顯示」即可於原處檢視）。 當啟用的隱藏與醒目顯示主題共用相同關鍵字時，主題編輯器與衝突的主題卡片上會顯示小型警告橫幅，提醒您隱藏規則優先。",
   "rules.sensitivity-and-keywords.title": "關鍵字與比對靈敏度",
   "rules.sensitivity-and-keywords.badge": "調校",
   "rules.sensitivity-and-keywords.item0.label": "關鍵字與頻道",

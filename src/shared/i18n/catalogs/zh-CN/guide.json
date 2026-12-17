@@ -11,7 +11,7 @@
   "rules.hide-vs-highlight.item2.label": "多条高亮规则",
   "rules.hide-vs-highlight.item2.text": "匹配最多高亮规则的视频排在最前面，并为每条匹配的规则显示彩色标签。其次按规则稀有度排序，越罕见的规则越靠前，确保特定规则的单次匹配不会被高频规则的大量匹配淹没。将鼠标悬停在高亮面板或高亮 Short 的标签上即可查看匹配原因。",
   "rules.hide-vs-highlight.item3.label": "隐藏 + 高亮冲突",
-  "rules.hide-vs-highlight.item3.text": "安全优先：同时匹配两类规则的视频或 Short 绝不会进入“为你高亮推荐”区域（或“高亮 Shorts”队列），而是保持在原位被遮罩。如果已高亮的视频随后匹配了隐藏规则，它会从高亮区移除并返回原位被就地遮罩（点击“仍要显示”可在原处查看）。",
+  "rules.hide-vs-highlight.item3.text": "安全优先：同时匹配两类规则的视频或 Short 绝不会进入“为你高亮推荐”区域（或“高亮 Shorts”队列），而是保持在原位被遮罩。如果已高亮的视频随后匹配了隐藏规则，它会从高亮区移除并返回原位被就地遮罩（点击“仍要显示”可在原处查看）。 当启用的隐藏与高亮主题共享相同关键词时，主题编辑器和冲突的主题卡片上会显示一条小警告横幅，提醒您隐藏规则优先。",
   "rules.sensitivity-and-keywords.title": "关键词与匹配灵敏度",
   "rules.sensitivity-and-keywords.badge": "调优",
   "rules.sensitivity-and-keywords.item0.label": "关键词与频道",

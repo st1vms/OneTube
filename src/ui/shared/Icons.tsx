@@ -2,6 +2,7 @@ import React from 'react';
 
 export type UiIconName =
   | 'activity'
+  | 'alert-triangle'
   | 'arrow-left-right'
   | 'ban'
   | 'book-open'
@@ -55,6 +56,14 @@ function renderIconGeometry(name: UiIconName): React.ReactNode {
   switch (name) {
     case 'activity':
       return <polyline points="22 12 18 12 15 21 9 3 6 12 2 12" />;
+    case 'alert-triangle':
+      return (
+        <>
+          <path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z" />
+          <path d="M12 9v4" />
+          <path d="M12 17h.01" />
+        </>
+      );
     case 'arrow-left-right':
       return (
         <>

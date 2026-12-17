@@ -9,7 +9,13 @@ import {
   SANDBOX_TIMEOUT_DEFAULT_MS,
   SANDBOX_TIMEOUT_WASM_MS,
 } from '../../src/shared/sandbox';
-import { createNewRule, findDuplicateRule, normalizeRuleKeywordsKey } from '../../src/shared/storage';
+import {
+  createNewRule,
+  findDuplicateRule,
+  findOppositeTypeKeywordConflict,
+  formatConflictKeywords,
+  normalizeRuleKeywordsKey,
+} from '../../src/shared/storage';
 
 describe('Sandbox Helpers & Duplicate Topic Guards', () => {
   it('uses an extended 120s sandbox timeout on CPU/WASM and state-aware timeout messages', () => {
@@ -106,6 +112,82 @@ describe('Sandbox Helpers & Duplicate Topic Guards', () => {
         keywords: ['exam', 'study tips'],
       })
     ).toBeNull();
+  });
+
+  it('detects opposite-type keyword conflicts (Hide vs Highlight) while respecting enabled state and self-edits', () => {
+    const activeHide = createNewRule({
+      name: 'Spoilers',
+      type: 'filter',
+      keywords: ['spoiler', 'Ending Explained', 'leaks'],
+    });
+    const disabledHide = createNewRule({
+      name: 'Disabled Hide',
+      type: 'filter',
+      enabled: false,
+      keywords: ['dormant'],
+    });
+    const activeHighlight = createNewRule({
+      name: 'Jazz',
+      type: 'highlighter',
+      keywords: ['jazz', 'spoiler'],
+    });
+
+    // Partial overlap across Hide vs Highlight is detected case-insensitively and preserves candidate casing
+    const highlightDraftConflict = findOppositeTypeKeywordConflict([activeHide, disabledHide], {
+      type: 'highlighter',
+      keywords: ['  ending explained  ', 'music'],
+    });
+    expect(highlightDraftConflict).not.toBeNull();
+    expect(highlightDraftConflict!.conflictingRules).toEqual([activeHide]);
+    expect(highlightDraftConflict!.sharedKeywords).toEqual(['ending explained']);
+
+    // Same-type rule is ignored
+    expect(
+      findOppositeTypeKeywordConflict([activeHide], {
+        type: 'filter',
+        keywords: ['spoiler'],
+      })
+    ).toBeNull();
+
+    // Self-ID is excluded during edits
+    expect(
+      findOppositeTypeKeywordConflict([activeHide], {
+        id: activeHide.id,
+        type: 'highlighter',
+        keywords: ['spoiler'],
+      })
+    ).toBeNull();
+
+    // Disabled rules are ignored by default (onlyEnabled: true) but surfaced when onlyEnabled: false
+    expect(
+      findOppositeTypeKeywordConflict([disabledHide], {
+        type: 'highlighter',
+        keywords: ['dormant'],
+      })
+    ).toBeNull();
+    expect(
+      findOppositeTypeKeywordConflict(
+        [disabledHide],
+        {
+          type: 'highlighter',
+          keywords: ['dormant'],
+        },
+        { onlyEnabled: false }
+      )?.sharedKeywords
+    ).toEqual(['dormant']);
+
+    // Disabled candidate returns null when onlyEnabled: true
+    expect(
+      findOppositeTypeKeywordConflict([activeHighlight], {
+        type: 'filter',
+        enabled: false,
+        keywords: ['spoiler'],
+      })
+    ).toBeNull();
+
+    // Formats up to 3 shared keywords cleanly and truncates longer lists with an ellipsis
+    expect(formatConflictKeywords(['alpha', 'beta', 'gamma'])).toBe('alpha, beta, gamma');
+    expect(formatConflictKeywords(['alpha', 'beta', 'gamma', 'delta'])).toBe('alpha, beta, gamma…');
   });
 
   it('invalidates cached fetch_blocked sandbox bundles after watch capture or 15s TTL while keeping fetched bundles cached', () => {

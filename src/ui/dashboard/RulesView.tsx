@@ -11,6 +11,9 @@ import {
   createNewRule,
   deleteRuleAtomic,
   findDuplicateRule,
+  findOppositeTypeKeywordConflict,
+  formatConflictKeywords,
+  parseRuleKeywordsInput,
   toggleRuleAtomic,
   updateRuleAtomic,
 } from '../../shared/storage';
@@ -464,6 +467,15 @@ export function RulesView({
 
   const activePresetKey = getSensitivityPresetKey(draft.threshold);
 
+  const parsedDraftKeywords = parseRuleKeywordsInput(draft.keywordsText);
+  const existingDraftRule = draft.id ? rules.find((r) => r.id === draft.id) : undefined;
+  const draftPrecedenceConflict = findOppositeTypeKeywordConflict(rules, {
+    id: draft.id,
+    type: draft.type,
+    keywords: parsedDraftKeywords,
+    enabled: existingDraftRule?.enabled ?? true,
+  });
+
   const trimmedDraftKeywords = draft.keywordsText.trim();
   const draftKeywordPreview =
     trimmedDraftKeywords.length > 64
@@ -876,6 +888,17 @@ export function RulesView({
                 <UiIcon name="pencil" size={12} />
                 <span>{t('rules.editor.editExisting')}</span>
               </button>
+            </div>
+          )}
+
+          {draftPrecedenceConflict && (
+            <div className="banner banner-warn rule-conflict-banner" role="status">
+              <UiIcon name="alert-triangle" size={14} />
+              <span>
+                {t('rule.conflict.hidePrecedence', {
+                  keywords: formatConflictKeywords(draftPrecedenceConflict.sharedKeywords),
+                })}
+              </span>
             </div>
           )}
 
@@ -1316,7 +1339,9 @@ export function RulesView({
           </div>
         ) : (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-            {rules.map((rule) => (
+            {rules.map((rule) => {
+              const precedenceConflict = findOppositeTypeKeywordConflict(rules, rule);
+              return (
               <div key={rule.id} className="rule-row" style={{ padding: '12px 14px' }}>
                 <div className="rule-row-info">
                   <div className="rule-row-title">
@@ -1405,8 +1430,19 @@ export function RulesView({
                     <span>{t('action.remove')}</span>
                   </button>
                 </div>
+                {precedenceConflict && (
+                  <div className="banner banner-warn rule-conflict-banner" role="status">
+                    <UiIcon name="alert-triangle" size={13} />
+                    <span>
+                      {t('rule.conflict.hidePrecedence', {
+                        keywords: formatConflictKeywords(precedenceConflict.sharedKeywords),
+                      })}
+                    </span>
+                  </div>
+                )}
               </div>
-            ))}
+              );
+            })}
           </div>
         )}
       </div>

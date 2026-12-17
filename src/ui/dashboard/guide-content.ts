@@ -66,7 +66,7 @@ export const DASHBOARD_TAB_GUIDES: Record<DashboardTabKey, TabGuideSpec> = {
           },
           {
             label: 'Hide + Highlight conflicts',
-            text: 'Safety wins: a video or Short matching both is never placed in the Highlighted Shelf (or Highlighted Shorts queue) and stays masked in its original position. If an already-highlighted video later matches a Hide rule, it is removed from the Highlighted Shelf and returned to where it was, masked in place (click "Reveal anyway" to inspect it there).',
+            text: 'Safety wins: a video or Short matching both is never placed in the Highlighted Shelf (or Highlighted Shorts queue) and stays masked in its original position. If an already-highlighted video later matches a Hide rule, it is removed from the Highlighted Shelf and returned to where it was, masked in place (click "Reveal anyway" to inspect it there). When active Hide and Highlight topics share the same keyword(s), a small warning banner appears in the topic editor and on the conflicting topic cards reminding you that the Hide rule takes precedence.',
           },
         ],
       },

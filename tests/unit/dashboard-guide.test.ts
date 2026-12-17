@@ -1294,4 +1294,96 @@ describe('Dashboard Right-Hand Guide & Tips Side Panel', () => {
     const guideText = container.querySelector('#dash-guide-panel')?.textContent ?? '';
     expect(guideText).toContain('Best for CPU-only');
   });
+
+  it('shows a Hide-precedence warning banner in My Topics editor and on conflicting topic cards without blocking save', async () => {
+    createMockChrome({ advancedMode: false });
+
+    root = createRoot(container);
+    await act(async () => {
+      root!.render(React.createElement(DashboardApp));
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    const nativeTextAreaSetter = Object.getOwnPropertyDescriptor(
+      window.HTMLTextAreaElement.prototype,
+      'value'
+    )?.set;
+    const getForm = () => container.querySelector<HTMLFormElement>('form.card')!;
+    const getKwTextarea = () => getForm().querySelector<HTMLTextAreaElement>('textarea')!;
+    const getSaveBtn = () => getForm().querySelector<HTMLButtonElement>('button[type="submit"]')!;
+
+    // 1. Save a Hide rule for "spoilers, leaks"
+    await act(async () => {
+      nativeTextAreaSetter?.call(getKwTextarea(), 'spoilers, leaks');
+      getKwTextarea().dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await act(async () => {
+      getSaveBtn().click();
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(container.querySelectorAll('.rule-row')).toHaveLength(1);
+    expect(container.querySelector('.rule-conflict-banner')).toBeNull();
+
+    // 2. Switch editor to Highlight and type overlapping keyword "Spoilers" -> warning banner appears, Save remains enabled
+    const highlightToggleBtn = [...getForm().querySelectorAll<HTMLButtonElement>('.segmented-btn')].find(
+      (b) => b.textContent?.includes('Highlight')
+    )!;
+    await act(async () => {
+      highlightToggleBtn.click();
+    });
+    await act(async () => {
+      nativeTextAreaSetter?.call(getKwTextarea(), 'Spoilers, trailers');
+      getKwTextarea().dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    const draftConflictBanner = getForm().querySelector<HTMLElement>('.rule-conflict-banner');
+    expect(draftConflictBanner).not.toBeNull();
+    expect(draftConflictBanner?.getAttribute('role')).toBe('status');
+    expect(draftConflictBanner?.textContent).toContain('Spoilers');
+    expect(draftConflictBanner?.textContent).toContain('Hide rule takes precedence');
+    expect(getSaveBtn().disabled).toBe(false);
+
+    // 3. Save the Highlight rule -> both Hide and Highlight topic cards show the warning banner
+    await act(async () => {
+      getSaveBtn().click();
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    const ruleRows = [...container.querySelectorAll<HTMLElement>('.rule-row')];
+    expect(ruleRows).toHaveLength(2);
+    for (const row of ruleRows) {
+      const banner = row.querySelector<HTMLElement>('.rule-conflict-banner');
+      expect(banner).not.toBeNull();
+      expect(banner?.textContent).toContain('Hide rule takes precedence');
+    }
+
+    // 4. Disabling one conflicting rule clears the warning banner from both cards; re-enabling restores it
+    const firstSwitch = ruleRows[0].querySelector<HTMLInputElement>('input[type="checkbox"]')!;
+    await act(async () => {
+      firstSwitch.click();
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(container.querySelectorAll('.rule-row .rule-conflict-banner')).toHaveLength(0);
+
+    const refreshedFirstSwitch = container.querySelector<HTMLInputElement>(
+      '.rule-row input[type="checkbox"]'
+    )!;
+    await act(async () => {
+      refreshedFirstSwitch.click();
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(container.querySelectorAll('.rule-row .rule-conflict-banner')).toHaveLength(2);
+
+    // 5. Guide panel documents the Hide + Highlight keyword conflict banner
+    const guideText = container.querySelector('#dash-guide-panel')?.textContent ?? '';
+    expect(guideText).toContain('Hide rule takes precedence');
+  });
 });
