@@ -1,4 +1,5 @@
 import React from 'react';
+import { APP_VERSION } from './data/site-content';
 import { FeaturesBento } from './components/FeaturesBento';
 import { Footer } from './components/Footer';
 import { HeroSection } from './components/HeroSection';
@@ -17,7 +18,7 @@ export interface LandingAppProps {
 export function LandingApp({
   theme,
   onToggleTheme,
-  version = '0.7.2',
+  version = APP_VERSION,
 }: LandingAppProps): React.JSX.Element {
   return (
     <>

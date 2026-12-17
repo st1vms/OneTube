@@ -7,7 +7,10 @@ import { defineConfig, type Plugin } from 'vite';
 const WEBSITE_DIR = path.dirname(fileURLToPath(import.meta.url));
 const ROOT_DIR = path.resolve(WEBSITE_DIR, '..');
 const PACKAGE_JSON = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'package.json'), 'utf8'));
-const APP_VERSION = String(PACKAGE_JSON.version ?? '0.7.2').trim();
+const APP_VERSION = String(PACKAGE_JSON.version ?? '').trim();
+if (!APP_VERSION) {
+  throw new Error('[website/vite.config] Missing "version" in package.json.');
+}
 const DEFAULT_SITE_URL = 'https://picalu.app/';
 
 const DEV_BRAND_ASSETS: Record<string, { filePath: string; contentType: string }> = {
@@ -59,9 +62,6 @@ export default defineConfig({
   root: WEBSITE_DIR,
   base: './',
   plugins: [react(), brandAssetsDevPlugin(), htmlPlaceholderFallbackPlugin()],
-  define: {
-    __APP_VERSION__: JSON.stringify(APP_VERSION),
-  },
   server: {
     fs: {
       allow: [ROOT_DIR],

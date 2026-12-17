@@ -1,14 +1,14 @@
 import React from 'react';
 import { createRoot } from 'react-dom/client';
 import { LandingApp } from './LandingApp';
+import { APP_VERSION } from './data/site-content';
 import { useSiteTheme } from './useSiteTheme';
 import './styles/landing.css';
 
 function Root(): React.JSX.Element {
   const { theme, toggleTheme } = useSiteTheme();
-  const appVersion = typeof __APP_VERSION__ === 'string' ? __APP_VERSION__ : '0.7.2';
 
-  return <LandingApp theme={theme} onToggleTheme={toggleTheme} version={appVersion} />;
+  return <LandingApp theme={theme} onToggleTheme={toggleTheme} version={APP_VERSION} />;
 }
 
 const mountEl = document.getElementById('root');

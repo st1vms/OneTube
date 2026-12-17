@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { DISCORD_URL, LOCAL_PRIVACY_PAGE_HREF, REPO_URL } from '../data/site-content';
+import { APP_VERSION, DISCORD_URL, LOCAL_PRIVACY_PAGE_HREF, REPO_URL } from '../data/site-content';
 import { GetForChromeButton } from './GetForChromeButton';
 import { DiscordIcon, GitHubIcon, MenuIcon, MoonIcon, SunIcon } from './Icons';
 
@@ -14,7 +14,7 @@ export function Navbar({
   theme,
   onToggleTheme,
   variant = 'landing',
-  version = '0.7.2',
+  version = APP_VERSION,
 }: NavbarProps): React.JSX.Element {
   const [mobileOpen, setMobileOpen] = useState(false);
 

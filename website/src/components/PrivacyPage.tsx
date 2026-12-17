@@ -1,6 +1,6 @@
 import React, { useMemo } from 'react';
 import privacyPolicyMarkdown from '../../../PRIVACY_POLICY.md?raw';
-import { PRIVACY_POLICY_URL, REPO_URL, TERMS_OF_USE_URL } from '../data/site-content';
+import { APP_VERSION, PRIVACY_POLICY_URL, REPO_URL, TERMS_OF_USE_URL } from '../data/site-content';
 import { Footer } from './Footer';
 import { Navbar } from './Navbar';
 
@@ -137,7 +137,7 @@ export interface PrivacyPageProps {
 export function PrivacyPage({
   theme,
   onToggleTheme,
-  version = '0.7.2',
+  version = APP_VERSION,
 }: PrivacyPageProps): React.JSX.Element {
   const { blocks, toc } = useMemo(() => parsePrivacyMarkdown(privacyPolicyMarkdown), []);
 

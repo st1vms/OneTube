@@ -10,8 +10,10 @@ import {
 } from '../../../src/shared/legal';
 import { MODEL_CATALOG } from '../../../src/shared/model-catalog';
 import type { ModelPackId } from '../../../src/shared/types';
+import { APP_VERSION } from '../../../src/shared/version';
 
 export {
+  APP_VERSION,
   GEMMA_PROHIBITED_USE_URL,
   GEMMA_REQUIRED_NOTICE,
   GEMMA_TERMS_URL,
