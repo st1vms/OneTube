@@ -50,7 +50,7 @@ export function InstallSection(): React.JSX.Element {
 
         <div className="install-grid">
           <article className="install-card">
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10 }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
               <h3 className="bento-title">Prebuilt GitHub Releases</h3>
               <span className="pill pill-accent">CWS Slim &amp; Bundled</span>
             </div>

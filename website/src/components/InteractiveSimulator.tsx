@@ -916,7 +916,7 @@ export function InteractiveSimulator(): React.JSX.Element {
                   <div
                     className={`yt-watch-video-canvas accent-${activeWatchItem.video.thumbGradient}${activeWatchBlockRule ? ' is-blurred' : ''}`}
                   >
-                    <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8 }}>
+                    <div className="yt-watch-canvas-top">
                       <span className="pill pill-accent">/watch Playback Monitor</span>
                       <span className="pill pill-success">0.5 FPS · In-Memory Only</span>
                     </div>

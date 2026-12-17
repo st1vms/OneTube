@@ -160,7 +160,7 @@ export function PrivacyPage({
             ))}
           </ul>
 
-          <div style={{ marginTop: 18, display: 'flex', flexDirection: 'column', gap: 8 }}>
+          <div className="privacy-toc-actions">
             <a
               href={PRIVACY_POLICY_URL}
               target="_blank"

@@ -438,4 +438,24 @@ describe('Picalu Landing Page & Gated Deployment', () => {
     expect(deployWorkflow).toContain('actions/deploy-pages@v5');
     expect(deployWorkflow).toContain('include-hidden-files: true');
   });
+
+  it('enforces mobile-safe responsive CSS invariants without horizontal overflow or overlay clipping', () => {
+    const css = readWorkspaceFile('website/src/styles/landing.css');
+
+    // Single-column @media grids use minmax(0, 1fr) instead of bare 1fr to prevent track blowout
+    const mediaSection = css.slice(css.indexOf('@media (max-width: 1024px)'));
+    expect(mediaSection).not.toMatch(/grid-template-columns:\s*1fr\s*;/);
+    expect(mediaSection).toContain('grid-template-columns: minmax(0, 1fr);');
+
+    // Mobile Shorts layout stacks reel + action rail and uses fluid reel width
+    expect(css).toContain('flex-direction: column;');
+    expect(css).toContain('width: min(100%, 280px);');
+
+    // Watch Monitor overlays share a CSS grid cell so the dialog never clips on small viewports
+    expect(css).toMatch(/\.yt-watch-player-shell\s*\{[^}]*display:\s*grid;/);
+    expect(css).toMatch(/\.yt-watch-overlay\s*\{[^}]*grid-area:\s*1\s*\/\s*1;/);
+
+    // Privacy article wraps long URLs cleanly on narrow screens
+    expect(css).toMatch(/\.privacy-article\s+a\s*\{[^}]*overflow-wrap:\s*anywhere;/);
+  });
 });

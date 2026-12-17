@@ -73,7 +73,7 @@ export function PrivacySection(): React.JSX.Element {
         </div>
 
         <div className="privacy-cta-bar">
-          <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+          <div className="privacy-cta-copy">
             <div className="bento-icon">
               <ShieldIcon size={20} />
             </div>
@@ -88,7 +88,7 @@ export function PrivacySection(): React.JSX.Element {
             </div>
           </div>
 
-          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10 }}>
+          <div className="privacy-cta-actions">
             <a href={LOCAL_PRIVACY_PAGE_HREF} className="btn btn-primary btn-sm">
               Read Privacy Policy
             </a>
