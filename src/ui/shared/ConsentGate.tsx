@@ -51,7 +51,7 @@ export function ConsentGate({
               </div>
             </div>
             <div className="consent-header-meta">
-              <LanguageSelect compact onChanged={onLanguageChange} />
+              <LanguageSelect compact placement="down" onChanged={onLanguageChange} />
               <span className="badge badge-neutral" style={{ fontSize: 11 }}>
                 v{APP_VERSION}
               </span>

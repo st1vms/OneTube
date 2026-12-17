@@ -425,11 +425,27 @@ export function PopupApp(): React.JSX.Element {
   const hasProvider = useHasI18nProvider();
   const [snapshot, setSnapshot] = useState<UiSnapshotResponse | null>(null);
   const [localPref, setLocalPref] = useState<LocalePreference | undefined>(undefined);
+  const lastServerLangRef = useRef<LocalePreference | undefined>(undefined);
+  const lastLocalWriteAtRef = useRef(0);
+
+  const handleLocalLanguageChange = useCallback((next: LocalePreference) => {
+    lastLocalWriteAtRef.current = Date.now();
+    lastServerLangRef.current = next;
+    setLocalPref(next);
+  }, []);
 
   const refresh = useCallback(async () => {
     try {
       const data = await fetchUiSnapshot();
       setSnapshot(data);
+      const serverLang = data.settings.language;
+      if (
+        serverLang !== lastServerLangRef.current &&
+        Date.now() - lastLocalWriteAtRef.current > 2500
+      ) {
+        lastServerLangRef.current = serverLang;
+        setLocalPref(serverLang);
+      }
     } catch {
       // Extension background initializing
     }
@@ -443,7 +459,7 @@ export function PopupApp(): React.JSX.Element {
         snapshot={snapshot}
         setSnapshot={setSnapshot}
         refresh={refresh}
-        onLanguageChange={(next) => setLocalPref(next)}
+        onLanguageChange={handleLocalLanguageChange}
       />
     );
   }
@@ -452,13 +468,13 @@ export function PopupApp(): React.JSX.Element {
     <I18nProvider
       namespaces={POPUP_NAMESPACES}
       preference={effectivePref}
-      onPreferenceChange={(next) => setLocalPref(next)}
+      onPreferenceChange={handleLocalLanguageChange}
     >
       <PopupAppInner
         snapshot={snapshot}
         setSnapshot={setSnapshot}
         refresh={refresh}
-        onLanguageChange={(next) => setLocalPref(next)}
+        onLanguageChange={handleLocalLanguageChange}
       />
     </I18nProvider>
   );
@@ -1742,6 +1758,7 @@ function PopupAppInner({
         <div className="popup-footer-meta">
           <LanguageSelect
             compact
+            placement="up"
             className="lang-select--popup"
             onChanged={async (next) => {
               onLanguageChange(next);

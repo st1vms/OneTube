@@ -13,6 +13,8 @@ import { SmartAiShowcase } from './components/SmartAiShowcase';
 import { detectInitialSiteLocale } from './useSiteLocale';
 import { useWebsiteI18n } from './useWebsiteI18n';
 
+const WEBSITE_NAMESPACES = ['common', 'website'] as const;
+
 export interface LandingAppProps {
   theme: 'dark' | 'light';
   onToggleTheme: () => void;
@@ -61,7 +63,7 @@ export function LandingApp({
 
   return (
     <I18nProvider
-      namespaces={['common', 'website']}
+      namespaces={WEBSITE_NAMESPACES}
       preference={forcedLocale ?? siteLocale}
       forcedLocale={forcedLocale}
       storageKey={SITE_LANG_STORAGE_KEY}

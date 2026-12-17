@@ -1,4 +1,5 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
+import { LocaleFlag } from '../../../src/shared/i18n/LocaleFlag';
 import {
   SUPPORTED_LOCALES,
   SupportedLocale,
@@ -32,11 +33,34 @@ export function Navbar({
 }: NavbarProps): React.JSX.Element {
   const { locale, t, setLocale } = useWebsiteI18n();
   const [mobileOpen, setMobileOpen] = useState(false);
+  const [langOpen, setLangOpen] = useState(false);
   const [suggestedLocale, setSuggestedLocale] = useState<SupportedLocale | null>(null);
+  const langPickerRef = useRef<HTMLDivElement>(null);
+  const activeMeta = getLocaleMeta(locale);
 
   useEffect(() => {
     setSuggestedLocale(getBrowserSuggestedLocale(locale));
   }, [locale]);
+
+  useEffect(() => {
+    if (!langOpen) return;
+    const handlePointerDown = (e: MouseEvent) => {
+      if (langPickerRef.current && !langPickerRef.current.contains(e.target as Node)) {
+        setLangOpen(false);
+      }
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setLangOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handlePointerDown);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handlePointerDown);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [langOpen]);
 
   const homeHref = getLocalizedHref(locale, 'index');
   const privacyHref = getLocalizedHref(locale, 'privacy');
@@ -51,6 +75,7 @@ export function Navbar({
 
   const handleLanguageChange = (nextRaw: string) => {
     if (!isSupportedLocale(nextRaw)) return;
+    setLangOpen(false);
     setSuggestedLocale(null);
     persistAndNavigateSiteLocale(nextRaw, variant === 'privacy' ? 'privacy' : 'index', setLocale);
   };
@@ -65,7 +90,7 @@ export function Navbar({
   return (
     <header className="navbar">
       {suggestedMeta && (
-        <div className="lang-suggest-banner" role="region" aria-label={t('lang.label')}>
+        <div className="lang-suggest-banner" role="region" aria-label={t('language.label')}>
           <div className="container lang-suggest-inner">
             <span>{t('nav.langSuggest', { language: suggestedMeta.nativeLabel })}</span>
             <div className="lang-suggest-actions">
@@ -127,19 +152,48 @@ export function Navbar({
         </nav>
 
         <div className="nav-actions">
-          <select
-            className="site-lang-select"
-            aria-label={t('lang.label')}
-            title={t('lang.label')}
-            value={locale}
-            onChange={(e) => handleLanguageChange(e.target.value)}
-          >
-            {SUPPORTED_LOCALES.map((loc) => (
-              <option key={loc.code} value={loc.code}>
-                {loc.nativeLabel}
-              </option>
-            ))}
-          </select>
+          <div ref={langPickerRef} className="site-lang-picker">
+            <button
+              type="button"
+              className="icon-btn site-lang-trigger"
+              aria-haspopup="listbox"
+              aria-expanded={langOpen}
+              aria-label={`${t('language.selectAria')}: ${activeMeta.nativeLabel} (${activeMeta.shortLabel})`}
+              title={`${t('language.label')}: ${activeMeta.nativeLabel} (${activeMeta.shortLabel})`}
+              onClick={() => setLangOpen((prev) => !prev)}
+            >
+              <LocaleFlag locale={locale} width={18} height={13} />
+              <span className="site-lang-code">{activeMeta.shortLabel}</span>
+            </button>
+
+            {langOpen && (
+              <div
+                className="site-lang-menu"
+                role="listbox"
+                aria-label={t('language.selectAria')}
+              >
+                {SUPPORTED_LOCALES.map((loc) => {
+                  const selected = loc.code === locale;
+                  return (
+                    <button
+                      key={loc.code}
+                      type="button"
+                      role="option"
+                      data-value={loc.code}
+                      aria-selected={selected}
+                      className={`site-lang-option${selected ? ' is-active' : ''}`}
+                      onClick={() => handleLanguageChange(loc.code)}
+                    >
+                      <LocaleFlag locale={loc.code} width={18} height={13} />
+                      <span className="site-lang-option-label">{loc.nativeLabel}</span>
+                      <span className="site-lang-option-code">{loc.shortLabel}</span>
+                      {selected && <span aria-hidden="true">✓</span>}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
 
           <button
             type="button"

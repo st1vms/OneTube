@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import type { LocalePreference } from '../../shared/i18n/locales';
 import { I18nProvider, useHasI18nProvider, useI18n } from '../../shared/i18n/react';
 import {
@@ -51,11 +51,27 @@ export function DashboardApp(): React.JSX.Element {
   const hasProvider = useHasI18nProvider();
   const [snapshot, setSnapshot] = useState<UiSnapshotResponse | null>(null);
   const [localPref, setLocalPref] = useState<LocalePreference | undefined>(undefined);
+  const lastServerLangRef = useRef<LocalePreference | undefined>(undefined);
+  const lastLocalWriteAtRef = useRef(0);
+
+  const handleLocalLanguageChange = useCallback((next: LocalePreference) => {
+    lastLocalWriteAtRef.current = Date.now();
+    lastServerLangRef.current = next;
+    setLocalPref(next);
+  }, []);
 
   const refresh = useCallback(async () => {
     try {
       const data = await fetchUiSnapshot();
       setSnapshot(data);
+      const serverLang = data.settings.language;
+      if (
+        serverLang !== lastServerLangRef.current &&
+        Date.now() - lastLocalWriteAtRef.current > 2500
+      ) {
+        lastServerLangRef.current = serverLang;
+        setLocalPref(serverLang);
+      }
     } catch {
       // Extension background initializing
     }
@@ -68,7 +84,7 @@ export function DashboardApp(): React.JSX.Element {
       <DashboardAppInner
         snapshot={snapshot}
         refresh={refresh}
-        onLanguageChange={(next) => setLocalPref(next)}
+        onLanguageChange={handleLocalLanguageChange}
       />
     );
   }
@@ -77,12 +93,12 @@ export function DashboardApp(): React.JSX.Element {
     <I18nProvider
       namespaces={DASHBOARD_NAMESPACES}
       preference={effectivePref}
-      onPreferenceChange={(next) => setLocalPref(next)}
+      onPreferenceChange={handleLocalLanguageChange}
     >
       <DashboardAppInner
         snapshot={snapshot}
         refresh={refresh}
-        onLanguageChange={(next) => setLocalPref(next)}
+        onLanguageChange={handleLocalLanguageChange}
       />
     </I18nProvider>
   );
@@ -250,6 +266,15 @@ function DashboardAppInner({
               >
                 v{APP_VERSION}
               </span>
+              <LanguageSelect
+                compact
+                placement="down"
+                className="lang-picker--dash"
+                onChanged={async (next) => {
+                  onLanguageChange(next);
+                  await refresh();
+                }}
+              />
               <button
                 type="button"
                 className="btn btn-sm btn-ghost btn-icon"
@@ -379,26 +404,6 @@ function DashboardAppInner({
               </div>
             </div>
           )}
-
-          <div
-            className="card-soft"
-            style={{
-              padding: '9px 12px',
-              display: 'flex',
-              justifyContent: 'space-between',
-              alignItems: 'center',
-              gap: 8,
-            }}
-          >
-            <span style={{ fontWeight: 600, fontSize: 12 }}>{t('language.label')}</span>
-            <LanguageSelect
-              compact
-              onChanged={async (next) => {
-                onLanguageChange(next);
-                await refresh();
-              }}
-            />
-          </div>
 
           <div
             className="card-soft"

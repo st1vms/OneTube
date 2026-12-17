@@ -39,13 +39,10 @@ const EN_CATALOGS: Record<I18nNamespace, LocaleDictionary> = {
 
 type JsonModuleLoader = () => Promise<{ default: LocaleDictionary }>;
 
-const GLOB_LOADERS: Record<string, JsonModuleLoader> =
-  typeof import.meta !== 'undefined' && typeof import.meta.glob === 'function'
-    ? (import.meta.glob([
-        './catalogs/*/{common,popup,dashboard,guide,content,website}.json',
-        '!./catalogs/en/*.json',
-      ]) as Record<string, JsonModuleLoader>)
-    : {};
+const GLOB_LOADERS: Record<string, JsonModuleLoader> = import.meta.glob([
+  './catalogs/*/{common,popup,dashboard,guide,content,website}.json',
+  '!./catalogs/en/*.json',
+]) as Record<string, JsonModuleLoader>;
 
 const loadedCache = new Map<string, LocaleDictionary>();
 const inFlightCache = new Map<string, Promise<LocaleDictionary>>();

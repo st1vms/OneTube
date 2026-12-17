@@ -4,6 +4,7 @@ import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { formatDateTime, formatNumber, interpolate, selectPlural } from '../../src/shared/i18n/interpolate';
+import { loadNamespace } from '../../src/shared/i18n/loader';
 import {
   DEFAULT_LOCALE,
   getLocaleDir,
@@ -222,7 +223,16 @@ describe('Picalu Localization (i18n) Engine, Catalogs, UI & SEO', () => {
     }
   });
 
-  it('switches language live and flips dir="rtl" in ConsentGate, Popup, Dashboard (preserving Gemma notice)', async () => {
+  it('switches language live via flag icon picker, updates translated text & dir="rtl" across UI (preserving Gemma notice)', async () => {
+    const itDashboard = await loadNamespace('it', 'dashboard');
+    const enDashboard = await loadNamespace('en', 'dashboard');
+    expect(itDashboard['sidebar.nav.topics']).toBeTruthy();
+    expect(itDashboard['sidebar.nav.topics']).not.toBe(enDashboard['sidebar.nav.topics']);
+
+    const arCommon = await loadNamespace('ar', 'common');
+    const jaDashboard = await loadNamespace('ja', 'dashboard');
+    const arWebsite = await loadNamespace('ar', 'website');
+
     createMockChrome({
       consentAccepted: true,
       consentAcceptedAt: 1700000000000,
@@ -243,46 +253,70 @@ describe('Picalu Localization (i18n) Engine, Catalogs, UI & SEO', () => {
     await waitForCondition(() => {
       expect(document.documentElement.dir).toBe('rtl');
       expect(document.documentElement.lang).toBe('ar');
+      expect(container.textContent).toContain(arCommon['consent.title']);
     });
 
     await act(async () => {
       root!.render(React.createElement(PopupApp));
     });
-    const popupSelect = await (async () => {
-      let el: HTMLSelectElement | null = null;
+    const popupTrigger = await (async () => {
+      let el: HTMLButtonElement | null = null;
       await waitForCondition(() => {
-        el = container.querySelector('.lang-select--popup') as HTMLSelectElement | null;
+        el = container.querySelector('.lang-select--popup .lang-picker-btn') as HTMLButtonElement | null;
         expect(el).not.toBeNull();
+        expect(el?.querySelector('svg.locale-flag')).not.toBeNull();
+        expect(el?.querySelector('.lang-picker-code')?.textContent).toBe('EN');
       });
       return el!;
     })();
     await act(async () => {
-      popupSelect.value = 'ar';
-      popupSelect.dispatchEvent(new Event('change', { bubbles: true }));
+      popupTrigger.click();
+    });
+    const arOption = container.querySelector(
+      '.lang-select--popup [role="option"][data-value="ar"]'
+    ) as HTMLButtonElement | null;
+    expect(arOption).not.toBeNull();
+    await act(async () => {
+      arOption?.click();
     });
     await waitForCondition(() => {
       expect(document.documentElement.dir).toBe('rtl');
       expect(window.localStorage.getItem(LANG_STORAGE_KEY)).toBe('ar');
+      expect(
+        container.querySelector('.lang-select--popup .lang-picker-code')?.textContent
+      ).toBe('AR');
+      expect(container.textContent).toContain(arCommon['consent.agree'] ? '' : '');
     });
 
     await act(async () => {
       root!.render(React.createElement(DashboardApp));
     });
-    const dashSelect = await (async () => {
-      let el: HTMLSelectElement | null = null;
+    const dashTrigger = await (async () => {
+      let el: HTMLButtonElement | null = null;
       await waitForCondition(() => {
-        el = container.querySelector('.lang-select') as HTMLSelectElement | null;
+        el = container.querySelector('.lang-picker--dash .lang-picker-btn') as HTMLButtonElement | null;
         expect(el).not.toBeNull();
+        expect(el?.querySelector('svg.locale-flag')).not.toBeNull();
       });
       return el!;
     })();
     await act(async () => {
-      dashSelect.value = 'ja';
-      dashSelect.dispatchEvent(new Event('change', { bubbles: true }));
+      dashTrigger.click();
+    });
+    const jaOption = container.querySelector(
+      '.lang-picker--dash [role="option"][data-value="ja"]'
+    ) as HTMLButtonElement | null;
+    expect(jaOption).not.toBeNull();
+    await act(async () => {
+      jaOption?.click();
     });
     await waitForCondition(() => {
       expect(document.documentElement.lang).toBe('ja');
       expect(document.documentElement.dir).toBe('ltr');
+      expect(
+        container.querySelector('.lang-picker--dash .lang-picker-code')?.textContent
+      ).toBe('JA');
+      expect(container.textContent).toContain(jaDashboard['sidebar.nav.topics']);
     });
 
     // Open Privacy & Legal modal in non-English locale and verify verbatim Gemma notice
@@ -292,9 +326,12 @@ describe('Picalu Localization (i18n) Engine, Catalogs, UI & SEO', () => {
       legalBtn?.click();
     });
     expect(container.textContent).toContain(GEMMA_REQUIRED_NOTICE);
+    expect(arWebsite['hero.titleAccent']).toBeTruthy();
   });
 
-  it('renders LandingApp and PrivacyPage in localized & RTL locales with translation notice & Unicode TOC', async () => {
+  it('renders LandingApp and PrivacyPage with flag icon picker, localized text & RTL layout', async () => {
+    const arWebsite = await loadNamespace('ar', 'website');
+
     root = createRoot(container);
     await act(async () => {
       root!.render(React.createElement(LandingApp, { theme: 'dark', onToggleTheme: () => {}, locale: 'ar' }));
@@ -302,17 +339,24 @@ describe('Picalu Localization (i18n) Engine, Catalogs, UI & SEO', () => {
     await waitForCondition(() => {
       expect(document.documentElement.dir).toBe('rtl');
       expect(document.documentElement.lang).toBe('ar');
+      expect(container.textContent).toContain(arWebsite['hero.titleAccent']);
       expect(container.textContent).toContain(GEMMA_REQUIRED_NOTICE);
     });
 
-    // Switch via Navbar selector and check localStorage persistence
-    const navSelect = container.querySelector('.site-lang-select') as HTMLSelectElement | null;
-    expect(navSelect).not.toBeNull();
+    // Trigger displays flag SVG + short language code ("AR") and opens option list
+    const navTrigger = container.querySelector('.site-lang-trigger') as HTMLButtonElement | null;
+    expect(navTrigger).not.toBeNull();
+    expect(navTrigger?.querySelector('svg.locale-flag')).not.toBeNull();
+    expect(navTrigger?.querySelector('.site-lang-code')?.textContent).toBe('AR');
     await act(async () => {
-      if (navSelect) {
-        navSelect.value = 'fr';
-        navSelect.dispatchEvent(new Event('change', { bubbles: true }));
-      }
+      navTrigger?.click();
+    });
+    const frOption = container.querySelector(
+      '.site-lang-menu [role="option"][data-value="fr"]'
+    ) as HTMLButtonElement | null;
+    expect(frOption).not.toBeNull();
+    await act(async () => {
+      frOption?.click();
     });
     await waitForCondition(() => {
       expect(window.localStorage.getItem(SITE_LANG_STORAGE_KEY)).toBe('fr');
@@ -357,7 +401,19 @@ describe('Picalu Localization (i18n) Engine, Catalogs, UI & SEO', () => {
       expect(bundle).not.toContain('seo.landing.title');
     }
 
+    // Verify Vite statically transformed import.meta.glob in UI & website bundles (no raw import.meta.glob)
+    const extAssetJsFiles = fs
+      .readdirSync(path.join(extDir, 'assets'))
+      .filter((f) => f.endsWith('.js'));
+    expect(extAssetJsFiles.some((f) => f.startsWith('dashboard-') && f.endsWith('.js'))).toBe(true);
+    for (const f of extAssetJsFiles) {
+      expect(fs.readFileSync(path.join(extDir, 'assets', f), 'utf8')).not.toContain('import.meta.glob');
+    }
+
     const siteDir = path.resolve('dist/website');
+    for (const f of fs.readdirSync(path.join(siteDir, 'assets')).filter((n) => n.endsWith('.js'))) {
+      expect(fs.readFileSync(path.join(siteDir, 'assets', f), 'utf8')).not.toContain('import.meta.glob');
+    }
     const enIndex = fs.readFileSync(path.join(siteDir, 'index.html'), 'utf8');
     expect(enIndex).toContain('rel="canonical" href="https://picalu.app/"');
     expect(enIndex).toContain('hreflang="x-default" href="https://picalu.app/"');

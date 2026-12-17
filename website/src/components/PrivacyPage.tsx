@@ -8,6 +8,8 @@ import { useWebsiteI18n } from '../useWebsiteI18n';
 import { Footer } from './Footer';
 import { Navbar } from './Navbar';
 
+const WEBSITE_NAMESPACES = ['common', 'website'] as const;
+
 const LOCALIZED_PRIVACY_LOADERS = import.meta.glob('../../../docs/privacy/PRIVACY_POLICY.*.md', {
   query: '?raw',
   import: 'default',
@@ -289,7 +291,7 @@ export function PrivacyPage({
 
   return (
     <I18nProvider
-      namespaces={['common', 'website']}
+      namespaces={WEBSITE_NAMESPACES}
       preference={forcedLocale ?? siteLocale}
       forcedLocale={forcedLocale}
       storageKey={SITE_LANG_STORAGE_KEY}

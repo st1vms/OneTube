@@ -3,6 +3,7 @@ export type TextDirection = 'ltr' | 'rtl';
 export interface LocaleMeta {
   code: string;
   chromeLocale: string;
+  shortLabel: string;
   nativeLabel: string;
   englishName: string;
   dir: TextDirection;
@@ -10,27 +11,27 @@ export interface LocaleMeta {
 }
 
 export const SUPPORTED_LOCALES = [
-  { code: 'en', chromeLocale: 'en', nativeLabel: 'English', englishName: 'English', dir: 'ltr', ogLocale: 'en_US' },
-  { code: 'es', chromeLocale: 'es', nativeLabel: 'Español', englishName: 'Spanish', dir: 'ltr', ogLocale: 'es_ES' },
-  { code: 'pt-BR', chromeLocale: 'pt_BR', nativeLabel: 'Português (Brasil)', englishName: 'Portuguese (Brazil)', dir: 'ltr', ogLocale: 'pt_BR' },
-  { code: 'pt-PT', chromeLocale: 'pt_PT', nativeLabel: 'Português (Portugal)', englishName: 'Portuguese (Portugal)', dir: 'ltr', ogLocale: 'pt_PT' },
-  { code: 'fr', chromeLocale: 'fr', nativeLabel: 'Français', englishName: 'French', dir: 'ltr', ogLocale: 'fr_FR' },
-  { code: 'de', chromeLocale: 'de', nativeLabel: 'Deutsch', englishName: 'German', dir: 'ltr', ogLocale: 'de_DE' },
-  { code: 'it', chromeLocale: 'it', nativeLabel: 'Italiano', englishName: 'Italian', dir: 'ltr', ogLocale: 'it_IT' },
-  { code: 'nl', chromeLocale: 'nl', nativeLabel: 'Nederlands', englishName: 'Dutch', dir: 'ltr', ogLocale: 'nl_NL' },
-  { code: 'pl', chromeLocale: 'pl', nativeLabel: 'Polski', englishName: 'Polish', dir: 'ltr', ogLocale: 'pl_PL' },
-  { code: 'tr', chromeLocale: 'tr', nativeLabel: 'Türkçe', englishName: 'Turkish', dir: 'ltr', ogLocale: 'tr_TR' },
-  { code: 'ru', chromeLocale: 'ru', nativeLabel: 'Русский', englishName: 'Russian', dir: 'ltr', ogLocale: 'ru_RU' },
-  { code: 'uk', chromeLocale: 'uk', nativeLabel: 'Українська', englishName: 'Ukrainian', dir: 'ltr', ogLocale: 'uk_UA' },
-  { code: 'ja', chromeLocale: 'ja', nativeLabel: '日本語', englishName: 'Japanese', dir: 'ltr', ogLocale: 'ja_JP' },
-  { code: 'ko', chromeLocale: 'ko', nativeLabel: '한국어', englishName: 'Korean', dir: 'ltr', ogLocale: 'ko_KR' },
-  { code: 'zh-CN', chromeLocale: 'zh_CN', nativeLabel: '简体中文', englishName: 'Chinese (Simplified)', dir: 'ltr', ogLocale: 'zh_CN' },
-  { code: 'zh-TW', chromeLocale: 'zh_TW', nativeLabel: '繁體中文', englishName: 'Chinese (Traditional)', dir: 'ltr', ogLocale: 'zh_TW' },
-  { code: 'vi', chromeLocale: 'vi', nativeLabel: 'Tiếng Việt', englishName: 'Vietnamese', dir: 'ltr', ogLocale: 'vi_VN' },
-  { code: 'id', chromeLocale: 'id', nativeLabel: 'Bahasa Indonesia', englishName: 'Indonesian', dir: 'ltr', ogLocale: 'id_ID' },
-  { code: 'hi', chromeLocale: 'hi', nativeLabel: 'हिन्दी', englishName: 'Hindi', dir: 'ltr', ogLocale: 'hi_IN' },
-  { code: 'ar', chromeLocale: 'ar', nativeLabel: 'العربية', englishName: 'Arabic', dir: 'rtl', ogLocale: 'ar_AR' },
-  { code: 'he', chromeLocale: 'he', nativeLabel: 'עברית', englishName: 'Hebrew', dir: 'rtl', ogLocale: 'he_IL' },
+  { code: 'en', chromeLocale: 'en', shortLabel: 'EN', nativeLabel: 'English', englishName: 'English', dir: 'ltr', ogLocale: 'en_US' },
+  { code: 'es', chromeLocale: 'es', shortLabel: 'ES', nativeLabel: 'Español', englishName: 'Spanish', dir: 'ltr', ogLocale: 'es_ES' },
+  { code: 'pt-BR', chromeLocale: 'pt_BR', shortLabel: 'PT-BR', nativeLabel: 'Português (Brasil)', englishName: 'Portuguese (Brazil)', dir: 'ltr', ogLocale: 'pt_BR' },
+  { code: 'pt-PT', chromeLocale: 'pt_PT', shortLabel: 'PT-PT', nativeLabel: 'Português (Portugal)', englishName: 'Portuguese (Portugal)', dir: 'ltr', ogLocale: 'pt_PT' },
+  { code: 'fr', chromeLocale: 'fr', shortLabel: 'FR', nativeLabel: 'Français', englishName: 'French', dir: 'ltr', ogLocale: 'fr_FR' },
+  { code: 'de', chromeLocale: 'de', shortLabel: 'DE', nativeLabel: 'Deutsch', englishName: 'German', dir: 'ltr', ogLocale: 'de_DE' },
+  { code: 'it', chromeLocale: 'it', shortLabel: 'IT', nativeLabel: 'Italiano', englishName: 'Italian', dir: 'ltr', ogLocale: 'it_IT' },
+  { code: 'nl', chromeLocale: 'nl', shortLabel: 'NL', nativeLabel: 'Nederlands', englishName: 'Dutch', dir: 'ltr', ogLocale: 'nl_NL' },
+  { code: 'pl', chromeLocale: 'pl', shortLabel: 'PL', nativeLabel: 'Polski', englishName: 'Polish', dir: 'ltr', ogLocale: 'pl_PL' },
+  { code: 'tr', chromeLocale: 'tr', shortLabel: 'TR', nativeLabel: 'Türkçe', englishName: 'Turkish', dir: 'ltr', ogLocale: 'tr_TR' },
+  { code: 'ru', chromeLocale: 'ru', shortLabel: 'RU', nativeLabel: 'Русский', englishName: 'Russian', dir: 'ltr', ogLocale: 'ru_RU' },
+  { code: 'uk', chromeLocale: 'uk', shortLabel: 'UK', nativeLabel: 'Українська', englishName: 'Ukrainian', dir: 'ltr', ogLocale: 'uk_UA' },
+  { code: 'ja', chromeLocale: 'ja', shortLabel: 'JA', nativeLabel: '日本語', englishName: 'Japanese', dir: 'ltr', ogLocale: 'ja_JP' },
+  { code: 'ko', chromeLocale: 'ko', shortLabel: 'KO', nativeLabel: '한국어', englishName: 'Korean', dir: 'ltr', ogLocale: 'ko_KR' },
+  { code: 'zh-CN', chromeLocale: 'zh_CN', shortLabel: 'ZH-CN', nativeLabel: '简体中文', englishName: 'Chinese (Simplified)', dir: 'ltr', ogLocale: 'zh_CN' },
+  { code: 'zh-TW', chromeLocale: 'zh_TW', shortLabel: 'ZH-TW', nativeLabel: '繁體中文', englishName: 'Chinese (Traditional)', dir: 'ltr', ogLocale: 'zh_TW' },
+  { code: 'vi', chromeLocale: 'vi', shortLabel: 'VI', nativeLabel: 'Tiếng Việt', englishName: 'Vietnamese', dir: 'ltr', ogLocale: 'vi_VN' },
+  { code: 'id', chromeLocale: 'id', shortLabel: 'ID', nativeLabel: 'Bahasa Indonesia', englishName: 'Indonesian', dir: 'ltr', ogLocale: 'id_ID' },
+  { code: 'hi', chromeLocale: 'hi', shortLabel: 'HI', nativeLabel: 'हिन्दी', englishName: 'Hindi', dir: 'ltr', ogLocale: 'hi_IN' },
+  { code: 'ar', chromeLocale: 'ar', shortLabel: 'AR', nativeLabel: 'العربية', englishName: 'Arabic', dir: 'rtl', ogLocale: 'ar_AR' },
+  { code: 'he', chromeLocale: 'he', shortLabel: 'HE', nativeLabel: 'עברית', englishName: 'Hebrew', dir: 'rtl', ogLocale: 'he_IL' },
 ] as const satisfies readonly LocaleMeta[];
 
 export type SupportedLocale = (typeof SUPPORTED_LOCALES)[number]['code'];
