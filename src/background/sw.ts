@@ -3189,6 +3189,7 @@ async function handleContentMessage(tabId: number, msg: ContentToSwMessage): Pro
       ) {
         break;
       }
+      const surface = msg.surface ?? 'shorts';
       const adKey = `${tabId}:${msg.videoId}:${SHORTS_AD_RULE_ID}`;
       if (loggedSessionEvents.has(adKey)) break;
       loggedSessionEvents.add(adKey);
@@ -3201,9 +3202,9 @@ async function handleContentMessage(tabId: number, msg: ContentToSwMessage): Pro
       queueActivityLog({
         timestamp: Date.now(),
         videoId: msg.videoId,
-        title: msg.title || 'Sponsored Short',
+        title: msg.title || (surface === 'shorts' ? 'Sponsored Short' : 'Sponsored Video'),
         channelName: msg.channelName || 'Sponsored',
-        surface: 'shorts',
+        surface,
         action: 'blocked',
         ruleId: SHORTS_AD_RULE_ID,
         ruleName: SHORTS_AD_RULE_NAME,
@@ -3211,12 +3212,19 @@ async function handleContentMessage(tabId: number, msg: ContentToSwMessage): Pro
         matchSource: 'shorts_ad',
         score: 1,
       });
-      swDiag.log('dom', 'info', 'shorts_ad_blocked', 'Blocked sponsored Short via Hide Ads in Shorts', {
-        tabId,
-        videoId: msg.videoId,
-        ...(msg.reason ? { reason: msg.reason } : {}),
-        ...(typeof msg.isCow === 'boolean' ? { isCow: msg.isCow } : {}),
-      });
+      swDiag.log(
+        'dom',
+        'info',
+        'shorts_ad_blocked',
+        `Blocked sponsored ${surface === 'shorts' ? 'Short' : 'video'} via Hide Sponsored Videos`,
+        {
+          tabId,
+          videoId: msg.videoId,
+          surface,
+          ...(msg.reason ? { reason: msg.reason } : {}),
+          ...(typeof msg.isCow === 'boolean' ? { isCow: msg.isCow } : {}),
+        }
+      );
       if (loggedSessionEvents.size > 4000) {
         loggedSessionEvents.clear();
       }

@@ -33,6 +33,19 @@ export const YT_SELECTORS = {
     'ytm-shorts-lockup-view-model',
     'ytd-reel-item-renderer',
   ].join(', '),
+  feedSponsoredCards: [
+    'ytd-rich-item-renderer',
+    'ytd-ad-slot-renderer',
+    'ytd-in-feed-ad-layout-renderer',
+    'ytd-promoted-video-renderer',
+    'ytd-promoted-sparkles-web-renderer',
+    'ytd-display-ad-renderer',
+    'ytd-search-pyv-renderer',
+    'ytd-video-renderer',
+    'yt-lockup-view-model',
+    'ytm-shorts-lockup-view-model',
+    'ytd-reel-item-renderer',
+  ].join(', '),
 
   sidebarContainer: '#related ytd-watch-next-secondary-results-renderer, #related',
   sidebarItemsRoot: '#related #items, ytd-watch-next-secondary-results-renderer #items',
@@ -53,6 +66,26 @@ export const YT_SELECTORS = {
     'ytd-watch-next-secondary-results-renderer ytd-video-renderer',
     'ytd-watch-next-secondary-results-renderer ytm-shorts-lockup-view-model',
     'ytd-watch-next-secondary-results-renderer ytd-reel-item-renderer',
+  ].join(', '),
+  sidebarSponsoredCards: [
+    '#related ytd-ad-slot-renderer',
+    '#related ytd-in-feed-ad-layout-renderer',
+    '#related ytd-compact-promoted-video-renderer',
+    '#related ytd-promoted-sparkles-web-renderer',
+    '#related ytd-promoted-video-renderer',
+    '#related ytd-display-ad-renderer',
+    '#related ytd-compact-video-renderer',
+    '#related yt-lockup-view-model',
+    '#related ytd-rich-item-renderer',
+    'ytd-watch-next-secondary-results-renderer ytd-ad-slot-renderer',
+    'ytd-watch-next-secondary-results-renderer ytd-in-feed-ad-layout-renderer',
+    'ytd-watch-next-secondary-results-renderer ytd-compact-promoted-video-renderer',
+    'ytd-watch-next-secondary-results-renderer ytd-promoted-sparkles-web-renderer',
+    'ytd-watch-next-secondary-results-renderer ytd-promoted-video-renderer',
+    'ytd-watch-next-secondary-results-renderer ytd-display-ad-renderer',
+    'ytd-watch-next-secondary-results-renderer ytd-compact-video-renderer',
+    'ytd-watch-next-secondary-results-renderer yt-lockup-view-model',
+    'ytd-watch-next-secondary-results-renderer ytd-rich-item-renderer',
   ].join(', '),
 
   shortsContainer: '#shorts-container, ytd-shorts',
@@ -187,8 +220,11 @@ const AD_STRUCTURAL_ELEMENT_SELECTOR = [
   'ytd-ad-slot-renderer',
   'ytd-in-feed-ad-layout-renderer',
   'ytd-promoted-video-renderer',
+  'ytd-compact-promoted-video-renderer',
   'ytd-promoted-sparkles-web-renderer',
   'ytd-display-ad-renderer',
+  'ytd-search-pyv-renderer',
+  'ytd-ad-inline-playback-meta-block',
   'ad-badge-view-model',
   'yt-ad-badge-view-model',
   'ytw-ad-badge-view-model',
@@ -397,7 +433,11 @@ export function extractCardInput(
   if (isInsideCustomShelfCard(cardEl)) return null;
 
   // Never scan, filter, or highlight YouTube promoted ads (Mixes, playlists, music, and live videos ARE scanned!)
-  if (cardEl.matches(AD_ELEMENT_SELECTOR) || cardEl.querySelector(AD_ELEMENT_SELECTOR)) {
+  if (
+    isSponsoredVideoCardElement(cardEl) ||
+    cardEl.matches(AD_ELEMENT_SELECTOR) ||
+    cardEl.querySelector(AD_ELEMENT_SELECTOR)
+  ) {
     return null;
   }
 
@@ -652,6 +692,168 @@ export function extractCardInput(
     metaText,
     priority,
   };
+}
+
+export type SponsoredCardDetectionReason =
+  | 'ad_renderer'
+  | 'ad_badge_selector'
+  | 'ad_aria_label'
+  | 'ad_badge_text';
+
+const NON_VIDEO_AD_BANNER_SELECTOR = [
+  'ytd-banner-promo-renderer',
+  'ytd-primetime-promo-renderer',
+  'ytd-statement-banner-renderer',
+  'ytd-brand-video-shelf-renderer',
+  'ytd-page-top-ad-layout-renderer',
+].join(', ');
+
+const POPULATED_SPONSORED_RENDERER_SELECTOR = [
+  'ytd-in-feed-ad-layout-renderer',
+  'ytd-promoted-video-renderer',
+  'ytd-compact-promoted-video-renderer',
+  'ytd-promoted-sparkles-web-renderer',
+  'ytd-display-ad-renderer',
+  'ytd-search-pyv-renderer',
+].join(', ');
+
+const SPONSORED_VIDEO_CONTENT_SELECTOR = [
+  POPULATED_SPONSORED_RENDERER_SELECTOR,
+  'ytd-ad-inline-playback-meta-block',
+  'ad-badge-view-model',
+  'yt-ad-badge-view-model',
+  'ytw-ad-badge-view-model',
+  'feed-ad-metadata-view-model',
+  '[class^="ad-badge"]',
+  '[class*=" ad-badge"]',
+  '[class*="yt-ad-badge"]',
+  '[class*="ytAdBadge"]',
+  '[class*="AdBadgeViewModel"]',
+  'a[href*="googleadservices.com"]',
+  'a[href*="doubleclick.net"]',
+  'a[href*="/pagead/"]',
+  'a[href*="adurl="]',
+].join(', ');
+
+const SPONSORED_BADGE_EXCLUSION_SELECTOR = [
+  '[data-ytai-role]',
+  '#video-title',
+  'a#video-title-link',
+  'h3',
+  '.yt-lockup-metadata-view-model__title',
+  '#description-text',
+  '.metadata-snippet-text',
+].join(', ');
+
+const SPONSORED_CARD_BADGE_SELECTOR =
+  'badge-shape, .badge, [class*="badge" i], ytd-badge-supported-renderer';
+
+export function detectSponsoredVideoCard(
+  cardEl: HTMLElement | null | undefined
+): SponsoredCardDetectionReason | null {
+  if (!cardEl || !cardEl.isConnected) return null;
+  if (isInsideCustomShelfCard(cardEl)) return null;
+  if (isInsideHiddenYouTubePage(cardEl) || isElementHiddenByCss(cardEl)) return null;
+
+  if (
+    cardEl.matches(NON_VIDEO_AD_BANNER_SELECTOR) ||
+    (cardEl.querySelector(NON_VIDEO_AD_BANNER_SELECTOR) &&
+      !cardEl.querySelector(POPULATED_SPONSORED_RENDERER_SELECTOR))
+  ) {
+    return null;
+  }
+
+  if (cardEl.matches(POPULATED_SPONSORED_RENDERER_SELECTOR)) {
+    const hasContent =
+      cardEl.children.length > 0 || (cardEl.textContent?.trim().length ?? 0) > 0;
+    return hasContent ? 'ad_renderer' : null;
+  }
+
+  for (const node of cardEl.querySelectorAll(SPONSORED_VIDEO_CONTENT_SELECTOR)) {
+    if (node.closest('[data-ytai-role]')) continue;
+    if (!isNodeVisibleWithinScope(node, cardEl, false)) continue;
+    if (node.matches(POPULATED_SPONSORED_RENDERER_SELECTOR)) {
+      const hasContent =
+        node.children.length > 0 || (node.textContent?.trim().length ?? 0) > 0;
+      if (hasContent) return 'ad_renderer';
+      continue;
+    }
+    return 'ad_badge_selector';
+  }
+
+  for (const ariaNode of cardEl.querySelectorAll('[aria-label]')) {
+    if (ariaNode.closest(SPONSORED_BADGE_EXCLUSION_SELECTOR)) continue;
+    const ariaLabel = ariaNode.getAttribute('aria-label');
+    if (!ariaLabel || !SHORTS_AD_ARIA_LABELS.has(ariaLabel.trim().toLowerCase())) continue;
+    if (isNodeVisibleWithinScope(ariaNode, cardEl, false)) {
+      return 'ad_aria_label';
+    }
+  }
+
+  for (const badgeNode of cardEl.querySelectorAll(SPONSORED_CARD_BADGE_SELECTOR)) {
+    if (badgeNode.closest(SPONSORED_BADGE_EXCLUSION_SELECTOR)) continue;
+    if (!isNodeVisibleWithinScope(badgeNode, cardEl, false)) continue;
+    const text = getCleanText(badgeNode);
+    if (!text || text.length > 64) continue;
+    if (SPONSORED_BADGE_TEXT_REGEX.test(text) || SHORT_AD_ONLY_BADGE_REGEX.test(text)) {
+      return 'ad_badge_text';
+    }
+  }
+
+  return null;
+}
+
+export function isSponsoredVideoCardElement(cardEl: HTMLElement | null | undefined): boolean {
+  return detectSponsoredVideoCard(cardEl) !== null;
+}
+
+export function extractSponsoredCardMeta(cardEl: HTMLElement): {
+  videoId: string | null;
+  title: string;
+  channelName: string;
+} {
+  let videoId: string | null = null;
+  for (const anchor of cardEl.querySelectorAll<HTMLAnchorElement>(
+    'a[href*="/watch?v="], a[href*="/shorts/"]'
+  )) {
+    if (anchor.closest('[data-ytai-role]')) continue;
+    const vid = extractVideoIdFromUrl(anchor.getAttribute('href'));
+    if (vid) {
+      videoId = vid;
+      break;
+    }
+  }
+
+  let title = '';
+  for (const el of cardEl.querySelectorAll(
+    '#video-title, a#video-title-link, h3, #title, [class*="MetadataTitle"], [class*="LockupMetadataViewModelTitle"]'
+  )) {
+    if (el.closest('[data-ytai-role]')) continue;
+    const t = getCleanText(el);
+    if (t && !GENERIC_AD_CTA_TITLE_REGEX.test(t) && !SPONSORED_BADGE_TEXT_REGEX.test(t)) {
+      title = t;
+      break;
+    }
+  }
+
+  let channelName = '';
+  for (const el of cardEl.querySelectorAll(
+    'ytd-channel-name, #byline-container, #advertiser-name, [class*="advertiser"], feed-ad-metadata-view-model span'
+  )) {
+    if (el.closest('[data-ytai-role]')) continue;
+    const c = getCleanText(el);
+    if (
+      c &&
+      !SPONSORED_BADGE_TEXT_REGEX.test(c) &&
+      !SHORT_AD_ONLY_BADGE_REGEX.test(c) &&
+      !GENERIC_AD_CTA_TITLE_REGEX.test(c)
+    ) {
+      channelName = c;
+      break;
+    }
+  }
+
+  return { videoId, title, channelName };
 }
 
 const SHORTS_AD_ELEMENT_SELECTOR = [

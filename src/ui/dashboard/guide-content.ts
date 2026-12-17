@@ -141,7 +141,7 @@ export const DASHBOARD_TAB_GUIDES: Record<DashboardTabKey, TabGuideSpec> = {
         items: [
           {
             label: 'Built-in Rules selector',
-            text: 'Open the dedicated Built-in Rules tab in the left sidebar (or switch to the Built-in Rules tab in the toolbar popup) to toggle maintained presets like Hide Ads in Shorts and Hide NSFW Content without cluttering My Topics.',
+            text: 'Open the dedicated Built-in Rules tab in the left sidebar (or switch to the Built-in Rules tab in the toolbar popup) to toggle maintained presets like Hide Sponsored Videos and Hide NSFW Content without cluttering My Topics.',
           },
           {
             label: 'Mix, Music & Live cards',
@@ -203,18 +203,18 @@ export const DASHBOARD_TAB_GUIDES: Record<DashboardTabKey, TabGuideSpec> = {
       },
       {
         id: 'builtin-hide-shorts-ads',
-        title: 'Hide Ads in Shorts',
+        title: 'Hide Sponsored Videos',
         badge: 'Zero AI',
         badgeTone: 'success',
         defaultOpen: true,
         items: [
           {
             label: 'Overlay & pause only',
-            text: 'Does not block ad network requests or bypass YouTube ad delivery. Detects Sponsored / Ad reels on /shorts directly from page structure with zero AI overhead.',
+            text: 'Does not block ad network requests, alter video player ad playback, or bypass YouTube ad delivery. Detects Sponsored / Ad cards and Shorts directly from page structure across Shorts, Feeds, Search results, and Watch Up Next with zero AI overhead.',
           },
           {
             label: 'Mute, pause & dismissible mask',
-            text: 'Locally pauses, mutes, and covers sponsored Shorts with a dismissible mask overlay (with Reveal anyway) as you scroll, and cleans up immediately if YouTube recycles the DOM slot into an organic Short.',
+            text: 'Locally masks sponsored video cards across Home, Subscriptions, Explore, Search, and Up Next (with Reveal anyway), pauses, mutes, and covers sponsored Shorts (with Reveal / Continue) as you scroll, and cleans up immediately if YouTube recycles a DOM slot into an organic video or Short.',
           },
         ],
       },

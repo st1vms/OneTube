@@ -335,6 +335,17 @@ ytd-reel-video-ad-renderer[data-ytai-masked="true"],
   z-index: 120 !important;
 }
 
+ytd-ad-slot-renderer[data-ytai-masked="true"],
+ytd-in-feed-ad-layout-renderer[data-ytai-masked="true"],
+ytd-promoted-video-renderer[data-ytai-masked="true"],
+ytd-compact-promoted-video-renderer[data-ytai-masked="true"],
+ytd-promoted-sparkles-web-renderer[data-ytai-masked="true"],
+ytd-display-ad-renderer[data-ytai-masked="true"],
+ytd-search-pyv-renderer[data-ytai-masked="true"] {
+  display: block !important;
+  min-height: 94px !important;
+}
+
 /* On COW Shorts DOM, #ads-overlay is a sibling of <ytd-reel-video-renderer-cow> inside #reel-overlay-container
    (or directly inside .reel-video-in-sequence-new); hide it cleanly while the COW reel is masked and restore it immediately upon Reveal / Continue. */
 #reel-overlay-container:has(> ytd-reel-video-renderer-cow[data-ytai-masked="true"]) > #ads-overlay,

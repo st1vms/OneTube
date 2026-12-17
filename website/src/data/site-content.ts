@@ -153,11 +153,11 @@ export const INITIAL_SIM_RULES: SimRule[] = [
   },
   {
     id: 'builtin-ads-shorts',
-    label: 'Hide Ads in Shorts',
+    label: 'Hide Sponsored Videos',
     mode: 'builtin',
     keywords: ['sponsored'],
     active: true,
-    builtinNote: 'Optional (off by default in app). Does not block ad network requests.',
+    builtinNote: 'Optional (off by default in app). Does not block ad network requests or alter video player ad playback.',
   },
   {
     id: 'builtin-nsfw',
@@ -431,8 +431,8 @@ export const BENTO_FEATURES: BentoFeatureItem[] = [
     icon: 'shorts',
     title: 'Preloaded Shorts & Optional Built-in Rules',
     description:
-      'Evaluates preloaded Shorts before they scroll into view so matched clips pause behind a mask. Optional Hide Ads in Shorts detects Sponsored Shorts in the page and pauses, mutes, and covers them.',
-    note: 'Hide Ads in Shorts does not block ad network requests. Hide NSFW Content is optional and not a parental-control tool.',
+      'Evaluates preloaded Shorts before they scroll into view so matched clips pause behind a mask. Optional Hide Sponsored Videos detects Sponsored videos across Feeds, Search results, Watch Up Next, and Shorts, masking cards and pausing/muting Shorts.',
+    note: 'Hide Sponsored Videos does not block ad network requests or alter video player ad playback. Hide NSFW Content is optional and not a parental-control tool.',
   },
   {
     id: 'watch-guard',

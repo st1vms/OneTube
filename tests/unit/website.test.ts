@@ -241,7 +241,7 @@ describe('Picalu Landing Page & Gated Deployment', () => {
     expect(container.textContent).toContain('Highlighted Shorts');
     expect(container.textContent).toContain('#1/2 · 2 Highlighted · 1 ahead');
 
-    // Slide to Reel 2 (Sponsored Short masked by Hide Ads in Shorts), verify "You are here", Reveal / Continue & Hide again
+    // Slide to Reel 2 (Sponsored Short masked by Hide Sponsored Videos), verify "You are here", Reveal / Continue & Hide again
     const nextReelBtn = container.querySelector(
       '#demo button[aria-label="Next Short"]'
     ) as HTMLButtonElement;
@@ -251,7 +251,7 @@ describe('Picalu Landing Page & Gated Deployment', () => {
     });
     expect(container.textContent).toContain('Desktop YouTube /shorts · Reel 2 of 5');
     expect(container.textContent).toContain('You are here');
-    expect(container.textContent).toContain('Blocked by rule: Hide Ads in Shorts');
+    expect(container.textContent).toContain('Blocked by rule: Hide Sponsored Videos');
 
     const shortRevealBtn = Array.from(container.querySelectorAll('#demo .reveal-btn')).find(
       (b) => b.textContent === 'Reveal / Continue'

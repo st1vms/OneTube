@@ -41,7 +41,7 @@
   "legal.privacy.item1": "키워드 일치와 AI 분석은 사용자의 기기에서 실행됩니다. Picalu는 개발자 서버를 운영하지 않으며 분석, 원격 측정 또는 광고를 포함하지 않고 개발자에게 아무것도 보내지 않습니다.",
   "legal.privacy.item2": "www.youtube.com을 탐색할 때 Picalu는 YouTube 페이지(제목, 채널, 설명, 태그, 카테고리, 자막/스크립트, 썸네일 및 시청 페이지 시각 필터링이 활성화된 경우 저장되지 않고 메모리에서만 분석되는 축소 동영상 프레임)를 읽습니다. 사용자의 규칙, 설정, 캐시된 임베딩, 처리한 동영상의 로컬 활동 기록 및 전환 가능한 진단 로그는 브라우저 프로필(chrome.storage.local, IndexedDB, Cache Storage 및 localStorage의 소소한 UI 상태)에 저장됩니다.",
   "legal.privacy.item3": "Picalu는 공개 동영상 정보, 자막 및 썸네일을 가져오기 위해 YouTube(youtube.com, i.ytimg.com)에만 연결하며(일부 youtube.com 요청에는 브라우저의 YouTube 쿠키가 포함되지만 썸네일 요청에는 포함되지 않으며, 브라우저 네트워크 규칙이 Picalu 자체의 백그라운드 요청에만 YouTube의 Origin/Referer를 설정함), Chrome Web Store 빌드에서 스마트 AI 모델 팩 다운로드를 선택한 경우에만 Hugging Face(huggingface.co, *.huggingface.co, *.hf.co)에 연결합니다. Hugging Face는 IP 주소와 표준 요청 헤더를 받지만 사용자의 규칙, YouTube 데이터 또는 활동은 절대 받지 않습니다. 번들 빌드는 Hugging Face에 연결하지 않습니다.",
-  "legal.privacy.item4": "규칙 백업 및 진단 보고서는 사용자가 내보내기 또는 복사를 클릭할 때만 생성되며 자동으로 전송되지 않습니다. 진단 보고서는 기본적으로 동영상 ID, 제목, 채널, 발췌 및 규칙 키워드를 가명 처리합니다. 선택 사항인 Shorts 광고 숨기기(기본값 꺼짐)는 광고 네트워크 요청을 차단하지 않으며 페이지 내에서 스폰서 Shorts를 일시 중지, 음소거 및 가립니다. 선택 사항인 NSFW 콘텐츠 숨기기(기본값 꺼짐)는 자녀 보호 도구가 아닙니다.",
+  "legal.privacy.item4": "규칙 백업과 진단 보고서는 내보내기 또는 복사를 클릭할 때만 생성되며 자동으로 전송되지 않습니다. 진단 보고서는 기본적으로 동영상 ID, 제목, 채널, 발췌문 및 규칙 키워드를 가명 처리합니다. 선택적 스폰서 동영상 숨기기(기본 꺼짐)는 광고 네트워크 요청을 차단하거나 플레이어 광고 재생을 변경하지 않으며, 피드·검색 결과·다음 동영상에서 스폰서 카드들을 가리고 페이지 내 스폰서 Shorts를 일시정지·음소거·마스크 처리합니다. 선택적 NSFW 콘텐츠 숨기기(기본 꺼짐)는 자녀 보호 도구가 아닙니다.",
   "legal.readPrivacy": "개인정보 처리방침 읽기",
   "legal.readTerms": "이용 약관 읽기",
   "legal.section.models": "AI 모델 라이선스 및 이용 약관",

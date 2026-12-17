@@ -63,8 +63,16 @@ let contentLocaleSyncSeq = 0;
 function refreshActiveScannersForLocale(): void {
   if (!hasReceivedInitialRules || !consentAccepted) return;
   const effectiveEnabled = isScannerExecutionEnabled();
-  feedScanner.onRulesOrSettingsUpdated(currentRuleSetHash, effectiveEnabled);
-  sidebarScanner.onRulesOrSettingsUpdated(currentRuleSetHash, effectiveEnabled);
+  feedScanner.onRulesOrSettingsUpdated(
+    currentRuleSetHash,
+    effectiveEnabled,
+    effectiveEnabled && currentSettings.hideShortsAds
+  );
+  sidebarScanner.onRulesOrSettingsUpdated(
+    currentRuleSetHash,
+    effectiveEnabled,
+    effectiveEnabled && currentSettings.hideShortsAds
+  );
   shortsScanner.onRulesOrSettingsUpdated(
     currentRuleSetHash,
     effectiveEnabled,
@@ -312,10 +320,21 @@ function schedulePublishLivePageStats(): void {
 const feedScanner = new CardSurfaceScanner({
   surface: 'feed',
   cardSelector: YT_SELECTORS.feedCards,
+  sponsoredCardSelector: YT_SELECTORS.feedSponsoredCards,
   scanRootResolver: findFeedScanRoot,
   mountResolver: findFeedShelfMountPoint,
   deduplicateOriginal: () => !isSearchResultsPage(),
   onRequestEvaluate: sendVideoBatch,
+  onSponsoredCardBlocked: (adInfo) => {
+    postToSw({
+      type: 'RECORD_SHORTS_AD_BLOCKED',
+      videoId: adInfo.videoId,
+      title: adInfo.title,
+      channelName: adInfo.channelName,
+      surface: adInfo.surface,
+      reason: adInfo.reason,
+    });
+  },
   onOpenNativeMenu: requestMainWorldOpenNativeMenu,
   onFilterChipChanged: () => {
     resetPageInferenceStats();
@@ -329,9 +348,20 @@ const feedScanner = new CardSurfaceScanner({
 const sidebarScanner = new CardSurfaceScanner({
   surface: 'sidebar',
   cardSelector: YT_SELECTORS.sidebarCards,
+  sponsoredCardSelector: YT_SELECTORS.sidebarSponsoredCards,
   scanRootResolver: findSidebarScanRoot,
   mountResolver: findSidebarShelfMountTarget,
   onRequestEvaluate: sendVideoBatch,
+  onSponsoredCardBlocked: (adInfo) => {
+    postToSw({
+      type: 'RECORD_SHORTS_AD_BLOCKED',
+      videoId: adInfo.videoId,
+      title: adInfo.title,
+      channelName: adInfo.channelName,
+      surface: adInfo.surface,
+      reason: adInfo.reason,
+    });
+  },
   onOpenNativeMenu: requestMainWorldOpenNativeMenu,
   onPageStatsChanged: () => schedulePublishLivePageStats(),
   onDiagnostic: (level, event, message, data) => contentDiag.log('dom', level, event, message, data),
@@ -478,8 +508,16 @@ function applyRulesOrSettingsUpdate(
 
   const effectiveEnabled = scannerEnabled;
   resetPageInferenceStats();
-  feedScanner.onRulesOrSettingsUpdated(currentRuleSetHash, effectiveEnabled);
-  sidebarScanner.onRulesOrSettingsUpdated(currentRuleSetHash, effectiveEnabled);
+  feedScanner.onRulesOrSettingsUpdated(
+    currentRuleSetHash,
+    effectiveEnabled,
+    effectiveEnabled && currentSettings.hideShortsAds
+  );
+  sidebarScanner.onRulesOrSettingsUpdated(
+    currentRuleSetHash,
+    effectiveEnabled,
+    effectiveEnabled && currentSettings.hideShortsAds
+  );
   shortsScanner.onRulesOrSettingsUpdated(
     currentRuleSetHash,
     effectiveEnabled,
@@ -630,7 +668,11 @@ function activateRoute(force = false): void {
   const scannerEnabled = isScannerExecutionEnabled();
   syncLocalFastPathConfigs(scannerEnabled);
   if (route === 'feed') {
-    feedScanner.start(currentRuleSetHash, scannerEnabled);
+    feedScanner.start(
+      currentRuleSetHash,
+      scannerEnabled,
+      scannerEnabled && currentSettings.hideShortsAds
+    );
     if (pendingCardInteractionMetaByVideo.size > 0) {
       feedScanner.ingestCardInteractionMeta([...pendingCardInteractionMetaByVideo.values()]);
     }
@@ -640,7 +682,11 @@ function activateRoute(force = false): void {
       currentRuleSetHash,
       hasReceivedInitialRules ? currentEffectiveRules : []
     );
-    sidebarScanner.start(currentRuleSetHash, scannerEnabled);
+    sidebarScanner.start(
+      currentRuleSetHash,
+      scannerEnabled,
+      scannerEnabled && currentSettings.hideShortsAds
+    );
     if (pendingCardInteractionMetaByVideo.size > 0) {
       sidebarScanner.ingestCardInteractionMeta([...pendingCardInteractionMetaByVideo.values()]);
     }
