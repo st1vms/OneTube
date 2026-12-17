@@ -124,6 +124,7 @@ export class PreloadedShortsScanner {
   >();
   private readonly adKeyByElement = new WeakMap<HTMLElement, string>();
   private readonly reportedAdKeys = new Set<string>();
+  private readonly maskedAdReels = new Set<HTMLElement>();
   private adKeySeq = 0;
   /** Persisted across stop()/start() in this tab so revealed Shorts stay revealed after skipping/re-scrolling */
   private readonly revealedRuleKeys = new Set<string>();
@@ -767,6 +768,11 @@ export class PreloadedShortsScanner {
         }
       },
     });
+    if (isAd) {
+      reel.setAttribute('data-ytai-sponsored-mask', 'true');
+      reel.setAttribute('data-ytai-sponsored-surface', 'shorts');
+      this.maskedAdReels.add(reel);
+    }
     this.observeReelResize(reel);
     this.syncBlockedMaskSize(reel);
   }
@@ -1102,15 +1108,50 @@ export class PreloadedShortsScanner {
       removeHighlightedShortState(el);
     }
     this.trackedByVideoId.clear();
+    this.clearAllSponsoredShortMasks();
     this.blockedResultsByVideoId.clear();
     this.sequenceByVideoId.clear();
     this.nextSequenceOrder = 0;
     this.highlightQueue.clear();
-    this.reportedAdKeys.clear();
     this.lastDiagSig = '';
     this.onPageStatsChanged?.();
     // Intentionally preserve `revealedIds` and `revealedRuleKeys` for the tab session
     // so revealed Shorts stay revealed even if YouTube navigates or recycles DOM nodes.
+  }
+
+  private clearAllSponsoredShortMasks(): void {
+    for (const [vid, rec] of [...this.trackedByVideoId]) {
+      if (rec.isAdBlock) {
+        rec.blockedResult = undefined;
+        removeMaskFromCard(rec.element);
+        removeRevealedBlockedState(rec.element);
+        rec.element.removeAttribute('data-ytai-sponsored-mask');
+        rec.element.removeAttribute('data-ytai-sponsored-surface');
+        this.trackedByVideoId.delete(vid);
+      }
+    }
+    for (const el of this.maskedAdReels) {
+      removeMaskFromCard(el);
+      removeRevealedBlockedState(el);
+      el.removeAttribute('data-ytai-sponsored-mask');
+      el.removeAttribute('data-ytai-sponsored-surface');
+    }
+    if (typeof document !== 'undefined') {
+      for (const el of document.querySelectorAll<HTMLElement>('[data-ytai-sponsored-surface="shorts"]')) {
+        removeMaskFromCard(el);
+        removeRevealedBlockedState(el);
+        el.removeAttribute('data-ytai-sponsored-mask');
+        el.removeAttribute('data-ytai-sponsored-surface');
+      }
+    }
+    this.maskedAdReels.clear();
+    this.reportedAdKeys.clear();
+    const suffix = `:${SHORTS_AD_RULE_ID}`;
+    for (const key of this.revealedRuleKeys) {
+      if (key.endsWith(suffix)) {
+        this.revealedRuleKeys.delete(key);
+      }
+    }
   }
 
   /**
@@ -1342,7 +1383,6 @@ export class PreloadedShortsScanner {
   ): void {
     const hashChanged = Boolean(this.ruleSetHash) && ruleSetHash !== this.ruleSetHash;
     const resumedFromDisabled = !this.masterEnabled && masterEnabled;
-    const prevHideShortsAds = this.hideShortsAds;
     this.ruleSetHash = ruleSetHash;
     this.masterEnabled = masterEnabled;
     this.hideShortsAds = hideShortsAds;
@@ -1365,7 +1405,7 @@ export class PreloadedShortsScanner {
         this.trackedByVideoId.delete(vid);
       }
       if (!hideShortsAds) {
-        this.reportedAdKeys.clear();
+        this.clearAllSponsoredShortMasks();
         this.lastDiagSig = '';
         this.releasePlaybackLock();
         this.onPageStatsChanged?.();
@@ -1391,16 +1431,8 @@ export class PreloadedShortsScanner {
       }
     }
 
-    if (prevHideShortsAds && !hideShortsAds) {
-      for (const [vid, rec] of this.trackedByVideoId) {
-        if (rec.isAdBlock) {
-          rec.blockedResult = undefined;
-          removeMaskFromCard(rec.element);
-          removeRevealedBlockedState(rec.element);
-          this.trackedByVideoId.delete(vid);
-        }
-      }
-      this.reportedAdKeys.clear();
+    if (!hideShortsAds) {
+      this.clearAllSponsoredShortMasks();
       this.enforcePausedOnBlockedActive();
       this.onPageStatsChanged?.();
     }
@@ -2129,8 +2161,20 @@ export class PreloadedShortsScanner {
         existing.adMatch = match;
       }
       this.elementToVideoId.set(reel, adId);
+      reel.setAttribute('data-ytai-sponsored-mask', 'true');
+      reel.setAttribute('data-ytai-sponsored-surface', 'shorts');
+      this.maskedAdReels.add(reel);
       this.mountRevealedBlockedShort(reel, adId, [match], true);
       return false;
+    }
+
+    const prevForId = this.trackedByVideoId.get(adId);
+    if (prevForId?.isAdBlock && prevForId.element !== reel) {
+      removeMaskFromCard(prevForId.element);
+      removeRevealedBlockedState(prevForId.element);
+      prevForId.element.removeAttribute('data-ytai-sponsored-mask');
+      prevForId.element.removeAttribute('data-ytai-sponsored-surface');
+      this.maskedAdReels.delete(prevForId.element);
     }
 
     const blockedResult: VideoEvaluationResult = {
@@ -2178,6 +2222,15 @@ export class PreloadedShortsScanner {
       variant: 'shorts',
       buttonLabel: 'Reveal / Continue',
       onReveal: () => {
+        if (!this.hideShortsAds) {
+          removeMaskFromCard(reel);
+          removeRevealedBlockedState(reel);
+          reel.removeAttribute('data-ytai-sponsored-mask');
+          reel.removeAttribute('data-ytai-sponsored-surface');
+          this.maskedAdReels.delete(reel);
+          this.releasePlaybackLock();
+          return;
+        }
         const revealIdSet = new Set<string>([adId]);
         for (const idCand of [
           extractReelOwnVideoId(reel),
@@ -2237,7 +2290,9 @@ export class PreloadedShortsScanner {
         this.onPlayerControl?.('play');
       },
     });
-
+    reel.setAttribute('data-ytai-sponsored-mask', 'true');
+    reel.setAttribute('data-ytai-sponsored-surface', 'shorts');
+    this.maskedAdReels.add(reel);
     this.observeReelResize(reel);
     this.syncBlockedMaskSize(reel);
     this.onPageStatsChanged?.();

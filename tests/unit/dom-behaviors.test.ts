@@ -10745,4 +10745,149 @@ describe('Visibility-First Top-to-Bottom Ordering & 0ms Stage 0 Fast Path', () =
       window.history.replaceState({}, '', '/');
     }
   });
+
+  it('cleans up duplicate-videoId sponsored cards, nested ad-slot takeovers, and stale Reveal clicks when Hide Sponsored Videos toggles off', () => {
+    window.history.replaceState({}, '', '/');
+    document.body.innerHTML = `
+      <ytd-browse role="main">
+        <ytd-rich-grid-renderer>
+          <div id="mount"></div>
+          <div id="contents">
+            <ytd-rich-item-renderer id="dup-sp-1">
+              <ytd-ad-slot-renderer>
+                <ytd-in-feed-ad-layout-renderer>
+                  <a id="video-title" href="/watch?v=dupAd000001">Duplicate Promo 1</a>
+                  <ad-badge-view-model><span>Sponsored</span></ad-badge-view-model>
+                </ytd-in-feed-ad-layout-renderer>
+              </ytd-ad-slot-renderer>
+            </ytd-rich-item-renderer>
+            <ytd-rich-item-renderer id="dup-sp-2">
+              <ytd-ad-slot-renderer>
+                <ytd-in-feed-ad-layout-renderer>
+                  <a id="video-title" href="/watch?v=dupAd000001">Duplicate Promo 2</a>
+                  <ad-badge-view-model><span>Sponsored</span></ad-badge-view-model>
+                </ytd-in-feed-ad-layout-renderer>
+              </ytd-ad-slot-renderer>
+            </ytd-rich-item-renderer>
+            <div id="nested-host">
+              <ytd-ad-slot-renderer id="inner-ad-slot">
+                <ytd-in-feed-ad-layout-renderer>
+                  <a id="video-title" href="/watch?v=nestAd00001">Nested Ad</a>
+                  <ad-badge-view-model><span>Sponsored</span></ad-badge-view-model>
+                </ytd-in-feed-ad-layout-renderer>
+              </ytd-ad-slot-renderer>
+            </div>
+          </div>
+        </ytd-rich-grid-renderer>
+      </ytd-browse>
+    `;
+
+    const scanner = new CardSurfaceScanner({
+      surface: 'feed',
+      cardSelector: YT_SELECTORS.feedCards,
+      sponsoredCardSelector: YT_SELECTORS.feedSponsoredCards,
+      scanRootResolver: findFeedScanRoot,
+      mountResolver: () => document.getElementById('mount'),
+      onRequestEvaluate: () => {},
+    });
+
+    try {
+      scanner.start('hash-orphan-fix', true, true);
+      const dup1 = document.getElementById('dup-sp-1')!;
+      const dup2 = document.getElementById('dup-sp-2')!;
+      const innerSlot = document.getElementById('inner-ad-slot')!;
+      expect(dup1.getAttribute('data-ytai-masked')).toBe('true');
+      expect(dup2.getAttribute('data-ytai-masked')).toBe('true');
+      expect(innerSlot.getAttribute('data-ytai-masked')).toBe('true');
+
+      // 1. Clicking Reveal on one duplicate card reveals cleanly without losing the other, then toggle off cleans all
+      (dup1.querySelector('[data-ytai-role="mask-overlay"] button') as HTMLButtonElement).click();
+      expect(dup1.getAttribute('data-ytai-masked')).toBeNull();
+      expect(dup1.getAttribute('data-ytai-revealed-blocked')).toBe('true');
+      expect(dup1.getAttribute('data-ytai-sponsored-mask')).toBe('true');
+
+      // 2. Simulate YouTube wrapping the inner <ytd-ad-slot-renderer> inside an outer <ytd-rich-item-renderer>
+      const outerWrapper = document.createElement('ytd-rich-item-renderer');
+      outerWrapper.id = 'outer-wrapper';
+      document.getElementById('nested-host')!.appendChild(outerWrapper);
+      outerWrapper.appendChild(innerSlot);
+      scanner.scanNow();
+      expect(innerSlot.getAttribute('data-ytai-masked')).toBeNull();
+      expect(innerSlot.querySelector('[data-ytai-role="mask-overlay"]')).toBeNull();
+      expect(outerWrapper.getAttribute('data-ytai-masked')).toBe('true');
+
+      // 3. Toggle Hide Sponsored Videos OFF -> ALL sponsored masks and revealed frames/chips vanish (even duplicate & wrapped ones)
+      scanner.onRulesOrSettingsUpdated('hash-orphan-fix', true, false);
+      expect(dup1.getAttribute('data-ytai-masked')).toBeNull();
+      expect(dup1.getAttribute('data-ytai-revealed-blocked')).toBeNull();
+      expect(dup1.querySelector('[data-ytai-role="rehide-chip"]')).toBeNull();
+      expect(dup2.getAttribute('data-ytai-masked')).toBeNull();
+      expect(dup2.querySelector('[data-ytai-role="mask-overlay"]')).toBeNull();
+      expect(innerSlot.getAttribute('data-ytai-masked')).toBeNull();
+      expect(outerWrapper.getAttribute('data-ytai-masked')).toBeNull();
+      expect(document.querySelectorAll('[data-ytai-sponsored-mask]')).toHaveLength(0);
+      expect(document.querySelectorAll('[data-ytai-masked="true"]')).toHaveLength(0);
+
+      // 4. Stale Reveal button handler invoked AFTER rule is already OFF still unmasks without mounting a re-hide chip
+      scanner.onRulesOrSettingsUpdated('hash-orphan-fix', true, true);
+      expect(dup2.getAttribute('data-ytai-masked')).toBe('true');
+      const revealBtnBeforeOff = dup2.querySelector('[data-ytai-role="mask-overlay"] button') as HTMLButtonElement;
+      scanner.onRulesOrSettingsUpdated('hash-orphan-fix', true, false);
+      // Even if a stale overlay remained attached externally, clicking its Reveal handler unmasks cleanly and mounts no re-hide chip
+      dup2.setAttribute('data-ytai-masked', 'true');
+      revealBtnBeforeOff.click();
+      expect(dup2.getAttribute('data-ytai-masked')).toBeNull();
+      expect(dup2.getAttribute('data-ytai-revealed-blocked')).toBeNull();
+      expect(dup2.querySelector('[data-ytai-role="rehide-chip"]')).toBeNull();
+    } finally {
+      scanner.stop();
+      window.history.replaceState({}, '', '/');
+    }
+  });
+
+  it('removes all sponsored Shorts masks (including duplicate IDs) and resumes playback when Hide Sponsored Videos toggles off', () => {
+    window.history.replaceState({}, '', '/shorts/dupShortAd1');
+    document.body.innerHTML = `
+      <ytd-shorts id="shorts-container">
+        <ytd-reel-video-renderer id="ad-reel-1" is-active>
+          <yt-ad-badge-view-model><span>Sponsored</span></yt-ad-badge-view-model>
+          <h2 class="title">Sponsored Short A</h2>
+          <a href="/shorts/dupShortAd1">dupShortAd1</a>
+          <video></video>
+        </ytd-reel-video-renderer>
+        <ytd-reel-video-renderer id="ad-reel-2">
+          <yt-ad-badge-view-model><span>Sponsored</span></yt-ad-badge-view-model>
+          <h2 class="title">Sponsored Short B</h2>
+          <a href="/shorts/dupShortAd1">dupShortAd1</a>
+        </ytd-reel-video-renderer>
+      </ytd-shorts>
+    `;
+    const videoEl = document.querySelector('#ad-reel-1 video') as HTMLVideoElement;
+    let playCalls = 0;
+    Object.defineProperty(videoEl, 'paused', { value: false, configurable: true });
+    videoEl.pause = () => {
+      Object.defineProperty(videoEl, 'paused', { value: true, configurable: true });
+    };
+    videoEl.play = () => {
+      playCalls++;
+      return Promise.resolve();
+    };
+
+    const scanner = new PreloadedShortsScanner(() => {});
+    try {
+      scanner.start('hash-shorts-off', true, true);
+      expect(document.getElementById('ad-reel-1')!.getAttribute('data-ytai-masked')).toBe('true');
+
+      // Re-scan if second reel also gets masked directly, then toggle Hide Sponsored Videos OFF
+      scanner.onRulesOrSettingsUpdated('hash-shorts-off', true, false);
+      expect(document.getElementById('ad-reel-1')!.getAttribute('data-ytai-masked')).toBeNull();
+      expect(document.getElementById('ad-reel-2')!.getAttribute('data-ytai-masked')).toBeNull();
+      expect(document.querySelectorAll('[data-ytai-sponsored-mask]')).toHaveLength(0);
+      expect(document.querySelectorAll('[data-ytai-masked="true"]')).toHaveLength(0);
+      expect(playCalls).toBeGreaterThan(0);
+    } finally {
+      scanner.stop();
+      window.history.replaceState({}, '', '/');
+    }
+  });
 });

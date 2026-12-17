@@ -388,6 +388,10 @@ export function removeRevealedBlockedState(host: HTMLElement): void {
     }
     dismissDisconnectedTagTooltip();
   }
+  if (!host.hasAttribute('data-ytai-masked')) {
+    host.removeAttribute('data-ytai-sponsored-mask');
+    host.removeAttribute('data-ytai-sponsored-surface');
+  }
 }
 
 const SHORTS_CARD_THUMB_SELECTOR = [
@@ -461,5 +465,9 @@ export function removeMaskFromCard(host: HTMLElement): void {
   if (existing) {
     existing.remove();
     dismissDisconnectedTagTooltip();
+  }
+  if (!host.hasAttribute('data-ytai-revealed-blocked')) {
+    host.removeAttribute('data-ytai-sponsored-mask');
+    host.removeAttribute('data-ytai-sponsored-surface');
   }
 }
