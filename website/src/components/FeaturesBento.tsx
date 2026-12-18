@@ -11,8 +11,8 @@ export function FeaturesBento(): React.JSX.Element {
       <div className="container">
         <div className="section-header">
           <span className="eyebrow">
-            <span className="eyebrow-dot" />
-            {t('features.eyebrow')}
+            <span className="eyebrow-dot" aria-hidden="true" />
+            <span className="eyebrow-text">{t('features.eyebrow')}</span>
           </span>
           <h2 className="section-title">{t('features.title')}</h2>
           <p className="section-subtitle">{t('features.subtitle')}</p>

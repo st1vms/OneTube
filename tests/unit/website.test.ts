@@ -466,6 +466,51 @@ describe('Picalu Landing Page & Gated Deployment', () => {
     const heroIconRule = css.match(/\.hero-brand-icon\s*\{[^}]*\}/)?.[0] ?? '';
     expect(heroIconRule).toContain('display: inline-block;');
     expect(heroIconRule).not.toContain('box-shadow');
+
+    // Eyebrow chips keep dot inline with wrapped text and explicit line-height on all viewports
+    const eyebrowRule = css.match(/\.eyebrow\s*\{[^}]*\}/)?.[0] ?? '';
+    expect(eyebrowRule).toContain('flex-wrap: nowrap;');
+    expect(eyebrowRule).toContain('line-height:');
+    const mobile480Section = css.slice(css.indexOf('@media (max-width: 480px)'));
+    const mobileEyebrowRule = mobile480Section.match(/\.eyebrow\s*\{[^}]*\}/)?.[0] ?? '';
+    expect(mobileEyebrowRule).not.toContain('flex-wrap: wrap');
+
+    const eyebrowTextRule = css.match(/\.eyebrow-text\s*\{[^}]*\}/)?.[0] ?? '';
+    expect(eyebrowTextRule).toContain('min-width: 0;');
+    expect(eyebrowTextRule).toContain('overflow-wrap: break-word;');
+
+    // Pills and rule chips wrap safely without stretching inside column flex cards
+    const pillRule = css.match(/\.pill\s*\{[^}]*\}/)?.[0] ?? '';
+    expect(pillRule).toContain('width: fit-content;');
+    expect(pillRule).toContain('max-width: 100%;');
+    expect(pillRule).toContain('justify-content: center;');
+    expect(pillRule).toContain('overflow-wrap: break-word;');
+
+    const ruleChipItemRule = css.match(/\.rule-chip-item\s*\{[^}]*\}/)?.[0] ?? '';
+    expect(ruleChipItemRule).toContain('max-width: 100%;');
+
+    const ruleChipRule = css.match(/\.rule-chip\s*\{[^}]*\}/)?.[0] ?? '';
+    expect(ruleChipRule).toContain('max-width: 100%;');
+    expect(ruleChipRule).toContain('line-height:');
+    expect(ruleChipRule).toContain('overflow-wrap: break-word;');
+  });
+
+  it('renders every eyebrow chip with a decorative dot and dedicated text wrapper', async () => {
+    root = createRoot(container);
+    await act(async () => {
+      root?.render(React.createElement(LandingApp, { theme: 'dark', onToggleTheme: () => {} }));
+    });
+
+    const eyebrows = Array.from(container.querySelectorAll('.eyebrow'));
+    expect(eyebrows.length).toBeGreaterThanOrEqual(6);
+    for (const eyebrow of eyebrows) {
+      const dot = eyebrow.querySelector('.eyebrow-dot');
+      const textWrap = eyebrow.querySelector('.eyebrow-text');
+      expect(dot).not.toBeNull();
+      expect(dot?.getAttribute('aria-hidden')).toBe('true');
+      expect(textWrap).not.toBeNull();
+      expect(textWrap?.textContent?.trim().length).toBeGreaterThan(0);
+    }
   });
 
   it('uses package.json as the single source of truth for version across website, build scripts, and docs', () => {

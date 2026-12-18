@@ -19,8 +19,8 @@ export function SmartAiShowcase(): React.JSX.Element {
       <div className="container">
         <div className="section-header">
           <span className="eyebrow">
-            <span className="eyebrow-dot" />
-            {t('ai.eyebrow')}
+            <span className="eyebrow-dot" aria-hidden="true" />
+            <span className="eyebrow-text">{t('ai.eyebrow')}</span>
           </span>
           <h2 className="section-title">{t('ai.title')}</h2>
           <p className="section-subtitle">{t('ai.subtitle')}</p>

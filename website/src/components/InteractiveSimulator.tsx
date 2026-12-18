@@ -470,8 +470,8 @@ export function InteractiveSimulator(): React.JSX.Element {
       <div className="container">
         <div className="section-header">
           <span className="eyebrow">
-            <span className="eyebrow-dot" />
-            {t('sim.eyebrow')}
+            <span className="eyebrow-dot" aria-hidden="true" />
+            <span className="eyebrow-text">{t('sim.eyebrow')}</span>
           </span>
           <h2 className="section-title">{t('sim.title')}</h2>
           <p className="section-subtitle">
@@ -548,7 +548,7 @@ export function InteractiveSimulator(): React.JSX.Element {
                   return (
                     <span
                       key={rule.id}
-                      style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}
+                      className="rule-chip-item"
                     >
                       <button
                         type="button"

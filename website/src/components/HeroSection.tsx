@@ -42,8 +42,8 @@ export function HeroSection(): React.JSX.Element {
       <div className="container hero-grid">
         <div>
           <span className="eyebrow">
-            <span className="eyebrow-dot" />
-            {t('hero.eyebrow')}
+            <span className="eyebrow-dot" aria-hidden="true" />
+            <span className="eyebrow-text">{t('hero.eyebrow')}</span>
           </span>
 
           <h1 className="hero-title">
