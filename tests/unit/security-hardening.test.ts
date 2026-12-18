@@ -3,6 +3,9 @@ import { parseYouTubeWatchHtml } from '../../src/background/fetcher';
 import { parseXmlCaptions } from '../../src/offscreen/caption-parser';
 import { readBuildMeta } from '../../src/offscreen/model-loader';
 import { extractVerifiedMusicCategoryFromInitialData } from '../../src/shared/description-utils';
+import { getEnglishNamespace, loadNamespace, type I18nNamespace } from '../../src/shared/i18n/loader';
+import { normalizeSupportedLocale, type SupportedLocale } from '../../src/shared/i18n/locales';
+import { detectInitialSiteLocale } from '../../website/src/useSiteLocale';
 
 describe('Security Hardening Regressions', () => {
   afterEach(() => {
@@ -114,6 +117,45 @@ describe('Security Hardening Regressions', () => {
       const meta = await readBuildMeta(new URL('/build-meta.json', self.location.origin).href);
       expect(fetchSpy).toHaveBeenCalledTimes(1);
       expect(meta).toEqual({ mode: 'bundled', bundledModels: ['org/model'] });
+    });
+  });
+
+  describe('i18n catalog loader dynamic dispatch hardening (CodeQL #18)', () => {
+    it('falls back safely without throwing for prototype-chain names, traversal strings, or invalid namespaces', async () => {
+      const enCommon = getEnglishNamespace('common');
+      const untrustedLocales = ['__proto__', 'constructor', 'toString', 'valueOf', '../en', ''];
+
+      for (const badLocale of untrustedLocales) {
+        const dict = await loadNamespace(badLocale as SupportedLocale, 'common');
+        expect(dict).toBe(enCommon);
+      }
+
+      const badNsDict = await loadNamespace('fr', '__proto__' as I18nNamespace);
+      expect(badNsDict).toBe(enCommon);
+    });
+
+    it('canonicalizes mixed-case locale codes when loading localized catalogs', async () => {
+      const dict = await loadNamespace('pt-br' as SupportedLocale, 'dashboard');
+      const canonicalDict = await loadNamespace('pt-BR', 'dashboard');
+      expect(dict).toBe(canonicalDict);
+      expect(dict['sidebar.nav.topics']).toBeTruthy();
+    });
+
+    it('canonicalizes ?lang= query values and rejects prototype-chain names in detectInitialSiteLocale', () => {
+      const originalHref = window.location.href;
+      try {
+        window.history.replaceState(null, '', '/?lang=pt-br');
+        expect(normalizeSupportedLocale('  PT-br  ')).toBe('pt-BR');
+        expect(detectInitialSiteLocale()).toBe('pt-BR');
+
+        window.history.replaceState(null, '', '/?lang=__proto__');
+        expect(detectInitialSiteLocale()).toBe('en');
+
+        window.history.replaceState(null, '', '/?lang=toString');
+        expect(detectInitialSiteLocale()).toBe('en');
+      } finally {
+        window.history.replaceState(null, '', originalHref);
+      }
     });
   });
 });

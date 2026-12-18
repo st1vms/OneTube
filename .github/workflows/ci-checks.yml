@@ -73,6 +73,10 @@ jobs:
     needs: test
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    env:
+      # Always run full CodeQL analysis on PRs so large diffs (e.g., i18n catalogs)
+      # cannot trigger GitHub's ~1 MB Compare API patch truncation and hide alerts.
+      CODEQL_ACTION_DIFF_INFORMED_QUERIES: 'false'
     permissions:
       actions: read
       contents: read

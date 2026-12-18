@@ -1,7 +1,11 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import privacyPolicyMarkdown from '../../../PRIVACY_POLICY.md?raw';
 import { I18nProvider } from '../../../src/shared/i18n/react';
-import { SITE_LANG_STORAGE_KEY, SupportedLocale } from '../../../src/shared/i18n/locales';
+import {
+  normalizeSupportedLocale,
+  SITE_LANG_STORAGE_KEY,
+  SupportedLocale,
+} from '../../../src/shared/i18n/locales';
 import { APP_VERSION, PRIVACY_POLICY_URL, REPO_URL, TERMS_OF_USE_URL } from '../data/site-content';
 import { detectInitialSiteLocale, getLocalizedHref } from '../useSiteLocale';
 import { useWebsiteI18n } from '../useWebsiteI18n';
@@ -10,10 +14,16 @@ import { Navbar } from './Navbar';
 
 const WEBSITE_NAMESPACES = ['common', 'website'] as const;
 
-const LOCALIZED_PRIVACY_LOADERS = import.meta.glob('../../../docs/privacy/PRIVACY_POLICY.*.md', {
+const RAW_LOCALIZED_PRIVACY_LOADERS = import.meta.glob('../../../docs/privacy/PRIVACY_POLICY.*.md', {
   query: '?raw',
   import: 'default',
 }) as Record<string, () => Promise<string>>;
+
+const LOCALIZED_PRIVACY_LOADERS = new Map<string, () => Promise<string>>(
+  Object.entries(RAW_LOCALIZED_PRIVACY_LOADERS).filter(
+    (entry): entry is [string, () => Promise<string>] => typeof entry[1] === 'function'
+  )
+);
 
 const REGEX_DIACRITICS = /[\u0300-\u036f]/g;
 
@@ -160,12 +170,18 @@ function PrivacyPageContent({
   const [markdown, setMarkdown] = useState<string>(privacyPolicyMarkdown);
 
   useEffect(() => {
-    if (locale === 'en') {
+    const canonicalLocale = normalizeSupportedLocale(locale);
+    if (!canonicalLocale || canonicalLocale === 'en') {
       setMarkdown(privacyPolicyMarkdown);
       return;
     }
-    const loader = LOCALIZED_PRIVACY_LOADERS[`../../../docs/privacy/PRIVACY_POLICY.${locale}.md`];
-    if (!loader) {
+    const loaderKey = `../../../docs/privacy/PRIVACY_POLICY.${canonicalLocale}.md`;
+    if (!LOCALIZED_PRIVACY_LOADERS.has(loaderKey)) {
+      setMarkdown(privacyPolicyMarkdown);
+      return;
+    }
+    const loader = LOCALIZED_PRIVACY_LOADERS.get(loaderKey);
+    if (typeof loader !== 'function') {
       setMarkdown(privacyPolicyMarkdown);
       return;
     }

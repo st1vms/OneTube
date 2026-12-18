@@ -69,9 +69,13 @@ const PRIMARY_SUBTAG_MAP: Record<string, SupportedLocale> = {
   iw: 'he',
 };
 
+export function normalizeSupportedLocale(value: unknown): SupportedLocale | null {
+  if (typeof value !== 'string') return null;
+  return LOCALE_BY_CODE.get(value.trim().toLowerCase())?.code ?? null;
+}
+
 export function isSupportedLocale(value: unknown): value is SupportedLocale {
-  if (typeof value !== 'string') return false;
-  return LOCALE_BY_CODE.has(value.trim().toLowerCase());
+  return normalizeSupportedLocale(value) !== null;
 }
 
 export function isLocalePreference(value: unknown): value is LocalePreference {
@@ -151,8 +155,9 @@ export function detectBrowserLocale(): SupportedLocale {
 }
 
 export function resolveLocalePreference(pref: LocalePreference | string | undefined): SupportedLocale {
-  if (pref && pref !== 'auto' && isSupportedLocale(pref)) {
-    return LOCALE_BY_CODE.get(pref.trim().toLowerCase())!.code;
+  if (pref && pref !== 'auto') {
+    const normalized = normalizeSupportedLocale(pref);
+    if (normalized) return normalized;
   }
   return detectBrowserLocale();
 }
