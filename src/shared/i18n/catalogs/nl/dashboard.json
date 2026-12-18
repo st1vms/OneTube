@@ -325,6 +325,7 @@
   "logs.title.advanced": "Activiteit & diagnostiek",
   "logs.title.basic": "Recente activiteit",
   "logs.clearHistory": "Geschiedenis wissen",
+  "logs.historyCleared": "Activiteitsgeschiedenis gewist.",
   "logs.subtitle": "Bekijk wat er is verborgen, uitgelicht of gepauzeerd en waarom het overeenkwam. Alleen privé op dit apparaat opgeslagen.",
   "logs.troubleshootingTitle": "Automatische probleemoplossingscontrole",
   "logs.statsTitle": "Totaalstatistieken",

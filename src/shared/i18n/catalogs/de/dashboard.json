@@ -325,6 +325,7 @@
   "logs.title.advanced": "Aktivitäten & Diagnose",
   "logs.title.basic": "Letzte Aktivitäten",
   "logs.clearHistory": "Verlauf löschen",
+  "logs.historyCleared": "Aktivitätsverlauf gelöscht.",
   "logs.subtitle": "Sehen Sie, was ausgeblendet, hervorgehoben oder pausiert wurde und warum es zutraf. Wird ausschließlich privat auf diesem Gerät gespeichert.",
   "logs.troubleshootingTitle": "Automatische Fehlerdiagnose",
   "logs.statsTitle": "Gesamtstatistiken",

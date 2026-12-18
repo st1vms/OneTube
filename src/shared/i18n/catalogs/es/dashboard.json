@@ -325,6 +325,7 @@
   "logs.title.advanced": "Actividad y diagnóstico",
   "logs.title.basic": "Actividad reciente",
   "logs.clearHistory": "Borrar historial",
+  "logs.historyCleared": "Historial de actividad borrado.",
   "logs.subtitle": "Consulta qué se ocultó, destacó o pausó y por qué coincidió. Guardado de forma privada solo en este dispositivo.",
   "logs.troubleshootingTitle": "Comprobación automática de diagnóstico",
   "logs.statsTitle": "Estadísticas acumuladas",

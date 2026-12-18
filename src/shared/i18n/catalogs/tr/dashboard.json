@@ -325,6 +325,7 @@
   "logs.title.advanced": "Etkinlik ve Tanılama",
   "logs.title.basic": "Son Etkinlikler",
   "logs.clearHistory": "Geçmişi Temizle",
+  "logs.historyCleared": "Etkinlik geçmişi temizlendi.",
   "logs.subtitle": "Nelerin gizlendiğini, vurgulandığını veya duraklatıldığını ve neden eşleştiğini görün. Yalnızca bu cihazda gizli olarak saklanır.",
   "logs.troubleshootingTitle": "Otomatik Sorun Giderme Kontrolü",
   "logs.statsTitle": "Tüm Zaman İstatistikleri",

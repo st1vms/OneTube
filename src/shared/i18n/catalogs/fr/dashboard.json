@@ -325,6 +325,7 @@
   "logs.title.advanced": "Activité et diagnostics",
   "logs.title.basic": "Activité récente",
   "logs.clearHistory": "Effacer l'historique",
+  "logs.historyCleared": "Historique d'activité effacé.",
   "logs.subtitle": "Consultez ce qui a été masqué, mis en avant ou mis en pause, et pourquoi. Stocké en privé uniquement sur cet appareil.",
   "logs.troubleshootingTitle": "Vérification automatique de dépannage",
   "logs.statsTitle": "Statistiques cumulées",

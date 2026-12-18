@@ -325,6 +325,7 @@
   "logs.title.advanced": "النشاط والتشخيصات",
   "logs.title.basic": "النشاط الأخير",
   "logs.clearHistory": "مسح السجل",
+  "logs.historyCleared": "تم مسح سجل النشاط.",
   "logs.subtitle": "اعرف ما تم إخفاؤه أو تمييزه أو إيقافه مؤقتًا وسبب التطابق. محفوظ بخصوصية على هذا الجهاز فقط.",
   "logs.troubleshootingTitle": "فحص استكشاف الأخطاء التلقائي",
   "logs.statsTitle": "إحصائيات كل الأوقات",

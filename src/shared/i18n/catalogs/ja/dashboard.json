@@ -325,6 +325,7 @@
   "logs.title.advanced": "アクティビティと診断",
   "logs.title.basic": "最近のアクティビティ",
   "logs.clearHistory": "履歴を消去",
+  "logs.historyCleared": "アクティビティ履歴を消去しました。",
   "logs.subtitle": "非表示・ハイライト・一時停止された動画とその一致理由を確認できます。このデバイス上にのみプライベートに保存されます。",
   "logs.troubleshootingTitle": "自動トラブルシューティングチェック",
   "logs.statsTitle": "累計統計",

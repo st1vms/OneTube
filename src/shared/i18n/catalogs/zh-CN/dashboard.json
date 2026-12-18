@@ -325,6 +325,7 @@
   "logs.title.advanced": "活动与诊断",
   "logs.title.basic": "近期活动",
   "logs.clearHistory": "清除历史记录",
+  "logs.historyCleared": "已清除活动历史记录。",
   "logs.subtitle": "查看哪些视频被隐藏、高亮或暂停以及匹配原因。仅私密存储在当前设备上。",
   "logs.troubleshootingTitle": "自动故障排查检查",
   "logs.statsTitle": "累计统计",

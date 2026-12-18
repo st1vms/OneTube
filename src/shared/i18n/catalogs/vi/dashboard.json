@@ -325,6 +325,7 @@
   "logs.title.advanced": "Hoạt động & Chẩn đoán",
   "logs.title.basic": "Hoạt động gần đây",
   "logs.clearHistory": "Xóa lịch sử",
+  "logs.historyCleared": "Đã xóa lịch sử hoạt động.",
   "logs.subtitle": "Xem những gì đã bị ẩn, làm nổi bật hoặc tạm dừng và lý do khớp. Chỉ lưu riêng tư trên thiết bị này.",
   "logs.troubleshootingTitle": "Kiểm tra khắc phục sự cố tự động",
   "logs.statsTitle": "Thống kê mọi thời gian",

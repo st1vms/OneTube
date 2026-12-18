@@ -325,6 +325,7 @@
   "logs.title.advanced": "Aktywność i diagnostyka",
   "logs.title.basic": "Ostatnia aktywność",
   "logs.clearHistory": "Wyczyść historię",
+  "logs.historyCleared": "Wyczyszczono historię aktywności.",
   "logs.subtitle": "Zobacz, co zostało ukryte, wyróżnione lub wstrzymane i dlaczego pasowało. Zapisywane prywatnie tylko na tym urządzeniu.",
   "logs.troubleshootingTitle": "Automatyczne sprawdzanie problemów",
   "logs.statsTitle": "Statystyki łączne",

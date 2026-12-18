@@ -29,6 +29,7 @@ import { UiIcon } from '../shared/Icons';
 import { LanguageSelect } from '../shared/LanguageSelect';
 import { useUiTheme } from '../shared/theme';
 import { BuiltInRulesView } from './BuiltInRulesView';
+import { DashboardToast, useDashboardToast } from './DashboardToast';
 import { GuidePanel } from './GuidePanel';
 import type { DashboardTabKey } from './guide-content';
 import { LogsView } from './LogsView';
@@ -121,6 +122,7 @@ function DashboardAppInner({
   const [guideCollapsed, setGuideCollapsed] = useState<boolean>(readInitialGuideCollapsed);
   const [legalModalOpen, setLegalModalOpen] = useState<boolean>(false);
   const [acceptingConsent, setAcceptingConsent] = useState<boolean>(false);
+  const { toast, showToast, dismissToast } = useDashboardToast();
 
   const handleToggleGuideCollapsed = useCallback((collapsed: boolean) => {
     setGuideCollapsed(collapsed);
@@ -516,6 +518,7 @@ function DashboardAppInner({
             cacheStats={snapshot.cacheStats}
             advancedMode={advancedMode}
             onRefreshSnapshot={refresh}
+            onShowToast={showToast}
           />
         )}
       </main>
@@ -623,6 +626,8 @@ function DashboardAppInner({
           </div>
         </div>
       )}
+
+      <DashboardToast toast={toast} onDismiss={dismissToast} />
     </div>
   );
 }

@@ -325,6 +325,7 @@
   "logs.title.advanced": "Aktivitas & Diagnostik",
   "logs.title.basic": "Aktivitas Terbaru",
   "logs.clearHistory": "Hapus Riwayat",
+  "logs.historyCleared": "Riwayat aktivitas dihapus.",
   "logs.subtitle": "Lihat apa yang disembunyikan, disorot, atau dijeda beserta alasannya. Disimpan secara privat hanya di perangkat ini.",
   "logs.troubleshootingTitle": "Pemeriksaan Pemecahan Masalah Otomatis",
   "logs.statsTitle": "Statistik Sepanjang Waktu",

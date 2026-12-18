@@ -325,6 +325,7 @@
   "logs.title.advanced": "活動與診斷",
   "logs.title.basic": "近期活動",
   "logs.clearHistory": "清除紀錄",
+  "logs.historyCleared": "已清除活動紀錄。",
   "logs.subtitle": "檢視哪些影片曾被隱藏、醒目顯示或暫停，以及符合的原因。僅私密儲存於本裝置上。",
   "logs.troubleshootingTitle": "自動疑難排解檢查",
   "logs.statsTitle": "累計統計",

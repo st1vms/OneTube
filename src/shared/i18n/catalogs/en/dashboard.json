@@ -325,6 +325,7 @@
   "logs.title.advanced": "Activity & Diagnostics",
   "logs.title.basic": "Recent Activity",
   "logs.clearHistory": "Clear History",
+  "logs.historyCleared": "Activity history cleared.",
   "logs.subtitle": "See what was hidden, highlighted, or paused and why it matched. Stored privately on this device only.",
   "logs.troubleshootingTitle": "Automated Troubleshooting Check",
   "logs.statsTitle": "All-Time Stats",

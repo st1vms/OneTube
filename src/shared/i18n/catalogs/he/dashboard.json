@@ -325,6 +325,7 @@
   "logs.title.advanced": "פעילות ואבחון",
   "logs.title.basic": "פעילות אחרונה",
   "logs.clearHistory": "ניקוי היסטוריה",
+  "logs.historyCleared": "היסטוריית הפעילות נוקתה.",
   "logs.subtitle": "ראו מה הוסתר, הודגש או הושהה ומדוע הייתה התאמה. נשמר באופן פרטי במכשיר זה בלבד.",
   "logs.troubleshootingTitle": "בדיקת פתרון תקלות אוטומטית",
   "logs.statsTitle": "סטטיסטיקה מצטברת",

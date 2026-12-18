@@ -599,6 +599,130 @@ describe('Diagnostic Logging, Sanitization & Privacy-Safe Export', () => {
     }
   });
 
+  it('shows a dismissible and auto-expiring confirmation toast when clearing history or diagnostic logs', async () => {
+    const sentTypes: string[] = [];
+    const prevChrome = (globalThis as unknown as { chrome?: unknown }).chrome;
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+
+    try {
+      (globalThis as unknown as { chrome: unknown }).chrome = {
+        storage: {
+          local: {
+            get: vi.fn(async () => ({ [STORAGE_KEYS.SETTINGS]: { ...DEFAULT_SETTINGS, advancedMode: true } })),
+            set: vi.fn(async () => {}),
+          },
+        },
+        runtime: {
+          sendMessage: vi.fn(async (msg: Record<string, unknown>) => {
+            sentTypes.push(String(msg.type));
+            if (msg.type === 'UI_GET_LOGS') {
+              return { logs: [] };
+            }
+            if (msg.type === 'UI_GET_DIAGNOSTIC_LOGS') {
+              return { logs: [], totalCount: 0 };
+            }
+            return { ok: true };
+          }),
+        },
+      };
+
+      await act(async () => {
+        root.render(
+          React.createElement(LogsView, {
+            stats: {
+              videosScanned: 0,
+              videosBlocked: 0,
+              videosHighlighted: 0,
+              watchPauses: 0,
+              avgInferenceMs: 0,
+              cacheHitRate: 0,
+              activeBackend: 'wasm',
+              modelState: 'ready',
+            },
+            settings: { ...DEFAULT_SETTINGS, advancedMode: true },
+            modelStatus: {
+              state: 'ready',
+              buildMode: 'cws',
+              modelPack: 'multilingual-lite',
+              modelId: 'test',
+              activeBackend: 'wasm',
+              webgpuAvailable: false,
+              visionReady: true,
+              downloadProgress: 100,
+              bundledModels: [],
+            },
+            rules: [],
+            cacheStats: { cachedVideos: 0, cachedRules: 0, logEntries: 0, diagnosticLogEntries: 0 },
+            advancedMode: true,
+            onRefreshSnapshot: async () => {},
+          })
+        );
+      });
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      const findBtn = (label: string) =>
+        [...container.querySelectorAll<HTMLButtonElement>('button')].find((b) =>
+          b.textContent?.includes(label)
+        )!;
+
+      // Clear History shows confirmation toast
+      await act(async () => {
+        findBtn('Clear History').click();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(sentTypes).toContain('UI_CLEAR_LOGS');
+      expect(container.querySelector('.dash-toast[role="status"]')?.textContent).toContain(
+        'Activity history cleared.'
+      );
+
+      // Clear Diagnostic Logs updates toast text
+      await act(async () => {
+        findBtn('Clear Diagnostic Logs').click();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(sentTypes).toContain('UI_CLEAR_DIAGNOSTIC_LOGS');
+      expect(container.querySelector('.dash-toast[role="status"]')?.textContent).toContain(
+        'Diagnostic logs cleared.'
+      );
+
+      // Manual close button dismisses toast immediately
+      await act(async () => {
+        container.querySelector<HTMLButtonElement>('button.dash-toast-close')!.click();
+      });
+      expect(container.querySelector('.dash-toast')).toBeNull();
+
+      // Re-triggering with fake timers auto-dismisses after 3s
+      vi.useFakeTimers({ shouldAdvanceTime: false });
+      await act(async () => {
+        findBtn('Clear History').click();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(container.querySelector('.dash-toast[role="status"]')?.textContent).toContain(
+        'Activity history cleared.'
+      );
+
+      await act(async () => {
+        vi.advanceTimersByTime(3100);
+      });
+      expect(container.querySelector('.dash-toast')).toBeNull();
+    } finally {
+      vi.useRealTimers();
+      await act(async () => {
+        root.unmount();
+      });
+      container.remove();
+      (globalThis as unknown as { chrome?: unknown }).chrome = prevChrome;
+    }
+  });
+
   it('prevents diagnostic log call sites from interpolating raw videoId or window.location.pathname into message strings', () => {
     const filesToCheck = [
       'src/background/sw.ts',

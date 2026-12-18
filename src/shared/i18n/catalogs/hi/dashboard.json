@@ -325,6 +325,7 @@
   "logs.title.advanced": "गतिविधि और डायग्नोस्टिक्स",
   "logs.title.basic": "हाल की गतिविधि",
   "logs.clearHistory": "इतिहास साफ़ करें",
+  "logs.historyCleared": "गतिविधि इतिहास साफ़ किया गया।",
   "logs.subtitle": "देखें कि क्या छिपाया, हाइलाइट किया या रोका गया और क्यों मिलान हुआ। केवल इस डिवाइस पर निजी तौर पर संग्रहीत।",
   "logs.troubleshootingTitle": "स्वचालित समस्या निवारण जाँच",
   "logs.statsTitle": "कुल आँकड़े",

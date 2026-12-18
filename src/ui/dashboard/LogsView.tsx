@@ -28,6 +28,7 @@ import {
   requestExportDiagnostics,
 } from '../shared/api';
 import { UiIcon } from '../shared/Icons';
+import { DashboardToast, useDashboardToast } from './DashboardToast';
 
 interface LogsViewProps {
   stats: SessionStats;
@@ -37,6 +38,7 @@ interface LogsViewProps {
   cacheStats: CacheStats;
   advancedMode: boolean;
   onRefreshSnapshot: () => Promise<void>;
+  onShowToast?: (message: string) => void;
 }
 
 function formatActivityMatchSummary(
@@ -124,8 +126,11 @@ export function LogsView({
   cacheStats,
   advancedMode,
   onRefreshSnapshot,
+  onShowToast,
 }: LogsViewProps): React.JSX.Element {
   const { t, formatDateTime } = useI18n();
+  const localToast = useDashboardToast();
+  const notifyToast = onShowToast ?? localToast.showToast;
   const diagUiCopy = getLocalizedDiagnosticUiCopy(t);
   const [logs, setLogs] = useState<ActivityLogEntry[]>([]);
   const [query, setQuery] = useState('');
@@ -213,9 +218,12 @@ export function LogsView({
   };
 
   const handleClear = async () => {
-    await requestClearLogs();
+    const res = await requestClearLogs();
     await loadLogs();
     await onRefreshSnapshot();
+    if (res?.ok !== false) {
+      notifyToast(t('logs.historyCleared'));
+    }
   };
 
   const handleToggleDiagLogging = async (enabled: boolean) => {
@@ -224,11 +232,14 @@ export function LogsView({
   };
 
   const handleClearDiagLogs = async () => {
-    await requestClearDiagnosticLogs();
+    const res = await requestClearDiagnosticLogs();
     setExpandedDiagKeys(new Set());
     await loadDiagLogs();
     await onRefreshSnapshot();
-    setExportFeedback(t('logs.diag.cleared'));
+    if (res?.ok !== false) {
+      setExportFeedback(null);
+      notifyToast(t('logs.diag.cleared'));
+    }
   };
 
   const handleExportDiagnostics = async (mode: 'download' | 'copy') => {
@@ -783,6 +794,7 @@ export function LogsView({
           </div>
         )}
       </div>
+      {!onShowToast && <DashboardToast toast={localToast.toast} onDismiss={localToast.dismissToast} />}
     </>
   );
 }

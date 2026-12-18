@@ -325,6 +325,7 @@
   "logs.title.advanced": "활동 및 진단",
   "logs.title.basic": "최근 활동",
   "logs.clearHistory": "기록 지우기",
+  "logs.historyCleared": "활동 기록을 지웠습니다.",
   "logs.subtitle": "숨겨졌거나 강조 표시되었거나 일시 중지된 동영상과 일치 사유를 확인하세요. 이 기기에만 프라이빗하게 저장됩니다.",
   "logs.troubleshootingTitle": "자동 문제 해결 점검",
   "logs.statsTitle": "전체 누적 통계",

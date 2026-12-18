@@ -325,6 +325,7 @@
   "logs.title.advanced": "Attività e diagnostica",
   "logs.title.basic": "Attività recente",
   "logs.clearHistory": "Cancella cronologia",
+  "logs.historyCleared": "Cronologia attività cancellata.",
   "logs.subtitle": "Scopri cosa è stato nascosto, evidenziato o messo in pausa e perché ha corrisposto. Salvato privatamente solo su questo dispositivo.",
   "logs.troubleshootingTitle": "Verifica automatica dei problemi",
   "logs.statsTitle": "Statistiche totali",
