@@ -86,13 +86,13 @@ Picalu enforces a zero-vulnerability policy (`low` and above) and a clean verifi
 
 ## Run Local Full CodeQL Static Analysis When CodeQL CLI Is Installed
 
-As part of post-task checks after editing source code, scripts, or website files (before finishing or committing), check whether the `codeql` CLI is installed (`command -v codeql`):
+As part of post-task checks after editing source code, scripts, or website files (before finishing or committing), check whether the `codeql` CLI is installed (`command -v codeql`, or the VS Code CodeQL extension's managed CLI at `~/.config/Code/User/globalStorage/github.vscode-codeql/distribution*/codeql/codeql`):
 
 1. **When `codeql` is installed:**
    - Build a fresh temporary JavaScript/TypeScript CodeQL database outside the repository (e.g., `/tmp/picalu-codeql-db`):
      - `codeql database create /tmp/picalu-codeql-db --language=javascript-typescript --overwrite --source-root=.`
-   - Run a full `security-extended` analysis matching `.github/workflows/ci-checks.yml`:
-     - `codeql database analyze /tmp/picalu-codeql-db codeql/javascript-queries:codeql-suites/javascript-security-extended.qls --format=sarif-latest --output=/tmp/picalu-codeql.sarif`
+   - Run a full `security-extended` analysis matching `.github/workflows/ci-checks.yml` (include `--download` if the query pack is not cached locally yet):
+     - `codeql database analyze /tmp/picalu-codeql-db codeql/javascript-queries:codeql-suites/javascript-security-extended.qls --download --format=sarif-latest --output=/tmp/picalu-codeql.sarif`
    - Inspect `/tmp/picalu-codeql.sarif` for any reported findings, fix any alerts introduced or surfaced in the changed code (adding regression coverage in `tests/unit/security-hardening.test.ts` or the relevant unit test file), and re-run the local CodeQL scan along with `npm run typecheck`, `npm test`, and applicable builds (`npm run build:cws && npm run build:bundled`, `npm run build:website`) until clean.
    - Clean up temporary `/tmp/picalu-codeql-db` and `/tmp/picalu-codeql.sarif` files after inspection; never commit CodeQL databases or SARIF files to the repository.
 2. **When `codeql` is not installed:**
