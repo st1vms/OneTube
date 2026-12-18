@@ -281,11 +281,14 @@ describe('First-Run Disclosure, Consent Gate & Legal Compliance', () => {
       'NOTICE',
       'docs/CWS_SUBMISSION.md',
       'src/ui/dashboard/App.tsx',
+      'src/ui/dashboard/PrivacyLegalModal.tsx',
       'src/ui/dashboard/BuiltInRulesView.tsx',
       'src/ui/dashboard/ModelsView.tsx',
+      'src/ui/dashboard/models/ModelPackSelector.tsx',
       'src/ui/dashboard/guide-content.ts',
       'src/ui/shared/ConsentGate.tsx',
       'src/shared/diagnostics.ts',
+      'src/shared/diagnostics/constants.ts',
     ];
     for (const rel of checkedFiles) {
       const text = fs.readFileSync(path.resolve(rel), 'utf8');

@@ -1,4 +1,4 @@
-import { mergeStructuredVideoInfo, stripCaptionStageCues } from '../../shared/description-utils';
+import { mergeStructuredVideoInfo } from '../../shared/description-utils';
 import { getModelPack } from '../../shared/model-catalog';
 import type {
   CaptionCue,
@@ -7,6 +7,7 @@ import type {
   ExtensionSettings,
   Rule,
   RuleMatch,
+  StructuredVideoInfoItem,
   VideoCardInput,
   VideoEvaluationResult,
   WatchCaptionMatch,
@@ -14,16 +15,8 @@ import type {
 } from '../../shared/types';
 import { WatchOverlayController } from '../renderers/watch-overlay';
 import { buildFallbackThumbnailUrl, extractVideoIdFromUrl, YT_SELECTORS } from '../selectors';
-
-const FRAME_CAPTURE_MIN_SIDE = 160;
-const FRAME_CAPTURE_MAX_SIDE = 224;
-const MIN_FRAME_SAMPLE_GAP_MS = 450;
-const FRAME_IN_FLIGHT_TIMEOUT_MS = 5000;
-const LUMA_GRID_W = 16;
-const LUMA_GRID_H = 9;
-const LUMA_DIFF_THRESHOLD = 4.5;
-const MAX_STATIC_FRAME_SKIP_MS = 10000;
-const LIVE_CAPTION_DEBOUNCE_MS = 450;
+import { WatchCaptionTracker } from './watch/caption-tracker';
+import { WatchFrameSampler } from './watch/frame-sampler';
 
 export interface WatchMonitorCallbacks {
   onWatchContext: (context: WatchContext | null) => void;
@@ -47,6 +40,8 @@ export interface WatchMonitorCallbacks {
 export class WatchPageMonitor {
   private readonly callbacks: WatchMonitorCallbacks;
   private readonly overlay = new WatchOverlayController();
+  private readonly frameSampler: WatchFrameSampler;
+  private readonly captionTracker: WatchCaptionTracker;
 
   private active = false;
   private videoId: string | null = null;
@@ -55,7 +50,7 @@ export class WatchPageMonitor {
   private description = '';
   private tags: string[] = [];
   private category: string | undefined;
-  private structuredInfo: import('../../shared/types').StructuredVideoInfoItem[] = [];
+  private structuredInfo: StructuredVideoInfoItem[] = [];
   private isLive = false;
   private isAgeRestricted = false;
   private settings: ExtensionSettings | null = null;
@@ -66,31 +61,12 @@ export class WatchPageMonitor {
   private hasAuthoritativeMetaChannel = false;
   private hasPageAuthoritativeMeta = false;
   private lastDispatchedMetaSig = '';
-  private captionMatches: WatchCaptionMatch[] = [];
-  private captionsReceivedForVideo = false;
-  private captionSignalSentForVideo = false;
   private metadataEvaluatedForVideo = false;
   private matchedFilterForVideo = false;
   private dismissedRuleIds = new Set<string>();
-  private lastLiveCaptionSent = '';
-  private lastLiveCaptionSentAt = 0;
 
-  private frameTimer: number | null = null;
   private retryTimers: number[] = [];
-  private liveCaptionTimer: number | null = null;
-  private liveCaptionObserver: MutationObserver | null = null;
-  private liveCaptionObserverTarget: Element | null = null;
   private boundVideoEl: HTMLVideoElement | null = null;
-  private captureCanvas: HTMLCanvasElement | null = null;
-  private lumaCanvas: HTMLCanvasElement | null = null;
-  private lastSentLuma: Uint8Array | null = null;
-  private lastSentFrameAt = 0;
-  private frameInFlight = false;
-  private frameInFlightAt = 0;
-  private drmBlockedFrames = false;
-  private consecutiveBlankFrames = 0;
-  private lastFrameSampleAt = 0;
-  private lastSampledVideoTime = -1;
 
   private readonly onTimeUpdate = () => {
     this.checkCaptionMatches();
@@ -103,25 +79,46 @@ export class WatchPageMonitor {
     }
     this.checkCaptionMatches();
     this.emitVisibleLiveCaption();
-    this.sampleCurrentFrame(true, false);
+    this.frameSampler.sampleCurrentFrame(true, false);
   };
 
   private readonly onVideoFrameReady = () => {
     this.bindVideoAndMetadata();
     this.checkCaptionMatches();
     this.emitVisibleLiveCaption();
-    this.sampleCurrentFrame(true, false);
+    this.frameSampler.sampleCurrentFrame(true, false);
   };
 
   private readonly onVideoSeeked = () => {
     this.bindVideoAndMetadata();
     this.checkCaptionMatches();
     this.emitVisibleLiveCaption();
-    this.sampleCurrentFrame(true, true);
+    this.frameSampler.sampleCurrentFrame(true, true);
   };
 
   constructor(callbacks: WatchMonitorCallbacks) {
     this.callbacks = callbacks;
+    this.frameSampler = new WatchFrameSampler({
+      isActive: () => this.active,
+      getVideoId: () => this.videoId,
+      isMasterEnabled: () => Boolean(this.settings?.masterEnabled),
+      isOverlayVisible: () => this.overlay.isVisible(),
+      hasActiveWatchVisualRules: () => this.hasActiveWatchVisualRules(),
+      getWatchSampleFps: () => this.settings?.watchSampleFps || 0.5,
+      getBoundVideoElement: () => this.boundVideoEl,
+      onSampleFrame: callbacks.onSampleFrame,
+      onDiagnostic: callbacks.onDiagnostic,
+    });
+    this.captionTracker = new WatchCaptionTracker({
+      isActive: () => this.active,
+      getVideoId: () => this.videoId,
+      isMasterEnabled: () => Boolean(this.settings?.masterEnabled),
+      isOverlayVisible: () => this.overlay.isVisible(),
+      isLiveVideo: () => this.isLive,
+      hasActiveWatchCaptionRules: () => this.hasActiveWatchCaptionRules(),
+      getBoundVideoElement: () => this.boundVideoEl,
+      onLiveCaptionText: callbacks.onLiveCaptionText,
+    });
   }
 
   private clearRetryTimers(): void {
@@ -169,23 +166,6 @@ export class WatchPageMonitor {
     );
   }
 
-  private stopFrameSampling(): void {
-    if (this.frameTimer !== null) {
-      window.clearInterval(this.frameTimer);
-      this.frameTimer = null;
-    }
-  }
-
-  private disconnectLiveCaptionObserver(): void {
-    if (this.liveCaptionTimer !== null) {
-      window.clearTimeout(this.liveCaptionTimer);
-      this.liveCaptionTimer = null;
-    }
-    this.liveCaptionObserver?.disconnect();
-    this.liveCaptionObserver = null;
-    this.liveCaptionObserverTarget = null;
-  }
-
   public start(settings: ExtensionSettings, ruleSetHash = '', rules?: Rule[]): void {
     const newVideoId = extractVideoIdFromUrl(window.location.href);
     this.settings = settings;
@@ -197,12 +177,12 @@ export class WatchPageMonitor {
     if (this.active && this.videoId === newVideoId) {
       this.bindVideoAndMetadata();
       if (this.settings?.masterEnabled) {
-        this.attachLiveCaptionObserver();
-        this.lastSampledVideoTime = -1;
-    this.restartFrameSampler();
+        this.captionTracker.attachLiveCaptionObserver();
+        this.frameSampler.resetLastSampledVideoTime();
+        this.frameSampler.restart();
       } else {
-        this.stopFrameSampling();
-        this.disconnectLiveCaptionObserver();
+        this.frameSampler.stop();
+        this.captionTracker.disconnectObserver();
       }
       return;
     }
@@ -225,29 +205,18 @@ export class WatchPageMonitor {
     this.hasPageAuthoritativeMeta = false;
     this.lastDispatchedMetaSig = '';
     this.dismissedRuleIds.clear();
-    this.captionMatches = [];
-    this.captionsReceivedForVideo = false;
-    this.captionSignalSentForVideo = false;
+    this.captionTracker.resetAll();
     this.metadataEvaluatedForVideo = false;
-    this.lastLiveCaptionSent = '';
-    this.lastLiveCaptionSentAt = 0;
-    this.drmBlockedFrames = false;
-    this.consecutiveBlankFrames = 0;
-    this.lastFrameSampleAt = 0;
-    this.lastSampledVideoTime = -1;
-    this.lastSentLuma = null;
-    this.lastSentFrameAt = 0;
-    this.frameInFlight = false;
-    this.frameInFlightAt = 0;
+    this.frameSampler.resetForNewVideo();
 
     this.bindVideoAndMetadata();
     if (this.settings?.masterEnabled && this.hasActiveWatchCaptionRules()) {
-      this.attachLiveCaptionObserver();
+      this.captionTracker.attachLiveCaptionObserver();
       this.callbacks.onRecheckCaptions(newVideoId);
       this.emitVisibleLiveCaption();
     }
-    this.lastSampledVideoTime = -1;
-    this.restartFrameSampler();
+    this.frameSampler.resetLastSampledVideoTime();
+    this.frameSampler.restart();
 
     // Fast progressive retries while YouTube SPA hydrates player, video frame, and caption tracks
     for (const delayMs of [250, 850, 2200]) {
@@ -256,16 +225,16 @@ export class WatchPageMonitor {
         this.bindVideoAndMetadata();
         if (!this.settings?.masterEnabled) return;
         if (this.hasActiveWatchCaptionRules()) {
-          this.attachLiveCaptionObserver();
+          this.captionTracker.attachLiveCaptionObserver();
           this.emitVisibleLiveCaption();
           if (
-            !this.captionsReceivedForVideo &&
-            (!this.captionSignalSentForVideo || delayMs >= 2000)
+            !this.captionTracker.hasReceivedCaptions() &&
+            (!this.captionTracker.hasSentCaptionSignal() || delayMs >= 2000)
           ) {
             this.callbacks.onRecheckCaptions(newVideoId);
           }
         }
-        this.sampleCurrentFrame(true, false);
+        this.frameSampler.sampleCurrentFrame(true, false);
         if (
           delayMs >= 2000 &&
           !this.metadataEvaluatedForVideo &&
@@ -280,9 +249,9 @@ export class WatchPageMonitor {
 
   public stop(): void {
     this.active = false;
-    this.stopFrameSampling();
+    this.frameSampler.resetOnStop();
     this.clearRetryTimers();
-    this.disconnectLiveCaptionObserver();
+    this.captionTracker.resetAll();
 
     if (this.boundVideoEl) {
       this.boundVideoEl.removeEventListener('timeupdate', this.onTimeUpdate);
@@ -302,18 +271,9 @@ export class WatchPageMonitor {
     this.hasAuthoritativeMetaChannel = false;
     this.hasPageAuthoritativeMeta = false;
     this.lastDispatchedMetaSig = '';
-    this.captionMatches = [];
-    this.captionsReceivedForVideo = false;
-    this.captionSignalSentForVideo = false;
     this.metadataEvaluatedForVideo = false;
     this.matchedFilterForVideo = false;
     this.dismissedRuleIds.clear();
-    this.lastLiveCaptionSent = '';
-    this.lastLiveCaptionSentAt = 0;
-    this.lastSentLuma = null;
-    this.lastSentFrameAt = 0;
-    this.frameInFlight = false;
-    this.frameInFlightAt = 0;
     this.callbacks.onWatchContext(null);
     this.callbacks.onPageStatsChanged?.();
   }
@@ -351,14 +311,13 @@ export class WatchPageMonitor {
     this.ruleSetHash = ruleSetHash;
     this.noWatchVisualVectorsForHash = '';
     this.lastDispatchedMetaSig = '';
-    this.lastSentLuma = null;
-    this.frameInFlight = false;
+    this.frameSampler.resetDiffAndInFlight();
     if (!this.active || !this.videoId) return;
 
     if (!settings.masterEnabled) {
       this.overlay.hide();
-      this.stopFrameSampling();
-      this.disconnectLiveCaptionObserver();
+      this.frameSampler.stop();
+      this.captionTracker.disconnectObserver();
       this.callbacks.onPageStatsChanged?.();
       return;
     }
@@ -370,12 +329,12 @@ export class WatchPageMonitor {
     }
     this.bindVideoAndMetadata();
     if (this.hasActiveWatchCaptionRules()) {
-      this.attachLiveCaptionObserver();
+      this.captionTracker.attachLiveCaptionObserver();
     } else {
-      this.disconnectLiveCaptionObserver();
+      this.captionTracker.disconnectObserver();
     }
-    this.lastSampledVideoTime = -1;
-    this.restartFrameSampler();
+    this.frameSampler.resetLastSampledVideoTime();
+    this.frameSampler.restart();
     if (this.hasWatchFilterRules()) {
       this.evaluateCurrentMetadata();
     }
@@ -384,12 +343,11 @@ export class WatchPageMonitor {
     // whenever the user adds or edits rules (or when Smart AI finishes loading)!
     if (
       this.hasActiveWatchCaptionRules() &&
-      (hashChanged || !this.captionsReceivedForVideo || this.captionMatches.length === 0)
+      (hashChanged ||
+        !this.captionTracker.hasReceivedCaptions() ||
+        this.captionTracker.getMatchCount() === 0)
     ) {
-      this.captionMatches = [];
-      this.captionsReceivedForVideo = false;
-      this.lastLiveCaptionSent = '';
-      this.lastLiveCaptionSentAt = 0;
+      this.captionTracker.resetMatchesAndLiveCache();
       this.callbacks.onRecheckCaptions(this.videoId);
       this.emitVisibleLiveCaption();
     }
@@ -399,23 +357,23 @@ export class WatchPageMonitor {
     if (!this.active || !this.videoId || !this.settings?.masterEnabled) return;
     this.bindVideoAndMetadata();
     if (this.hasActiveWatchCaptionRules()) {
-      this.attachLiveCaptionObserver();
+      this.captionTracker.attachLiveCaptionObserver();
       this.emitVisibleLiveCaption();
-      if (!this.captionsReceivedForVideo) {
+      if (!this.captionTracker.hasReceivedCaptions()) {
         this.callbacks.onRecheckCaptions(this.videoId);
       }
     } else {
-      this.disconnectLiveCaptionObserver();
+      this.captionTracker.disconnectObserver();
     }
     if (!this.metadataEvaluatedForVideo && (this.title || this.description || this.tags.length > 0)) {
       this.evaluateCurrentMetadata();
     }
-    this.sampleCurrentFrame(true, false);
+    this.frameSampler.sampleCurrentFrame(true, false);
   }
 
   public onCaptionTracksReceived(videoId: string, tracks: CaptionTrackInfo[]): void {
     if (!this.active || !this.videoId || videoId !== this.videoId) return;
-    this.captionSignalSentForVideo = true;
+    this.captionTracker.markCaptionSignalSent();
     if (!this.hasActiveWatchCaptionRules()) return;
     this.callbacks.onCaptionTracks(videoId, tracks);
   }
@@ -428,7 +386,7 @@ export class WatchPageMonitor {
       description?: string;
       tags?: string[];
       category?: string;
-      structuredInfo?: import('../../shared/types').StructuredVideoInfoItem[];
+      structuredInfo?: StructuredVideoInfoItem[];
       isLive?: boolean;
       isAgeRestricted?: boolean;
       metadataFromPage?: boolean;
@@ -518,25 +476,21 @@ export class WatchPageMonitor {
     format: 'json3' | 'xml'
   ): void {
     if (!this.active || !this.videoId || videoId !== this.videoId) return;
-    this.captionSignalSentForVideo = true;
+    this.captionTracker.markCaptionSignalSent();
     if (!this.hasActiveWatchCaptionRules()) return;
     this.callbacks.onCaptionPayload(videoId, rawPayload, format);
   }
 
   public onCaptionCuesReceived(videoId: string, cues: CaptionCue[]): void {
     if (!this.active || !this.videoId || videoId !== this.videoId) return;
-    this.captionSignalSentForVideo = true;
+    this.captionTracker.markCaptionSignalSent();
     if (!this.hasActiveWatchCaptionRules()) return;
     this.callbacks.onCaptionCues(videoId, cues);
   }
 
   public onCaptionMatchesReceived(videoId: string, matches: WatchCaptionMatch[]): void {
     if (!this.active || videoId !== this.videoId) return;
-    this.captionsReceivedForVideo = true;
-    this.captionMatches = matches;
-    if (!this.isLive) {
-      this.disconnectLiveCaptionObserver();
-    }
+    this.captionTracker.setCaptionMatches(matches);
     if (matches.length > 0 && !this.matchedFilterForVideo) {
       this.matchedFilterForVideo = true;
       this.callbacks.onPageStatsChanged?.();
@@ -563,11 +517,11 @@ export class WatchPageMonitor {
   ): void {
     if (!this.active || videoId !== this.videoId) return;
     if (meta?.source !== 'live_caption') {
-      this.frameInFlight = false;
+      this.frameSampler.clearInFlight();
     }
     if (meta?.noVisualVectors && this.ruleSetHash) {
       this.noWatchVisualVectorsForHash = this.ruleSetHash;
-      this.stopFrameSampling();
+      this.frameSampler.stop();
     }
     if (!match || !this.settings?.masterEnabled) return;
     this.matchedFilterForVideo = true;
@@ -575,66 +529,8 @@ export class WatchPageMonitor {
     this.callbacks.onPageStatsChanged?.();
   }
 
-  private attachLiveCaptionObserver(): void {
-    if (!this.active || !this.settings?.masterEnabled || !this.hasActiveWatchCaptionRules()) return;
-    if (this.captionsReceivedForVideo && !this.isLive) return;
-    const player = document.querySelector<HTMLElement>(YT_SELECTORS.watchPlayerContainer);
-    if (!player) return;
-    const captionContainer = player.querySelector<HTMLElement>('.ytp-caption-window-container');
-    const target = captionContainer ?? player;
-
-    if (this.liveCaptionObserver) {
-      if (this.liveCaptionObserverTarget === target) return;
-      this.disconnectLiveCaptionObserver();
-    }
-
-    this.liveCaptionObserverTarget = target;
-    this.liveCaptionObserver = new MutationObserver(() => {
-      if (this.liveCaptionTimer !== null) return;
-      this.liveCaptionTimer = window.setTimeout(() => {
-        this.liveCaptionTimer = null;
-        this.emitVisibleLiveCaption();
-      }, LIVE_CAPTION_DEBOUNCE_MS);
-    });
-    this.liveCaptionObserver.observe(target, {
-      childList: true,
-      subtree: true,
-      characterData: true,
-    });
-  }
-
   public emitVisibleLiveCaption(): void {
-    if (!this.active || !this.videoId || !this.settings?.masterEnabled) return;
-    if (this.overlay.isVisible() || !this.hasActiveWatchCaptionRules()) return;
-    if (this.captionsReceivedForVideo && !this.isLive) return;
-
-    const segments = document.querySelectorAll('#movie_player .ytp-caption-segment');
-    if (segments.length === 0) return;
-
-    const rawText = [...segments]
-      .map((el) => el.textContent ?? '')
-      .join(' ')
-      .replace(/\s+/g, ' ')
-      .trim();
-    const text = stripCaptionStageCues(rawText);
-
-    if (!text || text === this.lastLiveCaptionSent) return;
-    const now = performance.now();
-    if (
-      this.lastLiveCaptionSent &&
-      text.startsWith(this.lastLiveCaptionSent) &&
-      text.length - this.lastLiveCaptionSent.length < 12 &&
-      now - this.lastLiveCaptionSentAt < 1200
-    ) {
-      return;
-    }
-    this.lastLiveCaptionSent = text;
-    this.lastLiveCaptionSentAt = now;
-
-    const videoEl =
-      this.boundVideoEl ?? document.querySelector<HTMLVideoElement>(YT_SELECTORS.watchVideoElement);
-    const timestampSec = videoEl?.currentTime ?? 0;
-    this.callbacks.onLiveCaptionText(this.videoId, text, timestampSec);
+    this.captionTracker.emitVisibleLiveCaption();
   }
 
   private bindVideoAndMetadata(): void {
@@ -730,19 +626,7 @@ export class WatchPageMonitor {
 
   private checkCaptionMatches(): void {
     if (!this.active || !this.settings?.masterEnabled) return;
-    if (this.captionMatches.length === 0) return;
-
-    let best: WatchCaptionMatch | null = null;
-    for (const item of this.captionMatches) {
-      if (this.dismissedRuleIds.has(item.match.ruleId)) continue;
-      if (
-        !best ||
-        item.match.score > best.match.score ||
-        (item.match.score === best.match.score && item.startSec < best.startSec)
-      ) {
-        best = item;
-      }
-    }
+    const best = this.captionTracker.pickBestMatch(this.dismissedRuleIds);
     if (best) {
       this.triggerPauseIntervention(best.match);
     }
@@ -760,10 +644,10 @@ export class WatchPageMonitor {
       // Per locked spec (3A): Dismiss this rule for the rest of the current video
       this.dismissedRuleIds.add(dismissedRuleId);
       if (!this.hasActiveWatchVisualRules()) {
-        this.stopFrameSampling();
+        this.frameSampler.stop();
       }
       if (!this.hasActiveWatchCaptionRules()) {
-        this.disconnectLiveCaptionObserver();
+        this.captionTracker.disconnectObserver();
       }
       const vid =
         this.boundVideoEl ??
@@ -795,162 +679,5 @@ export class WatchPageMonitor {
     );
 
     this.overlay.show(match, handleContinue);
-  }
-
-  private restartFrameSampler(): void {
-    this.stopFrameSampling();
-    if (!this.active || !this.settings?.masterEnabled || !this.hasActiveWatchVisualRules()) return;
-
-    // Sample immediately upon activation rather than waiting a full interval (2s at 0.5 FPS)
-    this.sampleCurrentFrame(true, false);
-
-    const fps = Math.max(0.25, Math.min(2, this.settings.watchSampleFps || 0.5));
-    const intervalMs = Math.round(1000 / fps);
-
-    this.frameTimer = window.setInterval(() => {
-      this.sampleCurrentFrame(false, false);
-    }, intervalMs);
-  }
-
-  private sampleCurrentFrame(allowInitialPausedFrame = false, forceDiffBypass = false): void {
-    if (
-      !this.active ||
-      !this.videoId ||
-      !this.settings?.masterEnabled ||
-      this.drmBlockedFrames ||
-      this.overlay.isVisible() ||
-      !this.hasActiveWatchVisualRules()
-    ) {
-      return;
-    }
-    if (document.hidden) return;
-
-    const now = performance.now();
-    if (!forceDiffBypass && this.frameInFlight && now - this.frameInFlightAt < FRAME_IN_FLIGHT_TIMEOUT_MS) {
-      return;
-    }
-    if (!forceDiffBypass && now - this.lastFrameSampleAt < MIN_FRAME_SAMPLE_GAP_MS) return;
-
-    const video =
-      this.boundVideoEl ?? document.querySelector<HTMLVideoElement>(YT_SELECTORS.watchVideoElement);
-    if (!video || video.ended || video.readyState < 2) return;
-    if (video.videoWidth === 0 || video.videoHeight === 0) return;
-
-    // Allow immediate check of the opening / seeked frame even if paused,
-    // but avoid re-sampling the exact same paused timestamp on interval ticks.
-    if (video.paused) {
-      if (!allowInitialPausedFrame) return;
-      if (!forceDiffBypass && Math.abs(video.currentTime - this.lastSampledVideoTime) < 0.05) return;
-    }
-
-    try {
-      const vw = video.videoWidth;
-      const vh = video.videoHeight;
-      const scale = Math.min(
-        FRAME_CAPTURE_MAX_SIDE / Math.max(vw, vh),
-        FRAME_CAPTURE_MIN_SIDE / Math.min(vw, vh)
-      );
-      const targetW = Math.max(64, Math.round(vw * scale));
-      const targetH = Math.max(64, Math.round(vh * scale));
-
-      if (!this.captureCanvas) {
-        this.captureCanvas = document.createElement('canvas');
-      }
-      if (this.captureCanvas.width !== targetW || this.captureCanvas.height !== targetH) {
-        this.captureCanvas.width = targetW;
-        this.captureCanvas.height = targetH;
-      }
-      const ctx = this.captureCanvas.getContext('2d', { willReadFrequently: true });
-      if (!ctx) return;
-
-      ctx.drawImage(video, 0, 0, targetW, targetH);
-
-      if (!this.lumaCanvas) {
-        this.lumaCanvas = document.createElement('canvas');
-        this.lumaCanvas.width = LUMA_GRID_W;
-        this.lumaCanvas.height = LUMA_GRID_H;
-      }
-      const lumaCtx = this.lumaCanvas.getContext('2d', { willReadFrequently: true });
-      let currentLuma: Uint8Array | null = null;
-      let sampleIsBlank = false;
-      if (lumaCtx) {
-        lumaCtx.drawImage(this.captureCanvas, 0, 0, LUMA_GRID_W, LUMA_GRID_H);
-        const rgba = lumaCtx.getImageData(0, 0, LUMA_GRID_W, LUMA_GRID_H).data;
-        const n = LUMA_GRID_W * LUMA_GRID_H;
-        currentLuma = new Uint8Array(n);
-        // Check two interior cells for DRM blank frames while computing 16x9 luma grid
-        const c1 = (4 * LUMA_GRID_W + 4) * 4;
-        const c2 = (4 * LUMA_GRID_W + 8) * 4;
-        sampleIsBlank =
-          rgba[c1] + rgba[c1 + 1] + rgba[c1 + 2] + rgba[c2] + rgba[c2 + 1] + rgba[c2 + 2] === 0;
-        for (let i = 0; i < n; i++) {
-          const p = i * 4;
-          currentLuma[i] = (rgba[p] * 77 + rgba[p + 1] * 150 + rgba[p + 2] * 29) >> 8;
-        }
-      } else {
-        const sx = Math.max(1, Math.floor(targetW / 4));
-        const sy = Math.max(1, Math.floor(targetH / 4));
-        const sample = ctx.getImageData(sx, sy, 2, 2).data;
-        sampleIsBlank =
-          sample[0] + sample[1] + sample[2] + sample[4] + sample[5] + sample[6] === 0;
-      }
-
-      if (sampleIsBlank) {
-        this.consecutiveBlankFrames++;
-        if (this.consecutiveBlankFrames >= 5) {
-          this.drmBlockedFrames = true;
-          this.callbacks.onDiagnostic?.(
-            'info',
-            'watch_drm_or_blank_frames_blocked',
-            'Paused /watch frame sampling after 5 consecutive blank/DRM frames',
-            {
-              videoId: this.videoId,
-              reason: 'blank_frames',
-            }
-          );
-          return;
-        }
-      } else {
-        this.consecutiveBlankFrames = 0;
-      }
-
-      if (
-        currentLuma &&
-        this.lastSentLuma &&
-        this.lastSentLuma.length === currentLuma.length &&
-        !forceDiffBypass &&
-        now - this.lastSentFrameAt < MAX_STATIC_FRAME_SKIP_MS
-      ) {
-        let absDiff = 0;
-        for (let i = 0; i < currentLuma.length; i++) {
-          absDiff += Math.abs(currentLuma[i] - this.lastSentLuma[i]);
-        }
-        if (absDiff / currentLuma.length < LUMA_DIFF_THRESHOLD) {
-          this.lastFrameSampleAt = now;
-          this.lastSampledVideoTime = video.currentTime;
-          return;
-        }
-      }
-
-      this.lastFrameSampleAt = now;
-      this.lastSampledVideoTime = video.currentTime;
-      this.lastSentLuma = currentLuma;
-      this.lastSentFrameAt = now;
-      this.frameInFlight = true;
-      this.frameInFlightAt = now;
-      const dataUrl = this.captureCanvas.toDataURL('image/jpeg', 0.68);
-      this.callbacks.onSampleFrame(this.videoId, video.currentTime, dataUrl);
-    } catch {
-      this.drmBlockedFrames = true;
-      this.callbacks.onDiagnostic?.(
-        'info',
-        'watch_drm_or_blank_frames_blocked',
-        'Paused /watch frame sampling due to cross-origin/DRM canvas restriction',
-        {
-          videoId: this.videoId,
-          reason: 'canvas_restricted',
-        }
-      );
-    }
   }
 }

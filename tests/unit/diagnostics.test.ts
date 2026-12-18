@@ -831,20 +831,35 @@ describe('Diagnostic Logging, Sanitization & Privacy-Safe Export', () => {
   });
 
   it('prevents diagnostic log call sites from interpolating raw videoId or window.location.pathname into message strings', () => {
+    const collectTsFiles = (dirRel: string): string[] => {
+      const results: string[] = [];
+      const absDir = path.resolve(dirRel);
+      if (!fs.existsSync(absDir)) return results;
+      for (const entry of fs.readdirSync(absDir, { withFileTypes: true })) {
+        const childRel = path.join(dirRel, entry.name);
+        if (entry.isDirectory()) {
+          results.push(...collectTsFiles(childRel));
+        } else if (entry.name.endsWith('.ts') || entry.name.endsWith('.tsx')) {
+          results.push(childRel);
+        }
+      }
+      return results;
+    };
     const filesToCheck = [
-      'src/background/sw.ts',
-      'src/background/fetcher.ts',
-      'src/offscreen/inference.worker.ts',
-      'src/offscreen/model-loader.ts',
-      'src/offscreen/offscreen.ts',
-      'src/content/isolated.ts',
-      'src/content/scanners/feed-scanner.ts',
-      'src/content/scanners/watch-monitor.ts',
+      ...collectTsFiles('src/background'),
+      ...collectTsFiles('src/offscreen'),
+      ...collectTsFiles('src/content'),
+      ...collectTsFiles('src/shared'),
     ];
+    expect(filesToCheck.length).toBeGreaterThanOrEqual(8);
     for (const rel of filesToCheck) {
       const src = fs.readFileSync(path.resolve(rel), 'utf8');
-      expect(src).not.toMatch(/(?:Diag\.log|diagLog\?\.)\([\s\S]{0,140}\$\{[^}]*videoId\}/);
-      expect(src).not.toMatch(/(?:Diag\.log|onDiagnostic\?\.)\([\s\S]{0,140}\$\{window\.location\.pathname\}/);
+      expect(src, `${rel} interpolated videoId into diagnostic message`).not.toMatch(
+        /(?:Diag\.log|diagLog\?\.)\([\s\S]{0,140}\$\{[^}]*videoId\}/
+      );
+      expect(src, `${rel} interpolated window.location.pathname into diagnostic message`).not.toMatch(
+        /(?:Diag\.log|onDiagnostic\?\.)\([\s\S]{0,140}\$\{window\.location\.pathname\}/
+      );
     }
   });
 

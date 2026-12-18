@@ -21,6 +21,30 @@ function readWorkspaceFile(relPath: string): string {
   return fs.readFileSync(path.resolve(process.cwd(), relPath), 'utf8');
 }
 
+function collectWebsiteSourceFiles(relDir: string): string[] {
+  const absDir = path.resolve(process.cwd(), relDir);
+  const files: string[] = [];
+  for (const entry of fs.readdirSync(absDir, { withFileTypes: true })) {
+    const childRel = path.posix.join(relDir, entry.name);
+    if (entry.isDirectory()) {
+      files.push(...collectWebsiteSourceFiles(childRel));
+    } else if (entry.isFile() && /\.(ts|tsx)$/.test(entry.name)) {
+      files.push(childRel);
+    }
+  }
+  return files;
+}
+
+function readResolvedCss(relPath: string): string {
+  const absPath = path.resolve(process.cwd(), relPath);
+  const content = fs.readFileSync(absPath, 'utf8');
+  return content.replace(/@import\s+['"]([^'"]+)['"]\s*;/g, (_match, importRel: string) => {
+    const resolvedAbs = path.resolve(path.dirname(absPath), importRel);
+    const resolvedRel = path.relative(process.cwd(), resolvedAbs);
+    return readResolvedCss(resolvedRel);
+  });
+}
+
 describe('Picalu Landing Page & Gated Deployment', () => {
   let container: HTMLDivElement;
   let root: Root | null = null;
@@ -406,14 +430,8 @@ describe('Picalu Landing Page & Gated Deployment', () => {
     expect(hrefs).toContain(TERMS_OF_USE_URL);
 
     // Ensure no unsafe DOM injection primitives exist in website/src
-    const websiteFiles = [
-      'website/src/LandingApp.tsx',
-      'website/src/components/PrivacyPage.tsx',
-      'website/src/components/InteractiveSimulator.tsx',
-      'website/src/components/HeroSection.tsx',
-      'website/src/components/InstallSection.tsx',
-      'website/src/components/Footer.tsx',
-    ];
+    const websiteFiles = collectWebsiteSourceFiles('website/src');
+    expect(websiteFiles.length).toBeGreaterThanOrEqual(6);
     for (const file of websiteFiles) {
       const source = readWorkspaceFile(file);
       expect(source).not.toContain('dangerouslySetInnerHTML');
@@ -444,7 +462,7 @@ describe('Picalu Landing Page & Gated Deployment', () => {
   });
 
   it('enforces mobile-safe responsive CSS invariants without horizontal overflow or overlay clipping', () => {
-    const css = readWorkspaceFile('website/src/styles/landing.css');
+    const css = readResolvedCss('website/src/styles/landing.css');
 
     // Single-column @media grids use minmax(0, 1fr) instead of bare 1fr to prevent track blowout
     const mediaSection = css.slice(css.indexOf('@media (max-width: 1024px)'));

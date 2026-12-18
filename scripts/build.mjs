@@ -3,6 +3,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { build } from 'vite';
 import react from '@vitejs/plugin-react';
+import { loadContentStylesheet } from './content-styles.mjs';
 
 const args = process.argv.slice(2);
 const modeArg = args.find((a) => a.startsWith('--mode='))?.split('=')[1] ?? 'cws';
@@ -376,10 +377,9 @@ async function runBuild() {
     },
   });
 
-  // Copy content stylesheet
-  const stylesSrc = path.join(SRC, 'content/renderers/styles.css');
+  // Concatenate ordered content stylesheet partials
   fs.mkdirSync(path.join(OUT_DIR, 'content'), { recursive: true });
-  fs.copyFileSync(stylesSrc, path.join(OUT_DIR, 'content/styles.css'));
+  fs.writeFileSync(path.join(OUT_DIR, 'content/styles.css'), loadContentStylesheet(ROOT), 'utf8');
 
   // Copy icons
   copyDirRecursive(path.join(ROOT, 'public/icons'), path.join(OUT_DIR, 'icons'));

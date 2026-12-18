@@ -1,0 +1,75 @@
+/* Watch Page Player Blur & Pause Overlay */
+#movie_player.ytai-player-blurred video.html5-main-video {
+  filter: blur(28px) brightness(0.45) !important;
+  transform: scale(1.04);
+  transition: filter 0.2s ease;
+}
+
+.ytai-watch-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 999;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: rgba(10, 15, 28, 0.68);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  font-family: "Roboto", "Arial", system-ui, sans-serif;
+  box-sizing: border-box;
+}
+
+.ytai-watch-dialog {
+  max-width: 440px;
+  width: 100%;
+  padding: 24px 26px;
+  border-radius: 18px;
+  background: rgba(15, 23, 42, 0.96);
+  border: 1px solid rgba(248, 250, 252, 0.16);
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55);
+  color: #f8fafc;
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+}
+
+.ytai-watch-dialog-title {
+  font-size: 18px;
+  font-weight: 700;
+  margin: 0;
+}
+
+.ytai-watch-dialog-reason {
+  font-size: 14px;
+  line-height: 1.45;
+  color: #e2e8f0;
+  margin: 0;
+}
+
+.ytai-watch-dialog-excerpt {
+  font-size: 12px;
+  color: #94a3b8;
+  background: rgba(255, 255, 255, 0.06);
+  padding: 6px 10px;
+  border-radius: 8px;
+  max-width: 100%;
+  word-break: break-word;
+}
+
+.ytai-watch-dialog-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 10px;
+  width: 100%;
+  margin-top: 6px;
+}
+
+.ytai-watch-dialog-actions .ytai-btn {
+  text-align: start;
+  line-height: 1.3;
+}
+

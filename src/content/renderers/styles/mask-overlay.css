@@ -1,0 +1,403 @@
+/* Host container for masked cards — hides underlying YouTube content & hover triggers cleanly
+   while preserving exact grid dimensions */
+[data-ytai-masked="true"] {
+  position: relative !important;
+  isolation: isolate !important;
+}
+
+[data-ytai-masked="true"] > :not([data-ytai-role="mask-overlay"]) {
+  opacity: 0 !important;
+  visibility: hidden !important;
+  pointer-events: none !important;
+}
+
+ytd-reel-video-renderer-cow[data-ytai-masked="true"],
+ytd-reel-video-ad-renderer[data-ytai-masked="true"],
+.reel-video-in-sequence-new > ytd-ad-slot-renderer[data-ytai-masked="true"],
+.reel-video-in-sequence > ytd-ad-slot-renderer[data-ytai-masked="true"],
+#shorts-inner-container > ytd-ad-slot-renderer[data-ytai-masked="true"] {
+  z-index: 120 !important;
+}
+
+ytd-ad-slot-renderer[data-ytai-masked="true"],
+ytw-ad-slot-renderer[data-ytai-masked="true"],
+ytd-in-feed-ad-layout-renderer[data-ytai-masked="true"],
+ytd-promoted-video-renderer[data-ytai-masked="true"],
+ytd-compact-promoted-video-renderer[data-ytai-masked="true"],
+ytd-compact-promoted-item-renderer[data-ytai-masked="true"],
+ytd-promoted-sparkles-web-renderer[data-ytai-masked="true"],
+ytd-promoted-sparkles-text-search-renderer[data-ytai-masked="true"],
+ytd-text-image-no-button-layout-renderer[data-ytai-masked="true"],
+ytd-display-ad-renderer[data-ytai-masked="true"],
+ytd-companion-slot-renderer[data-ytai-masked="true"],
+ytd-action-companion-ad-renderer[data-ytai-masked="true"],
+ytd-image-companion-ad-renderer[data-ytai-masked="true"],
+ytd-brand-video-singleton-renderer[data-ytai-masked="true"],
+ytd-search-pyv-renderer[data-ytai-masked="true"] {
+  display: block !important;
+  min-height: 94px !important;
+}
+
+/* On COW Shorts DOM, #ads-overlay is a sibling of <ytd-reel-video-renderer-cow> inside #reel-overlay-container
+   (or directly inside .reel-video-in-sequence-new); hide it cleanly while the COW reel is masked and restore it immediately upon Reveal / Continue. */
+#reel-overlay-container:has(> ytd-reel-video-renderer-cow[data-ytai-masked="true"]) > #ads-overlay,
+.reel-video-in-sequence-new:has(> ytd-reel-video-renderer-cow[data-ytai-masked="true"]) > #ads-overlay {
+  opacity: 0 !important;
+  visibility: hidden !important;
+  pointer-events: none !important;
+}
+
+/* Filter Placeholder Mask Overlay (Two-part Native YouTube Card Layout) */
+.ytai-mask-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 60;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: flex-start;
+  background: transparent;
+  color: var(--ytai-text);
+  box-sizing: border-box;
+  font-family: "Roboto", "Arial", system-ui, sans-serif;
+  pointer-events: auto;
+}
+
+/* Horizontal row layout for Search (/results) and Up Next Sidebar */
+.ytai-mask-overlay--search-row,
+.ytai-mask-overlay--compact {
+  flex-direction: row;
+  align-items: flex-start;
+  gap: 12px;
+}
+
+.ytai-mask-overlay--compact {
+  gap: 10px;
+}
+
+/* Hide shared #shorts-player while an active blocked Short is masked so zero video pixels leak,
+   but instantly restore visibility at 0ms in CSS if YouTube reparents #shorts-player into an unmasked reel */
+.ytai-shorts-player-hidden {
+  opacity: 0 !important;
+  visibility: hidden !important;
+  pointer-events: none !important;
+}
+
+ytd-reel-video-renderer:not([data-ytai-masked="true"]) .ytai-shorts-player-hidden,
+ytd-reel-video-renderer-cow:not([data-ytai-masked="true"]) .ytai-shorts-player-hidden,
+ytd-reel-video-ad-renderer:not([data-ytai-masked="true"]) .ytai-shorts-player-hidden {
+  opacity: revert !important;
+  visibility: revert !important;
+  pointer-events: revert !important;
+}
+
+/* Centered 9:16 frame layout for preloaded /shorts/* player (matches exact Short player bounds at any zoom) */
+.ytai-mask-overlay--shorts {
+  align-items: center;
+  justify-content: center;
+  z-index: 120;
+  padding: 0;
+  background: transparent;
+  border: none;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.ytai-shorts-frame {
+  width: var(--ytai-shorts-w, auto);
+  height: var(--ytai-shorts-h, 100%);
+  aspect-ratio: 9 / 16;
+  max-height: 100%;
+  max-width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  padding: 24px;
+  gap: 12px;
+  border-radius: 12px;
+  background: var(--ytai-bg);
+  border: 1px solid var(--ytai-border);
+  box-shadow: 0 8px 30px rgba(0, 0, 0, 0.35);
+  box-sizing: border-box;
+  pointer-events: auto;
+}
+
+.ytai-mask-overlay--shorts[data-ytai-positioned="true"] .ytai-shorts-frame {
+  position: absolute;
+  left: var(--ytai-shorts-left, 0px);
+  top: var(--ytai-shorts-top, 0px);
+  width: var(--ytai-shorts-w);
+  height: var(--ytai-shorts-h);
+  aspect-ratio: auto;
+  max-width: none;
+  max-height: none;
+}
+
+/* Blocked Thumbnail Placeholder — matches exact 16:9 (or vertical Shorts shelf) aspect ratio */
+.ytai-mask-thumb {
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 12px;
+  border-radius: 12px;
+  background: var(--ytai-thumb-bg);
+  border: 1px solid var(--ytai-thumb-border);
+  box-sizing: border-box;
+  text-align: center;
+}
+
+.ytai-mask-overlay--shorts-card .ytai-mask-thumb {
+  aspect-ratio: var(--ytai-shorts-thumb-aspect, 2 / 3);
+}
+
+.ytai-mask-overlay--search-row .ytai-mask-thumb {
+  width: 360px;
+  max-width: 45%;
+  aspect-ratio: 16 / 9;
+}
+
+.ytai-mask-overlay--compact .ytai-mask-thumb {
+  width: 168px;
+  max-width: 46%;
+  aspect-ratio: 16 / 9;
+  border-radius: 8px;
+  gap: 4px;
+  padding: 5px 6px;
+}
+
+.ytai-mask-overlay--compact .ytai-mask-badge {
+  font-size: 9.5px;
+  padding: 1px 7px;
+}
+
+/* Custom Masked Title & Metadata Section */
+.ytai-mask-details {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 12px 4px 0 0;
+  min-width: 0;
+  flex: 1;
+  box-sizing: border-box;
+}
+
+.ytai-mask-overlay--search-row .ytai-mask-details {
+  padding: 4px 8px 0 0;
+}
+
+.ytai-mask-overlay--compact .ytai-mask-details {
+  padding: 2px 4px 0 0;
+  gap: 8px;
+}
+
+.ytai-mask-overlay--shorts-card .ytai-mask-details {
+  padding: 8px 2px 0 0;
+}
+
+.ytai-mask-avatar {
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--ytai-avatar-bg);
+  color: var(--ytai-text-muted);
+  font-size: 15px;
+  line-height: 1;
+}
+
+.ytai-mask-text {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  flex: 1;
+}
+
+.ytai-mask-title {
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.35;
+  color: var(--ytai-text);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  word-break: break-word;
+}
+
+.ytai-mask-overlay--compact .ytai-mask-title {
+  font-size: 13px;
+  line-height: 1.3;
+}
+
+.ytai-mask-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: rgba(244, 63, 94, 0.16);
+  color: #fb7185;
+  border: 1px solid rgba(244, 63, 94, 0.32);
+  user-select: none;
+}
+
+html:not([dark]) .ytai-mask-badge {
+  color: #be123c;
+  background: rgba(244, 63, 94, 0.12);
+}
+
+.ytai-mask-meta {
+  font-size: 12px;
+  line-height: 1.35;
+  color: var(--ytai-text-muted);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  word-break: break-word;
+}
+
+.ytai-mask-overlay--compact .ytai-mask-meta {
+  font-size: 11px;
+  -webkit-line-clamp: 2;
+}
+
+.ytai-mask-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 0;
+  max-width: 100%;
+}
+
+.ytai-mask-thumb .ytai-mask-tags,
+.ytai-mask-overlay--shorts .ytai-mask-tags,
+.ytai-mask-tags--centered {
+  justify-content: center;
+}
+
+.ytai-mask-rule-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1.3;
+  color: #fecdd3;
+  background: rgba(244, 63, 94, 0.22);
+  border: 1px solid rgba(251, 113, 133, 0.42);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.22);
+  cursor: help;
+  user-select: none;
+  max-width: 100%;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  transition: background-color 0.14s ease, border-color 0.14s ease;
+}
+
+.ytai-mask-rule-pill:hover {
+  background: rgba(244, 63, 94, 0.34);
+  border-color: rgba(251, 113, 133, 0.72);
+}
+
+html:not([dark]) .ytai-mask-rule-pill {
+  color: #9f1239;
+  background: rgba(225, 29, 72, 0.12);
+  border-color: rgba(225, 29, 72, 0.32);
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.08);
+}
+
+html:not([dark]) .ytai-mask-rule-pill:hover {
+  background: rgba(225, 29, 72, 0.2);
+  border-color: rgba(225, 29, 72, 0.55);
+}
+
+.ytai-watch-dialog .ytai-mask-rule-pill {
+  color: #fecdd3;
+  background: rgba(244, 63, 94, 0.24);
+  border-color: rgba(251, 113, 133, 0.48);
+}
+
+.ytai-mask-overlay--compact .ytai-mask-tags,
+.ytai-mask-overlay--shorts-card .ytai-mask-tags {
+  gap: 4px;
+  margin-top: 2px;
+}
+
+.ytai-mask-overlay--compact .ytai-mask-rule-pill,
+.ytai-mask-overlay--shorts-card .ytai-mask-rule-pill {
+  font-size: 10px;
+  padding: 1px 6px;
+}
+
+.ytai-mask-overlay--compact .ytai-mask-title {
+  -webkit-line-clamp: 1;
+}
+
+/* Glitch-free Reset Button (immune to YouTube global button styles & compositor flicker) */
+.ytai-btn {
+  all: unset;
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  max-width: 100%;
+  border: 1px solid var(--ytai-btn-border);
+  background-color: var(--ytai-btn-bg);
+  color: var(--ytai-text);
+  font-family: "Roboto", "Arial", system-ui, sans-serif;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.25;
+  padding: 7px 14px;
+  border-radius: 999px;
+  cursor: pointer;
+  user-select: none;
+  transition: background-color 0.15s ease, border-color 0.15s ease;
+}
+
+.ytai-mask-overlay--compact .ytai-btn {
+  gap: 4px;
+  padding: 4px 10px;
+  font-size: 11px;
+}
+
+.ytai-btn:hover {
+  background-color: var(--ytai-btn-hover);
+  border-color: var(--ytai-text-muted);
+}
+
+.ytai-btn:focus-visible {
+  outline: 2px solid var(--ytai-accent);
+  outline-offset: 2px;
+}
+
+.ytai-btn--primary {
+  background-color: var(--ytai-accent);
+  color: #082f49;
+  border-color: transparent;
+}
+
+.ytai-btn--primary:hover {
+  background-color: #7dd3fc;
+  border-color: transparent;
+}
+
