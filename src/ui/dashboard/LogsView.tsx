@@ -28,7 +28,11 @@ import {
   requestExportDiagnostics,
 } from '../shared/api';
 import { UiIcon } from '../shared/Icons';
-import { DashboardToast, useDashboardToast } from './DashboardToast';
+import {
+  DashboardToastStack,
+  useDashboardToast,
+  type ShowDashboardToastFn,
+} from './DashboardToast';
 
 interface LogsViewProps {
   stats: SessionStats;
@@ -38,7 +42,7 @@ interface LogsViewProps {
   cacheStats: CacheStats;
   advancedMode: boolean;
   onRefreshSnapshot: () => Promise<void>;
-  onShowToast?: (message: string) => void;
+  onShowToast?: ShowDashboardToastFn;
 }
 
 function formatActivityMatchSummary(
@@ -146,7 +150,6 @@ export function LogsView({
   const [includeUnredacted, setIncludeUnredacted] = useState(false);
   const [expandedDiagKeys, setExpandedDiagKeys] = useState<Set<string>>(() => new Set());
   const [exportBusy, setExportBusy] = useState(false);
-  const [exportFeedback, setExportFeedback] = useState<string | null>(null);
 
   const loadLogs = useCallback(async () => {
     const res = await fetchActivityLogs(300);
@@ -217,12 +220,25 @@ export function LogsView({
     });
   };
 
+  const handleRefreshAll = async () => {
+    await loadLogs();
+    if (advancedMode) {
+      await loadDiagLogs();
+    }
+    notifyToast(t('logs.refreshed'), 'info');
+  };
+
+  const handleRefreshDiag = async () => {
+    await loadDiagLogs();
+    notifyToast(t('logs.diag.refreshed'), 'info');
+  };
+
   const handleClear = async () => {
     const res = await requestClearLogs();
     await loadLogs();
     await onRefreshSnapshot();
     if (res?.ok !== false) {
-      notifyToast(t('logs.historyCleared'));
+      notifyToast(t('logs.historyCleared'), 'success');
     }
   };
 
@@ -237,14 +253,12 @@ export function LogsView({
     await loadDiagLogs();
     await onRefreshSnapshot();
     if (res?.ok !== false) {
-      setExportFeedback(null);
-      notifyToast(t('logs.diag.cleared'));
+      notifyToast(t('logs.diag.cleared'), 'success');
     }
   };
 
   const handleExportDiagnostics = async (mode: 'download' | 'copy') => {
     setExportBusy(true);
-    setExportFeedback(null);
     try {
       const redactionMode: DiagnosticRedactionMode = includeUnredacted ? 'full' : 'redacted';
       const exported = await requestExportDiagnostics(redactionMode);
@@ -258,11 +272,12 @@ export function LogsView({
 
       if (mode === 'copy') {
         await navigator.clipboard.writeText(jsonText);
-        setExportFeedback(
+        notifyToast(
           t('logs.diag.copied', {
             count: bundle.summary.totalEvents,
             mode: modeLabel,
-          })
+          }),
+          'success'
         );
       } else {
         const blob = new Blob([jsonText], { type: 'application/json' });
@@ -272,19 +287,21 @@ export function LogsView({
         a.download = filename;
         a.click();
         URL.revokeObjectURL(url);
-        setExportFeedback(
+        notifyToast(
           t('logs.diag.exported', {
             filename,
             count: bundle.summary.totalEvents,
             mode: modeLabel,
-          })
+          }),
+          'success'
         );
       }
     } catch (err) {
-      setExportFeedback(
+      notifyToast(
         t('logs.diag.exportFailed', {
           error: err instanceof Error ? err.message : String(err),
-        })
+        }),
+        'warn'
       );
     } finally {
       setExportBusy(false);
@@ -333,10 +350,7 @@ export function LogsView({
             <button
               type="button"
               className="btn btn-sm"
-              onClick={() => {
-                void loadLogs();
-                if (advancedMode) void loadDiagLogs();
-              }}
+              onClick={() => void handleRefreshAll()}
             >
               <UiIcon name="refresh-cw" size={13} />
               <span>{t('action.refresh')}</span>
@@ -519,7 +533,7 @@ export function LogsView({
                 {includeUnredacted ? t('logs.diag.copyUnredacted') : t('logs.diag.copyRedacted')}
               </span>
             </button>
-            <button type="button" className="btn btn-sm" onClick={() => void loadDiagLogs()}>
+            <button type="button" className="btn btn-sm" onClick={() => void handleRefreshDiag()}>
               <UiIcon name="refresh-cw" size={13} />
               <span>{t('logs.diag.refreshEvents')}</span>
             </button>
@@ -531,11 +545,6 @@ export function LogsView({
               <UiIcon name="trash" size={13} />
               <span>{t('logs.diag.clearLogs')}</span>
             </button>
-            {exportFeedback && (
-              <span className="muted" style={{ fontSize: 12 }}>
-                {exportFeedback}
-              </span>
-            )}
           </div>
 
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
@@ -794,7 +803,9 @@ export function LogsView({
           </div>
         )}
       </div>
-      {!onShowToast && <DashboardToast toast={localToast.toast} onDismiss={localToast.dismissToast} />}
+      {!onShowToast && (
+        <DashboardToastStack toasts={localToast.toasts} onDismiss={localToast.dismissToast} />
+      )}
     </>
   );
 }

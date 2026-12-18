@@ -24,6 +24,11 @@ import {
   requestResumeModelDownload,
 } from '../shared/api';
 import { UiIcon, type UiIconName } from '../shared/Icons';
+import {
+  DashboardToastStack,
+  useDashboardToast,
+  type ShowDashboardToastFn,
+} from './DashboardToast';
 
 interface ModelsViewProps {
   settings: ExtensionSettings;
@@ -31,6 +36,7 @@ interface ModelsViewProps {
   cacheStats: CacheStats;
   advancedMode: boolean;
   onRefresh: () => Promise<void>;
+  onShowToast?: ShowDashboardToastFn;
 }
 
 function formatBytes(bytes: number): string {
@@ -206,8 +212,11 @@ export function ModelsView({
   cacheStats,
   advancedMode,
   onRefresh,
+  onShowToast,
 }: ModelsViewProps): React.JSX.Element {
   const { t } = useI18n();
+  const localToast = useDashboardToast();
+  const notifyToast = onShowToast ?? localToast.showToast;
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [filesExpanded, setFilesExpanded] = useState<boolean>(true);
   const [cacheFeedback, setCacheFeedback] = useState<{
@@ -287,10 +296,12 @@ export function ModelsView({
     try {
       await requestClearEmbeddings();
       await onRefresh();
+      const message = t('models.feedback.embeddingsCleared');
       setCacheFeedback({
         kind: 'info',
-        text: t('models.feedback.embeddingsCleared'),
+        text: message,
       });
+      notifyToast(message, 'success');
     } finally {
       setBusyAction(null);
     }
@@ -303,34 +314,42 @@ export function ModelsView({
       const res = await requestClearModelCache();
       await onRefresh();
       if (res?.error) {
+        const message = t('models.feedback.modelsPartialError', { error: res.error });
         setCacheFeedback({
           kind: 'warn',
-          text: t('models.feedback.modelsPartialError', { error: res.error }),
+          text: message,
         });
+        notifyToast(message, 'warn');
       } else if (res && res.deletedFiles > 0) {
+        const message =
+          res.deletedFiles === 1
+            ? t('models.feedback.modelsDeletedOne', { size: formatBytes(res.freedBytes) })
+            : t('models.feedback.modelsDeletedMany', {
+                count: res.deletedFiles,
+                size: formatBytes(res.freedBytes),
+              });
         setCacheFeedback({
           kind: 'info',
-          text:
-            res.deletedFiles === 1
-              ? t('models.feedback.modelsDeletedOne', { size: formatBytes(res.freedBytes) })
-              : t('models.feedback.modelsDeletedMany', {
-                  count: res.deletedFiles,
-                  size: formatBytes(res.freedBytes),
-                }),
+          text: message,
         });
+        notifyToast(message, 'success');
       } else {
+        const message = t('models.feedback.modelsAlreadyEmpty');
         setCacheFeedback({
           kind: 'info',
-          text: t('models.feedback.modelsAlreadyEmpty'),
+          text: message,
         });
+        notifyToast(message, 'info');
       }
     } catch (err) {
+      const message = t('models.feedback.modelsDeleteFailed', {
+        error: err instanceof Error ? err.message : String(err),
+      });
       setCacheFeedback({
         kind: 'warn',
-        text: t('models.feedback.modelsDeleteFailed', {
-          error: err instanceof Error ? err.message : String(err),
-        }),
+        text: message,
       });
+      notifyToast(message, 'warn');
     } finally {
       setBusyAction(null);
     }
@@ -1318,6 +1337,9 @@ export function ModelsView({
             </div>
           </div>
         </div>
+      )}
+      {!onShowToast && (
+        <DashboardToastStack toasts={localToast.toasts} onDismiss={localToast.dismissToast} />
       )}
     </>
   );

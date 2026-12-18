@@ -29,7 +29,7 @@ import { UiIcon } from '../shared/Icons';
 import { LanguageSelect } from '../shared/LanguageSelect';
 import { useUiTheme } from '../shared/theme';
 import { BuiltInRulesView } from './BuiltInRulesView';
-import { DashboardToast, useDashboardToast } from './DashboardToast';
+import { DashboardToastStack, useDashboardToast } from './DashboardToast';
 import { GuidePanel } from './GuidePanel';
 import type { DashboardTabKey } from './guide-content';
 import { LogsView } from './LogsView';
@@ -122,7 +122,7 @@ function DashboardAppInner({
   const [guideCollapsed, setGuideCollapsed] = useState<boolean>(readInitialGuideCollapsed);
   const [legalModalOpen, setLegalModalOpen] = useState<boolean>(false);
   const [acceptingConsent, setAcceptingConsent] = useState<boolean>(false);
-  const { toast, showToast, dismissToast } = useDashboardToast();
+  const { toasts, showToast, dismissToast } = useDashboardToast();
 
   const handleToggleGuideCollapsed = useCallback((collapsed: boolean) => {
     setGuideCollapsed(collapsed);
@@ -493,6 +493,7 @@ function DashboardAppInner({
             modelStatus={snapshot.modelStatus}
             advancedMode={advancedMode}
             onRefresh={refresh}
+            onShowToast={showToast}
           />
         ) : tab === 'builtin' ? (
           <BuiltInRulesView
@@ -508,6 +509,7 @@ function DashboardAppInner({
             cacheStats={snapshot.cacheStats}
             advancedMode={advancedMode}
             onRefresh={refresh}
+            onShowToast={showToast}
           />
         ) : (
           <LogsView
@@ -627,7 +629,7 @@ function DashboardAppInner({
         </div>
       )}
 
-      <DashboardToast toast={toast} onDismiss={dismissToast} />
+      <DashboardToastStack toasts={toasts} onDismiss={dismissToast} />
     </div>
   );
 }

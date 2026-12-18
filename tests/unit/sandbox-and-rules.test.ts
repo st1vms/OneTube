@@ -1,4 +1,7 @@
-import { describe, expect, it } from 'vitest';
+import React, { act } from 'react';
+import { createRoot } from 'react-dom/client';
+import { describe, expect, it, vi } from 'vitest';
+import { RulesView } from '../../src/ui/dashboard/RulesView';
 import {
   computeSandboxFingerprint,
   formatSandboxTimeoutMessage,
@@ -16,8 +19,9 @@ import {
   findOppositeTypeKeywordConflict,
   formatConflictKeywords,
   normalizeRuleKeywordsKey,
+  STORAGE_KEYS,
 } from '../../src/shared/storage';
-import { isChannelModalityEnabled } from '../../src/shared/types';
+import { DEFAULT_SETTINGS, isChannelModalityEnabled } from '../../src/shared/types';
 
 describe('Sandbox Helpers & Duplicate Topic Guards', () => {
   it('uses an extended 120s sandbox timeout on CPU/WASM and state-aware timeout messages', () => {
@@ -293,5 +297,117 @@ describe('Sandbox Helpers & Duplicate Topic Guards', () => {
         hasPreCapturedWatchCaptions: false,
       })
     ).toBe(false);
+  });
+
+  it('fires stacked dashboard toasts from RulesView actions without calling window.alert on invalid imports', async () => {
+    (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    const prevChrome = (globalThis as unknown as { chrome?: unknown }).chrome;
+    const alertSpy = vi.spyOn(window, 'alert').mockImplementation(() => {});
+    const storedRules = [
+      createNewRule({
+        id: 'existing-1',
+        name: 'Existing Topic',
+        type: 'filter',
+        keywords: ['existing'],
+      }),
+    ];
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+
+    try {
+      (globalThis as unknown as { chrome: unknown }).chrome = {
+        storage: {
+          local: {
+            get: vi.fn(async (key?: string) => {
+              if (key === STORAGE_KEYS.RULES) return { [STORAGE_KEYS.RULES]: [...storedRules] };
+              if (key === STORAGE_KEYS.SETTINGS) return { [STORAGE_KEYS.SETTINGS]: DEFAULT_SETTINGS };
+              return { [STORAGE_KEYS.RULES]: [...storedRules], [STORAGE_KEYS.SETTINGS]: DEFAULT_SETTINGS };
+            }),
+            set: vi.fn(async (patch: Record<string, unknown>) => {
+              if (Array.isArray(patch[STORAGE_KEYS.RULES])) {
+                storedRules.splice(0, storedRules.length, ...(patch[STORAGE_KEYS.RULES] as typeof storedRules));
+              }
+            }),
+          },
+        },
+        runtime: {
+          sendMessage: vi.fn(async () => ({ ok: true })),
+        },
+      };
+
+      const renderView = () => {
+        root.render(
+          React.createElement(RulesView, {
+            rules: [...storedRules],
+            settings: DEFAULT_SETTINGS,
+            modelStatus: {
+              state: 'ready',
+              buildMode: 'cws',
+              modelPack: 'multilingual-lite',
+              modelId: 'test',
+              activeBackend: 'wasm',
+              webgpuAvailable: false,
+              visionReady: true,
+              downloadProgress: 100,
+              bundledModels: [],
+            },
+            advancedMode: true,
+            onRefresh: async () => {
+              renderView();
+            },
+          })
+        );
+      };
+
+      await act(async () => {
+        renderView();
+        await new Promise((r) => setTimeout(r, 0));
+      });
+
+      const findBtn = (label: string) =>
+        [...container.querySelectorAll<HTMLButtonElement>('button')].find((b) =>
+          b.textContent?.includes(label)
+        )!;
+      const getToasts = () => [...container.querySelectorAll<HTMLElement>('.dash-toast-stack .dash-toast')];
+
+      // 1. Starter rule button adds topic and fires success toast
+      await act(async () => {
+        findBtn('+ Example: Hide Spoilers').click();
+        await new Promise((r) => setTimeout(r, 20));
+      });
+
+      // 2. Delete button fires info toast
+      await act(async () => {
+        findBtn('Remove').click();
+        await new Promise((r) => setTimeout(r, 20));
+      });
+
+      // 3. Invalid JSON import fires warn toast instead of window.alert
+      const fileInput = container.querySelector<HTMLInputElement>('input[type="file"][accept="application/json"]')!;
+      const badFile = new File(['{not valid json'], 'bad.json', { type: 'application/json' });
+      Object.defineProperty(fileInput, 'files', { value: [badFile], configurable: true });
+      await act(async () => {
+        fileInput.dispatchEvent(new Event('change', { bubbles: true }));
+        await new Promise((r) => setTimeout(r, 20));
+      });
+
+      expect(alertSpy).not.toHaveBeenCalled();
+      const toasts = getToasts();
+      expect(toasts).toHaveLength(3);
+      expect(toasts[0].textContent).toContain('added.');
+      expect(toasts[0].classList.contains('dash-toast--success')).toBe(true);
+      expect(toasts[1].textContent).toContain('deleted.');
+      expect(toasts[1].classList.contains('dash-toast--info')).toBe(true);
+      expect(toasts[2].textContent).toContain('Could not read that rules file.');
+      expect(toasts[2].classList.contains('dash-toast--warn')).toBe(true);
+    } finally {
+      alertSpy.mockRestore();
+      await act(async () => {
+        root.unmount();
+      });
+      container.remove();
+      (globalThis as unknown as { chrome?: unknown }).chrome = prevChrome;
+    }
   });
 });

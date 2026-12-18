@@ -31,6 +31,7 @@ import {
   type DiagnosticLogEntry,
 } from '../../src/shared/types';
 import { APP_VERSION } from '../../src/shared/version';
+import { DashboardToastStack, useDashboardToast } from '../../src/ui/dashboard/DashboardToast';
 import { LogsView } from '../../src/ui/dashboard/LogsView';
 import { requestExportDiagnostics } from '../../src/ui/shared/api';
 
@@ -599,14 +600,29 @@ describe('Diagnostic Logging, Sanitization & Privacy-Safe Export', () => {
     }
   });
 
-  it('shows a dismissible and auto-expiring confirmation toast when clearing history or diagnostic logs', async () => {
+  it('stacks multiple confirmation toasts bottom-up across LogsView actions with tones, max-5 cap, and independent auto-dismiss', async () => {
     const sentTypes: string[] = [];
     const prevChrome = (globalThis as unknown as { chrome?: unknown }).chrome;
+    const prevCreateObjectUrl = URL.createObjectURL;
+    const prevRevokeObjectUrl = URL.revokeObjectURL;
+    let clipboardShouldFail = false;
+
     const container = document.createElement('div');
     document.body.appendChild(container);
     const root = createRoot(container);
 
     try {
+      URL.createObjectURL = vi.fn(() => 'blob:mock-diag');
+      URL.revokeObjectURL = vi.fn();
+      Object.assign(navigator, {
+        clipboard: {
+          writeText: vi.fn(async () => {
+            if (clipboardShouldFail) {
+              throw new Error('Clipboard unavailable');
+            }
+          }),
+        },
+      });
       (globalThis as unknown as { chrome: unknown }).chrome = {
         storage: {
           local: {
@@ -622,6 +638,12 @@ describe('Diagnostic Logging, Sanitization & Privacy-Safe Export', () => {
             }
             if (msg.type === 'UI_GET_DIAGNOSTIC_LOGS') {
               return { logs: [], totalCount: 0 };
+            }
+            if (msg.type === 'UI_EXPORT_DIAGNOSTICS') {
+              return {
+                filename: 'picalu-diagnostics-redacted.json',
+                bundle: { summary: { totalEvents: 2 } },
+              };
             }
             return { ok: true };
           }),
@@ -669,55 +691,140 @@ describe('Diagnostic Logging, Sanitization & Privacy-Safe Export', () => {
         [...container.querySelectorAll<HTMLButtonElement>('button')].find((b) =>
           b.textContent?.includes(label)
         )!;
+      const getToasts = () => [...container.querySelectorAll<HTMLElement>('.dash-toast-stack .dash-toast')];
 
-      // Clear History shows confirmation toast
+      // Fire Clear History, then Clear Diagnostic Logs, then Refresh Events, then Copy JSON closely
       await act(async () => {
         findBtn('Clear History').click();
         await Promise.resolve();
         await Promise.resolve();
       });
-      expect(sentTypes).toContain('UI_CLEAR_LOGS');
-      expect(container.querySelector('.dash-toast[role="status"]')?.textContent).toContain(
-        'Activity history cleared.'
-      );
-
-      // Clear Diagnostic Logs updates toast text
       await act(async () => {
         findBtn('Clear Diagnostic Logs').click();
         await Promise.resolve();
         await Promise.resolve();
       });
+      await act(async () => {
+        findBtn('Refresh Events').click();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      await act(async () => {
+        findBtn('Copy JSON').click();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      expect(sentTypes).toContain('UI_CLEAR_LOGS');
       expect(sentTypes).toContain('UI_CLEAR_DIAGNOSTIC_LOGS');
-      expect(container.querySelector('.dash-toast[role="status"]')?.textContent).toContain(
-        'Diagnostic logs cleared.'
-      );
 
-      // Manual close button dismisses toast immediately
-      await act(async () => {
-        container.querySelector<HTMLButtonElement>('button.dash-toast-close')!.click();
-      });
-      expect(container.querySelector('.dash-toast')).toBeNull();
+      let toasts = getToasts();
+      expect(toasts).toHaveLength(4);
+      // Oldest at top, newest at bottom
+      expect(toasts.map((el) => el.textContent?.trim())).toEqual([
+        'Activity history cleared.',
+        'Diagnostic logs cleared.',
+        'Diagnostic events refreshed.',
+        'Copied 2 diagnostic event(s) (privacy-safe redacted) to clipboard.',
+      ]);
+      expect(toasts[0].classList.contains('dash-toast--success')).toBe(true);
+      expect(toasts[2].classList.contains('dash-toast--info')).toBe(true);
 
-      // Re-triggering with fake timers auto-dismisses after 3s
-      vi.useFakeTimers({ shouldAdvanceTime: false });
+      // Failed export/copy adds a warn toast with role="alert" at the bottom (5th toast)
+      clipboardShouldFail = true;
       await act(async () => {
-        findBtn('Clear History').click();
+        findBtn('Copy JSON').click();
         await Promise.resolve();
         await Promise.resolve();
       });
-      expect(container.querySelector('.dash-toast[role="status"]')?.textContent).toContain(
-        'Activity history cleared.'
-      );
 
+      toasts = getToasts();
+      expect(toasts).toHaveLength(5);
+      expect(toasts[4].classList.contains('dash-toast--warn')).toBe(true);
+      expect(toasts[4].getAttribute('role')).toBe('alert');
+      expect(toasts[4].textContent).toContain('Clipboard unavailable');
+
+      // Firing a 6th toast caps stack at 5 and evicts the oldest one
       await act(async () => {
-        vi.advanceTimersByTime(3100);
+        findBtn('Refresh').click();
+        await Promise.resolve();
+        await Promise.resolve();
       });
-      expect(container.querySelector('.dash-toast')).toBeNull();
-    } finally {
-      vi.useRealTimers();
+      toasts = getToasts();
+      expect(toasts).toHaveLength(5);
+      expect(toasts[0].textContent).not.toContain('Activity history cleared.');
+      expect(toasts[4].textContent).toContain('Activity refreshed.');
+
+      // Closing a single toast removes only that toast
+      await act(async () => {
+        toasts[1].querySelector<HTMLButtonElement>('button.dash-toast-close')!.click();
+      });
+      toasts = getToasts();
+      expect(toasts).toHaveLength(4);
+      expect(toasts.some((el) => el.textContent?.includes('Diagnostic events refreshed.'))).toBe(false);
+
+      // Verify independent timers on staggered toasts
       await act(async () => {
         root.unmount();
       });
+
+      function ToastHarness(): React.JSX.Element {
+        const { toasts: stack, showToast, dismissToast } = useDashboardToast(3200, 5);
+        return React.createElement(
+          React.Fragment,
+          null,
+          React.createElement(
+            'button',
+            { type: 'button', id: 'fire-first', onClick: () => showToast('First toast', 'info') },
+            'First'
+          ),
+          React.createElement(
+            'button',
+            { type: 'button', id: 'fire-second', onClick: () => showToast('Second toast', 'success') },
+            'Second'
+          ),
+          React.createElement(DashboardToastStack, { toasts: stack, onDismiss: dismissToast })
+        );
+      }
+
+      const harnessRoot = createRoot(container);
+      vi.useFakeTimers({ shouldAdvanceTime: false });
+      try {
+        await act(async () => {
+          harnessRoot.render(React.createElement(ToastHarness));
+        });
+        await act(async () => {
+          container.querySelector<HTMLButtonElement>('#fire-first')!.click();
+        });
+        await act(async () => {
+          vi.advanceTimersByTime(1500);
+        });
+        await act(async () => {
+          container.querySelector<HTMLButtonElement>('#fire-second')!.click();
+        });
+
+        expect(getToasts().map((el) => el.textContent)).toEqual(['First toast', 'Second toast']);
+
+        // At +1800ms (total 3300ms for first, 1800ms for second): first expires, second remains
+        await act(async () => {
+          vi.advanceTimersByTime(1800);
+        });
+        expect(getToasts().map((el) => el.textContent)).toEqual(['Second toast']);
+
+        // At +1500ms more (total 3300ms for second): second expires too
+        await act(async () => {
+          vi.advanceTimersByTime(1500);
+        });
+        expect(getToasts()).toHaveLength(0);
+      } finally {
+        await act(async () => {
+          harnessRoot.unmount();
+        });
+      }
+    } finally {
+      vi.useRealTimers();
+      URL.createObjectURL = prevCreateObjectUrl;
+      URL.revokeObjectURL = prevRevokeObjectUrl;
       container.remove();
       (globalThis as unknown as { chrome?: unknown }).chrome = prevChrome;
     }

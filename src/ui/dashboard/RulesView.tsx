@@ -33,6 +33,11 @@ import {
 } from '../../shared/types';
 import { requestClassifyKeywordsVisual, requestTestRule } from '../shared/api';
 import { UiIcon, type UiIconName } from '../shared/Icons';
+import {
+  DashboardToastStack,
+  useDashboardToast,
+  type ShowDashboardToastFn,
+} from './DashboardToast';
 
 const SENSITIVITY_ICONS: Record<(typeof SENSITIVITY_PRESETS)[number]['key'], UiIconName> = {
   strict: 'target',
@@ -58,6 +63,7 @@ interface RulesViewProps {
   modelStatus: ModelStatus;
   advancedMode: boolean;
   onRefresh: () => Promise<void>;
+  onShowToast?: ShowDashboardToastFn;
 }
 
 interface DraftState {
@@ -124,8 +130,11 @@ export function RulesView({
   modelStatus,
   advancedMode,
   onRefresh,
+  onShowToast,
 }: RulesViewProps): React.JSX.Element {
   const { t } = useI18n();
+  const localToast = useDashboardToast();
+  const notifyToast = onShowToast ?? localToast.showToast;
   const { available: visionAvailable, disabledReason: visionDisabledReason } =
     getVisionAvailability(settings, modelStatus, t);
   const [draft, setDraft] = useState<DraftState>(() => createEmptyDraft('filter'));
@@ -265,6 +274,7 @@ export function RulesView({
 
     const autoName = keywords[0].charAt(0).toUpperCase() + keywords[0].slice(1);
     const resolvedName = draft.name.trim() || autoName;
+    const isEditing = Boolean(draft.id);
     const resolvedSurfaces =
       draft.type === 'highlighter' ? { ...draft.surfaces, watch: false } : draft.surfaces;
 
@@ -313,6 +323,10 @@ export function RulesView({
     setDraft(createEmptyDraft(draft.type));
     setTestResult(null);
     await onRefresh();
+    notifyToast(
+      t(isEditing ? 'rules.toast.updated' : 'rules.toast.added', { name: resolvedName }),
+      'success'
+    );
   };
 
   const handleToggle = async (ruleId: string, enabled: boolean) => {
@@ -321,9 +335,13 @@ export function RulesView({
   };
 
   const handleDelete = async (ruleId: string) => {
+    const deletedName = rules.find((r) => r.id === ruleId)?.name;
     await deleteRuleAtomic(ruleId);
     if (draft.id === ruleId) setDraft(createEmptyDraft());
     await onRefresh();
+    if (deletedName) {
+      notifyToast(t('rules.toast.deleted', { name: deletedName }), 'info');
+    }
   };
 
   const handleExport = () => {
@@ -334,6 +352,7 @@ export function RulesView({
     a.download = 'picalu-rules.json';
     a.click();
     URL.revokeObjectURL(url);
+    notifyToast(t('rules.toast.exported', { count: rules.length }), 'success');
   };
 
   const handleImport = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -342,7 +361,10 @@ export function RulesView({
     try {
       const text = await file.text();
       const imported = JSON.parse(text) as Rule[];
-      if (!Array.isArray(imported)) return;
+      if (!Array.isArray(imported)) {
+        notifyToast(t('rules.importError'), 'warn');
+        return;
+      }
       const sanitized = imported
         .filter((r) => r && typeof r.name === 'string' && Array.isArray(r.keywords))
         .map((r) =>
@@ -351,10 +373,15 @@ export function RulesView({
             type: r.type === 'highlighter' ? 'highlighter' : 'filter',
           })
         );
+      if (sanitized.length === 0) {
+        notifyToast(t('rules.importError'), 'warn');
+        return;
+      }
       await appendRulesAtomic(sanitized);
       await onRefresh();
+      notifyToast(t('rules.toast.imported', { count: sanitized.length }), 'success');
     } catch {
-      alert(t('rules.importError'));
+      notifyToast(t('rules.importError'), 'warn');
     } finally {
       e.target.value = '';
     }
@@ -496,6 +523,7 @@ export function RulesView({
     setDuplicateWarning(null);
     await addRuleAtomic(rule);
     await onRefresh();
+    notifyToast(t('rules.toast.added', { name: rule.name }), 'success');
   };
 
   const activePresetKey = getSensitivityPresetKey(draft.threshold);
@@ -1513,6 +1541,9 @@ export function RulesView({
           </div>
         )}
       </div>
+      {!onShowToast && (
+        <DashboardToastStack toasts={localToast.toasts} onDismiss={localToast.dismissToast} />
+      )}
     </>
   );
 }
