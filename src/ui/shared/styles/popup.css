@@ -163,6 +163,11 @@ body:has(.popup-root) {
   gap: 8px;
 }
 
+.popup-section-header .badge {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
 .popup-empty-state {
   display: flex;
   flex-direction: column;
@@ -419,6 +424,11 @@ body:has(.popup-root) {
   gap: 7px;
   font-weight: 600;
   font-size: 13px;
+}
+
+.rule-row-title .badge {
+  flex-shrink: 0;
+  white-space: nowrap;
 }
 
 .rule-row-keywords {

@@ -75,7 +75,7 @@
   "builtin.cat.all": "Alle",
   "builtin.cat.ads": "Werbung & Störendes",
   "builtin.cat.safety": "Sicherheit",
-  "builtin.hideShortsAds.name": "Gesponserte Videos ausblenden",
+  "builtin.hideShortsAds.name": "Gesponserte Videos/Shorts ausblenden",
   "builtin.hideShortsAds.engineBadge": "Ohne KI",
   "builtin.hideShortsAds.shortDesc": "Gesponserte Karten überdecken & Shorts-Ads pausieren",
   "builtin.hideShortsAds.desc": "Blockiert keine Werbenetzwerk-Anfragen und verändert keine Player-Werbewiedergabe. Erkennt gesponserte Videos lokal in Feeds, Suchergebnissen und „Nächstes Video“ (mit ausblendbarer Überdeckung) sowie gesponserte Shorts (pausieren, stummschalten, verdecken) ohne KI-Last.",

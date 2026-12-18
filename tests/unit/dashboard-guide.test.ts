@@ -557,10 +557,10 @@ describe('Dashboard Right-Hand Guide & Tips Side Panel', () => {
       await Promise.resolve();
     });
 
-    // My Topics no longer renders the inline Hide Sponsored Videos card
+    // My Topics no longer renders the inline Hide Sponsored Videos/Shorts card
     const mainOnTopics = container.querySelector('.dash-main')!.textContent ?? '';
     expect(mainOnTopics).toContain('My Topics');
-    expect(mainOnTopics).not.toContain('Hide Sponsored Videos');
+    expect(mainOnTopics).not.toContain('Hide Sponsored Videos/Shorts');
 
     // Guide panel offers all 4 tabs: Topics, Built-in, Smart AI, Activity
     const guideTabLabels = [
@@ -578,17 +578,17 @@ describe('Dashboard Right-Hand Guide & Tips Side Panel', () => {
       await Promise.resolve();
     });
 
-    // Main view renders the Built-in Rule Selector with Hide Sponsored Videos + Hide NSFW Content
+    // Main view renders the Built-in Rule Selector with Hide Sponsored Videos/Shorts + Hide NSFW Content
     const mainBuiltIn = container.querySelector('.dash-main')!;
     expect(mainBuiltIn.querySelector('.section-title')?.textContent).toBe('Built-in Rules');
     expect(mainBuiltIn.textContent).toContain('0 of 2 enabled');
-    expect(mainBuiltIn.textContent).toContain('Hide Sponsored Videos');
+    expect(mainBuiltIn.textContent).toContain('Hide Sponsored Videos/Shorts');
     expect(mainBuiltIn.textContent).toContain('Hide NSFW Content');
 
     // Guide panel automatically follows to Using Built-in Rules
     const guideBuiltIn = container.querySelector('#dash-guide-panel')!.textContent ?? '';
     expect(guideBuiltIn).toContain('Using Built-in Rules');
-    expect(guideBuiltIn).toContain('Hide Sponsored Videos');
+    expect(guideBuiltIn).toContain('Hide Sponsored Videos/Shorts');
     expect(guideBuiltIn).toContain('Hide NSFW Content');
 
     // Category filter tabs narrow the catalog cleanly
@@ -599,7 +599,7 @@ describe('Dashboard Right-Hand Guide & Tips Side Panel', () => {
       safetyTab.click();
     });
     expect(mainBuiltIn.textContent).toContain('Hide NSFW Content');
-    expect(mainBuiltIn.textContent).not.toContain('Hide Sponsored Videos');
+    expect(mainBuiltIn.textContent).not.toContain('Hide Sponsored Videos/Shorts');
 
     const allTab = [
       ...mainBuiltIn.querySelectorAll<HTMLButtonElement>('.builtin-category-tabs [role="tab"]'),
@@ -610,7 +610,7 @@ describe('Dashboard Right-Hand Guide & Tips Side Panel', () => {
 
     // Toggling both rules persists settings and updates sidebar + header counts
     const shortsToggle = mainBuiltIn.querySelector<HTMLInputElement>(
-      'input[aria-label="Hide Sponsored Videos"]'
+      'input[aria-label="Hide Sponsored Videos/Shorts"]'
     )!;
     const nsfwToggle = mainBuiltIn.querySelector<HTMLInputElement>(
       'input[aria-label="Hide NSFW Content"]'

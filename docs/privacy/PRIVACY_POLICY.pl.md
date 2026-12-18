@@ -1,7 +1,7 @@
 # Polityka prywatności Picalu
 
-**Data wejścia w życie:** 17 grudnia 2026  
-**Ostatnia aktualizacja:** 17 grudnia 2026  
+**Data wejścia w życie:** 18 grudnia 2026  
+**Ostatnia aktualizacja:** 18 grudnia 2026  
 **Wydawca i administrator danych:** Stefano Raneri (z siedzibą we Włoszech)  
 **Kontakt:** stefano.maria.salvatore@gmail.com  
 
@@ -21,7 +21,7 @@ Ponieważ rozszerzenie Picalu przetwarza Twoje informacje na Twoim własnym urz�
 
 ## 3. Informacje przetwarzane przez Picalu na Twoim urządzeniu
 
-**3.1 Twoje reguły i ustawienia.** Etykiety tematów, słowa kluczowe, nazwy kanałów, progi dopasowania, powierzchnie i źródła YouTube wykorzystywane przez każdą regułę, kolory wyróżnienia, przełączniki wbudowanych reguł (takich jak «Ukrywaj sponsorowane filmy» i «Ukrywaj treści NSFW»), preferencje Inteligentnej AI i sprzętu, ustawienia sieciowe (tryb niskiego ruchu i tryb tylko danych strony), preferencje interfejsu (w tym motyw Jasny/Ciemny i preferowany język interfejsu) oraz zapis potwierdzający zaakceptowanie informacji przy pierwszym uruchomieniu i jego datę.
+**3.1 Twoje reguły i ustawienia.** Etykiety tematów, słowa kluczowe, nazwy kanałów, progi dopasowania, powierzchnie i źródła YouTube wykorzystywane przez każdą regułę, kolory wyróżnienia, przełączniki wbudowanych reguł (takich jak «Ukrywaj sponsorowane filmy/Shorts» i «Ukrywaj treści NSFW»), preferencje Inteligentnej AI i sprzętu, ustawienia sieciowe (tryb niskiego ruchu i tryb tylko danych strony), preferencje interfejsu (w tym motyw Jasny/Ciemny i preferowany język interfejsu) oraz zapis potwierdzający zaakceptowanie informacji przy pierwszym uruchomieniu i jego datę.
 
 **3.2 Zawartość stron YouTube i informacje o filmach.** Gdy przeglądasz www.youtube.com, Picalu odczytuje otwierane przez Ciebie strony YouTube, w tym dane otrzymywane przez te strony z YouTube, aby zidentyfikować wyświetlane filmy i Shorts. Dla tych filmów przetwarza identyfikatory filmów, tytuły, nazwy i linki kanałów, opisy, tagi, kategorie, informacje ustrukturyzowane (takie jak gra, program, lokalizacja i rozdziały), napisy i transkrypcje, oznaczenia ograniczeń wiekowych i treści sponsorowanych oraz miniatury.
 

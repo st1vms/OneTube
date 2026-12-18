@@ -75,7 +75,7 @@
   "builtin.cat.all": "Wszystkie",
   "builtin.cat.ads": "Reklamy i szum",
   "builtin.cat.safety": "Bezpieczeństwo",
-  "builtin.hideShortsAds.name": "Ukrywaj sponsorowane filmy",
+  "builtin.hideShortsAds.name": "Ukrywaj sponsorowane filmy/Shorts",
   "builtin.hideShortsAds.engineBadge": "Zero AI",
   "builtin.hideShortsAds.shortDesc": "Maskuj karty sponsorowane i wstrzymuj reklamy Shorts",
   "builtin.hideShortsAds.desc": "Nie blokuje żądań sieciowych reklam ani nie zmienia odtwarzania reklam w odtwarzaczu wideo. Lokalnie wykrywa sponsorowane filmy na kanałach, w wynikach wyszukiwania i panelu Następne (zakrywając je maską z możliwością odsłonięcia) oraz wstrzymuje, wycisza i zakrywa sponsorowane Shorts bez użycia AI.",

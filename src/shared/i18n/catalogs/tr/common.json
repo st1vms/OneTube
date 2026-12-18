@@ -75,7 +75,7 @@
   "builtin.cat.all": "Tümü",
   "builtin.cat.ads": "Reklam ve Karmaşa",
   "builtin.cat.safety": "Güvenlik",
-  "builtin.hideShortsAds.name": "Sponsorlu Videoları Gizle",
+  "builtin.hideShortsAds.name": "Sponsorlu Video/Shorts'ları Gizle",
   "builtin.hideShortsAds.engineBadge": "Yapay Zekâsız",
   "builtin.hideShortsAds.shortDesc": "Sponsorlu kartları maskele & Shorts reklamlarını duraklat",
   "builtin.hideShortsAds.desc": "Reklam ağı isteklerini engellemez veya video oynatıcı reklam oynatımını değiştirmez. Akışlarda, Arama sonuçlarında ve Sıradaki kenar çubuğunda Sponsorlu videoları yerel olarak algılayıp kaldırılabilir bir maskeyle örter ve Sponsorlu Shorts'ları yapay zekâ yükü olmadan duraklatır, sessize alır ve maskeler.",

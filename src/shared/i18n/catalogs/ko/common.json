@@ -75,7 +75,7 @@
   "builtin.cat.all": "전체",
   "builtin.cat.ads": "광고 및 방해 요소",
   "builtin.cat.safety": "안전",
-  "builtin.hideShortsAds.name": "스폰서 동영상 숨기기",
+  "builtin.hideShortsAds.name": "스폰서 동영상/Shorts 숨기기",
   "builtin.hideShortsAds.engineBadge": "AI 미사용",
   "builtin.hideShortsAds.shortDesc": "스폰서 카드 가리기 및 Shorts 광고 일시정지/음소거",
   "builtin.hideShortsAds.desc": "광고 네트워크 요청을 차단하거나 동영상 플레이어 광고 재생을 변경하지 않습니다. AI 부담 없이 피드, 검색 결과, 다음 동영상 사이드바에서 스폰서 동영상을 로컬 감지해 해제 가능한 마스크로 덮고, 스폰서 Shorts를 일시정지·음소거·마스크 처리합니다.",

@@ -75,7 +75,7 @@
   "builtin.cat.all": "Toutes",
   "builtin.cat.ads": "Publicités et encombrement",
   "builtin.cat.safety": "Sécurité",
-  "builtin.hideShortsAds.name": "Masquer les vidéos sponsorisées",
+  "builtin.hideShortsAds.name": "Masquer les vidéos/Shorts sponsorisés",
   "builtin.hideShortsAds.engineBadge": "Sans IA",
   "builtin.hideShortsAds.shortDesc": "Masquer les cartes sponsorisées & couper les Shorts pub",
   "builtin.hideShortsAds.desc": "Ne bloque pas les requêtes réseau publicitaires et ne modifie pas la lecture des annonces du lecteur. Détecte localement les vidéos sponsorisées dans les flux, la recherche et À suivre (avec un masque révocable) et met en pause, coupe le son et masque les Shorts sponsorisés sans IA.",

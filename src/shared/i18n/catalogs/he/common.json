@@ -75,7 +75,7 @@
   "builtin.cat.all": "הכול",
   "builtin.cat.ads": "פרסומות והסחות",
   "builtin.cat.safety": "בטיחות",
-  "builtin.hideShortsAds.name": "הסתרת סרטונים ממומנים",
+  "builtin.hideShortsAds.name": "הסתרת סרטונים/Shorts ממומנים",
   "builtin.hideShortsAds.engineBadge": "ללא AI",
   "builtin.hideShortsAds.shortDesc": "כיסוי כרטיסים ממומנים והשהיית/השתקת Shorts ממומנים",
   "builtin.hideShortsAds.desc": "אינו חוסם בקשות רשת של פרסומות ואינו משנה ניגון פרסומות בנגן. מזהה מקומית סרטונים ממומנים בפידים, בתוצאות חיפוש וב\"הבא בתור\" (עם שכבת כיסוי הניתנת להסרה) ומשהה, משתיק ומכסה Shorts ממומנים ללא שימוש ב-AI.",

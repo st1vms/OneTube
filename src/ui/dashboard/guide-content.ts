@@ -141,7 +141,7 @@ export const DASHBOARD_TAB_GUIDES: Record<DashboardTabKey, TabGuideSpec> = {
         items: [
           {
             label: 'Built-in Rules selector',
-            text: 'Open the dedicated Built-in Rules tab in the left sidebar (or switch to the Built-in Rules tab in the toolbar popup) to toggle maintained presets like Hide Sponsored Videos and Hide NSFW Content without cluttering My Topics.',
+            text: 'Open the dedicated Built-in Rules tab in the left sidebar (or switch to the Built-in Rules tab in the toolbar popup) to toggle maintained presets like Hide Sponsored Videos/Shorts and Hide NSFW Content without cluttering My Topics.',
           },
           {
             label: 'Mix, Music & Live cards',
@@ -203,7 +203,7 @@ export const DASHBOARD_TAB_GUIDES: Record<DashboardTabKey, TabGuideSpec> = {
       },
       {
         id: 'builtin-hide-shorts-ads',
-        title: 'Hide Sponsored Videos',
+        title: 'Hide Sponsored Videos/Shorts',
         badge: 'Zero AI',
         badgeTone: 'success',
         defaultOpen: true,

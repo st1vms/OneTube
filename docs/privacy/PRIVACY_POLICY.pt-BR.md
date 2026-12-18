@@ -1,7 +1,7 @@
 # Política de Privacidade do Picalu
 
-**Data de vigência:** 17 de dezembro de 2026  
-**Última atualização:** 17 de dezembro de 2026  
+**Data de vigência:** 18 de dezembro de 2026  
+**Última atualização:** 18 de dezembro de 2026  
 **Editor e controlador:** Stefano Raneri (estabelecido na Itália)  
 **Contato:** stefano.maria.salvatore@gmail.com  
 
@@ -21,7 +21,7 @@ Como a extensão Picalu processa suas informações no seu próprio dispositivo,
 
 ## 3. Informações que o Picalu Processa no Seu Dispositivo
 
-**3.1 Suas regras e configurações.** Rótulos de tópicos, palavras-chave, nomes de canais, limites de correspondência, as superfícies e fontes do YouTube usadas por cada regra, cores de destaque, alternadores de regras integradas (como "Ocultar Vídeos Patrocinados" e "Ocultar Conteúdo NSFW"), preferências da IA Inteligente e de hardware, configurações de rede (modos de Baixo Tráfego e Somente Dados da Página), preferências de interface (incluindo tema Claro/Escuro e preferência de idioma da interface) e um registro de que você aceitou o aviso inicial e quando.
+**3.1 Suas regras e configurações.** Rótulos de tópicos, palavras-chave, nomes de canais, limites de correspondência, as superfícies e fontes do YouTube usadas por cada regra, cores de destaque, alternadores de regras integradas (como "Ocultar Vídeos/Shorts Patrocinados" e "Ocultar Conteúdo NSFW"), preferências da IA Inteligente e de hardware, configurações de rede (modos de Baixo Tráfego e Somente Dados da Página), preferências de interface (incluindo tema Claro/Escuro e preferência de idioma da interface) e um registro de que você aceitou o aviso inicial e quando.
 
 **3.2 Conteúdo de páginas do YouTube e informações de vídeos.** Quando você navega em www.youtube.com, o Picalu lê as páginas do YouTube que você abre, incluindo os dados que essas páginas recebem do YouTube, para identificar os vídeos e Shorts exibidos. Para esses vídeos, processa IDs de vídeo, títulos, nomes e links de canais, descrições, tags, categorias, informações estruturadas (como jogo, programa, local e capítulos), legendas e transcrições, rótulos de restrição de idade e conteúdo patrocinado e miniaturas.
 

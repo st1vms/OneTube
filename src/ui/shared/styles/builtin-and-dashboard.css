@@ -84,6 +84,40 @@
   gap: 10px;
 }
 
+.builtin-item-badges {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+
+.builtin-item-badges .badge {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.builtin-item-body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.builtin-item-title {
+  font-weight: 600;
+  font-size: 13px;
+  line-height: 1.35;
+  color: var(--text);
+  overflow-wrap: break-word;
+}
+
+.builtin-item-desc {
+  white-space: normal;
+  line-height: 1.4;
+  margin-top: 0;
+}
+
 .builtin-ai-note {
   font-size: 11px;
   line-height: 1.4;
@@ -134,7 +168,10 @@
 
 .builtin-surface-badge {
   font-size: 10px;
-  padding: 1px 7px;
+  line-height: 1.25;
+  padding: 2px 8px;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .builtin-vision-banner {

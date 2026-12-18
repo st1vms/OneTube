@@ -75,7 +75,7 @@
   "builtin.cat.all": "Усі",
   "builtin.cat.ads": "Реклама та шум",
   "builtin.cat.safety": "Безпека",
-  "builtin.hideShortsAds.name": "Приховувати спонсоровані відео",
+  "builtin.hideShortsAds.name": "Приховувати спонсоровані відео/Shorts",
   "builtin.hideShortsAds.engineBadge": "Без ШІ",
   "builtin.hideShortsAds.shortDesc": "Маскувати спонсоровані картки й рекламу в Shorts",
   "builtin.hideShortsAds.desc": "Не блокує рекламні мережеві запити й не змінює відтворення реклами у відеоплеєрі. Локально виявляє спонсоровані відео у стрічках, результатах пошуку й бічній панелі «Далі» (закриваючи знімною маскою) та ставить на паузу, вимикає звук і маскує спонсоровані Shorts без навантаження на ШІ.",

@@ -1,7 +1,7 @@
 # Picalu Privacy Policy
 
-**Effective date:** December 17, 2026  
-**Last updated:** December 17, 2026  
+**Effective date:** December 18, 2026  
+**Last updated:** December 18, 2026  
 **Publisher and controller:** Stefano Raneri (established in Italy)  
 **Contact:** stefano.maria.salvatore@gmail.com  
 
@@ -21,7 +21,7 @@ Because the Picalu extension processes your information on your own device, we d
 
 ## 3. Information Picalu Processes on Your Device
 
-**3.1 Your rules and settings.** Topic labels, keywords, channel names, match thresholds, the YouTube surfaces and sources each rule uses, highlight colors, built-in rule toggles (such as "Hide Sponsored Videos" and "Hide NSFW Content"), Smart AI and hardware preferences, network settings (Low-Traffic and Page-Data-Only modes), interface preferences (including Light/Dark theme and interface language preference), and a record that you accepted the first-run notice and when.
+**3.1 Your rules and settings.** Topic labels, keywords, channel names, match thresholds, the YouTube surfaces and sources each rule uses, highlight colors, built-in rule toggles (such as "Hide Sponsored Videos/Shorts" and "Hide NSFW Content"), Smart AI and hardware preferences, network settings (Low-Traffic and Page-Data-Only modes), interface preferences (including Light/Dark theme and interface language preference), and a record that you accepted the first-run notice and when.
 
 **3.2 YouTube page content and video information.** When you browse www.youtube.com, Picalu reads the YouTube pages you open, including the data those pages receive from YouTube, to identify the videos and Shorts displayed. For those videos it processes video IDs, titles, channel names and links, descriptions, tags, categories, structured information (such as game, show, location, and chapters), captions and transcripts, age-restriction and sponsored-content labels, and thumbnails.
 

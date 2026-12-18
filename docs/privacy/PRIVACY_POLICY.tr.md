@@ -1,7 +1,7 @@
 # Picalu Gizlilik Politikası
 
-**Yürürlük tarihi:** 17 Aralık 2026  
-**Son güncelleme:** 17 Aralık 2026  
+**Yürürlük tarihi:** 18 Aralık 2026  
+**Son güncelleme:** 18 Aralık 2026  
 **Yayıncı ve veri sorumlusu:** Stefano Raneri (İtalya'da yerleşik)  
 **İletişim:** stefano.maria.salvatore@gmail.com  
 
@@ -21,7 +21,7 @@ Picalu uzantısı bilgilerinizi kendi cihazınızda işlediğinden, bu bilgileri
 
 ## 3. Picalu'nun Cihazınızda İşlediği Bilgiler
 
-**3.1 Kurallarınız ve ayarlarınız.** Konu etiketleri, anahtar kelimeler, kanal adları, eşleşme eşikleri, her kuralın kullandığı YouTube alanları ve kaynakları, vurgu renkleri, yerleşik kural anahtarları ("Sponsorlu Videoları Gizle" ve "NSFW İçeriği Gizle" gibi), Akıllı Yapay Zekâ ve donanım tercihleri, ağ ayarları (Düşük Trafik ve Yalnızca Sayfa Verisi modları), arayüz tercihleri (Açık/Koyu tema ve arayüz dili tercihi dahil) ve ilk çalıştırma bildirimini kabul ettiğinize ve ne zaman ettiğinize dair bir kayıt.
+**3.1 Kurallarınız ve ayarlarınız.** Konu etiketleri, anahtar kelimeler, kanal adları, eşleşme eşikleri, her kuralın kullandığı YouTube alanları ve kaynakları, vurgu renkleri, yerleşik kural anahtarları ("Sponsorlu Video/Shorts'ları Gizle" ve "NSFW İçeriği Gizle" gibi), Akıllı Yapay Zekâ ve donanım tercihleri, ağ ayarları (Düşük Trafik ve Yalnızca Sayfa Verisi modları), arayüz tercihleri (Açık/Koyu tema ve arayüz dili tercihi dahil) ve ilk çalıştırma bildirimini kabul ettiğinize ve ne zaman ettiğinize dair bir kayıt.
 
 **3.2 YouTube sayfa içeriği ve video bilgileri.** www.youtube.com adresinde gezindiğinizde Picalu, görüntülenen videoları ve Shorts'ları belirlemek için bu sayfaların YouTube'dan aldığı veriler dahil olmak üzere açtığınız YouTube sayfalarını okur. Bu videolar için video kimliklerini, başlıkları, kanal adlarını ve bağlantılarını, açıklamaları, etiketleri, kategorileri, yapılandırılmış bilgileri (oyun, dizi, konum ve bölümler gibi), altyazıları ve konuşma dökümlerini, yaş kısıtlaması ve sponsorlu içerik etiketlerini ve küçük resimleri işler.
 

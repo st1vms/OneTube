@@ -39,7 +39,7 @@ export interface StructuredVideoInfoItem {
 }
 
 export const SPONSORED_RULE_ID = 'builtin:hide-shorts-ads';
-export const SPONSORED_RULE_NAME = 'Hide Sponsored Videos';
+export const SPONSORED_RULE_NAME = 'Hide Sponsored Videos/Shorts';
 export const SHORTS_AD_RULE_ID = SPONSORED_RULE_ID;
 export const SHORTS_AD_RULE_NAME = SPONSORED_RULE_NAME;
 export const NSFW_RULE_ID = 'builtin:hide-nsfw';

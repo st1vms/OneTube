@@ -75,7 +75,7 @@
   "builtin.cat.all": "सभी",
   "builtin.cat.ads": "विज्ञापन और अव्यवस्था",
   "builtin.cat.safety": "सुरक्षा",
-  "builtin.hideShortsAds.name": "प्रायोजित वीडियो छिपाएँ",
+  "builtin.hideShortsAds.name": "प्रायोजित वीडियो/Shorts छिपाएँ",
   "builtin.hideShortsAds.engineBadge": "शून्य AI",
   "builtin.hideShortsAds.shortDesc": "प्रायोजित कार्ड ढकें व Shorts विज्ञापन रोकें/म्यूट करें",
   "builtin.hideShortsAds.desc": "यह विज्ञापन नेटवर्क अनुरोधों को ब्लॉक नहीं करता और न ही वीडियो प्लेयर के विज्ञापन प्लेबैक को बदलता है। यह फ़ीड, खोज परिणाम और आगे क्या देखें साइडबार में प्रायोजित वीडियो को स्थानीय रूप से पहचानकर हटाने योग्य मास्क से ढकता है तथा शून्य AI भार के साथ प्रायोजित Shorts को रोकता, म्यूट करता और ढकता है।",

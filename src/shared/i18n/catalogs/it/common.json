@@ -75,7 +75,7 @@
   "builtin.cat.all": "Tutte",
   "builtin.cat.ads": "Annunci ed elementi indesiderati",
   "builtin.cat.safety": "Sicurezza",
-  "builtin.hideShortsAds.name": "Nascondi video sponsorizzati",
+  "builtin.hideShortsAds.name": "Nascondi video/Shorts sponsorizzati",
   "builtin.hideShortsAds.engineBadge": "Zero IA",
   "builtin.hideShortsAds.shortDesc": "Copri schede sponsorizzate e metti in pausa gli Shorts",
   "builtin.hideShortsAds.desc": "Non blocca le richieste di rete pubblicitarie né altera la riproduzione degli annunci nel lettore video. Rileva localmente i video sponsorizzati su Feed, risultati di ricerca e Prossimi video (coprendoli con una maschera rimovibile) e mette in pausa, silenzia e copre gli Shorts sponsorizzati senza alcun carico IA.",

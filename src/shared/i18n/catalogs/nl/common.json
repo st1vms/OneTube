@@ -75,7 +75,7 @@
   "builtin.cat.all": "Alle",
   "builtin.cat.ads": "Reclame & ruis",
   "builtin.cat.safety": "Veiligheid",
-  "builtin.hideShortsAds.name": "Gesponsorde video's verbergen",
+  "builtin.hideShortsAds.name": "Gesponsorde video's/Shorts verbergen",
   "builtin.hideShortsAds.engineBadge": "Zonder AI",
   "builtin.hideShortsAds.shortDesc": "Gesponsorde kaarten bedekken & Shorts-ads pauzeren",
   "builtin.hideShortsAds.desc": "Blokkeert geen advertentienetwerkverzoeken en wijzigt geen advertentieweergave in de videospeler. Detecteert gesponsorde video's lokaal in Feeds, Zoekresultaten en Volgende (met een verwijderbare overlay) en pauzeert, dempt en bedekt gesponsorde Shorts zonder AI-belasting.",

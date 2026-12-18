@@ -75,7 +75,7 @@
   "builtin.cat.all": "全部",
   "builtin.cat.ads": "广告与干扰",
   "builtin.cat.safety": "安全",
-  "builtin.hideShortsAds.name": "隐藏赞助视频",
+  "builtin.hideShortsAds.name": "隐藏赞助视频/Shorts",
   "builtin.hideShortsAds.engineBadge": "零 AI 开销",
   "builtin.hideShortsAds.shortDesc": "遮罩赞助视频卡片并暂停/静音赞助 Shorts",
   "builtin.hideShortsAds.desc": "不拦截广告网络请求，也不更改视频播放器的广告播放。零 AI 开销本地检测信息流、搜索结果和“接下来播放”侧边栏中的赞助视频（用可取消遮罩覆盖），并暂停、静音和遮罩赞助 Shorts。",

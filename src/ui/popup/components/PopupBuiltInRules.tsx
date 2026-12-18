@@ -50,23 +50,17 @@ export function PopupBuiltInRules({
           return (
             <div key={def.id} className="popup-builtin-card">
               <div className="builtin-item-top">
-                <div className="rule-row-info">
-                  <div className="rule-row-title">
-                    <span
-                      className={`badge ${
-                        def.type === 'filter' ? 'badge-hide' : 'badge-highlight'
-                      }`}
-                    >
-                      {def.type === 'filter' ? t('action.hide') : t('action.highlight')}
-                    </span>
-                    <span>{def.localizedName}</span>
-                    <span className="badge badge-neutral builtin-surface-badge">
-                      {def.localizedPopupSurfaceLabel}
-                    </span>
-                  </div>
-                  <div className="rule-row-keywords" style={{ whiteSpace: 'normal' }}>
-                    {def.localizedShortDescription}
-                  </div>
+                <div className="builtin-item-badges">
+                  <span
+                    className={`badge ${
+                      def.type === 'filter' ? 'badge-hide' : 'badge-highlight'
+                    }`}
+                  >
+                    {def.type === 'filter' ? t('action.hide') : t('action.highlight')}
+                  </span>
+                  <span className="badge badge-neutral builtin-surface-badge">
+                    {def.localizedPopupSurfaceLabel}
+                  </span>
                 </div>
                 <label
                   className="switch"
@@ -84,6 +78,12 @@ export function PopupBuiltInRules({
                   />
                   <span className="switch-track" />
                 </label>
+              </div>
+              <div className="builtin-item-body">
+                <div className="builtin-item-title">{def.localizedName}</div>
+                <div className="rule-row-keywords builtin-item-desc">
+                  {def.localizedShortDescription}
+                </div>
               </div>
               {showVisionNote && (
                 <div className="builtin-ai-note">{t('builtin.visionNote')}</div>

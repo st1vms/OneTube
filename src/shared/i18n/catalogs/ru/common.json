@@ -75,7 +75,7 @@
   "builtin.cat.all": "Все",
   "builtin.cat.ads": "Реклама и шум",
   "builtin.cat.safety": "Безопасность",
-  "builtin.hideShortsAds.name": "Скрывать спонсорские видео",
+  "builtin.hideShortsAds.name": "Скрывать спонсорские видео/Shorts",
   "builtin.hideShortsAds.engineBadge": "Без ИИ",
   "builtin.hideShortsAds.shortDesc": "Скрывать спонсорские карточки и рекламу в Shorts",
   "builtin.hideShortsAds.desc": "Не блокирует рекламные сетевые запросы и не изменяет воспроизведение рекламы в плеере. Локально распознаёт спонсорские видео в лентах, результатах поиска и боковой панели «Далее» (закрывая их съёмной маской), а также ставит на паузу, отключает звук и скрывает спонсорские Shorts без нагрузки ИИ.",

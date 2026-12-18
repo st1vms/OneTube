@@ -75,7 +75,7 @@
   "builtin.cat.all": "الكل",
   "builtin.cat.ads": "الإعلانات والتشتيت",
   "builtin.cat.safety": "الأمان",
-  "builtin.hideShortsAds.name": "إخفاء الفيديوهات الممولة",
+  "builtin.hideShortsAds.name": "إخفاء الفيديوهات/Shorts الممولة",
   "builtin.hideShortsAds.engineBadge": "دون ذكاء اصطناعي",
   "builtin.hideShortsAds.shortDesc": "حجب البطاقات الممولة وإيقاف/كتم إعلانات Shorts",
   "builtin.hideShortsAds.desc": "لا يحجب طلبات شبكة الإعلانات ولا يعدّل تشغيل إعلانات مشغّل الفيديو. يكتشف محليًا الفيديوهات الممولة في الخلاصات ونتائج البحث وقائمة التالي (ويغطيها بقناع قابل للإزالة) ويوقف ويكتم ويحجب إعلانات Shorts دون أي عبء ذكاء اصطناعي.",

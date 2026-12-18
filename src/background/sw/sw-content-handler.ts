@@ -550,7 +550,7 @@ export async function handleContentMessage(
         'dom',
         'info',
         'shorts_ad_blocked',
-        `Blocked sponsored ${surface === 'shorts' ? 'Short' : 'video'} via Hide Sponsored Videos`,
+        `Blocked sponsored ${surface === 'shorts' ? 'Short' : 'video'} via Hide Sponsored Videos/Shorts`,
         {
           tabId,
           videoId: msg.videoId,

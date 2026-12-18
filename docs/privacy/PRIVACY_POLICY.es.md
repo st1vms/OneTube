@@ -1,7 +1,7 @@
 # Política de privacidad de Picalu
 
-**Fecha de entrada en vigor:** 17 de diciembre de 2026  
-**Última actualización:** 17 de diciembre de 2026  
+**Fecha de entrada en vigor:** 18 de diciembre de 2026  
+**Última actualización:** 18 de diciembre de 2026  
 **Editor y responsable del tratamiento:** Stefano Raneri (establecido en Italia)  
 **Contacto:** stefano.maria.salvatore@gmail.com  
 
@@ -21,7 +21,7 @@ Dado que la extensión Picalu procesa tu información en tu propio dispositivo, 
 
 ## 3. Información que Picalu procesa en tu dispositivo
 
-**3.1 Tus reglas y ajustes.** Etiquetas de temas, palabras clave, nombres de canales, umbrales de coincidencia, las superficies y fuentes de YouTube que usa cada regla, colores de resaltado, interruptores de reglas integradas (como «Ocultar vídeos patrocinados» y «Ocultar contenido NSFW»), preferencias de IA inteligente y de hardware, ajustes de red (modos de bajo tráfico y solo datos de página), preferencias de interfaz (incluido el tema claro/oscuro y la preferencia de idioma de la interfaz) y un registro de que aceptaste el aviso inicial y cuándo.
+**3.1 Tus reglas y ajustes.** Etiquetas de temas, palabras clave, nombres de canales, umbrales de coincidencia, las superficies y fuentes de YouTube que usa cada regla, colores de resaltado, interruptores de reglas integradas (como «Ocultar vídeos/Shorts patrocinados» y «Ocultar contenido NSFW»), preferencias de IA inteligente y de hardware, ajustes de red (modos de bajo tráfico y solo datos de página), preferencias de interfaz (incluido el tema claro/oscuro y la preferencia de idioma de la interfaz) y un registro de que aceptaste el aviso inicial y cuándo.
 
 **3.2 Contenido de páginas de YouTube e información de vídeos.** Cuando navegas por www.youtube.com, Picalu lee las páginas de YouTube que abres, incluidos los datos que esas páginas reciben de YouTube, para identificar los vídeos y Shorts mostrados. Para esos vídeos procesa identificadores de vídeo, títulos, nombres y enlaces de canales, descripciones, etiquetas, categorías, información estructurada (como juego, programa, ubicación y capítulos), subtítulos y transcripciones, etiquetas de restricción de edad y contenido patrocinado, y miniaturas.
 

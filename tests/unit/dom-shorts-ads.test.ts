@@ -989,7 +989,7 @@ describe('Preloaded Shorts Scanner — Shorts Ad Detection & Toggling', () => {
     expect(reel1.getAttribute('data-ytai-short-id')).toBeNull(); // never stole orgInit0001 from URL!
     const adOverlay = reel1.querySelector<HTMLElement>('[data-ytai-role="mask-overlay"]')!;
     expect(adOverlay).toBeTruthy();
-    expect(adOverlay.textContent).toContain('Blocked by rule: Hide Sponsored Videos');
+    expect(adOverlay.textContent).toContain('Blocked by rule: Hide Sponsored Videos/Shorts');
     expect(adOverlay.textContent).toContain('Sponsored Video / Short');
     expect(adOverlay.textContent).toContain('Brunello Cucinelli');
     expect(reportedAds).toHaveLength(1);

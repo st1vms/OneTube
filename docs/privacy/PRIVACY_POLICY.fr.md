@@ -1,7 +1,7 @@
 # Politique de confidentialité de Picalu
 
-**Date d'entrée en vigueur :** 17 décembre 2026  
-**Dernière mise à jour :** 17 décembre 2026  
+**Date d'entrée en vigueur :** 18 décembre 2026  
+**Dernière mise à jour :** 18 décembre 2026  
 **Éditeur et responsable du traitement :** Stefano Raneri (établi en Italie)  
 **Contact :** stefano.maria.salvatore@gmail.com  
 
@@ -21,7 +21,7 @@ Parce que l'extension Picalu traite vos informations sur votre propre appareil, 
 
 ## 3. Informations traitées par Picalu sur votre appareil
 
-**3.1 Vos règles et paramètres.** Libellés de sujets, mots-clés, noms de chaînes, seuils de correspondance, surfaces et sources YouTube utilisées par chaque règle, couleurs de mise en avant, interrupteurs de règles intégrées (telles que « Masquer les vidéos sponsorisées » et « Masquer le contenu NSFW »), préférences d'IA intelligente et de matériel, paramètres réseau (modes Trafic réduit et Données de page uniquement), préférences d'interface (y compris le thème Clair/Sombre et la préférence de langue de l'interface) ainsi qu'un enregistrement indiquant que vous avez accepté l'avis initial et à quel moment.
+**3.1 Vos règles et paramètres.** Libellés de sujets, mots-clés, noms de chaînes, seuils de correspondance, surfaces et sources YouTube utilisées par chaque règle, couleurs de mise en avant, interrupteurs de règles intégrées (telles que « Masquer les vidéos/Shorts sponsorisés » et « Masquer le contenu NSFW »), préférences d'IA intelligente et de matériel, paramètres réseau (modes Trafic réduit et Données de page uniquement), préférences d'interface (y compris le thème Clair/Sombre et la préférence de langue de l'interface) ainsi qu'un enregistrement indiquant que vous avez accepté l'avis initial et à quel moment.
 
 **3.2 Contenu des pages YouTube et informations sur les vidéos.** Lorsque vous naviguez sur www.youtube.com, Picalu lit les pages YouTube que vous ouvrez, y compris les données que ces pages reçoivent de YouTube, pour identifier les vidéos et Shorts affichés. Pour ces vidéos, elle traite les identifiants vidéo, titres, noms et liens de chaînes, descriptions, tags, catégories, informations structurées (telles que jeu, émission, lieu et chapitres), sous-titres et transcriptions, mentions de limite d'âge et de contenu sponsorisé, et miniatures.
 

@@ -75,7 +75,7 @@
   "builtin.cat.all": "全部",
   "builtin.cat.ads": "廣告與雜訊",
   "builtin.cat.safety": "安全性",
-  "builtin.hideShortsAds.name": "隱藏贊助影片",
+  "builtin.hideShortsAds.name": "隱藏贊助影片/Shorts",
   "builtin.hideShortsAds.engineBadge": "零 AI 負擔",
   "builtin.hideShortsAds.shortDesc": "遮罩贊助影片卡片並暫停/靜音贊助 Shorts",
   "builtin.hideShortsAds.desc": "不封鎖廣告網路請求，也不變更影片播放器的廣告播放。零 AI 負荷本機偵測動態消息、搜尋結果與「即將播放」側邊欄中的贊助影片（以可解除遮罩覆蓋），並暫停、靜音與遮罩贊助 Shorts。",

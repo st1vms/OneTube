@@ -75,7 +75,7 @@
   "builtin.cat.all": "すべて",
   "builtin.cat.ads": "広告と不要要素",
   "builtin.cat.safety": "安全性",
-  "builtin.hideShortsAds.name": "スポンサー動画を非表示",
+  "builtin.hideShortsAds.name": "スポンサー動画/ショートを非表示",
   "builtin.hideShortsAds.engineBadge": "AI不使用",
   "builtin.hideShortsAds.shortDesc": "スポンサーカードを覆い、ショート広告を停止・消音",
   "builtin.hideShortsAds.desc": "広告ネットワーク通信をブロックせず、動画プレーヤーの広告再生も変更しません。AI 負荷ゼロでフィード・検索結果・次の動画サイドバーのスポンサー動画をローカル検出し（解除可能なマスクで覆い）、スポンサーショートを一時停止・消音・マスクします。",

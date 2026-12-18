@@ -75,7 +75,7 @@
   "builtin.cat.all": "Todas",
   "builtin.cat.ads": "Anúncios e Poluição",
   "builtin.cat.safety": "Segurança",
-  "builtin.hideShortsAds.name": "Ocultar Vídeos Patrocinados",
+  "builtin.hideShortsAds.name": "Ocultar Vídeos/Shorts Patrocinados",
   "builtin.hideShortsAds.engineBadge": "Sem IA",
   "builtin.hideShortsAds.shortDesc": "Cobrir cards patrocinados e pausar/silenciar Shorts",
   "builtin.hideShortsAds.desc": "Não bloqueia solicitações de rede de anúncios nem altera a reprodução de anúncios do player. Detecta localmente vídeos patrocinados em Feeds, Busca e Próximos (cobrindo-os com uma máscara removível) e pausa, silencia e cobre Shorts patrocinados sem usar IA.",

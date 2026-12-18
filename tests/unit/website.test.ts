@@ -265,7 +265,7 @@ describe('Picalu Landing Page & Gated Deployment', () => {
     expect(container.textContent).toContain('Highlighted Shorts');
     expect(container.textContent).toContain('#1/2 · 2 Highlighted · 1 ahead');
 
-    // Slide to Reel 2 (Sponsored Short masked by Hide Sponsored Videos), verify "You are here", Reveal / Continue & Hide again
+    // Slide to Reel 2 (Sponsored Short masked by Hide Sponsored Videos/Shorts), verify "You are here", Reveal / Continue & Hide again
     const nextReelBtn = container.querySelector(
       '#demo button[aria-label="Next Short"]'
     ) as HTMLButtonElement;
@@ -275,7 +275,7 @@ describe('Picalu Landing Page & Gated Deployment', () => {
     });
     expect(container.textContent).toContain('Desktop YouTube /shorts · Reel 2 of 5');
     expect(container.textContent).toContain('You are here');
-    expect(container.textContent).toContain('Blocked by rule: Hide Sponsored Videos');
+    expect(container.textContent).toContain('Blocked by rule: Hide Sponsored Videos/Shorts');
 
     const shortRevealBtn = Array.from(container.querySelectorAll('#demo .reveal-btn')).find(
       (b) => b.textContent === 'Reveal / Continue'
@@ -404,7 +404,7 @@ describe('Picalu Landing Page & Gated Deployment', () => {
 
     const text = container.textContent ?? '';
     expect(text).toContain('Picalu Privacy Policy');
-    expect(text).toContain('December 17, 2026');
+    expect(text).toContain('December 18, 2026');
     expect(text).toContain('1. Summary');
     expect(text).toContain('10. The Picalu Website (picalu.app)');
     expect(text).toContain('11. International Data Transfers');

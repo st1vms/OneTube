@@ -543,7 +543,7 @@ describe('Visibility-First Top-to-Bottom Ordering & 0ms Stage 0 Fast Path', () =
       const feedOverlay = feedAdItem.querySelector<HTMLElement>('[data-ytai-role="mask-overlay"]')!;
       expect(feedOverlay.classList.contains('ytai-mask-overlay--feed')).toBe(true);
       expect(feedOverlay.textContent).toContain('Ad Hidden');
-      expect(feedOverlay.textContent).toContain('Hide Sponsored Videos');
+      expect(feedOverlay.textContent).toContain('Hide Sponsored Videos/Shorts');
       expect(feedOverlay.textContent).toContain('Acme Cloud');
       expect(blockedEvents).toHaveLength(1);
       expect(blockedEvents[0]).toMatchObject({

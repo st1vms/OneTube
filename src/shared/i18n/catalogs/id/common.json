@@ -75,7 +75,7 @@
   "builtin.cat.all": "Semua",
   "builtin.cat.ads": "Iklan & Gangguan",
   "builtin.cat.safety": "Keamanan",
-  "builtin.hideShortsAds.name": "Sembunyikan Video Bersponsor",
+  "builtin.hideShortsAds.name": "Sembunyikan Video/Shorts Bersponsor",
   "builtin.hideShortsAds.engineBadge": "Tanpa AI",
   "builtin.hideShortsAds.shortDesc": "Tutupi kartu Bersponsor & jeda/bisukan Shorts iklan",
   "builtin.hideShortsAds.desc": "Tidak memblokir permintaan jaringan iklan atau mengubah pemutaran iklan pemutar video. Mendeteksi secara lokal video Bersponsor di Beranda, hasil Pencarian, dan Berikutnya (menutupinya dengan overlay yang dapat dibuka) serta menjeda, membisukan, dan menutupi Shorts Bersponsor tanpa beban AI.",

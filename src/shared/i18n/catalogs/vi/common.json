@@ -75,7 +75,7 @@
   "builtin.cat.all": "Tất cả",
   "builtin.cat.ads": "Quảng cáo & Rác",
   "builtin.cat.safety": "An toàn",
-  "builtin.hideShortsAds.name": "Ẩn video được tài trợ",
+  "builtin.hideShortsAds.name": "Ẩn video/Shorts được tài trợ",
   "builtin.hideShortsAds.engineBadge": "Không AI",
   "builtin.hideShortsAds.shortDesc": "Che thẻ được tài trợ & tạm dừng/tắt tiếng Shorts QC",
   "builtin.hideShortsAds.desc": "Không chặn yêu cầu mạng quảng cáo hay thay đổi việc phát quảng cáo của trình phát video. Cục bộ phát hiện video được tài trợ trên Bảng tin, Kết quả tìm kiếm và Tiếp theo (che bằng lớp phủ có thể bỏ qua), đồng thời tạm dừng, tắt tiếng và che Shorts được tài trợ với mức tải AI bằng 0.",
