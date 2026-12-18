@@ -351,8 +351,35 @@ describe('Diagnostic Logging, Sanitization & Privacy-Safe Export', () => {
     });
     expect(full.disclaimer).toBe(DIAGNOSTIC_DISCLAIMER_FULL);
     expect(full.environment.rules[0].keywords).toEqual(['privateKeyword', 'otherSecret']);
+    expect(full.environment.rules[0].modalities.channel).toBe(true);
     expect(full.events[0].data?.videoId).toBe('5YG1hMaPWvc');
     expect(full.recentActivity[0].matchedExcerpt).toBe('#privateKeyword');
+
+    // Legacy rule omitting `channel` resolves modalities.channel from `text`, and new unchecked labels stay safe
+    const channelOffCheck = buildDiagnosticExportBundle({
+      redactionMode: 'redacted',
+      environment: baseEnv,
+      rules: [
+        {
+          ...secretRule,
+          modalities: { text: false, category: true, description: true, visual: false, captions: false },
+        },
+      ],
+      recentActivity: [],
+      eventsNewestFirst: [
+        {
+          ...eventsNewestFirst[1],
+          data: {
+            titleModality: 'Title unchecked',
+            channelModality: 'Channel Name unchecked',
+          },
+        },
+      ],
+      saltForTests: 'fixed-test-salt',
+    });
+    expect(channelOffCheck.environment.rules[0].modalities.channel).toBe(false);
+    expect(channelOffCheck.events[0].data?.titleModality).toBe('Title unchecked');
+    expect(channelOffCheck.events[0].data?.channelModality).toBe('Channel Name unchecked');
 
     expect(buildDiagnosticExportFilename('redacted')).toMatch(
       /^picalu-diagnostics-redacted-\d{8}-\d{6}\.json$/

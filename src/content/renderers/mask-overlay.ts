@@ -191,10 +191,12 @@ export function createMaskOverlayElement(options: MaskOverlayOptions): HTMLDivEl
   const thumbBox = document.createElement('div');
   thumbBox.className = 'ytai-mask-thumb';
 
+  const isSponsoredAd = topMatch.modality === 'shorts_ad';
   const badge = document.createElement('span');
   badge.className = 'ytai-mask-badge';
-  badge.textContent =
-    variant === 'compact'
+  badge.textContent = isSponsoredAd
+    ? tc('mask.adHidden')
+    : variant === 'compact'
       ? matchedFilters.length > 1
         ? tc('mask.hiddenCount', { count: matchedFilters.length })
         : tc('mask.hidden')
@@ -386,6 +388,10 @@ export function removeRevealedBlockedState(host: HTMLElement): void {
     }
     dismissDisconnectedTagTooltip();
   }
+  if (!host.hasAttribute('data-ytai-masked')) {
+    host.removeAttribute('data-ytai-sponsored-mask');
+    host.removeAttribute('data-ytai-sponsored-surface');
+  }
 }
 
 const SHORTS_CARD_THUMB_SELECTOR = [
@@ -459,5 +465,9 @@ export function removeMaskFromCard(host: HTMLElement): void {
   if (existing) {
     existing.remove();
     dismissDisconnectedTagTooltip();
+  }
+  if (!host.hasAttribute('data-ytai-revealed-blocked')) {
+    host.removeAttribute('data-ytai-sponsored-mask');
+    host.removeAttribute('data-ytai-sponsored-surface');
   }
 }

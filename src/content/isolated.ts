@@ -38,6 +38,7 @@ import {
   findFeedScanRoot,
   findFeedShelfMountPoint,
   findSidebarScanRoot,
+  findSidebarSponsoredScanRoot,
   findSidebarShelfMountTarget,
   isSearchResultsPage,
   YT_SELECTORS,
@@ -63,12 +64,21 @@ let contentLocaleSyncSeq = 0;
 function refreshActiveScannersForLocale(): void {
   if (!hasReceivedInitialRules || !consentAccepted) return;
   const effectiveEnabled = isScannerExecutionEnabled();
-  feedScanner.onRulesOrSettingsUpdated(currentRuleSetHash, effectiveEnabled);
-  sidebarScanner.onRulesOrSettingsUpdated(currentRuleSetHash, effectiveEnabled);
+  const sponsoredEnabled = isSponsoredRuleEnabled();
+  feedScanner.onRulesOrSettingsUpdated(
+    currentRuleSetHash,
+    effectiveEnabled,
+    sponsoredEnabled
+  );
+  sidebarScanner.onRulesOrSettingsUpdated(
+    currentRuleSetHash,
+    effectiveEnabled,
+    sponsoredEnabled
+  );
   shortsScanner.onRulesOrSettingsUpdated(
     currentRuleSetHash,
     effectiveEnabled,
-    effectiveEnabled && currentSettings.hideShortsAds
+    sponsoredEnabled
   );
   watchMonitor.onRulesOrSettingsUpdated(
     { ...currentSettings, masterEnabled: effectiveEnabled },
@@ -115,6 +125,16 @@ function isScannerExecutionEnabled(): boolean {
     hasReceivedInitialRules &&
     currentSettings.masterEnabled &&
     !modelLoading
+  );
+}
+
+function isSponsoredRuleEnabled(): boolean {
+  return (
+    consentAccepted &&
+    hasAcceptedConsent(currentSettings) &&
+    hasReceivedInitialRules &&
+    currentSettings.masterEnabled &&
+    currentSettings.hideShortsAds
   );
 }
 let pageInferences = 0;
@@ -262,7 +282,7 @@ function collectLivePageStats(): PageStats {
     for (const id of counts.highlightedIds) highlightedIds.add(id);
   };
 
-  if (isScannerExecutionEnabled()) {
+  if (isScannerExecutionEnabled() || isSponsoredRuleEnabled()) {
     if (currentRoute === 'feed') {
       mergeCounts(feedScanner.getLivePageCounts());
     } else if (currentRoute === 'watch') {
@@ -312,10 +332,21 @@ function schedulePublishLivePageStats(): void {
 const feedScanner = new CardSurfaceScanner({
   surface: 'feed',
   cardSelector: YT_SELECTORS.feedCards,
+  sponsoredCardSelector: YT_SELECTORS.feedSponsoredCards,
   scanRootResolver: findFeedScanRoot,
   mountResolver: findFeedShelfMountPoint,
   deduplicateOriginal: () => !isSearchResultsPage(),
   onRequestEvaluate: sendVideoBatch,
+  onSponsoredCardBlocked: (adInfo) => {
+    postToSw({
+      type: 'RECORD_SHORTS_AD_BLOCKED',
+      videoId: adInfo.videoId,
+      title: adInfo.title,
+      channelName: adInfo.channelName,
+      surface: adInfo.surface,
+      reason: adInfo.reason,
+    });
+  },
   onOpenNativeMenu: requestMainWorldOpenNativeMenu,
   onFilterChipChanged: () => {
     resetPageInferenceStats();
@@ -329,9 +360,21 @@ const feedScanner = new CardSurfaceScanner({
 const sidebarScanner = new CardSurfaceScanner({
   surface: 'sidebar',
   cardSelector: YT_SELECTORS.sidebarCards,
+  sponsoredCardSelector: YT_SELECTORS.sidebarSponsoredCards,
   scanRootResolver: findSidebarScanRoot,
+  sponsoredScanRootResolver: findSidebarSponsoredScanRoot,
   mountResolver: findSidebarShelfMountTarget,
   onRequestEvaluate: sendVideoBatch,
+  onSponsoredCardBlocked: (adInfo) => {
+    postToSw({
+      type: 'RECORD_SHORTS_AD_BLOCKED',
+      videoId: adInfo.videoId,
+      title: adInfo.title,
+      channelName: adInfo.channelName,
+      surface: adInfo.surface,
+      reason: adInfo.reason,
+    });
+  },
   onOpenNativeMenu: requestMainWorldOpenNativeMenu,
   onPageStatsChanged: () => schedulePublishLivePageStats(),
   onDiagnostic: (level, event, message, data) => contentDiag.log('dom', level, event, message, data),
@@ -477,13 +520,22 @@ function applyRulesOrSettingsUpdate(
   }
 
   const effectiveEnabled = scannerEnabled;
+  const sponsoredEnabled = isSponsoredRuleEnabled();
   resetPageInferenceStats();
-  feedScanner.onRulesOrSettingsUpdated(currentRuleSetHash, effectiveEnabled);
-  sidebarScanner.onRulesOrSettingsUpdated(currentRuleSetHash, effectiveEnabled);
+  feedScanner.onRulesOrSettingsUpdated(
+    currentRuleSetHash,
+    effectiveEnabled,
+    sponsoredEnabled
+  );
+  sidebarScanner.onRulesOrSettingsUpdated(
+    currentRuleSetHash,
+    effectiveEnabled,
+    sponsoredEnabled
+  );
   shortsScanner.onRulesOrSettingsUpdated(
     currentRuleSetHash,
     effectiveEnabled,
-    effectiveEnabled && currentSettings.hideShortsAds
+    sponsoredEnabled
   );
   watchMonitor.onRulesOrSettingsUpdated(
     { ...currentSettings, masterEnabled: effectiveEnabled },
@@ -583,7 +635,7 @@ function connectPort(): void {
 }
 
 function rescanActiveRoute(): void {
-  if (!isScannerExecutionEnabled()) return;
+  if (!isScannerExecutionEnabled() && !isSponsoredRuleEnabled()) return;
   if (currentRoute === 'feed') {
     feedScanner.refresh();
   } else if (currentRoute === 'watch') {
@@ -628,9 +680,14 @@ function activateRoute(force = false): void {
   }
 
   const scannerEnabled = isScannerExecutionEnabled();
+  const sponsoredEnabled = isSponsoredRuleEnabled();
   syncLocalFastPathConfigs(scannerEnabled);
   if (route === 'feed') {
-    feedScanner.start(currentRuleSetHash, scannerEnabled);
+    feedScanner.start(
+      currentRuleSetHash,
+      scannerEnabled,
+      sponsoredEnabled
+    );
     if (pendingCardInteractionMetaByVideo.size > 0) {
       feedScanner.ingestCardInteractionMeta([...pendingCardInteractionMetaByVideo.values()]);
     }
@@ -640,7 +697,11 @@ function activateRoute(force = false): void {
       currentRuleSetHash,
       hasReceivedInitialRules ? currentEffectiveRules : []
     );
-    sidebarScanner.start(currentRuleSetHash, scannerEnabled);
+    sidebarScanner.start(
+      currentRuleSetHash,
+      scannerEnabled,
+      sponsoredEnabled
+    );
     if (pendingCardInteractionMetaByVideo.size > 0) {
       sidebarScanner.ingestCardInteractionMeta([...pendingCardInteractionMetaByVideo.values()]);
     }
@@ -664,7 +725,7 @@ function activateRoute(force = false): void {
     shortsScanner.start(
       currentRuleSetHash,
       scannerEnabled,
-      scannerEnabled && currentSettings.hideShortsAds
+      sponsoredEnabled
     );
     if (pendingShortsSequenceItems.length > 0) {
       shortsScanner.ingestSequenceShorts(pendingShortsSequenceItems);

@@ -3,13 +3,15 @@ import { classifyYouTubePageType } from '../../shared/diagnostics';
 import { formatMatchReason } from '../../shared/match-reason';
 import type { CardInteractionMetaItem } from '../../shared/messages';
 import { evaluateStage0Deterministic } from '../../shared/stage0-fastpath';
-import type {
-  DiagnosticLevel,
-  Rule,
-  RuleMatch,
-  SurfaceType,
-  VideoCardInput,
-  VideoEvaluationResult,
+import {
+  SPONSORED_RULE_ID,
+  SPONSORED_RULE_NAME,
+  type DiagnosticLevel,
+  type Rule,
+  type RuleMatch,
+  type SurfaceType,
+  type VideoCardInput,
+  type VideoEvaluationResult,
 } from '../../shared/types';
 import {
   hasCardLostVideoLinkToNotice,
@@ -31,7 +33,9 @@ import {
   type MaskOverlayVariant,
 } from '../renderers/mask-overlay';
 import {
+  detectSponsoredVideoCard,
   extractCardInput,
+  extractSponsoredCardMeta,
   isInsideHiddenYouTubePage,
   isInsideSearchSecondaryPanel,
   isSearchResultsPage,
@@ -263,11 +267,20 @@ function preferChannelUrl(prev?: string, next?: string): string | undefined {
 export class CardSurfaceScanner {
   private readonly surface: Extract<SurfaceType, 'feed' | 'sidebar'>;
   private readonly cardSelector: string;
+  private readonly sponsoredCardSelector?: string;
   private readonly scanRootResolver: () => ParentNode | null;
+  private readonly sponsoredScanRootResolver?: () => ParentNode | null;
   private readonly deduplicateOriginal: () => boolean;
   private readonly shelf: HighlightShelfController;
   private readonly interactionMetaByVideoId = new Map<string, CardInteractionMetaItem>();
   private readonly onRequestEvaluate: (videos: VideoCardInput[]) => void;
+  private readonly onSponsoredCardBlocked?: (info: {
+    videoId: string;
+    title: string;
+    channelName: string;
+    surface: Extract<SurfaceType, 'feed' | 'sidebar'>;
+    reason?: string;
+  }) => void;
   private readonly onFilterChipChanged?: () => void;
   private readonly onPageStatsChanged?: () => void;
   private readonly onDiagnostic?: (
@@ -280,6 +293,20 @@ export class CardSurfaceScanner {
 
   private readonly trackedByVideoId = new Map<string, TrackedCard>();
   private readonly elementToVideoId = new WeakMap<HTMLElement, string>();
+  private readonly trackedSponsoredById = new Map<
+    string,
+    {
+      element: HTMLElement;
+      elements: Set<HTMLElement>;
+      match: RuleMatch;
+      title: string;
+      channelName: string;
+    }
+  >();
+  private readonly maskedSponsoredElements = new Set<HTMLElement>();
+  private readonly sponsoredIdByElement = new WeakMap<HTMLElement, string>();
+  private readonly reportedSponsoredIds = new Set<string>();
+  private sponsoredAdSeq = 0;
   private readonly revealedFeedMasks = new Set<string>();
   private readonly dismissedVideoIds = new Set<string>();
   private readonly dismissedChannelKeys = new Set<string>();
@@ -298,6 +325,7 @@ export class CardSurfaceScanner {
   private active = false;
   private ruleSetHash = '';
   private masterEnabled = true;
+  private hideSponsoredVideos = false;
   private localRules: Rule[] = [];
   private localAiEnabled = false;
   private scanGeneration = 1;
@@ -357,6 +385,10 @@ export class CardSurfaceScanner {
     }
   };
 
+  private isAnyRuleExecutionEnabled(): boolean {
+    return this.masterEnabled || this.hideSponsoredVideos;
+  }
+
   public setLocalFastPathConfig(rules: Rule[], aiEnabled: boolean): void {
     this.localRules = rules;
     this.localAiEnabled = aiEnabled;
@@ -365,11 +397,20 @@ export class CardSurfaceScanner {
   constructor(options: {
     surface: Extract<SurfaceType, 'feed' | 'sidebar'>;
     cardSelector: string;
+    sponsoredCardSelector?: string;
     scanRootResolver?: () => ParentNode | null;
+    sponsoredScanRootResolver?: () => ParentNode | null;
     mountResolver: () => HTMLElement | ShelfMountPoint | null;
     deduplicateOriginal?: () => boolean;
     maxShelfItems?: () => number;
     onRequestEvaluate: (videos: VideoCardInput[]) => void;
+    onSponsoredCardBlocked?: (info: {
+      videoId: string;
+      title: string;
+      channelName: string;
+      surface: Extract<SurfaceType, 'feed' | 'sidebar'>;
+      reason?: string;
+    }) => void;
     onOpenNativeMenu?: (
       sourceCard: HTMLElement,
       anchorBtn: HTMLElement,
@@ -386,9 +427,12 @@ export class CardSurfaceScanner {
   }) {
     this.surface = options.surface;
     this.cardSelector = options.cardSelector;
+    this.sponsoredCardSelector = options.sponsoredCardSelector;
     this.scanRootResolver = options.scanRootResolver ?? (() => document);
+    this.sponsoredScanRootResolver = options.sponsoredScanRootResolver;
     this.deduplicateOriginal = options.deduplicateOriginal ?? (() => true);
     this.onRequestEvaluate = options.onRequestEvaluate;
+    this.onSponsoredCardBlocked = options.onSponsoredCardBlocked;
     this.onFilterChipChanged = options.onFilterChipChanged;
     this.onPageStatsChanged = options.onPageStatsChanged;
     this.onDiagnostic = options.onDiagnostic;
@@ -573,29 +617,361 @@ export class CardSurfaceScanner {
     const scannedIds = new Set<string>();
     const blockedIds = new Set<string>();
     const highlightedIds = new Set<string>();
-    if (!this.active || !this.masterEnabled) {
+    if (!this.active || !this.isAnyRuleExecutionEnabled()) {
       return { scannedIds, blockedIds, highlightedIds };
     }
-    for (const rec of this.trackedByVideoId.values()) {
-      const res = rec.lastResult;
-      if (!res) continue;
-      if (this.ruleSetHash && res.ruleSetHash && res.ruleSetHash !== this.ruleSetHash) continue;
-      let hasVisibleEl = false;
-      for (const el of rec.elements) {
-        if (el.isConnected && !isInsideHiddenYouTubePage(el)) {
-          hasVisibleEl = true;
-          break;
+    if (this.masterEnabled) {
+      for (const rec of this.trackedByVideoId.values()) {
+        const res = rec.lastResult;
+        if (!res) continue;
+        if (this.ruleSetHash && res.ruleSetHash && res.ruleSetHash !== this.ruleSetHash) continue;
+        let hasVisibleEl = false;
+        for (const el of rec.elements) {
+          if (el.isConnected && !isInsideHiddenYouTubePage(el)) {
+            hasVisibleEl = true;
+            break;
+          }
+        }
+        if (!hasVisibleEl) continue;
+        scannedIds.add(rec.videoId);
+        if (res.topFilter) {
+          blockedIds.add(rec.videoId);
+        } else if (res.topHighlighter) {
+          highlightedIds.add(rec.videoId);
         }
       }
-      if (!hasVisibleEl) continue;
-      scannedIds.add(rec.videoId);
-      if (res.topFilter) {
-        blockedIds.add(rec.videoId);
-      } else if (res.topHighlighter) {
-        highlightedIds.add(rec.videoId);
+    }
+    if (this.hideSponsoredVideos) {
+      for (const [spId, rec] of this.trackedSponsoredById) {
+        let hasVisibleEl = false;
+        for (const el of rec.elements) {
+          if (el.isConnected && !isInsideHiddenYouTubePage(el)) {
+            hasVisibleEl = true;
+            break;
+          }
+        }
+        if (!hasVisibleEl) continue;
+        scannedIds.add(spId);
+        blockedIds.add(spId);
       }
     }
     return { scannedIds, blockedIds, highlightedIds };
+  }
+
+  private clearSponsoredElement(el: HTMLElement): void {
+    this.maskedSponsoredElements.delete(el);
+    removeMaskFromCard(el);
+    removeRevealedBlockedState(el);
+    el.removeAttribute('data-ytai-sponsored-mask');
+    el.removeAttribute('data-ytai-sponsored-surface');
+  }
+
+  private clearAllSponsoredMasks(): void {
+    for (const rec of this.trackedSponsoredById.values()) {
+      for (const el of rec.elements) {
+        this.clearSponsoredElement(el);
+      }
+    }
+    for (const el of this.maskedSponsoredElements) {
+      this.clearSponsoredElement(el);
+    }
+    if (typeof document !== 'undefined') {
+      for (const el of document.querySelectorAll<HTMLElement>(
+        `[data-ytai-sponsored-surface="${this.surface}"]`
+      )) {
+        this.clearSponsoredElement(el);
+      }
+    }
+    this.trackedSponsoredById.clear();
+    this.maskedSponsoredElements.clear();
+    this.reportedSponsoredIds.clear();
+    const suffix = `:${SPONSORED_RULE_ID}`;
+    for (const key of this.revealedFeedMasks) {
+      if (key.endsWith(suffix)) {
+        this.revealedFeedMasks.delete(key);
+      }
+    }
+  }
+
+  private rehideSponsoredCard(spId: string, clickedEl?: HTMLElement): void {
+    this.clearRevealedForVideo(spId);
+    const rec = this.trackedSponsoredById.get(spId);
+    if (!this.active || !this.hideSponsoredVideos) {
+      if (clickedEl) {
+        this.clearSponsoredElement(clickedEl);
+      }
+      if (rec) {
+        for (const targetEl of rec.elements) {
+          this.clearSponsoredElement(targetEl);
+        }
+      }
+      return;
+    }
+    const match: RuleMatch = rec?.match ?? {
+      ruleId: SPONSORED_RULE_ID,
+      ruleName: SPONSORED_RULE_NAME,
+      ruleType: 'filter',
+      score: 1,
+      modality: 'shorts_ad',
+      matchSource: 'shorts_ad',
+    };
+    const targets = new Set<HTMLElement>();
+    if (rec) {
+      for (const el of rec.elements) {
+        if (el.isConnected) targets.add(el);
+      }
+    }
+    if (clickedEl && clickedEl.isConnected) {
+      targets.add(clickedEl);
+    }
+    for (const targetEl of targets) {
+      removeRevealedBlockedState(targetEl);
+      mountMaskOnCard(targetEl, {
+        match,
+        allFilterMatches: [match],
+        variant: this.resolveMaskVariant(targetEl),
+        buttonLabel: 'Reveal anyway',
+        onReveal: () => this.revealSponsoredCard(spId, targetEl),
+      });
+      targetEl.setAttribute('data-ytai-sponsored-mask', 'true');
+      targetEl.setAttribute('data-ytai-sponsored-surface', this.surface);
+      this.maskedSponsoredElements.add(targetEl);
+    }
+  }
+
+  private revealSponsoredCard(spId: string, clickedEl?: HTMLElement): void {
+    const rec = this.trackedSponsoredById.get(spId);
+    if (clickedEl && clickedEl.isConnected) {
+      removeMaskFromCard(clickedEl);
+    }
+    if (!this.active || !this.hideSponsoredVideos) {
+      if (clickedEl) {
+        this.clearSponsoredElement(clickedEl);
+      }
+      if (rec) {
+        for (const targetEl of rec.elements) {
+          this.clearSponsoredElement(targetEl);
+        }
+      }
+      return;
+    }
+    this.revealedFeedMasks.add(`${spId}:${SPONSORED_RULE_ID}`);
+    const match: RuleMatch = rec?.match ?? {
+      ruleId: SPONSORED_RULE_ID,
+      ruleName: SPONSORED_RULE_NAME,
+      ruleType: 'filter',
+      score: 1,
+      modality: 'shorts_ad',
+      matchSource: 'shorts_ad',
+    };
+    const targets = new Set<HTMLElement>();
+    if (rec) {
+      for (const el of rec.elements) {
+        if (el.isConnected) targets.add(el);
+      }
+    }
+    if (clickedEl && clickedEl.isConnected) {
+      targets.add(clickedEl);
+    }
+    for (const targetEl of targets) {
+      removeMaskFromCard(targetEl);
+      const variant =
+        this.resolveMaskVariant(targetEl) === 'compact' ? 'compact' : 'card';
+      applyRevealedBlockedState(targetEl, {
+        match,
+        allFilterMatches: [match],
+        variant,
+        onRehide: () => this.rehideSponsoredCard(spId, targetEl),
+      });
+      targetEl.setAttribute('data-ytai-sponsored-mask', 'true');
+      targetEl.setAttribute('data-ytai-sponsored-surface', this.surface);
+      this.maskedSponsoredElements.add(targetEl);
+    }
+  }
+
+  private scanSponsoredCards(scanRoot: ParentNode): void {
+    if (!this.hideSponsoredVideos || !this.sponsoredCardSelector) {
+      const hasAnyMasked =
+        this.trackedSponsoredById.size > 0 ||
+        this.maskedSponsoredElements.size > 0 ||
+        (typeof document !== 'undefined' &&
+          Boolean(document.querySelector(`[data-ytai-sponsored-surface="${this.surface}"]`)));
+      if (hasAnyMasked) {
+        this.clearAllSponsoredMasks();
+        this.onPageStatsChanged?.();
+      }
+      return;
+    }
+
+    const candidates = scanRoot.querySelectorAll<HTMLElement>(this.sponsoredCardSelector);
+    const detectedSet = new Set<HTMLElement>();
+    const detectedList: Array<{ el: HTMLElement; reason: string }> = [];
+
+    for (const el of candidates) {
+      if (el.closest('.ytai-shelf') && !el.closest('.ytai-shelf-native-host')) continue;
+      if (isInsideHiddenYouTubePage(el)) continue;
+      if (this.surface === 'feed' && isInsideSearchSecondaryPanel(el)) continue;
+      const reason = detectSponsoredVideoCard(el);
+      if (reason) {
+        detectedSet.add(el);
+        detectedList.push({ el, reason });
+      }
+    }
+
+    const topLevelDetected: Array<{ el: HTMLElement; reason: string }> = [];
+    const activeTopLevelEls = new Set<HTMLElement>();
+    for (const item of detectedList) {
+      // Skip nested sponsored sub-renderers when an ancestor card is already detected as sponsored
+      let ancestor: HTMLElement | null = item.el.parentElement;
+      let hasSponsoredAncestor = false;
+      while (ancestor) {
+        if (detectedSet.has(ancestor)) {
+          hasSponsoredAncestor = true;
+          break;
+        }
+        ancestor = ancestor.parentElement;
+      }
+      if (!hasSponsoredAncestor) {
+        topLevelDetected.push(item);
+        activeTopLevelEls.add(item.el);
+      }
+    }
+
+    let statsChanged = false;
+    for (const [spId, rec] of [...this.trackedSponsoredById]) {
+      for (const prevEl of [...rec.elements]) {
+        if (!activeTopLevelEls.has(prevEl)) {
+          this.clearSponsoredElement(prevEl);
+          rec.elements.delete(prevEl);
+          statsChanged = true;
+        }
+      }
+      if (rec.elements.size === 0) {
+        this.trackedSponsoredById.delete(spId);
+      } else if (!rec.elements.has(rec.element)) {
+        rec.element = rec.elements.values().next().value!;
+      }
+    }
+    for (const maskedEl of [...this.maskedSponsoredElements]) {
+      if (!activeTopLevelEls.has(maskedEl)) {
+        this.clearSponsoredElement(maskedEl);
+      }
+    }
+
+    for (const { el, reason } of topLevelDetected) {
+      for (const nestedMasked of el.querySelectorAll<HTMLElement>('[data-ytai-sponsored-mask="true"]')) {
+        this.clearSponsoredElement(nestedMasked);
+      }
+
+      const meta = extractSponsoredCardMeta(el);
+      const existingMappedId = this.sponsoredIdByElement.get(el);
+      const spId =
+        meta.videoId ??
+        (existingMappedId && existingMappedId.startsWith('ytai-ad-')
+          ? existingMappedId
+          : `ytai-ad-${++this.sponsoredAdSeq}`);
+      if (existingMappedId && existingMappedId !== spId) {
+        const prevSponsored = this.trackedSponsoredById.get(existingMappedId);
+        if (prevSponsored) {
+          prevSponsored.elements.delete(el);
+          if (prevSponsored.elements.size === 0) {
+            this.trackedSponsoredById.delete(existingMappedId);
+          } else if (prevSponsored.element === el) {
+            prevSponsored.element = prevSponsored.elements.values().next().value!;
+          }
+        }
+      }
+      this.sponsoredIdByElement.set(el, spId);
+
+      // If an organic tracked record previously lived on this DOM slot, detach it cleanly
+      const prevOrganicId = this.elementToVideoId.get(el);
+      if (prevOrganicId) {
+        this.elementToVideoId.delete(el);
+        const prevRec = this.trackedByVideoId.get(prevOrganicId);
+        if (prevRec) {
+          prevRec.elements.delete(el);
+          if (prevRec.elements.size === 0) {
+            this.shelf.removeVideo(prevOrganicId);
+            this.clearRevealedForVideo(prevOrganicId);
+            this.trackedByVideoId.delete(prevOrganicId);
+          } else if (prevRec.element === el) {
+            prevRec.element = prevRec.elements.values().next().value!;
+          }
+        }
+      }
+
+      const advertiserLabel = meta.channelName || meta.title || undefined;
+      const match: RuleMatch = {
+        ruleId: SPONSORED_RULE_ID,
+        ruleName: SPONSORED_RULE_NAME,
+        ruleType: 'filter',
+        score: 1,
+        modality: 'shorts_ad',
+        matchSource: 'shorts_ad',
+        matchedExcerpt: advertiserLabel,
+      };
+      const existingRec = this.trackedSponsoredById.get(spId);
+      const elementsSet = existingRec?.elements ?? new Set<HTMLElement>();
+      const isNew = !existingRec;
+      const elementAdded = !elementsSet.has(el);
+      elementsSet.add(el);
+      this.trackedSponsoredById.set(spId, {
+        element: existingRec?.element && elementsSet.has(existingRec.element) ? existingRec.element : el,
+        elements: elementsSet,
+        match,
+        title: meta.title || existingRec?.title || 'Sponsored Video',
+        channelName: meta.channelName || existingRec?.channelName || 'Sponsored',
+      });
+      if (isNew || elementAdded) {
+        statsChanged = true;
+      }
+
+      for (const video of el.querySelectorAll('video')) {
+        try {
+          if (!video.paused) video.pause();
+        } catch {
+          // Ignore pause errors on stubbed media elements
+        }
+      }
+
+      if (this.revealedFeedMasks.has(`${spId}:${SPONSORED_RULE_ID}`)) {
+        removeMaskFromCard(el);
+        const variant = this.resolveMaskVariant(el) === 'compact' ? 'compact' : 'card';
+        applyRevealedBlockedState(el, {
+          match,
+          allFilterMatches: [match],
+          variant,
+          onRehide: () => this.rehideSponsoredCard(spId, el),
+        });
+      } else {
+        removeRevealedBlockedState(el);
+        mountMaskOnCard(el, {
+          match,
+          allFilterMatches: [match],
+          variant: this.resolveMaskVariant(el),
+          buttonLabel: 'Reveal anyway',
+          onReveal: () => this.revealSponsoredCard(spId, el),
+        });
+      }
+      el.setAttribute('data-ytai-sponsored-mask', 'true');
+      el.setAttribute('data-ytai-sponsored-surface', this.surface);
+      this.maskedSponsoredElements.add(el);
+
+      if (!this.reportedSponsoredIds.has(spId)) {
+        this.reportedSponsoredIds.add(spId);
+        this.onSponsoredCardBlocked?.({
+          videoId: spId,
+          title: meta.title || 'Sponsored Video',
+          channelName: meta.channelName || 'Sponsored',
+          surface: this.surface,
+          reason,
+        });
+      }
+    }
+
+    if (statsChanged) {
+      this.onPageStatsChanged?.();
+    }
   }
 
   private rehideVideo(videoId: string): void {
@@ -612,11 +988,12 @@ export class CardSurfaceScanner {
     }
   }
 
-  public start(ruleSetHash: string, masterEnabled: boolean): void {
+  public start(ruleSetHash: string, masterEnabled: boolean, hideSponsoredVideos = false): void {
     this.stop();
     this.active = true;
     this.ruleSetHash = ruleSetHash;
     this.masterEnabled = masterEnabled;
+    this.hideSponsoredVideos = hideSponsoredVideos;
 
     if (typeof IntersectionObserver !== 'undefined') {
       this.intersectionObserver = new IntersectionObserver(
@@ -714,6 +1091,8 @@ export class CardSurfaceScanner {
         'role',
         'selected',
         'aria-selected',
+        'aria-label',
+        'is-ad',
         'data-ytai-music',
         'data-ytai-music-mix',
       ],
@@ -736,7 +1115,7 @@ export class CardSurfaceScanner {
    * or when a tab returns from visibility/BFCache so cards revealed after `popstate` are scanned immediately.
    */
   public refresh(): void {
-    if (!this.active || !this.masterEnabled) return;
+    if (!this.active || !this.isAnyRuleExecutionEnabled()) return;
     this.scanNow();
     if (this.hasPendingOrMissingCards()) {
       this.scheduleUnevaluatedRetry(true);
@@ -752,7 +1131,7 @@ export class CardSurfaceScanner {
   }
 
   private scheduleRootDiscoveryRetry(resetAttempts = false): void {
-    if (!this.active || !this.masterEnabled) return;
+    if (!this.active || !this.isAnyRuleExecutionEnabled()) return;
     if (resetAttempts) {
       this.clearRootRetryTimer();
     }
@@ -761,14 +1140,20 @@ export class CardSurfaceScanner {
     const delayMs = ROOT_PENDING_RETRY_DELAYS_MS[this.rootRetryAttempt];
     this.rootRetryTimer = window.setTimeout(() => {
       this.rootRetryTimer = null;
-      if (!this.active || !this.masterEnabled) return;
+      if (!this.active || !this.isAnyRuleExecutionEnabled()) return;
       this.rootRetryAttempt++;
-      if (this.trackedByVideoId.size > 0) {
+      const hasDiscovered =
+        this.trackedByVideoId.size > 0 ||
+        (this.hideSponsoredVideos && !this.masterEnabled && this.trackedSponsoredById.size > 0);
+      if (hasDiscovered) {
         this.clearRootRetryTimer();
         return;
       }
       this.scanNow();
-      if (this.trackedByVideoId.size === 0) {
+      const hasDiscoveredAfterScan =
+        this.trackedByVideoId.size > 0 ||
+        (this.hideSponsoredVideos && !this.masterEnabled && this.trackedSponsoredById.size > 0);
+      if (!hasDiscoveredAfterScan) {
         this.scheduleRootDiscoveryRetry(false);
       } else {
         this.clearRootRetryTimer();
@@ -791,7 +1176,7 @@ export class CardSurfaceScanner {
   }
 
   private hasPendingOrMissingCards(): boolean {
-    if (this.trackedByVideoId.size === 0) return true;
+    if (this.trackedByVideoId.size === 0 && this.trackedSponsoredById.size === 0) return true;
     for (const rec of this.trackedByVideoId.values()) {
       if (rec.lastResult !== undefined) continue;
       for (const el of rec.elements) {
@@ -866,6 +1251,8 @@ export class CardSurfaceScanner {
       }
     }
     this.trackedByVideoId.clear();
+    this.clearAllSponsoredMasks();
+    this.hideSponsoredVideos = false;
     // Reset manual "Reveal anyway" and page dismissal state whenever switching pages/routes
     this.revealedFeedMasks.clear();
     this.dismissedVideoIds.clear();
@@ -1079,19 +1466,31 @@ export class CardSurfaceScanner {
         this.applyEvaluationResult(rec.lastResult, true);
       }
     }
+    for (const spId of this.trackedSponsoredById.keys()) {
+      this.rehideSponsoredCard(spId);
+    }
   }
 
-  public onRulesOrSettingsUpdated(ruleSetHash: string, masterEnabled: boolean): void {
+  public onRulesOrSettingsUpdated(
+    ruleSetHash: string,
+    masterEnabled: boolean,
+    hideSponsoredVideos = this.hideSponsoredVideos
+  ): void {
     this.ruleSetHash = ruleSetHash;
     this.masterEnabled = masterEnabled;
+    this.hideSponsoredVideos = hideSponsoredVideos;
     this.recentResultsByKey.clear();
     if (!this.active) return;
 
     if (!masterEnabled) {
-      this.clearAllRetryTimers();
+      this.clearRetryTimer();
       this.clearSearchContinuationGuard(true);
       this.clearStaleContinuationSpinners();
       this.shelf.clear();
+      if (!hideSponsoredVideos) {
+        this.clearRootRetryTimer();
+        this.clearAllSponsoredMasks();
+      }
       for (const rec of this.trackedByVideoId.values()) {
         for (const el of rec.elements) {
           removeMaskFromCard(el);
@@ -1099,8 +1498,15 @@ export class CardSurfaceScanner {
           removeInlineHighlight(el);
         }
       }
+      if (hideSponsoredVideos) {
+        this.scanNow();
+      }
       this.onPageStatsChanged?.();
       return;
+    }
+
+    if (!hideSponsoredVideos) {
+      this.clearAllSponsoredMasks();
     }
 
     // Reset cached evaluation results & prune detached cards so threshold/rule changes apply cleanly
@@ -1146,6 +1552,11 @@ export class CardSurfaceScanner {
     if (
       this.surface === 'sidebar' ||
       tag === 'YTD-COMPACT-VIDEO-RENDERER' ||
+      tag === 'YTD-COMPACT-PROMOTED-VIDEO-RENDERER' ||
+      tag === 'YTD-COMPACT-PROMOTED-ITEM-RENDERER' ||
+      tag === 'YTD-COMPANION-SLOT-RENDERER' ||
+      tag === 'YTD-ACTION-COMPANION-AD-RENDERER' ||
+      tag === 'YTD-IMAGE-COMPANION-AD-RENDERER' ||
       tag === 'YTD-COMPACT-RADIO-RENDERER' ||
       tag === 'YTD-COMPACT-PLAYLIST-RENDERER' ||
       tag === 'YTD-WATCH-CARD-COMPACT-VIDEO-RENDERER'
@@ -1157,8 +1568,17 @@ export class CardSurfaceScanner {
       tag === 'YTD-RADIO-RENDERER' ||
       tag === 'YTD-PLAYLIST-RENDERER' ||
       (isSearchResultsPage() &&
-        tag === 'YT-LOCKUP-VIEW-MODEL' &&
-        !el.closest('grid-shelf-view-model, ytd-reel-shelf-renderer'))
+        (tag === 'YTD-AD-SLOT-RENDERER' ||
+          tag === 'YTW-AD-SLOT-RENDERER' ||
+          tag === 'YTD-IN-FEED-AD-LAYOUT-RENDERER' ||
+          tag === 'YTD-PROMOTED-VIDEO-RENDERER' ||
+          tag === 'YTD-PROMOTED-SPARKLES-WEB-RENDERER' ||
+          tag === 'YTD-PROMOTED-SPARKLES-TEXT-SEARCH-RENDERER' ||
+          tag === 'YTD-TEXT-IMAGE-NO-BUTTON-LAYOUT-RENDERER' ||
+          tag === 'YTD-DISPLAY-AD-RENDERER' ||
+          tag === 'YTD-SEARCH-PYV-RENDERER' ||
+          (tag === 'YT-LOCKUP-VIEW-MODEL' &&
+            !el.closest('grid-shelf-view-model, ytd-reel-shelf-renderer'))))
     ) {
       return 'search-row';
     }
@@ -1535,9 +1955,22 @@ export class CardSurfaceScanner {
   }
 
   public scanNow(isRetrySweep = false): void {
-    if (!this.active || !this.masterEnabled) return;
+    if (!this.active || !this.isAnyRuleExecutionEnabled()) return;
 
     const scanRoot = this.scanRootResolver();
+    const sponsoredRoot = this.sponsoredScanRootResolver?.() ?? scanRoot;
+    if (sponsoredRoot) {
+      this.scanSponsoredCards(sponsoredRoot);
+    }
+    if (!this.masterEnabled) {
+      if (!sponsoredRoot || this.trackedSponsoredById.size === 0) {
+        this.scheduleRootDiscoveryRetry(false);
+      } else {
+        this.clearRootRetryTimer();
+      }
+      return;
+    }
+
     if (!scanRoot) {
       if (!this.lastScanMissingRootLogged) {
         this.lastScanMissingRootLogged = true;
@@ -1920,7 +2353,7 @@ export class CardSurfaceScanner {
       }
     }
 
-    if (this.trackedByVideoId.size === 0) {
+    if (this.trackedByVideoId.size === 0 && this.trackedSponsoredById.size === 0) {
       this.scheduleRootDiscoveryRetry(false);
     } else {
       this.clearRootRetryTimer();

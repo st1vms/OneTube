@@ -3,7 +3,7 @@ import {
   SITE_LANG_STORAGE_KEY,
   SupportedLocale,
   detectBrowserLocale,
-  isSupportedLocale,
+  normalizeSupportedLocale,
 } from '../../src/shared/i18n/locales';
 
 const SUGGEST_DISMISS_KEY = 'picalu_lang_suggest_dismissed';
@@ -19,24 +19,27 @@ export function getAssetSrc(relPath: string): string {
 }
 
 export function detectInitialSiteLocale(forcedLocale?: SupportedLocale): SupportedLocale {
-  if (forcedLocale && isSupportedLocale(forcedLocale)) {
-    return forcedLocale;
+  const normalizedForced = normalizeSupportedLocale(forcedLocale);
+  if (normalizedForced) {
+    return normalizedForced;
   }
   if (typeof document !== 'undefined') {
-    const docLocale = document.documentElement.dataset.locale;
-    if (docLocale && isSupportedLocale(docLocale)) {
-      return docLocale;
+    const normalizedDoc = normalizeSupportedLocale(document.documentElement.dataset.locale);
+    if (normalizedDoc) {
+      return normalizedDoc;
     }
   }
   if (typeof window !== 'undefined') {
     try {
       const seg = window.location.pathname.split('/').filter(Boolean)[0];
-      if (seg && seg !== 'en' && isSupportedLocale(seg)) {
-        return seg;
+      const normalizedSeg = seg && seg !== 'en' ? normalizeSupportedLocale(seg) : null;
+      if (normalizedSeg) {
+        return normalizedSeg;
       }
       const queryLang = new URLSearchParams(window.location.search).get('lang');
-      if (queryLang && isSupportedLocale(queryLang)) {
-        return queryLang;
+      const normalizedQuery = normalizeSupportedLocale(queryLang);
+      if (normalizedQuery) {
+        return normalizedQuery;
       }
     } catch {
       // Ignore malformed location in constrained environments

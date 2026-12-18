@@ -36,6 +36,7 @@ import { computeKeywordsHash, computeRuleSetHash } from '../shared/storage';
 import { meetsThreshold } from '../shared/text-matcher';
 import {
   DEFAULT_SETTINGS,
+  isChannelModalityEnabled,
   NSFW_RULE_ID,
   type CaptionWindow,
   type ExtensionSettings,
@@ -1424,11 +1425,12 @@ async function processVideoJobBatch(
       hasCategoryMusicRule ||
       (wantDescVec && hasDescOrTagsData);
     const wantChannelVec =
-      remainingAfterDet.some((r) => r.modalities.text && r.threshold < 0.96) ||
-      hasCategoryMusicRule;
+      remainingAfterDet.some(
+        (r) => isChannelModalityEnabled(r.modalities) && r.threshold < 0.96
+      ) || hasCategoryMusicRule;
     const wantImageVec = remainingAfterDet.some((r) => r.modalities.visual && r.threshold < 0.95);
 
-    if (!aiEnabled || (!wantTextVec && !wantDescVec && !wantImageVec)) {
+    if (!aiEnabled || (!wantTextVec && !wantChannelVec && !wantDescVec && !wantImageVec)) {
       if (!wantImageVec || !visualPackEnabled) {
         detResult.visualEvaluated = true;
       }
@@ -1595,7 +1597,13 @@ async function processVideoJobBatch(
       (!hasOtherPrimaryText ||
         hasNovelTagTerms(item.tagsSemanticText, item.titleOnly, item.sanitizedDesc.summaryText));
 
-    if (cached && !item.needTitleEncode && !item.needDescEncode && !item.needTagsEncode) {
+    if (
+      cached &&
+      !item.needTitleEncode &&
+      !item.needChannelEncode &&
+      !item.needDescEncode &&
+      !item.needTagsEncode
+    ) {
       item.fromCache = true;
     }
 
@@ -3016,7 +3024,8 @@ async function runRuleTestInternal(
       sampleIsOfficialMusicTrack
   );
   const hasDescriptionOrTags = sanitizedDesc.lines.length > 0 || nonStructuredTags.length > 0;
-  const textEnabled = msg.rule.modalities.text;
+  const textEnabled = Boolean(msg.rule.modalities.text);
+  const channelEnabled = isChannelModalityEnabled(msg.rule.modalities);
   const categoryEnabled = msg.rule.modalities.category !== false;
   const descriptionEnabled = msg.rule.modalities.description !== false;
   const visualEnabled = msg.rule.modalities.visual;
@@ -3024,7 +3033,8 @@ async function runRuleTestInternal(
   const captionsApplyToRule = Boolean(msg.rule.modalities.captions);
   const watchCaptionPauseApplies =
     msg.rule.type === 'filter' && msg.rule.surfaces.watch && Boolean(msg.rule.modalities.captions);
-  const needsKeywordAndTextEmbeds = textEnabled || descriptionEnabled || captionsApplyToRule;
+  const needsKeywordAndTextEmbeds =
+    textEnabled || channelEnabled || descriptionEnabled || captionsApplyToRule;
   const needsAnyAiModality = needsKeywordAndTextEmbeds || visualEnabled;
 
   let titleVec: Float32Array | undefined;
@@ -3282,6 +3292,7 @@ async function runRuleTestInternal(
             threshold: 0,
             modalities: {
               text: true,
+              channel: false,
               category: false,
               description: false,
               visual: false,
@@ -3312,7 +3323,8 @@ async function runRuleTestInternal(
             ...tempRule,
             threshold: 0,
             modalities: {
-              text: true,
+              text: false,
+              channel: true,
               category: false,
               description: false,
               visual: false,
@@ -3344,6 +3356,7 @@ async function runRuleTestInternal(
               threshold: 0,
               modalities: {
                 text: false,
+                channel: false,
                 category: false,
                 description: false,
                 visual: true,
@@ -3459,6 +3472,7 @@ async function runRuleTestInternal(
           threshold: 0,
           modalities: {
             text: false,
+            channel: false,
             category: false,
             description: false,
             visual: false,
@@ -3513,6 +3527,7 @@ async function runRuleTestInternal(
         threshold: 0,
         modalities: {
           text: false,
+          channel: false,
           category: false,
           description: false,
           visual: false,
@@ -3580,6 +3595,7 @@ async function runRuleTestInternal(
               threshold: 0,
               modalities: {
                 text: false,
+                channel: false,
                 category: true,
                 description: false,
                 visual: false,
@@ -3658,6 +3674,7 @@ async function runRuleTestInternal(
               threshold: 0,
               modalities: {
                 text: false,
+                channel: false,
                 category: false,
                 description: true,
                 visual: false,
@@ -3736,7 +3753,7 @@ async function runRuleTestInternal(
   }
 
   const titleScoreVal = !textEnabled ? null : titleBest ? titleBest.score : titleInput ? 0 : null;
-  const channelScoreVal = !textEnabled
+  const channelScoreVal = !channelEnabled
     ? null
     : channelBest
       ? channelBest.score
@@ -3755,6 +3772,7 @@ async function runRuleTestInternal(
     threshold: tempRule.threshold,
     modalities: {
       text: Boolean(msg.rule.modalities.text),
+      channel: channelEnabled,
       category: msg.rule.modalities.category !== false,
       description: msg.rule.modalities.description !== false,
       visual: Boolean(msg.rule.modalities.visual),
@@ -3768,7 +3786,7 @@ async function runRuleTestInternal(
     titleScore: titleScoreVal !== null ? Number(titleScoreVal.toFixed(3)) : null,
     titleModality: textEnabled ? (titleBest?.modality ?? null) : 'disabled',
     channelScore: channelScoreVal !== null ? Number(channelScoreVal.toFixed(3)) : null,
-    channelModality: textEnabled ? (channelBest?.modality ?? null) : 'disabled',
+    channelModality: channelEnabled ? (channelBest?.modality ?? null) : 'disabled',
     categoryScore: categoryScoreVal !== null ? Number(categoryScoreVal.toFixed(3)) : null,
     categoryDetail,
     descriptionScore: descriptionScoreVal !== null ? Number(descriptionScoreVal.toFixed(3)) : null,
@@ -3806,9 +3824,9 @@ async function runRuleTestInternal(
       descriptionScoreVal ?? 0
     ),
     titleScore: titleScoreVal,
-    titleModality: textEnabled ? titleBest?.modality : 'Title & Channel unchecked',
+    titleModality: textEnabled ? titleBest?.modality : 'Title unchecked',
     channelScore: channelScoreVal,
-    channelModality: textEnabled ? channelBest?.modality : 'Title & Channel unchecked',
+    channelModality: channelEnabled ? channelBest?.modality : 'Channel Name unchecked',
     categoryScore: categoryScoreVal,
     categoryDetail,
     descriptionScore: descriptionScoreVal,

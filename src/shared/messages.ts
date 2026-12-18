@@ -16,6 +16,7 @@ import type {
   RuleMatch,
   SessionStats,
   StructuredVideoInfoItem,
+  SurfaceType,
   VideoCardInput,
   VideoEvaluationResult,
   WatchCaptionMatch,
@@ -63,6 +64,7 @@ export type ContentToSwMessage =
       videoId: string;
       title: string;
       channelName: string;
+      surface?: Extract<SurfaceType, 'feed' | 'sidebar' | 'shorts'>;
       reason?: string;
       isCow?: boolean;
     }

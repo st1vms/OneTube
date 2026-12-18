@@ -14,6 +14,7 @@ import {
 import {
   DEFAULT_LOCALE,
   getLocaleDir,
+  normalizeSupportedLocale,
   type SupportedLocale,
   type TextDirection,
 } from './locales';
@@ -37,12 +38,22 @@ const EN_CATALOGS: Record<I18nNamespace, LocaleDictionary> = {
   website: enWebsite,
 };
 
+const EN_CATALOGS_MAP = new Map<I18nNamespace, LocaleDictionary>(
+  Object.entries(EN_CATALOGS) as [I18nNamespace, LocaleDictionary][]
+);
+
 type JsonModuleLoader = () => Promise<{ default: LocaleDictionary }>;
 
-const GLOB_LOADERS: Record<string, JsonModuleLoader> = import.meta.glob([
+const RAW_GLOB_LOADERS = import.meta.glob([
   './catalogs/*/{common,popup,dashboard,guide,content,website}.json',
   '!./catalogs/en/*.json',
 ]) as Record<string, JsonModuleLoader>;
+
+const GLOB_LOADERS = new Map<string, JsonModuleLoader>(
+  Object.entries(RAW_GLOB_LOADERS).filter(
+    (entry): entry is [string, JsonModuleLoader] => typeof entry[1] === 'function'
+  )
+);
 
 const loadedCache = new Map<string, LocaleDictionary>();
 const inFlightCache = new Map<string, Promise<LocaleDictionary>>();
@@ -56,7 +67,7 @@ function getCacheKey(locale: SupportedLocale, ns: I18nNamespace): string {
 }
 
 export function getEnglishNamespace(ns: I18nNamespace): LocaleDictionary {
-  return EN_CATALOGS[ns];
+  return EN_CATALOGS_MAP.get(ns) ?? EN_CATALOGS.common;
 }
 
 export function getCachedNamespace(
@@ -70,17 +81,26 @@ export async function loadNamespace(
   locale: SupportedLocale,
   ns: I18nNamespace
 ): Promise<LocaleDictionary> {
-  const cacheKey = getCacheKey(locale, ns);
+  const fallback = EN_CATALOGS_MAP.get(ns) ?? EN_CATALOGS.common;
+  const canonicalLocale = normalizeSupportedLocale(locale);
+  if (!canonicalLocale || canonicalLocale === DEFAULT_LOCALE || !EN_CATALOGS_MAP.has(ns)) {
+    return fallback;
+  }
+
+  const cacheKey = getCacheKey(canonicalLocale, ns);
   const cached = loadedCache.get(cacheKey);
   if (cached) return cached;
 
   const existingPromise = inFlightCache.get(cacheKey);
   if (existingPromise) return existingPromise;
 
-  const loaderKey = `./catalogs/${locale}/${ns}.json`;
-  const loader = GLOB_LOADERS[loaderKey];
-  if (!loader) {
-    return EN_CATALOGS[ns];
+  const loaderKey = `./catalogs/${canonicalLocale}/${ns}.json`;
+  if (!GLOB_LOADERS.has(loaderKey)) {
+    return fallback;
+  }
+  const loader = GLOB_LOADERS.get(loaderKey);
+  if (typeof loader !== 'function') {
+    return fallback;
   }
 
   const p = loader()
@@ -92,7 +112,7 @@ export async function loadNamespace(
     })
     .catch(() => {
       inFlightCache.delete(cacheKey);
-      return EN_CATALOGS[ns];
+      return fallback;
     });
 
   inFlightCache.set(cacheKey, p);

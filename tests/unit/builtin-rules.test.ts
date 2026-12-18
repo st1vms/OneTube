@@ -93,10 +93,12 @@ function createMockPopupChrome(
 }
 
 describe('Built-in Rules Registry & Hide NSFW Content Scoring', () => {
-  it('registers Hide Ads in Shorts and Hide NSFW Content and synthesizes effective rules without mutating user rules', () => {
+  it('registers Hide Sponsored Videos and Hide NSFW Content and synthesizes effective rules without mutating user rules', () => {
     expect(BUILT_IN_RULES.map((r) => r.id)).toEqual([SHORTS_AD_RULE_ID, NSFW_RULE_ID]);
-    const shortsAdDef = BUILT_IN_RULES.find((r) => r.id === SHORTS_AD_RULE_ID)!;
-    expect(shortsAdDef.description).toContain('Does not block ad network requests');
+    const sponsoredDef = BUILT_IN_RULES.find((r) => r.id === SHORTS_AD_RULE_ID)!;
+    expect(sponsoredDef.name).toBe('Hide Sponsored Videos');
+    expect(sponsoredDef.surfaces).toEqual(['feed', 'sidebar', 'shorts']);
+    expect(sponsoredDef.description).toContain('Does not block ad network requests');
 
     const userRule = createNewRule({ name: 'Spoilers', type: 'filter', keywords: ['spoiler'] });
     const baseSettings: ExtensionSettings = { ...DEFAULT_SETTINGS };
@@ -276,7 +278,7 @@ describe('Popup Built-in Rules Tab', () => {
     vi.restoreAllMocks();
   });
 
-  it('places Built-in Rules in its dedicated Popup tab supporting Hide Ads in Shorts and Hide NSFW Content', async () => {
+  it('places Built-in Rules in its dedicated Popup tab supporting Hide Sponsored Videos and Hide NSFW Content', async () => {
     const { store } = createMockPopupChrome(
       { hideShortsAds: false, hideNsfwContent: false },
       { state: 'not_downloaded', visionReady: false }
@@ -307,12 +309,12 @@ describe('Popup Built-in Rules Tab', () => {
     const body = container.querySelector('#popup-builtin-rules')!;
     expect(body).not.toBeNull();
     expect(panel.textContent).toContain('0/2 active');
-    expect(body.textContent).toContain('Hide Ads in Shorts');
+    expect(body.textContent).toContain('Hide Sponsored Videos');
     expect(body.textContent).toContain('Hide NSFW Content');
 
-    // Toggle Hide Ads in Shorts ON -> persists hideShortsAds=true & updates panel badge to 1/2 active
+    // Toggle Hide Sponsored Videos ON -> persists hideShortsAds=true & updates panel badge to 1/2 active
     const shortsToggle = body.querySelector<HTMLInputElement>(
-      'input[aria-label="Hide Ads in Shorts"]'
+      'input[aria-label="Hide Sponsored Videos"]'
     )!;
     const nsfwToggle = body.querySelector<HTMLInputElement>(
       'input[aria-label="Hide NSFW Content"]'

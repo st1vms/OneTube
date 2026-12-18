@@ -38,8 +38,10 @@ export interface StructuredVideoInfoItem {
   label: string;
 }
 
-export const SHORTS_AD_RULE_ID = 'builtin:hide-shorts-ads';
-export const SHORTS_AD_RULE_NAME = 'Hide Ads in Shorts';
+export const SPONSORED_RULE_ID = 'builtin:hide-shorts-ads';
+export const SPONSORED_RULE_NAME = 'Hide Sponsored Videos';
+export const SHORTS_AD_RULE_ID = SPONSORED_RULE_ID;
+export const SHORTS_AD_RULE_NAME = SPONSORED_RULE_NAME;
 export const NSFW_RULE_ID = 'builtin:hide-nsfw';
 export const NSFW_RULE_NAME = 'Hide NSFW Content';
 export type HardwareBackend = 'auto' | 'webgpu' | 'wasm';
@@ -72,6 +74,8 @@ export interface Rule {
   surfaces: Record<SurfaceType, boolean>;
   modalities: {
     text: boolean;
+    /** Match against video/Short channel name (defaults to `text` when omitted in legacy rules, or `true` on new rules) */
+    channel?: boolean;
     /** Match against authoritative YouTube category, structured video info (Game/Show/Podcast/Course/Location), Live, and Mix labels (defaults to true when omitted) */
     category?: boolean;
     /** Match against video/Short description, chapters, and YouTube tags/hashtags (defaults to true when omitted) */
@@ -79,9 +83,15 @@ export interface Rule {
     visual: boolean;
     captions: boolean;
   };
+  /** True when Thumbnails (`modalities.visual`) was automatically disabled because all rule keywords are non-visual */
+  visualAutoDisabled?: boolean;
   glowColor: string;
   createdAt: number;
   updatedAt: number;
+}
+
+export function isChannelModalityEnabled(modalities: Rule['modalities']): boolean {
+  return modalities.channel ?? Boolean(modalities.text);
 }
 
 export interface VideoCardInput {
@@ -440,6 +450,7 @@ export interface DiagnosticEnvironmentSnapshot {
     surfaces: Record<SurfaceType, boolean>;
     modalities: {
       text: boolean;
+      channel: boolean;
       category: boolean;
       description: boolean;
       visual: boolean;

@@ -24,6 +24,10 @@ import {
   createNewRule,
   deleteRuleAtomic,
   findDuplicateRule,
+  findOppositeTypeKeywordConflict,
+  formatConflictKeywords,
+  isRuleVisualAutoDisabled,
+  parseRuleKeywordsInput,
   saveSettings,
   toggleRuleAtomic,
   updateRuleAtomic,
@@ -35,6 +39,7 @@ import {
   DEFAULT_RULE_THRESHOLD,
   DEFAULT_SETTINGS,
   getSensitivityPresetKey,
+  isChannelModalityEnabled,
   SENSITIVITY_PRESETS,
   type Rule,
   type RuleType,
@@ -101,6 +106,7 @@ type ModalityKey = keyof Rule['modalities'];
 
 const DEFAULT_MODALITIES: Required<Rule['modalities']> = {
   text: true,
+  channel: true,
   category: true,
   description: true,
   visual: true,
@@ -114,6 +120,7 @@ const SOURCE_OPTIONS: ReadonlyArray<{
   icon: UiIconName;
 }> = [
   { key: 'text', labelKey: 'source.title.label', titleKey: 'source.title.title', icon: 'type' },
+  { key: 'channel', labelKey: 'source.channel.label', titleKey: 'source.channel.title', icon: 'user' },
   { key: 'category', labelKey: 'source.category.label', titleKey: 'source.category.title', icon: 'tag' },
   {
     key: 'description',
@@ -149,6 +156,7 @@ interface InlineEditDraft {
   keywordsText: string;
   threshold: number;
   modalities: Required<Rule['modalities']>;
+  visualAutoDisabled: boolean;
   glowColor: string;
   surfaces: Rule['surfaces'];
 }
@@ -223,10 +231,11 @@ function SourcePicker({
 }: SourcePickerProps): React.JSX.Element {
   const { t } = useI18n();
   const visibleSources = SOURCE_OPTIONS;
-  const isEnabled = (key: ModalityKey): boolean =>
-    key === 'description' || key === 'category'
-      ? modalities[key] !== false
-      : Boolean(modalities[key]);
+  const isEnabled = (key: ModalityKey): boolean => {
+    if (key === 'channel') return isChannelModalityEnabled(modalities);
+    if (key === 'description' || key === 'category') return modalities[key] !== false;
+    return Boolean(modalities[key]);
+  };
   const isEffectiveActive = (key: ModalityKey): boolean =>
     isEnabled(key) && (key !== 'visual' || visionAvailable);
   const activeCount = visibleSources.filter((s) => isEffectiveActive(s.key)).length;
@@ -505,6 +514,7 @@ function PopupAppInner({
     ...DEFAULT_MODALITIES,
   });
   const [quickVisualHint, setQuickVisualHint] = useState<string | null>(null);
+  const [quickVisualAutoDisabled, setQuickVisualAutoDisabled] = useState(false);
   const [quickDuplicateWarning, setQuickDuplicateWarning] = useState<string | null>(null);
   const quickVisualManualRef = useRef(false);
   const quickClassifySeqRef = useRef(0);
@@ -538,6 +548,7 @@ function PopupAppInner({
       quickClassifySeqRef.current++;
       quickVisualManualRef.current = false;
       setQuickVisualHint(null);
+      setQuickVisualAutoDisabled(false);
       setQuickModalities((prev) => (prev.visual ? prev : { ...prev, visual: true }));
       return;
     }
@@ -551,8 +562,10 @@ function PopupAppInner({
           prev.visual === res.anyVisual ? prev : { ...prev, visual: res.anyVisual }
         );
         if (!res.anyVisual) {
-          setQuickVisualHint(t('visualHint.nonVisual'));
+          setQuickVisualAutoDisabled(true);
+          setQuickVisualHint(null);
         } else {
+          setQuickVisualAutoDisabled(false);
           const nonVis = res.perKeyword.filter((p) => !p.visual).map((p) => p.keyword);
           const vis = res.perKeyword.filter((p) => p.visual).map((p) => p.keyword);
           if (nonVis.length > 0 && vis.length > 0) {
@@ -607,6 +620,8 @@ function PopupAppInner({
                 ...r,
                 modalities: {
                   text: key === 'text' ? nextValue : r.modalities.text,
+                  channel:
+                    key === 'channel' ? nextValue : isChannelModalityEnabled(r.modalities),
                   category:
                     key === 'category' ? nextValue : (r.modalities.category ?? true),
                   description:
@@ -614,6 +629,7 @@ function PopupAppInner({
                   visual: key === 'visual' ? nextValue : r.modalities.visual,
                   captions: key === 'captions' ? nextValue : r.modalities.captions,
                 },
+                ...(key === 'visual' ? { visualAutoDisabled: false } : {}),
               }
             : r
         ),
@@ -703,11 +719,13 @@ function PopupAppInner({
       threshold: effectiveThreshold,
       modalities: {
         text: rule.modalities.text,
+        channel: isChannelModalityEnabled(rule.modalities),
         category: rule.modalities.category ?? true,
         description: rule.modalities.description ?? true,
         visual: rule.modalities.visual,
         captions: rule.modalities.captions,
       },
+      visualAutoDisabled: isRuleVisualAutoDisabled(rule),
       glowColor: rule.glowColor || DEFAULT_GLOW_PRESETS[0],
       surfaces: {
         feed: rule.surfaces.feed,
@@ -765,6 +783,8 @@ function PopupAppInner({
       keywords,
       threshold: roundedThreshold,
       modalities: { ...editDraft.modalities },
+      visualAutoDisabled:
+        !editDraft.modalities.visual && editDraft.visualAutoDisabled ? true : false,
       glowColor: editDraft.glowColor,
       surfaces: resolvedSurfaces,
       updatedAt: Date.now(),
@@ -833,18 +853,21 @@ function PopupAppInner({
     const hasAnyVisibleQuickSource = SOURCE_OPTIONS.some((s) => resolvedModalities[s.key]);
     if (!hasAnyVisibleQuickSource) return;
 
+    const visualAutoDisabled = !quickVisualManualRef.current && !resolvedModalities.visual;
     const rule: Rule = createNewRule({
       name: label,
       type: quickType,
       keywords,
       threshold: quickThreshold,
       modalities: resolvedModalities,
+      visualAutoDisabled,
       glowColor: quickColor,
     });
     await addRuleAtomic(rule);
     quickVisualManualRef.current = false;
     quickClassifySeqRef.current++;
     setQuickVisualHint(null);
+    setQuickVisualAutoDisabled(false);
     setQuickName('');
     setQuickKeywords('');
     setQuickDuplicateWarning(null);
@@ -905,6 +928,11 @@ function PopupAppInner({
   const visionDisabledReason = visionState.disabledReason;
   const visionActive = visionAvailable;
   const localizedBuiltInRules = getLocalizedBuiltInRules(t);
+  const quickPrecedenceConflict = findOppositeTypeKeywordConflict(snapshot.rules, {
+    type: quickType,
+    keywords: parseRuleKeywordsInput(quickKeywords),
+    enabled: true,
+  });
 
   const themeToggleLabel =
     resolvedTheme === 'dark' ? t('theme.toLight') : t('theme.toDark');
@@ -1256,6 +1284,15 @@ function PopupAppInner({
                     const visibleSurfaces = SURFACE_OPTIONS.filter(
                       (s) => !s.filterOnly || editDraft.type === 'filter'
                     );
+                    const editPrecedenceConflict = findOppositeTypeKeywordConflict(
+                      snapshot.rules,
+                      {
+                        id: rule.id,
+                        type: editDraft.type,
+                        keywords: parsedEditKeywords,
+                        enabled: rule.enabled,
+                      }
+                    );
 
                     return (
                       <form
@@ -1378,11 +1415,19 @@ function PopupAppInner({
                                 ? {
                                     ...prev,
                                     modalities: { ...prev.modalities, [key]: nextVal },
+                                    ...(key === 'visual' ? { visualAutoDisabled: false } : {}),
                                   }
                                 : prev
                             )
                           }
                         />
+
+                        {!editDraft.modalities.visual && editDraft.visualAutoDisabled && (
+                          <div className="banner banner-soft rule-visual-auto-banner" role="status">
+                            <UiIcon name="image" size={12} />
+                            <span>{t('rule.visualAutoDisabled')}</span>
+                          </div>
+                        )}
 
                         {editDraft.type === 'highlighter' && (
                           <GlowColorPicker
@@ -1432,6 +1477,19 @@ function PopupAppInner({
                           </div>
                         )}
 
+                        {editPrecedenceConflict && (
+                          <div className="banner banner-warn rule-conflict-banner" role="status">
+                            <UiIcon name="alert-triangle" size={12} />
+                            <span>
+                              {t('rule.conflict.hidePrecedence', {
+                                keywords: formatConflictKeywords(
+                                  editPrecedenceConflict.sharedKeywords
+                                ),
+                              })}
+                            </span>
+                          </div>
+                        )}
+
                         <div className="rule-edit-actions">
                           <button
                             type="button"
@@ -1455,6 +1513,8 @@ function PopupAppInner({
                   }
 
                   const effectiveThreshold = draftThresholds[rule.id] ?? rule.threshold;
+                  const precedenceConflict = findOppositeTypeKeywordConflict(snapshot.rules, rule);
+                  const visualAutoDisabled = isRuleVisualAutoDisabled(rule);
                   return (
                     <div key={rule.id} className="rule-row rule-row--stack">
                       <div className="rule-row-top">
@@ -1512,6 +1572,24 @@ function PopupAppInner({
                           </button>
                         </div>
                       </div>
+
+                      {precedenceConflict && (
+                        <div className="banner banner-warn rule-conflict-banner" role="status">
+                          <UiIcon name="alert-triangle" size={12} />
+                          <span>
+                            {t('rule.conflict.hidePrecedence', {
+                              keywords: formatConflictKeywords(precedenceConflict.sharedKeywords),
+                            })}
+                          </span>
+                        </div>
+                      )}
+
+                      {visualAutoDisabled && (
+                        <div className="banner banner-soft rule-visual-auto-banner" role="status">
+                          <UiIcon name="image" size={12} />
+                          <span>{t('rule.visualAutoDisabled')}</span>
+                        </div>
+                      )}
 
                       <div className="rule-row-threshold">
                         <ThresholdPicker
@@ -1636,10 +1714,18 @@ function PopupAppInner({
                   if (key === 'visual') {
                     quickVisualManualRef.current = true;
                     setQuickVisualHint(null);
+                    setQuickVisualAutoDisabled(false);
                   }
                   setQuickModalities((prev) => ({ ...prev, [key]: nextVal }));
                 }}
               />
+
+              {!quickModalities.visual && quickVisualAutoDisabled && (
+                <div className="banner banner-soft rule-visual-auto-banner" role="status">
+                  <UiIcon name="image" size={12} />
+                  <span>{t('rule.visualAutoDisabled')}</span>
+                </div>
+              )}
 
               {quickType === 'highlighter' && (
                 <GlowColorPicker
@@ -1652,6 +1738,17 @@ function PopupAppInner({
               {quickDuplicateWarning && (
                 <div className="banner banner-warn" role="alert" style={{ fontSize: 11.5 }}>
                   <span>{quickDuplicateWarning}</span>
+                </div>
+              )}
+
+              {quickPrecedenceConflict && (
+                <div className="banner banner-warn rule-conflict-banner" role="status">
+                  <UiIcon name="alert-triangle" size={12} />
+                  <span>
+                    {t('rule.conflict.hidePrecedence', {
+                      keywords: formatConflictKeywords(quickPrecedenceConflict.sharedKeywords),
+                    })}
+                  </span>
                 </div>
               )}
 

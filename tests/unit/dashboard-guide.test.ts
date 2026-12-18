@@ -299,9 +299,9 @@ describe('Dashboard Right-Hand Guide & Tips Side Panel', () => {
               : null,
             textScore: rule.modalities.category !== false ? 0.92 : 0,
             titleScore: rule.modalities.text ? 0.1 : null,
-            titleModality: rule.modalities.text ? undefined : 'Title & Channel unchecked',
-            channelScore: rule.modalities.text ? 0.1 : null,
-            channelModality: rule.modalities.text ? undefined : 'Title & Channel unchecked',
+            titleModality: rule.modalities.text ? undefined : 'Title unchecked',
+            channelScore: rule.modalities.channel !== false ? 0.1 : null,
+            channelModality: rule.modalities.channel !== false ? undefined : 'Channel Name unchecked',
             categoryScore: rule.modalities.category !== false ? 0.92 : null,
             categoryDetail:
               rule.modalities.category !== false ? 'Category: Music' : 'YouTube Category unchecked',
@@ -358,8 +358,14 @@ describe('Dashboard Right-Hand Guide & Tips Side Panel', () => {
 
       const thumbCheckbox = findCheckbox('Thumbnails & Video Frames')!;
       const categoryCheckbox = findCheckbox('YouTube Category')!;
+      const titleCheckbox = findCheckbox('Video Title')!;
+      const channelCheckbox = findCheckbox('Channel Name')!;
       expect(thumbCheckbox).not.toBeNull();
       expect(categoryCheckbox).not.toBeNull();
+      expect(titleCheckbox).not.toBeNull();
+      expect(channelCheckbox).not.toBeNull();
+      expect(titleCheckbox.checked).toBe(true);
+      expect(channelCheckbox.checked).toBe(true);
       expect(thumbCheckbox.checked).toBe(false);
       expect(categoryCheckbox.checked).toBe(true);
 
@@ -402,6 +408,21 @@ describe('Dashboard Right-Hand Guide & Tips Side Panel', () => {
       expect(testCalls).toHaveLength(2);
       expect(testCalls[1].modalities.category).toBe(false);
       expect(container.textContent).toContain('YouTube Category unchecked');
+
+      // Unchecking Channel Name independently re-evaluates with channel: false while Video Title stays true
+      await act(async () => {
+        channelCheckbox.click();
+      });
+      await act(async () => {
+        vi.advanceTimersByTime(330);
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(testCalls).toHaveLength(3);
+      expect(testCalls[2].modalities.channel).toBe(false);
+      expect(testCalls[2].modalities.text).toBe(true);
+      expect(container.textContent).toContain('Channel Name unchecked');
+
       // Watch Playback (/watch) checkbox is present on Hide rules and omitted on Highlight rules
       expect(findCheckbox('Watch Playback (/watch)')).toBeDefined();
 
@@ -421,8 +442,16 @@ describe('Dashboard Right-Hand Guide & Tips Side Panel', () => {
       const sandboxSourceLabels = [
         ...container.querySelectorAll<HTMLButtonElement>('[aria-label="Sandbox active sources"] button'),
       ].map((b) => b.textContent);
-      expect(sandboxSourceLabels).toContain('Captions');
+      expect(sandboxSourceLabels).toEqual([
+        'Title',
+        'Channel',
+        'Category',
+        'Desc/Tags',
+        'Thumbnails',
+        'Captions',
+      ]);
       expect(container.querySelector('#dash-guide-panel')?.textContent).toContain('Captions & Transcript');
+      expect(container.querySelector('#dash-guide-panel')?.textContent).toContain('Channel Name');
     } finally {
       vi.useRealTimers();
     }
@@ -528,10 +557,10 @@ describe('Dashboard Right-Hand Guide & Tips Side Panel', () => {
       await Promise.resolve();
     });
 
-    // My Topics no longer renders the inline Hide Ads in Shorts card
+    // My Topics no longer renders the inline Hide Sponsored Videos card
     const mainOnTopics = container.querySelector('.dash-main')!.textContent ?? '';
     expect(mainOnTopics).toContain('My Topics');
-    expect(mainOnTopics).not.toContain('Hide Ads in Shorts');
+    expect(mainOnTopics).not.toContain('Hide Sponsored Videos');
 
     // Guide panel offers all 4 tabs: Topics, Built-in, Smart AI, Activity
     const guideTabLabels = [
@@ -549,17 +578,17 @@ describe('Dashboard Right-Hand Guide & Tips Side Panel', () => {
       await Promise.resolve();
     });
 
-    // Main view renders the Built-in Rule Selector with Hide Ads in Shorts + Hide NSFW Content
+    // Main view renders the Built-in Rule Selector with Hide Sponsored Videos + Hide NSFW Content
     const mainBuiltIn = container.querySelector('.dash-main')!;
     expect(mainBuiltIn.querySelector('.section-title')?.textContent).toBe('Built-in Rules');
     expect(mainBuiltIn.textContent).toContain('0 of 2 enabled');
-    expect(mainBuiltIn.textContent).toContain('Hide Ads in Shorts');
+    expect(mainBuiltIn.textContent).toContain('Hide Sponsored Videos');
     expect(mainBuiltIn.textContent).toContain('Hide NSFW Content');
 
     // Guide panel automatically follows to Using Built-in Rules
     const guideBuiltIn = container.querySelector('#dash-guide-panel')!.textContent ?? '';
     expect(guideBuiltIn).toContain('Using Built-in Rules');
-    expect(guideBuiltIn).toContain('Hide Ads in Shorts');
+    expect(guideBuiltIn).toContain('Hide Sponsored Videos');
     expect(guideBuiltIn).toContain('Hide NSFW Content');
 
     // Category filter tabs narrow the catalog cleanly
@@ -570,7 +599,7 @@ describe('Dashboard Right-Hand Guide & Tips Side Panel', () => {
       safetyTab.click();
     });
     expect(mainBuiltIn.textContent).toContain('Hide NSFW Content');
-    expect(mainBuiltIn.textContent).not.toContain('Hide Ads in Shorts');
+    expect(mainBuiltIn.textContent).not.toContain('Hide Sponsored Videos');
 
     const allTab = [
       ...mainBuiltIn.querySelectorAll<HTMLButtonElement>('.builtin-category-tabs [role="tab"]'),
@@ -581,7 +610,7 @@ describe('Dashboard Right-Hand Guide & Tips Side Panel', () => {
 
     // Toggling both rules persists settings and updates sidebar + header counts
     const shortsToggle = mainBuiltIn.querySelector<HTMLInputElement>(
-      'input[aria-label="Hide Ads in Shorts"]'
+      'input[aria-label="Hide Sponsored Videos"]'
     )!;
     const nsfwToggle = mainBuiltIn.querySelector<HTMLInputElement>(
       'input[aria-label="Hide NSFW Content"]'
@@ -1293,5 +1322,219 @@ describe('Dashboard Right-Hand Guide & Tips Side Panel', () => {
 
     const guideText = container.querySelector('#dash-guide-panel')?.textContent ?? '';
     expect(guideText).toContain('Best for CPU-only');
+  });
+
+  it('shows a Hide-precedence warning banner in My Topics editor and on conflicting topic cards without blocking save', async () => {
+    createMockChrome({ advancedMode: false });
+
+    root = createRoot(container);
+    await act(async () => {
+      root!.render(React.createElement(DashboardApp));
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    const nativeTextAreaSetter = Object.getOwnPropertyDescriptor(
+      window.HTMLTextAreaElement.prototype,
+      'value'
+    )?.set;
+    const getForm = () => container.querySelector<HTMLFormElement>('form.card')!;
+    const getKwTextarea = () => getForm().querySelector<HTMLTextAreaElement>('textarea')!;
+    const getSaveBtn = () => getForm().querySelector<HTMLButtonElement>('button[type="submit"]')!;
+
+    // 1. Save a Hide rule for "spoilers, leaks"
+    await act(async () => {
+      nativeTextAreaSetter?.call(getKwTextarea(), 'spoilers, leaks');
+      getKwTextarea().dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await act(async () => {
+      getSaveBtn().click();
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(container.querySelectorAll('.rule-row')).toHaveLength(1);
+    expect(container.querySelector('.rule-conflict-banner')).toBeNull();
+
+    // 2. Switch editor to Highlight and type overlapping keyword "Spoilers" -> warning banner appears, Save remains enabled
+    const highlightToggleBtn = [...getForm().querySelectorAll<HTMLButtonElement>('.segmented-btn')].find(
+      (b) => b.textContent?.includes('Highlight')
+    )!;
+    await act(async () => {
+      highlightToggleBtn.click();
+    });
+    await act(async () => {
+      nativeTextAreaSetter?.call(getKwTextarea(), 'Spoilers, trailers');
+      getKwTextarea().dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    const draftConflictBanner = getForm().querySelector<HTMLElement>('.rule-conflict-banner');
+    expect(draftConflictBanner).not.toBeNull();
+    expect(draftConflictBanner?.getAttribute('role')).toBe('status');
+    expect(draftConflictBanner?.textContent).toContain('Spoilers');
+    expect(draftConflictBanner?.textContent).toContain('Hide rule takes precedence');
+    expect(getSaveBtn().disabled).toBe(false);
+
+    // 3. Save the Highlight rule -> both Hide and Highlight topic cards show the warning banner
+    await act(async () => {
+      getSaveBtn().click();
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    const ruleRows = [...container.querySelectorAll<HTMLElement>('.rule-row')];
+    expect(ruleRows).toHaveLength(2);
+    for (const row of ruleRows) {
+      const banner = row.querySelector<HTMLElement>('.rule-conflict-banner');
+      expect(banner).not.toBeNull();
+      expect(banner?.textContent).toContain('Hide rule takes precedence');
+    }
+
+    // 4. Disabling one conflicting rule clears the warning banner from both cards; re-enabling restores it
+    const firstSwitch = ruleRows[0].querySelector<HTMLInputElement>('input[type="checkbox"]')!;
+    await act(async () => {
+      firstSwitch.click();
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(container.querySelectorAll('.rule-row .rule-conflict-banner')).toHaveLength(0);
+
+    const refreshedFirstSwitch = container.querySelector<HTMLInputElement>(
+      '.rule-row input[type="checkbox"]'
+    )!;
+    await act(async () => {
+      refreshedFirstSwitch.click();
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(container.querySelectorAll('.rule-row .rule-conflict-banner')).toHaveLength(2);
+
+    // 5. Guide panel documents the Hide + Highlight keyword conflict banner
+    const guideText = container.querySelector('#dash-guide-panel')?.textContent ?? '';
+    expect(guideText).toContain('Hide rule takes precedence');
+  });
+
+  it('displays a small banner in Dashboard editor (Simple & Advanced) and saved topic cards when Thumbnails is auto-disabled for non-visual-only keywords', async () => {
+    vi.useFakeTimers();
+    try {
+      const { store } = createMockChrome({ advancedMode: false });
+
+      root = createRoot(container);
+      await act(async () => {
+        root!.render(React.createElement(DashboardApp));
+      });
+      await act(async () => {
+        await Promise.resolve();
+      });
+
+      const nativeTextAreaSetter = Object.getOwnPropertyDescriptor(
+        window.HTMLTextAreaElement.prototype,
+        'value'
+      )?.set;
+      const getForm = () => container.querySelector<HTMLFormElement>('form.card')!;
+      const getKwTextarea = () => getForm().querySelector<HTMLTextAreaElement>('textarea')!;
+      const getSaveBtn = () => getForm().querySelector<HTMLButtonElement>('button[type="submit"]')!;
+
+      // 1. Simple mode: typing non-visual-only "music" shows the small banner in the editor
+      await act(async () => {
+        nativeTextAreaSetter?.call(getKwTextarea(), 'music');
+        getKwTextarea().dispatchEvent(new Event('input', { bubbles: true }));
+      });
+      await act(async () => {
+        vi.advanceTimersByTime(220);
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      const editorBannerSimple = getForm().querySelector<HTMLElement>('.rule-visual-auto-banner');
+      expect(editorBannerSimple).not.toBeNull();
+      expect(editorBannerSimple?.textContent).toContain(
+        'Non-visual keywords only — Thumbnails source has been auto-disabled.'
+      );
+
+      // Adding a visual keyword ("music, sunset") clears the banner
+      await act(async () => {
+        nativeTextAreaSetter?.call(getKwTextarea(), 'music, sunset');
+        getKwTextarea().dispatchEvent(new Event('input', { bubbles: true }));
+      });
+      await act(async () => {
+        vi.advanceTimersByTime(220);
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(getForm().querySelector('.rule-visual-auto-banner')).toBeNull();
+
+      // Switch back to non-visual-only "music, podcast" and save -> saved card displays the banner
+      await act(async () => {
+        nativeTextAreaSetter?.call(getKwTextarea(), 'music, podcast');
+        getKwTextarea().dispatchEvent(new Event('input', { bubbles: true }));
+      });
+      await act(async () => {
+        vi.advanceTimersByTime(220);
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(getForm().querySelector('.rule-visual-auto-banner')).not.toBeNull();
+
+      await act(async () => {
+        getSaveBtn().click();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      const savedRule = (store[STORAGE_KEYS.RULES] as Rule[])[0];
+      expect(savedRule.visualAutoDisabled).toBe(true);
+      expect(savedRule.modalities.visual).toBe(false);
+
+      const cardBanner = container.querySelector<HTMLElement>('.rule-row .rule-visual-auto-banner');
+      expect(cardBanner).not.toBeNull();
+      expect(cardBanner?.textContent).toContain(
+        'Non-visual keywords only — Thumbnails source has been auto-disabled.'
+      );
+
+      // 2. Starter non-visual example rule ("+ Example: Hide Spoilers") also shows the banner on its card
+      const spoilersBtn = [...container.querySelectorAll<HTMLButtonElement>('button')].find((b) =>
+        b.textContent?.includes('Example: Hide Spoilers')
+      )!;
+      await act(async () => {
+        spoilersBtn.click();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(container.querySelectorAll('.rule-row .rule-visual-auto-banner')).toHaveLength(2);
+
+      // 3. Switch to Advanced mode: editor keeps showing banner on non-visual keywords and hides it when manually toggled
+      const enableAdvBtn = [...container.querySelectorAll<HTMLButtonElement>('button')].find(
+        (b) => b.textContent === 'Enable Advanced mode'
+      )!;
+      await act(async () => {
+        enableAdvBtn.click();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      await act(async () => {
+        nativeTextAreaSetter?.call(getKwTextarea(), 'podcast');
+        getKwTextarea().dispatchEvent(new Event('input', { bubbles: true }));
+      });
+      await act(async () => {
+        vi.advanceTimersByTime(220);
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(getForm().querySelector('.rule-visual-auto-banner')).not.toBeNull();
+
+      const thumbCheckbox = [...getForm().querySelectorAll<HTMLLabelElement>('label.checkbox-item')]
+        .find((l) => l.textContent?.includes('Thumbnails & Video Frames'))!
+        .querySelector<HTMLInputElement>('input[type="checkbox"]')!;
+      expect(thumbCheckbox.checked).toBe(false);
+      await act(async () => {
+        thumbCheckbox.click();
+      });
+      expect(thumbCheckbox.checked).toBe(true);
+      expect(getForm().querySelector('.rule-visual-auto-banner')).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

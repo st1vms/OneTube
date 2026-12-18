@@ -2,6 +2,7 @@ import React from 'react';
 
 export type UiIconName =
   | 'activity'
+  | 'alert-triangle'
   | 'arrow-left-right'
   | 'ban'
   | 'book-open'
@@ -39,6 +40,7 @@ export type UiIconName =
   | 'trash'
   | 'type'
   | 'upload'
+  | 'user'
   | 'video'
   | 'x'
   | 'youtube'
@@ -55,6 +57,14 @@ function renderIconGeometry(name: UiIconName): React.ReactNode {
   switch (name) {
     case 'activity':
       return <polyline points="22 12 18 12 15 21 9 3 6 12 2 12" />;
+    case 'alert-triangle':
+      return (
+        <>
+          <path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z" />
+          <path d="M12 9v4" />
+          <path d="M12 17h.01" />
+        </>
+      );
     case 'arrow-left-right':
       return (
         <>
@@ -344,6 +354,13 @@ function renderIconGeometry(name: UiIconName): React.ReactNode {
           <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
           <polyline points="17 8 12 3 7 8" />
           <line x1="12" x2="12" y1="3" y2="15" />
+        </>
+      );
+    case 'user':
+      return (
+        <>
+          <path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2" />
+          <circle cx="12" cy="7" r="4" />
         </>
       );
     case 'video':

@@ -21,7 +21,7 @@ Karena ekstensi Picalu memproses informasi Anda di perangkat Anda sendiri, kami 
 
 ## 3. Informasi yang Diproses Picalu di Perangkat Anda
 
-**3.1 Aturan dan pengaturan Anda.** Label topik, kata kunci, nama channel, ambang batas kecocokan, permukaan dan sumber YouTube yang digunakan setiap aturan, warna sorotan, pengaturan aturan bawaan (seperti "Sembunyikan Iklan di Shorts" dan "Sembunyikan Konten NSFW"), preferensi AI Cerdas dan perangkat keras, pengaturan jaringan (mode Lalu Lintas Rendah dan Data Halaman Saja), preferensi antarmuka (termasuk tema Terang/Gelap dan preferensi bahasa antarmuka), serta catatan bahwa Anda menyetujui pemberitahuan pertama dan waktunya.
+**3.1 Aturan dan pengaturan Anda.** Label topik, kata kunci, nama channel, ambang batas kecocokan, permukaan dan sumber YouTube yang digunakan setiap aturan, warna sorotan, pengaturan aturan bawaan (seperti "Sembunyikan Video Bersponsor" dan "Sembunyikan Konten NSFW"), preferensi AI Cerdas dan perangkat keras, pengaturan jaringan (mode Lalu Lintas Rendah dan Data Halaman Saja), preferensi antarmuka (termasuk tema Terang/Gelap dan preferensi bahasa antarmuka), serta catatan bahwa Anda menyetujui pemberitahuan pertama dan waktunya.
 
 **3.2 Konten halaman YouTube dan informasi video.** Saat Anda menjelajahi www.youtube.com, Picalu membaca halaman YouTube yang Anda buka, termasuk data yang diterima halaman tersebut dari YouTube, untuk mengidentifikasi video dan Shorts yang ditampilkan. Untuk video tersebut, Picalu memproses ID video, judul, nama dan tautan channel, deskripsi, tag, kategori, informasi terstruktur (seperti game, acara, lokasi, dan bab), subtitel dan transkrip, label pembatasan usia dan konten bersponsor, serta thumbnail.
 

@@ -1,7 +1,7 @@
 # Picalu Terms of Use
 
-**Effective date:** December 15, 2026  
-**Last updated:** December 15, 2026  
+**Effective date:** December 17, 2026  
+**Last updated:** December 17, 2026  
 **Publisher and licensor:** Stefano Raneri  
 **Contact:** stefano.maria.salvatore@gmail.com  
 **Governing law:** Italy (see Section 14)  
@@ -32,7 +32,7 @@ Your use of YouTube remains subject to YouTube's Terms of Service and Google's P
 
 **5.1 Rules and matching.** The Extension evaluates YouTube content on your device using keyword matching and, if you download them, on-device AI models (EmbeddingGemma-300M and SigLIP 2 Base). Depending on your rules, it hides or masks, highlights, deduplicates, or pauses and blurs matching content. You can reveal masked content with "Reveal anyway" and continue a paused video.
 
-**5.2 Hide Ads in Shorts.** This optional built-in rule is off by default. When you turn it on, the Extension detects Shorts that YouTube labels as sponsored or as ads and pauses, mutes, and covers them with a mask you can dismiss ("Reveal / Continue"). It does not block network requests or prevent YouTube from delivering ads. You decide whether to use this feature and remain responsible for complying with YouTube's terms when you do.
+**5.2 Hide Sponsored Videos.** This optional built-in rule is off by default. When you turn it on, the Extension detects videos and Shorts that YouTube labels as sponsored or as ads across Shorts, Feeds (Home, Subscriptions, Explore, and channel pages), Search results, and the Watch Up Next sidebar, and covers them with a mask you can dismiss ("Reveal anyway", or "Reveal / Continue" on Shorts, where matching Shorts are also paused and muted). It does not block network requests, alter video player ad playback, or prevent YouTube from delivering ads. You decide whether to use this feature and remain responsible for complying with YouTube's terms when you do.
 
 **5.3 Hide NSFW Content.** This optional built-in rule is off by default. It uses YouTube's age-restriction signals, text matching, and, when a visual Smart AI pack is active, on-device image analysis to mask content that may be unsuitable. It is not a parental-control tool and will not catch all such content.
 

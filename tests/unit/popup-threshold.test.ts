@@ -306,6 +306,7 @@ describe('Popup Rule Threshold Picker', () => {
     const afterAtomic = await updateRuleModalitiesAtomic(rFilter.id, { visual: false });
     expect(afterAtomic.find((r) => r.id === rFilter.id)?.modalities).toEqual({
       text: true,
+      channel: true,
       category: true,
       description: true,
       visual: false,
@@ -325,9 +326,10 @@ describe('Popup Rule Threshold Picker', () => {
     const musicSourcesGroup = container.querySelector('[aria-label="Music sources"]')!;
     const animeSourcesGroup = container.querySelector('[aria-label="Anime sources"]')!;
 
-    // Both Hide and Highlight rules show all 5 sources (Title, Category, Desc/Tags, Thumbnails, Captions)
+    // Both Hide and Highlight rules show all 6 sources (Title, Channel, Category, Desc/Tags, Thumbnails, Captions)
     expect([...musicSourcesGroup.querySelectorAll('button')].map((b) => b.textContent)).toEqual([
       'Title',
+      'Channel',
       'Category',
       'Desc/Tags',
       'Thumbnails',
@@ -335,6 +337,7 @@ describe('Popup Rule Threshold Picker', () => {
     ]);
     expect([...animeSourcesGroup.querySelectorAll('button')].map((b) => b.textContent)).toEqual([
       'Title',
+      'Channel',
       'Category',
       'Desc/Tags',
       'Thumbnails',
@@ -342,7 +345,7 @@ describe('Popup Rule Threshold Picker', () => {
     ]);
     expect(
       [...animeSourcesGroup.querySelectorAll('button')].map((b) => b.classList.contains('source-chip--sm'))
-    ).toEqual([false, false, false, false, false]);
+    ).toEqual([false, false, false, false, false, false]);
 
     // Saved Music rule reflects visual=false initially
     const musicThumbBtn = [...musicSourcesGroup.querySelectorAll('button')].find(
@@ -350,7 +353,10 @@ describe('Popup Rule Threshold Picker', () => {
     )!;
     expect(musicThumbBtn.getAttribute('aria-pressed')).toBe('false');
 
-    // 3. Toggle Category & Desc/Tags OFF on saved Anime rule -> persists without touching Music
+    // 3. Toggle Channel, Category & Desc/Tags OFF on saved Anime rule -> persists without touching Music or Title
+    const animeChannelBtn = [...animeSourcesGroup.querySelectorAll('button')].find(
+      (b) => b.textContent === 'Channel'
+    )!;
     const animeCategoryBtn = [...animeSourcesGroup.querySelectorAll('button')].find(
       (b) => b.textContent === 'Category'
     )!;
@@ -358,24 +364,29 @@ describe('Popup Rule Threshold Picker', () => {
       (b) => b.textContent === 'Desc/Tags'
     )!;
     await act(async () => {
+      animeChannelBtn.click();
       animeCategoryBtn.click();
       animeDescBtn.click();
       await Promise.resolve();
     });
     const rulesAfterEdit = store[STORAGE_KEYS.RULES] as Rule[];
+    expect(rulesAfterEdit.find((r) => r.id === rHighlight.id)?.modalities.text).toBe(true);
+    expect(rulesAfterEdit.find((r) => r.id === rHighlight.id)?.modalities.channel).toBe(false);
     expect(rulesAfterEdit.find((r) => r.id === rHighlight.id)?.modalities.category).toBe(false);
     expect(rulesAfterEdit.find((r) => r.id === rHighlight.id)?.modalities.description).toBe(false);
+    expect(rulesAfterEdit.find((r) => r.id === rFilter.id)?.modalities.channel).toBe(true);
     expect(rulesAfterEdit.find((r) => r.id === rFilter.id)?.modalities.category).toBe(true);
     expect(rulesAfterEdit.find((r) => r.id === rFilter.id)?.modalities.description).toBe(true);
     expect(rulesAfterEdit.find((r) => r.id === rFilter.id)?.modalities.visual).toBe(false);
 
-    // 4. Switch to New Rule tab, configure sources BEFORE creation: switch to Highlight topic, turn off Thumbnails, and create "music"
+    // 4. Switch to New Rule tab, configure sources BEFORE creation: switch to Highlight topic, turn off Thumbnails & Title, keep Channel on, and create "music"
     await act(async () => {
       clickPopupTab(container, 'New Rule');
     });
     const newSourcesGroup = container.querySelector('[aria-label="New topic sources"]')!;
     expect([...newSourcesGroup.querySelectorAll('button')].map((b) => b.textContent)).toEqual([
       'Title',
+      'Channel',
       'Category',
       'Desc/Tags',
       'Thumbnails',
@@ -383,7 +394,7 @@ describe('Popup Rule Threshold Picker', () => {
     ]);
     expect(
       [...newSourcesGroup.querySelectorAll('button')].map((b) => b.classList.contains('source-chip--sm'))
-    ).toEqual([false, false, false, false, false]);
+    ).toEqual([false, false, false, false, false, false]);
     const highlightTabBtn = [...container.querySelectorAll('form .segmented-btn')].find(
       (b) => b.textContent === 'Highlight topic'
     ) as HTMLButtonElement;
@@ -393,21 +404,27 @@ describe('Popup Rule Threshold Picker', () => {
     const newHighlightSources = container.querySelector('[aria-label="New topic sources"]')!;
     expect([...newHighlightSources.querySelectorAll('button')].map((b) => b.textContent)).toEqual([
       'Title',
+      'Channel',
       'Category',
       'Desc/Tags',
       'Thumbnails',
       'Captions',
     ]);
 
+    const newTitleBtn = [...newHighlightSources.querySelectorAll('button')].find(
+      (b) => b.textContent === 'Title'
+    )!;
     const newThumbBtn = [...newHighlightSources.querySelectorAll('button')].find(
       (b) => b.textContent === 'Thumbnails'
     )!;
     const kwInput = container.querySelector<HTMLInputElement>('form input[required]')!;
     const form = container.querySelector<HTMLFormElement>('form')!;
     await act(async () => {
+      newTitleBtn.click();
       newThumbBtn.click();
       setInputValue(kwInput, 'music');
     });
+    expect(newTitleBtn.getAttribute('aria-pressed')).toBe('false');
     expect(newThumbBtn.getAttribute('aria-pressed')).toBe('false');
 
     await act(async () => {
@@ -420,7 +437,8 @@ describe('Popup Rule Threshold Picker', () => {
     expect(createdRule.type).toBe('highlighter');
     expect(createdRule.keywords).toEqual(['music']);
     expect(createdRule.modalities).toEqual({
-      text: true,
+      text: false,
+      channel: true,
       category: true,
       description: true,
       visual: false,
@@ -471,7 +489,11 @@ describe('Popup Rule Threshold Picker', () => {
         await Promise.resolve();
       });
       expect(getThumbBtn().getAttribute('aria-pressed')).toBe('false');
-      expect(container.textContent).toContain('Thumbnails auto-off for non-visual topic');
+      const autoBanner = container.querySelector<HTMLElement>('.rule-visual-auto-banner');
+      expect(autoBanner).not.toBeNull();
+      expect(autoBanner?.textContent).toContain(
+        'Non-visual keywords only — Thumbnails source has been auto-disabled.'
+      );
 
       // 2. Adding a visual keyword ("music, anime") auto-re-enables Thumbnails with partial-visual hint
       await act(async () => {
@@ -1230,5 +1252,175 @@ describe('Popup Rule Threshold Picker', () => {
     expect(
       ytBanner.compareDocumentPosition(ytStats) & Node.DOCUMENT_POSITION_FOLLOWING
     ).toBeTruthy();
+  });
+
+  it('shows Hide-precedence warning banner in New Rule and My Rules when Hide and Highlight share keywords', async () => {
+    const existingHide = createNewRule({
+      name: 'Spoilers',
+      type: 'filter',
+      keywords: ['spoilers', 'leaks'],
+    });
+    createMockChrome([existingHide], false);
+
+    root = createRoot(container);
+    await act(async () => {
+      root!.render(React.createElement(PopupApp));
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    // No conflict banner yet with only the Hide rule
+    expect(container.querySelectorAll('.rule-conflict-banner')).toHaveLength(0);
+
+    // Switch to New Rule -> Highlight topic -> type overlapping keyword "Spoilers"
+    await act(async () => {
+      clickPopupTab(container, 'New Rule');
+    });
+    const newRuleForm = container.querySelector<HTMLFormElement>('#popup-panel-new-rule form.popup-new-rule-form')!;
+    const highlightBtn = [...newRuleForm.querySelectorAll<HTMLButtonElement>('.segmented-btn')].find(
+      (b) => b.textContent?.includes('Highlight')
+    )!;
+    await act(async () => {
+      highlightBtn.click();
+    });
+    const kwInput = newRuleForm.querySelector<HTMLInputElement>('input.input')!;
+    await act(async () => {
+      setInputValue(kwInput, 'Spoilers, jazz');
+    });
+    const quickBanner = newRuleForm.querySelector<HTMLElement>('.rule-conflict-banner');
+    expect(quickBanner).not.toBeNull();
+    expect(quickBanner?.textContent).toContain('Spoilers');
+    expect(quickBanner?.textContent).toContain('Hide rule takes precedence');
+
+    // Submit creates the Highlight rule and switches to My Rules, showing banner on both cards
+    const submitBtn = newRuleForm.querySelector<HTMLButtonElement>('button[type="submit"]')!;
+    expect(submitBtn.disabled).toBe(false);
+    await act(async () => {
+      submitBtn.click();
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    const ruleCards = [...container.querySelectorAll<HTMLElement>('#popup-panel-my-rules .rule-row')];
+    expect(ruleCards).toHaveLength(2);
+    for (const card of ruleCards) {
+      const banner = card.querySelector<HTMLElement>('.rule-conflict-banner');
+      expect(banner).not.toBeNull();
+      expect(banner?.textContent).toContain('Hide rule takes precedence');
+    }
+
+    // Disabling one conflicting rule clears the warning banners
+    const toggleSwitch = ruleCards[0].querySelector<HTMLInputElement>('input[type="checkbox"]')!;
+    await act(async () => {
+      toggleSwitch.click();
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(container.querySelectorAll('#popup-panel-my-rules .rule-conflict-banner')).toHaveLength(0);
+  });
+
+  it('displays a small banner in Popup New Rule and saved cards when Thumbnails is auto-disabled for non-visual-only keywords', async () => {
+    vi.useFakeTimers();
+    try {
+      const legacyNonVisualRule = createNewRule({
+        name: 'Podcasts',
+        type: 'filter',
+        keywords: ['podcast', 'audiobook'],
+        modalities: {
+          text: true,
+          channel: true,
+          category: true,
+          description: true,
+          visual: false,
+          captions: true,
+        },
+      });
+      const manualOffVisualRule = createNewRule({
+        name: 'Cats manual off',
+        type: 'filter',
+        keywords: ['cats'],
+        modalities: {
+          text: true,
+          channel: true,
+          category: true,
+          description: true,
+          visual: false,
+          captions: true,
+        },
+        visualAutoDisabled: false,
+      });
+      const { store } = createMockChrome([legacyNonVisualRule, manualOffVisualRule], false);
+
+      root = createRoot(container);
+      await act(async () => {
+        root!.render(React.createElement(PopupApp));
+      });
+      await act(async () => {
+        await Promise.resolve();
+      });
+
+      // 1. Legacy non-visual saved rule shows the banner; manual-off visual rule does NOT
+      const initialCards = [...container.querySelectorAll<HTMLElement>('#popup-panel-my-rules .rule-row')];
+      expect(initialCards).toHaveLength(2);
+      expect(initialCards[0].querySelector('.rule-visual-auto-banner')?.textContent).toContain(
+        'Non-visual keywords only — Thumbnails source has been auto-disabled.'
+      );
+      expect(initialCards[1].querySelector('.rule-visual-auto-banner')).toBeNull();
+
+      // 2. New Rule tab shows the small banner when typing non-visual-only keyword "music", and saves with banner
+      await act(async () => {
+        clickPopupTab(container, 'New Rule');
+      });
+      const newForm = container.querySelector<HTMLFormElement>('#popup-panel-new-rule form.popup-new-rule-form')!;
+      const kwInput = newForm.querySelector<HTMLInputElement>('input[required]')!;
+      await act(async () => {
+        setInputValue(kwInput, 'music');
+      });
+      await act(async () => {
+        vi.advanceTimersByTime(220);
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      const newBanner = newForm.querySelector<HTMLElement>('.rule-visual-auto-banner');
+      expect(newBanner).not.toBeNull();
+      expect(newBanner?.textContent).toContain(
+        'Non-visual keywords only — Thumbnails source has been auto-disabled.'
+      );
+
+      const submitBtn = newForm.querySelector<HTMLButtonElement>('button[type="submit"]')!;
+      await act(async () => {
+        submitBtn.click();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      const savedMusicRule = (store[STORAGE_KEYS.RULES] as Rule[]).find((r) => r.name === 'Music')!;
+      expect(savedMusicRule.modalities.visual).toBe(false);
+      expect(savedMusicRule.visualAutoDisabled).toBe(true);
+
+      const updatedCards = [...container.querySelectorAll<HTMLElement>('#popup-panel-my-rules .rule-row')];
+      const musicCard = updatedCards.find((c) => c.textContent?.includes('Music'))!;
+      expect(musicCard.querySelector('.rule-visual-auto-banner')?.textContent).toContain(
+        'Non-visual keywords only — Thumbnails source has been auto-disabled.'
+      );
+
+      // 3. Re-enabling Thumbnails on that saved card clears the banner
+      const thumbBtn = [...musicCard.querySelectorAll<HTMLButtonElement>('[aria-label="Music sources"] button')].find(
+        (b) => b.textContent === 'Thumbnails'
+      )!;
+      await act(async () => {
+        thumbBtn.click();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      const refreshedCards = [...container.querySelectorAll<HTMLElement>('#popup-panel-my-rules .rule-row')];
+      const refreshedMusicCard = refreshedCards.find((c) => c.textContent?.includes('Music'))!;
+      expect(refreshedMusicCard.querySelector('.rule-visual-auto-banner')).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

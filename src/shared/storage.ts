@@ -2,10 +2,12 @@ import { isLocalePreference } from './i18n/locales';
 import {
   DEFAULT_RULE_THRESHOLD,
   DEFAULT_SETTINGS,
+  isChannelModalityEnabled,
   type ExtensionSettings,
   type Rule,
   type RuleType,
 } from './types';
+import { fallbackClassifyKeywordsVisual } from './visualizability';
 
 export const STORAGE_KEYS = {
   RULES: 'ytai_rules',
@@ -78,6 +80,95 @@ export function findDuplicateRule(
   return null;
 }
 
+export function parseRuleKeywordsInput(raw: string): string[] {
+  return raw
+    .split(/[,\n;]+/)
+    .map((k) => k.trim())
+    .filter(Boolean);
+}
+
+export interface OppositeTypeKeywordConflict {
+  conflictingRules: Rule[];
+  sharedKeywords: string[];
+}
+
+/**
+ * Finds existing rules of the opposite `type` (Hide vs Highlight) sharing at least one
+ * normalized keyword with `candidate`. Excludes `candidate.id` when editing an existing rule.
+ */
+export function findOppositeTypeKeywordConflict(
+  rules: readonly Rule[],
+  candidate: {
+    id?: string | null;
+    type: RuleType;
+    keywords: readonly string[];
+    enabled?: boolean;
+  },
+  options: { onlyEnabled?: boolean } = {}
+): OppositeTypeKeywordConflict | null {
+  const onlyEnabled = options.onlyEnabled ?? true;
+  if (onlyEnabled && candidate.enabled === false) return null;
+
+  const candidateKeywordMap = new Map<string, string>();
+  for (const raw of candidate.keywords) {
+    const trimmed = raw.trim();
+    if (!trimmed) continue;
+    const normalized = trimmed.toLocaleLowerCase();
+    if (!candidateKeywordMap.has(normalized)) {
+      candidateKeywordMap.set(normalized, trimmed);
+    }
+  }
+  if (candidateKeywordMap.size === 0) return null;
+
+  const conflictingRules: Rule[] = [];
+  const sharedKeywordMap = new Map<string, string>();
+
+  for (const rule of rules) {
+    if (candidate.id && rule.id === candidate.id) continue;
+    if (rule.type === candidate.type) continue;
+    if (onlyEnabled && !rule.enabled) continue;
+
+    let ruleMatches = false;
+    for (const raw of rule.keywords) {
+      const trimmed = raw.trim();
+      if (!trimmed) continue;
+      const normalized = trimmed.toLocaleLowerCase();
+      const candidateDisplay = candidateKeywordMap.get(normalized);
+      if (candidateDisplay !== undefined) {
+        ruleMatches = true;
+        if (!sharedKeywordMap.has(normalized)) {
+          sharedKeywordMap.set(normalized, candidateDisplay);
+        }
+      }
+    }
+    if (ruleMatches) {
+      conflictingRules.push(rule);
+    }
+  }
+
+  if (conflictingRules.length === 0) return null;
+  return {
+    conflictingRules,
+    sharedKeywords: [...sharedKeywordMap.values()],
+  };
+}
+
+export function formatConflictKeywords(sharedKeywords: readonly string[], maxVisible = 3): string {
+  if (sharedKeywords.length <= maxVisible) {
+    return sharedKeywords.join(', ');
+  }
+  return `${sharedKeywords.slice(0, maxVisible).join(', ')}…`;
+}
+
+export function isRuleVisualAutoDisabled(
+  rule: Pick<Rule, 'keywords' | 'modalities' | 'visualAutoDisabled'>
+): boolean {
+  if (rule.modalities.visual) return false;
+  if (rule.visualAutoDisabled === true) return true;
+  if (rule.visualAutoDisabled === false) return false;
+  return rule.keywords.length > 0 && !fallbackClassifyKeywordsVisual(rule.keywords).anyVisual;
+}
+
 export function computeRuleSetHash(rules: Rule[]): string {
   const activeSignature = rules
     .filter((r) => r.enabled)
@@ -87,7 +178,14 @@ export function computeRuleSetHash(rules: Rule[]): string {
       kw: r.keywords.map((k) => k.trim().toLocaleLowerCase()).sort(),
       th: Math.round(r.threshold * 1000),
       s: r.surfaces,
-      m: r.modalities,
+      m: {
+        text: Boolean(r.modalities.text),
+        channel: isChannelModalityEnabled(r.modalities),
+        category: r.modalities.category !== false,
+        description: r.modalities.description !== false,
+        visual: Boolean(r.modalities.visual),
+        captions: Boolean(r.modalities.captions),
+      },
       c: r.glowColor,
     }))
     .sort((a, b) => a.id.localeCompare(b.id));
@@ -96,16 +194,20 @@ export function computeRuleSetHash(rules: Rule[]): string {
 
 export function normalizeRules(raw: unknown): Rule[] {
   if (!Array.isArray(raw)) return [];
-  return (raw as Rule[]).map((r) => ({
-    ...r,
-    modalities: {
-      text: r.modalities?.text ?? true,
-      category: r.modalities?.category ?? true,
-      description: r.modalities?.description ?? true,
-      visual: r.modalities?.visual ?? true,
-      captions: r.modalities?.captions ?? true,
-    },
-  }));
+  return (raw as Rule[]).map((r) => {
+    const text = r.modalities?.text ?? true;
+    return {
+      ...r,
+      modalities: {
+        text,
+        channel: r.modalities?.channel ?? text,
+        category: r.modalities?.category ?? true,
+        description: r.modalities?.description ?? true,
+        visual: r.modalities?.visual ?? true,
+        captions: r.modalities?.captions ?? true,
+      },
+    };
+  });
 }
 
 export async function getRules(): Promise<Rule[]> {
@@ -183,21 +285,23 @@ export async function updateRuleModalitiesAtomic(
 ): Promise<Rule[]> {
   return runRulesWriteSerialized(async () => {
     const latest = await getRules();
-    const next = latest.map((r) =>
-      r.id === ruleId
-        ? {
-            ...r,
-            modalities: {
-              text: patch.text ?? r.modalities.text,
-              category: patch.category ?? (r.modalities.category ?? true),
-              description: patch.description ?? (r.modalities.description ?? true),
-              visual: patch.visual ?? r.modalities.visual,
-              captions: patch.captions ?? r.modalities.captions,
-            },
-            updatedAt: Date.now(),
-          }
-        : r
-    );
+    const next = latest.map((r) => {
+      if (r.id !== ruleId) return r;
+      const currentChannel = isChannelModalityEnabled(r.modalities);
+      return {
+        ...r,
+        modalities: {
+          text: patch.text ?? r.modalities.text,
+          channel: patch.channel ?? currentChannel,
+          category: patch.category ?? (r.modalities.category ?? true),
+          description: patch.description ?? (r.modalities.description ?? true),
+          visual: patch.visual ?? r.modalities.visual,
+          captions: patch.captions ?? r.modalities.captions,
+        },
+        ...(patch.visual !== undefined ? { visualAutoDisabled: false } : {}),
+        updatedAt: Date.now(),
+      };
+    });
     await saveRules(next);
     return next;
   });
@@ -266,7 +370,8 @@ export function createNewRule(partial: Partial<Rule> & Pick<Rule, 'name' | 'type
   const normalizedThreshold = Number.isFinite(rawThreshold)
     ? Math.max(0.05, Math.min(0.99, rawThreshold > 1 ? rawThreshold / 100 : rawThreshold))
     : DEFAULT_RULE_THRESHOLD;
-  return {
+    const textModality = partial.modalities?.text ?? true;
+    return {
     id: crypto.randomUUID(),
     name: partial.name.trim(),
     type: partial.type,
@@ -280,12 +385,18 @@ export function createNewRule(partial: Partial<Rule> & Pick<Rule, 'name' | 'type
       watch: partial.type === 'filter',
     },
     modalities: {
-      text: partial.modalities?.text ?? true,
+      text: textModality,
+      channel: partial.modalities?.channel ?? textModality,
       category: partial.modalities?.category ?? true,
       description: partial.modalities?.description ?? true,
       visual: partial.modalities?.visual ?? true,
       captions: partial.modalities?.captions ?? true,
     },
+    ...(partial.modalities?.visual === false && partial.visualAutoDisabled === true
+      ? { visualAutoDisabled: true }
+      : partial.visualAutoDisabled === false
+        ? { visualAutoDisabled: false }
+        : {}),
     glowColor: partial.glowColor ?? '#38bdf8',
     createdAt: partial.createdAt ?? now,
     updatedAt: now,

@@ -7,6 +7,7 @@ import {
   normalizeThreshold,
 } from '../shared/text-matcher';
 import {
+  isChannelModalityEnabled,
   NSFW_RULE_ID,
   type CardCaptionSegment,
   type MatchModality,
@@ -1291,6 +1292,8 @@ export function evaluateRulesHybrid(params: ScoreVideoParams): VideoEvaluationRe
     const threshold = normalizeThreshold(rule.threshold);
     const effectiveRule = threshold === rule.threshold ? rule : { ...rule, threshold };
     const probeRule: Rule = { ...effectiveRule, threshold: 0 };
+    const titleEnabled = Boolean(effectiveRule.modalities.text);
+    const channelEnabled = isChannelModalityEnabled(effectiveRule.modalities);
     const categoryEnabled = effectiveRule.modalities.category !== false;
     const descriptionEnabled = effectiveRule.modalities.description !== false;
     const ruleHasGenericMusicKw = effectiveRule.keywords.some((kw) => isGenericMusicKeyword(kw));
@@ -1306,14 +1309,14 @@ export function evaluateRulesHybrid(params: ScoreVideoParams): VideoEvaluationRe
         const titleHit = matchRuleDeterministic(probeRule, titleText, 'exact_text');
         if (titleHit) {
           if (isGenericMusicKeyword(titleHit.matchedExcerpt)) titleDetIsMusic = true;
-          if (effectiveRule.modalities.text) {
+          if (titleEnabled) {
             primaryDetScore = Math.max(primaryDetScore, titleHit.score);
             if (meetsThreshold(titleHit.score, threshold)) {
               bestRuleMatch = { ...titleHit, matchSource: 'title' };
             }
           }
         }
-        if (isNsfwBuiltIn && effectiveRule.modalities.text && (!bestRuleMatch || bestRuleMatch.score < 0.98)) {
+        if (isNsfwBuiltIn && titleEnabled && (!bestRuleMatch || bestRuleMatch.score < 0.98)) {
           const explicitMarker = matchNsfwExplicitMarker(titleText);
           if (explicitMarker) {
             primaryDetScore = Math.max(primaryDetScore, 0.98);
@@ -1333,7 +1336,7 @@ export function evaluateRulesHybrid(params: ScoreVideoParams): VideoEvaluationRe
         const chanHit = matchRuleDeterministic(probeRule, channelText, 'exact_text');
         if (chanHit) {
           if (isGenericMusicKeyword(chanHit.matchedExcerpt)) channelDetIsMusic = true;
-          if (effectiveRule.modalities.text) {
+          if (channelEnabled) {
             primaryDetScore = Math.max(primaryDetScore, chanHit.score);
             if (
               meetsThreshold(chanHit.score, threshold) &&
@@ -1343,7 +1346,7 @@ export function evaluateRulesHybrid(params: ScoreVideoParams): VideoEvaluationRe
             }
           }
         }
-        if (isNsfwBuiltIn && effectiveRule.modalities.text && (!bestRuleMatch || bestRuleMatch.score < 0.98)) {
+        if (isNsfwBuiltIn && channelEnabled && (!bestRuleMatch || bestRuleMatch.score < 0.98)) {
           const explicitMarker = matchNsfwExplicitMarker(channelText);
           if (explicitMarker) {
             primaryDetScore = Math.max(primaryDetScore, 0.98);
@@ -1359,7 +1362,7 @@ export function evaluateRulesHybrid(params: ScoreVideoParams): VideoEvaluationRe
           }
         }
       }
-    } else if (combinedText && effectiveRule.modalities.text) {
+    } else if (combinedText && titleEnabled) {
       const detMatch = matchRuleDeterministic(probeRule, combinedText, 'exact_text');
       if (detMatch) {
         if (isGenericMusicKeyword(detMatch.matchedExcerpt)) titleDetIsMusic = true;
@@ -1452,14 +1455,16 @@ export function evaluateRulesHybrid(params: ScoreVideoParams): VideoEvaluationRe
         }
       }
 
-      if (effectiveRule.modalities.text) {
+      if (titleEnabled || channelEnabled) {
         // NSFW built-in: channel names are unreliable semantic evidence (handles / brand names like
         // "xplodivity" embed close to "explicit"), and a Title-only embedding match must be
         // corroborated by an independent source (see step 4) before it can hide a video.
-        const useChannel =
-          !isNsfwBuiltIn && channelSemIdx >= 0 && channelSemScore > titleSemScore;
-        const bestTextScore = useChannel ? channelSemScore : titleSemScore;
-        const bestTextIdx = useChannel ? channelSemIdx : titleSemIdx;
+        const effTitleScore = titleEnabled && titleSemIdx >= 0 ? titleSemScore : -1;
+        const effChannelScore =
+          channelEnabled && !isNsfwBuiltIn && channelSemIdx >= 0 ? channelSemScore : -1;
+        const useChannel = effChannelScore >= 0 && effChannelScore > effTitleScore;
+        const bestTextScore = useChannel ? effChannelScore : effTitleScore;
+        const bestTextIdx = useChannel ? channelSemIdx : titleEnabled ? titleSemIdx : -1;
         if (bestTextIdx >= 0) {
           semanticTextScore = bestTextScore;
           semanticTextExcerpt =

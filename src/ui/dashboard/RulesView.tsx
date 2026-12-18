@@ -11,6 +11,10 @@ import {
   createNewRule,
   deleteRuleAtomic,
   findDuplicateRule,
+  findOppositeTypeKeywordConflict,
+  formatConflictKeywords,
+  isRuleVisualAutoDisabled,
+  parseRuleKeywordsInput,
   toggleRuleAtomic,
   updateRuleAtomic,
 } from '../../shared/storage';
@@ -19,6 +23,7 @@ import {
   DEFAULT_GLOW_PRESETS,
   DEFAULT_RULE_THRESHOLD,
   getSensitivityPresetKey,
+  isChannelModalityEnabled,
   SENSITIVITY_PRESETS,
   type ExtensionSettings,
   type ModelStatus,
@@ -36,10 +41,11 @@ const SENSITIVITY_ICONS: Record<(typeof SENSITIVITY_PRESETS)[number]['key'], UiI
 };
 
 const SANDBOX_SOURCE_ICONS: Record<
-  'text' | 'category' | 'description' | 'visual' | 'captions',
+  'text' | 'channel' | 'category' | 'description' | 'visual' | 'captions',
   UiIconName
 > = {
   text: 'type',
+  channel: 'user',
   category: 'tag',
   description: 'file-text',
   visual: 'image',
@@ -64,11 +70,13 @@ interface DraftState {
   surfaces: Record<SurfaceType, boolean>;
   modalities: {
     text: boolean;
+    channel: boolean;
     category: boolean;
     description: boolean;
     visual: boolean;
     captions: boolean;
   };
+  visualAutoDisabled: boolean;
 }
 
 function sensitivityLabel(threshold: number, t: TranslateFn): string {
@@ -92,11 +100,13 @@ function createEmptyDraft(type: RuleType = 'filter'): DraftState {
     },
     modalities: {
       text: true,
+      channel: true,
       category: true,
       description: true,
       visual: true,
       captions: true,
     },
+    visualAutoDisabled: false,
   };
 }
 
@@ -147,9 +157,13 @@ export function RulesView({
       visualManualOverrideRef.current = false;
       setVisualAutoHint(null);
       setDraft((prev) =>
-        prev.modalities.visual
+        prev.modalities.visual && !prev.visualAutoDisabled
           ? prev
-          : { ...prev, modalities: { ...prev.modalities, visual: true } }
+          : {
+              ...prev,
+              modalities: { ...prev.modalities, visual: true },
+              visualAutoDisabled: false,
+            }
       );
       return;
     }
@@ -160,11 +174,22 @@ export function RulesView({
       void requestClassifyKeywordsVisual(keywords).then((res) => {
         if (seq !== classifySeqRef.current || visualManualOverrideRef.current) return;
         setDraft((prev) => {
-          if (prev.id !== null || prev.modalities.visual === res.anyVisual) return prev;
-          return { ...prev, modalities: { ...prev.modalities, visual: res.anyVisual } };
+          if (prev.id !== null) return prev;
+          const nextAutoDisabled = !res.anyVisual;
+          if (
+            prev.modalities.visual === res.anyVisual &&
+            prev.visualAutoDisabled === nextAutoDisabled
+          ) {
+            return prev;
+          }
+          return {
+            ...prev,
+            modalities: { ...prev.modalities, visual: res.anyVisual },
+            visualAutoDisabled: nextAutoDisabled,
+          };
         });
         if (!res.anyVisual) {
-          setVisualAutoHint(t('rules.editor.visualAutoOff'));
+          setVisualAutoHint(null);
         } else {
           const vis = res.perKeyword.filter((p) => p.visual).map((p) => p.keyword);
           const nonVis = res.perKeyword.filter((p) => !p.visual).map((p) => p.keyword);
@@ -201,11 +226,13 @@ export function RulesView({
       surfaces: { ...rule.surfaces },
       modalities: {
         text: rule.modalities.text,
+        channel: isChannelModalityEnabled(rule.modalities),
         category: rule.modalities.category ?? true,
         description: rule.modalities.description ?? true,
         visual: rule.modalities.visual,
         captions: rule.modalities.captions,
       },
+      visualAutoDisabled: isRuleVisualAutoDisabled(rule),
     });
     setTestResult(null);
   };
@@ -253,6 +280,8 @@ export function RulesView({
         glowColor: draft.glowColor,
         surfaces: resolvedSurfaces,
         modalities: draft.modalities,
+        visualAutoDisabled:
+          !draft.modalities.visual && draft.visualAutoDisabled ? true : false,
         createdAt: existing?.createdAt ?? Date.now(),
         updatedAt: Date.now(),
       };
@@ -263,6 +292,7 @@ export function RulesView({
         const classified = await requestClassifyKeywordsVisual(keywords);
         resolvedModalities.visual = classified.anyVisual;
       }
+      const visualAutoDisabled = !visualManualOverrideRef.current && !resolvedModalities.visual;
       const created = createNewRule({
         name: resolvedName,
         type: draft.type,
@@ -271,6 +301,7 @@ export function RulesView({
         glowColor: draft.glowColor,
         surfaces: resolvedSurfaces,
         modalities: resolvedModalities,
+        visualAutoDisabled,
       });
       await addRuleAtomic(created);
     }
@@ -402,6 +433,7 @@ export function RulesView({
     return () => window.clearTimeout(timer);
   }, [
     draft.modalities.text,
+    draft.modalities.channel,
     draft.modalities.category,
     draft.modalities.description,
     draft.modalities.visual,
@@ -423,11 +455,13 @@ export function RulesView({
             threshold: DEFAULT_RULE_THRESHOLD,
             modalities: {
               text: true,
+              channel: true,
               category: true,
               description: true,
               visual: false,
               captions: true,
             },
+            visualAutoDisabled: true,
           })
         : createNewRule({
             name: t('rules.exampleMusicName'),
@@ -437,11 +471,13 @@ export function RulesView({
             glowColor: '#38bdf8',
             modalities: {
               text: true,
+              channel: true,
               category: true,
               description: true,
               visual: false,
               captions: true,
             },
+            visualAutoDisabled: true,
           });
     const duplicate = findDuplicateRule(rules, {
       type: rule.type,
@@ -463,6 +499,15 @@ export function RulesView({
   };
 
   const activePresetKey = getSensitivityPresetKey(draft.threshold);
+
+  const parsedDraftKeywords = parseRuleKeywordsInput(draft.keywordsText);
+  const existingDraftRule = draft.id ? rules.find((r) => r.id === draft.id) : undefined;
+  const draftPrecedenceConflict = findOppositeTypeKeywordConflict(rules, {
+    id: draft.id,
+    type: draft.type,
+    keywords: parsedDraftKeywords,
+    enabled: existingDraftRule?.enabled ?? true,
+  });
 
   const trimmedDraftKeywords = draft.keywordsText.trim();
   const draftKeywordPreview =
@@ -773,7 +818,20 @@ export function RulesView({
                         }))
                       }
                     />
-                    {t('source.titleAndChannel')}
+                    {t('source.videoTitle')}
+                  </label>
+                  <label className="checkbox-item">
+                    <input
+                      type="checkbox"
+                      checked={draft.modalities.channel}
+                      onChange={(e) =>
+                        setDraft((prev) => ({
+                          ...prev,
+                          modalities: { ...prev.modalities, channel: e.target.checked },
+                        }))
+                      }
+                    />
+                    {t('source.channelName')}
                   </label>
                   <label
                     className="checkbox-item"
@@ -822,6 +880,7 @@ export function RulesView({
                         setDraft((prev) => ({
                           ...prev,
                           modalities: { ...prev.modalities, visual: checked },
+                          visualAutoDisabled: false,
                         }));
                       }}
                     />
@@ -876,6 +935,24 @@ export function RulesView({
                 <UiIcon name="pencil" size={12} />
                 <span>{t('rules.editor.editExisting')}</span>
               </button>
+            </div>
+          )}
+
+          {draftPrecedenceConflict && (
+            <div className="banner banner-warn rule-conflict-banner" role="status">
+              <UiIcon name="alert-triangle" size={14} />
+              <span>
+                {t('rule.conflict.hidePrecedence', {
+                  keywords: formatConflictKeywords(draftPrecedenceConflict.sharedKeywords),
+                })}
+              </span>
+            </div>
+          )}
+
+          {!draft.modalities.visual && draft.visualAutoDisabled && (
+            <div className="banner banner-soft rule-visual-auto-banner" role="status">
+              <UiIcon name="image" size={14} />
+              <span>{t('rule.visualAutoDisabled')}</span>
             </div>
           )}
 
@@ -985,6 +1062,7 @@ export function RulesView({
                 {(
                   [
                     ['text', t('source.title.label')],
+                    ['channel', t('source.channel.label')],
                     ['category', t('source.category.label')],
                     ['description', t('source.description.label')],
                     ['visual', t('source.visual.label')],
@@ -1181,6 +1259,7 @@ export function RulesView({
                             score: testResult.titleScore,
                             detail: testResult.titleModality ?? t('rules.sandbox.detail.noMatch'),
                             emptyLabel:
+                              testResult.titleModality === 'Title unchecked' ||
                               testResult.titleModality === 'Title & Channel unchecked'
                                 ? t('rules.sandbox.empty.notActive')
                                 : t('rules.sandbox.empty.notProvided'),
@@ -1190,6 +1269,7 @@ export function RulesView({
                             score: testResult.channelScore,
                             detail: testResult.channelModality ?? t('rules.sandbox.detail.noMatch'),
                             emptyLabel:
+                              testResult.channelModality === 'Channel Name unchecked' ||
                               testResult.channelModality === 'Title & Channel unchecked'
                                 ? t('rules.sandbox.empty.notActive')
                                 : t('rules.sandbox.empty.notProvided'),
@@ -1316,7 +1396,10 @@ export function RulesView({
           </div>
         ) : (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-            {rules.map((rule) => (
+            {rules.map((rule) => {
+              const precedenceConflict = findOppositeTypeKeywordConflict(rules, rule);
+              const visualAutoDisabled = isRuleVisualAutoDisabled(rule);
+              return (
               <div key={rule.id} className="rule-row" style={{ padding: '12px 14px' }}>
                 <div className="rule-row-info">
                   <div className="rule-row-title">
@@ -1350,6 +1433,7 @@ export function RulesView({
                       · {t('rules.metaModalities')}{' '}
                       {[
                         rule.modalities.text && t('source.title.label'),
+                        isChannelModalityEnabled(rule.modalities) && t('source.channel.label'),
                         rule.modalities.category !== false && t('source.category.label'),
                         rule.modalities.description !== false && t('source.description.label'),
                         rule.modalities.visual && t('source.visual.label'),
@@ -1362,6 +1446,7 @@ export function RulesView({
                     (() => {
                       const hasCustomSources =
                         !rule.modalities.text ||
+                        !isChannelModalityEnabled(rule.modalities) ||
                         rule.modalities.category === false ||
                         rule.modalities.description === false ||
                         !rule.modalities.visual ||
@@ -1369,6 +1454,7 @@ export function RulesView({
                       if (!hasCustomSources) return null;
                       const activeLabels = [
                         rule.modalities.text && t('source.title.label'),
+                        isChannelModalityEnabled(rule.modalities) && t('source.channel.label'),
                         rule.modalities.category !== false && t('source.category.label'),
                         rule.modalities.description !== false && t('source.description.label'),
                         rule.modalities.visual && t('source.visual.label'),
@@ -1405,8 +1491,25 @@ export function RulesView({
                     <span>{t('action.remove')}</span>
                   </button>
                 </div>
+                {precedenceConflict && (
+                  <div className="banner banner-warn rule-conflict-banner" role="status">
+                    <UiIcon name="alert-triangle" size={13} />
+                    <span>
+                      {t('rule.conflict.hidePrecedence', {
+                        keywords: formatConflictKeywords(precedenceConflict.sharedKeywords),
+                      })}
+                    </span>
+                  </div>
+                )}
+                {visualAutoDisabled && (
+                  <div className="banner banner-soft rule-visual-auto-banner" role="status">
+                    <UiIcon name="image" size={13} />
+                    <span>{t('rule.visualAutoDisabled')}</span>
+                  </div>
+                )}
               </div>
-            ))}
+              );
+            })}
           </div>
         )}
       </div>

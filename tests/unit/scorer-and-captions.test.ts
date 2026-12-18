@@ -5210,4 +5210,170 @@ describe('Structured YouTube Video Info (Game, Entities, Location, Chapters)', (
       resetCardCaptionCachesForTests();
     }
   });
+
+  it('evaluates Video Title (modalities.text) and Channel Name (modalities.channel) independently and preserves legacy rule fallback', () => {
+    const kwVec = l2Normalize(new Float32Array([1, 0, 0, 0, 0, 0, 0, 0]));
+    const matchingVec = l2Normalize(new Float32Array([0.96, 0.28, 0, 0, 0, 0, 0, 0]));
+    const unrelatedVec = l2Normalize(new Float32Array([0, 0, 0, 1, 0, 0, 0, 0]));
+
+    const baseRule: Rule = {
+      id: 'rule-sep-channel',
+      name: 'Woodworking',
+      type: 'filter',
+      enabled: true,
+      keywords: ['woodworking'],
+      threshold: 0.7,
+      surfaces: { feed: true, sidebar: true, shorts: true, watch: false },
+      modalities: {
+        text: false,
+        channel: true,
+        category: false,
+        description: false,
+        visual: false,
+        captions: false,
+      },
+      glowColor: '#38bdf8',
+      createdAt: 1,
+      updatedAt: 1,
+    };
+    const embeddings = new Map([
+      [baseRule.id, { textVectors: [kwVec], visualVectors: [] }],
+    ]);
+
+    // 1. Channel ON, Title OFF: deterministic title hit is ignored; deterministic channel hit matches
+    const detChannelOnlyOnTitle = evaluateRulesHybrid({
+      videoId: 'vid-ch-1',
+      surface: 'feed',
+      ruleSetHash: 'h-ch-1',
+      combinedText: 'Woodworking basics — Culinary Lab',
+      titleText: 'Woodworking basics',
+      channelText: 'Culinary Lab',
+      rules: [baseRule],
+      ruleEmbeddingsMap: embeddings,
+      inferenceMs: 1,
+      fromCache: false,
+    });
+    expect(detChannelOnlyOnTitle.topFilter).toBeNull();
+
+    const detChannelOnlyOnChannel = evaluateRulesHybrid({
+      videoId: 'vid-ch-2',
+      surface: 'feed',
+      ruleSetHash: 'h-ch-2',
+      combinedText: 'Kitchen tour — Woodworking Daily',
+      titleText: 'Kitchen tour',
+      channelText: 'Woodworking Daily',
+      rules: [baseRule],
+      ruleEmbeddingsMap: embeddings,
+      inferenceMs: 1,
+      fromCache: false,
+    });
+    expect(detChannelOnlyOnChannel.topFilter?.matchSource).toBe('channel');
+
+    // 2. Channel ON, Title OFF: semantic title embedding is ignored; semantic channel embedding matches
+    const semChannelOnly = evaluateRulesHybrid({
+      videoId: 'vid-ch-3',
+      surface: 'feed',
+      ruleSetHash: 'h-ch-3',
+      combinedText: 'Unrelated topic — Maker Studio',
+      titleText: 'Unrelated topic',
+      channelText: 'Maker Studio',
+      textEmbedding: matchingVec,
+      channelEmbedding: unrelatedVec,
+      rules: [baseRule],
+      ruleEmbeddingsMap: embeddings,
+      inferenceMs: 1,
+      fromCache: false,
+    });
+    expect(semChannelOnly.topFilter).toBeNull();
+
+    const semChannelHit = evaluateRulesHybrid({
+      videoId: 'vid-ch-4',
+      surface: 'feed',
+      ruleSetHash: 'h-ch-4',
+      combinedText: 'Unrelated topic — Carpenter Guild',
+      titleText: 'Unrelated topic',
+      channelText: 'Carpenter Guild',
+      textEmbedding: unrelatedVec,
+      channelEmbedding: matchingVec,
+      rules: [baseRule],
+      ruleEmbeddingsMap: embeddings,
+      inferenceMs: 1,
+      fromCache: false,
+    });
+    expect(semChannelHit.topFilter?.matchSource).toBe('channel_semantic');
+
+    // 3. Title ON, Channel OFF: deterministic & semantic channel hits are ignored; title hits match
+    const titleOnlyRule: Rule = {
+      ...baseRule,
+      modalities: { ...baseRule.modalities, text: true, channel: false },
+    };
+    const titleOnlyChanBlocked = evaluateRulesHybrid({
+      videoId: 'vid-ch-5',
+      surface: 'feed',
+      ruleSetHash: 'h-ch-5',
+      combinedText: 'Daily Vlog — Woodworking Daily',
+      titleText: 'Daily Vlog',
+      channelText: 'Woodworking Daily',
+      textEmbedding: unrelatedVec,
+      channelEmbedding: matchingVec,
+      rules: [titleOnlyRule],
+      ruleEmbeddingsMap: embeddings,
+      inferenceMs: 1,
+      fromCache: false,
+    });
+    expect(titleOnlyChanBlocked.topFilter).toBeNull();
+
+    const titleOnlyHit = evaluateRulesHybrid({
+      videoId: 'vid-ch-6',
+      surface: 'feed',
+      ruleSetHash: 'h-ch-6',
+      combinedText: 'Cabinet joinery — Daily Vlog',
+      titleText: 'Cabinet joinery',
+      channelText: 'Daily Vlog',
+      textEmbedding: matchingVec,
+      channelEmbedding: unrelatedVec,
+      rules: [titleOnlyRule],
+      ruleEmbeddingsMap: embeddings,
+      inferenceMs: 1,
+      fromCache: false,
+    });
+    expect(titleOnlyHit.topFilter?.matchSource).toBe('title_semantic');
+
+    // 4. Legacy rule omitting `channel` inherits `text`
+    const legacyTextTrue: Rule = {
+      ...baseRule,
+      modalities: { text: true, category: false, description: false, visual: false, captions: false },
+    };
+    const legacyTrueRes = evaluateRulesHybrid({
+      videoId: 'vid-ch-7',
+      surface: 'feed',
+      ruleSetHash: 'h-ch-7',
+      combinedText: 'Vlog — Woodworking Daily',
+      titleText: 'Vlog',
+      channelText: 'Woodworking Daily',
+      rules: [legacyTextTrue],
+      ruleEmbeddingsMap: embeddings,
+      inferenceMs: 1,
+      fromCache: false,
+    });
+    expect(legacyTrueRes.topFilter?.matchSource).toBe('channel');
+
+    const legacyTextFalse: Rule = {
+      ...baseRule,
+      modalities: { text: false, category: false, description: false, visual: false, captions: false },
+    };
+    const legacyFalseRes = evaluateRulesHybrid({
+      videoId: 'vid-ch-8',
+      surface: 'feed',
+      ruleSetHash: 'h-ch-8',
+      combinedText: 'Vlog — Woodworking Daily',
+      titleText: 'Vlog',
+      channelText: 'Woodworking Daily',
+      rules: [legacyTextFalse],
+      ruleEmbeddingsMap: embeddings,
+      inferenceMs: 1,
+      fromCache: false,
+    });
+    expect(legacyFalseRes.topFilter).toBeNull();
+  });
 });

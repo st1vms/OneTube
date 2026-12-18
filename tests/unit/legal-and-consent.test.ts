@@ -356,5 +356,17 @@ describe('First-Run Disclosure, Consent Gate & Legal Compliance', () => {
     expect(cwsDoc).toContain('declarativeNetRequestWithHostAccess');
     expect(cwsDoc).toContain('209 to 796 MB');
     expect(cwsDoc).toContain('Origin');
+
+    // Unified Hide Sponsored Videos disclosures aligned across Policy, Terms, CWS kit, and README
+    const privacyPolicy = fs.readFileSync(path.resolve('PRIVACY_POLICY.md'), 'utf8');
+    const termsOfUse = fs.readFileSync(path.resolve('TERMS_OF_USE.md'), 'utf8');
+    for (const doc of [privacyPolicy, termsOfUse, cwsDoc, readme]) {
+      expect(doc).toContain('Hide Sponsored Videos');
+      expect(doc).not.toContain('Hide Ads in Shorts');
+    }
+    expect(termsOfUse).toContain('Shorts, Feeds');
+    expect(termsOfUse).toContain('Search results');
+    expect(termsOfUse).toContain('Watch Up Next sidebar');
+    expect(termsOfUse).toContain('does not block network requests');
   });
 });

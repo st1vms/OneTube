@@ -9,7 +9,15 @@ import {
   SANDBOX_TIMEOUT_DEFAULT_MS,
   SANDBOX_TIMEOUT_WASM_MS,
 } from '../../src/shared/sandbox';
-import { createNewRule, findDuplicateRule, normalizeRuleKeywordsKey } from '../../src/shared/storage';
+import {
+  computeRuleSetHash,
+  createNewRule,
+  findDuplicateRule,
+  findOppositeTypeKeywordConflict,
+  formatConflictKeywords,
+  normalizeRuleKeywordsKey,
+} from '../../src/shared/storage';
+import { isChannelModalityEnabled } from '../../src/shared/types';
 
 describe('Sandbox Helpers & Duplicate Topic Guards', () => {
   it('uses an extended 120s sandbox timeout on CPU/WASM and state-aware timeout messages', () => {
@@ -56,6 +64,30 @@ describe('Sandbox Helpers & Duplicate Topic Guards', () => {
         false
       )
     ).toBe(true);
+    expect(
+      hasAnyActiveRuleModality(
+        { text: false, channel: true, category: false, description: false, visual: false, captions: false },
+        false
+      )
+    ).toBe(true);
+    expect(
+      hasAnyActiveRuleModality(
+        { text: false, channel: false, category: false, description: false, visual: false, captions: false },
+        false
+      )
+    ).toBe(false);
+    expect(isChannelModalityEnabled({ text: true, visual: true, captions: true })).toBe(true);
+    expect(isChannelModalityEnabled({ text: false, visual: true, captions: true })).toBe(false);
+    expect(isChannelModalityEnabled({ text: false, channel: true, visual: true, captions: true })).toBe(true);
+
+    const chOn = createNewRule({
+      name: 'Ch',
+      type: 'filter',
+      keywords: ['creator'],
+      modalities: { text: false, channel: true, category: false, description: false, visual: false, captions: false },
+    });
+    const chOff = { ...chOn, modalities: { ...chOn.modalities, channel: false } };
+    expect(computeRuleSetHash([chOn])).not.toBe(computeRuleSetHash([chOff]));
   });
 
   it('computes stable deterministic fingerprints for sandbox embedding cache keys', () => {
@@ -106,6 +138,82 @@ describe('Sandbox Helpers & Duplicate Topic Guards', () => {
         keywords: ['exam', 'study tips'],
       })
     ).toBeNull();
+  });
+
+  it('detects opposite-type keyword conflicts (Hide vs Highlight) while respecting enabled state and self-edits', () => {
+    const activeHide = createNewRule({
+      name: 'Spoilers',
+      type: 'filter',
+      keywords: ['spoiler', 'Ending Explained', 'leaks'],
+    });
+    const disabledHide = createNewRule({
+      name: 'Disabled Hide',
+      type: 'filter',
+      enabled: false,
+      keywords: ['dormant'],
+    });
+    const activeHighlight = createNewRule({
+      name: 'Jazz',
+      type: 'highlighter',
+      keywords: ['jazz', 'spoiler'],
+    });
+
+    // Partial overlap across Hide vs Highlight is detected case-insensitively and preserves candidate casing
+    const highlightDraftConflict = findOppositeTypeKeywordConflict([activeHide, disabledHide], {
+      type: 'highlighter',
+      keywords: ['  ending explained  ', 'music'],
+    });
+    expect(highlightDraftConflict).not.toBeNull();
+    expect(highlightDraftConflict!.conflictingRules).toEqual([activeHide]);
+    expect(highlightDraftConflict!.sharedKeywords).toEqual(['ending explained']);
+
+    // Same-type rule is ignored
+    expect(
+      findOppositeTypeKeywordConflict([activeHide], {
+        type: 'filter',
+        keywords: ['spoiler'],
+      })
+    ).toBeNull();
+
+    // Self-ID is excluded during edits
+    expect(
+      findOppositeTypeKeywordConflict([activeHide], {
+        id: activeHide.id,
+        type: 'highlighter',
+        keywords: ['spoiler'],
+      })
+    ).toBeNull();
+
+    // Disabled rules are ignored by default (onlyEnabled: true) but surfaced when onlyEnabled: false
+    expect(
+      findOppositeTypeKeywordConflict([disabledHide], {
+        type: 'highlighter',
+        keywords: ['dormant'],
+      })
+    ).toBeNull();
+    expect(
+      findOppositeTypeKeywordConflict(
+        [disabledHide],
+        {
+          type: 'highlighter',
+          keywords: ['dormant'],
+        },
+        { onlyEnabled: false }
+      )?.sharedKeywords
+    ).toEqual(['dormant']);
+
+    // Disabled candidate returns null when onlyEnabled: true
+    expect(
+      findOppositeTypeKeywordConflict([activeHighlight], {
+        type: 'filter',
+        enabled: false,
+        keywords: ['spoiler'],
+      })
+    ).toBeNull();
+
+    // Formats up to 3 shared keywords cleanly and truncates longer lists with an ellipsis
+    expect(formatConflictKeywords(['alpha', 'beta', 'gamma'])).toBe('alpha, beta, gamma');
+    expect(formatConflictKeywords(['alpha', 'beta', 'gamma', 'delta'])).toBe('alpha, beta, gamma…');
   });
 
   it('invalidates cached fetch_blocked sandbox bundles after watch capture or 15s TTL while keeping fetched bundles cached', () => {

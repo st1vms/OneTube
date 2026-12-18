@@ -66,7 +66,7 @@ export const DASHBOARD_TAB_GUIDES: Record<DashboardTabKey, TabGuideSpec> = {
           },
           {
             label: 'Hide + Highlight conflicts',
-            text: 'Safety wins: a video or Short matching both is never placed in the Highlighted Shelf (or Highlighted Shorts queue) and stays masked in its original position. If an already-highlighted video later matches a Hide rule, it is removed from the Highlighted Shelf and returned to where it was, masked in place (click "Reveal anyway" to inspect it there).',
+            text: 'Safety wins: a video or Short matching both is never placed in the Highlighted Shelf (or Highlighted Shorts queue) and stays masked in its original position. If an already-highlighted video later matches a Hide rule, it is removed from the Highlighted Shelf and returned to where it was, masked in place (click "Reveal anyway" to inspect it there). When active Hide and Highlight topics share the same keyword(s), a small warning banner appears in the topic editor and on the conflicting topic cards reminding you that the Hide rule takes precedence.',
           },
         ],
       },
@@ -107,8 +107,12 @@ export const DASHBOARD_TAB_GUIDES: Record<DashboardTabKey, TabGuideSpec> = {
             text: 'Videos and Shorts are checked from top to bottom in the order you see them on screen (and re-prioritized live as you scroll). Direct keyword, channel, category, and 18+ matches apply instantaneously on the page while deeper Smart AI, description, thumbnail, and caption checks finish visible items before off-screen cards.',
           },
           {
-            label: 'Title & Channel',
-            text: 'Primary signal across regular videos, Mix playlists, music videos, live streams, and Shorts. Shorts title matching binds to each video ID\'s authoritative metadata (preventing recycled reel titles from leaking across Shorts), while Title & Channel AI guards short acronyms and creator handles (like "*Tube" nicknames or slang tags) so unrelated titles do not misfire.',
+            label: 'Video Title',
+            text: 'Primary signal across regular videos, Mix playlists, music videos, live streams, and Shorts. Shorts title matching binds to each video ID\'s authoritative metadata (preventing recycled reel titles from leaking across Shorts), and can be toggled independently of Channel Name.',
+          },
+          {
+            label: 'Channel Name',
+            text: 'Matches creator names and handles independently of video titles—ideal for hiding or highlighting specific channels without matching unrelated titles, or turning Channel Name off when a creator\'s name collides with your topic. Semantic AI also guards short acronyms and creator handles (like "*Tube" nicknames or slang tags) so unrelated channels do not misfire.',
           },
           {
             label: 'YouTube Category',
@@ -120,7 +124,7 @@ export const DASHBOARD_TAB_GUIDES: Record<DashboardTabKey, TabGuideSpec> = {
           },
           {
             label: 'Thumbnails & Video Frames',
-            text: 'Requires a Visual Smart AI pack (Recommended or High Precision). When Smart AI is off, set to Text Only, or a visual model pack is not enabled yet, the Thumbnails source button and checkbox are disabled with a hover tooltip reminding you to enable a visual Smart AI model (while preserving your saved rule setting if you enable vision later). When active, scans the cover thumbnail and mid-video keyframes on cards (plus live sampled frames on /watch); when adding a new topic, the AI checks whether any keyword is visual and auto-toggles Thumbnails accordingly.',
+            text: 'Requires a Visual Smart AI pack (Recommended or High Precision). When Smart AI is off, set to Text Only, or a visual model pack is not enabled yet, the Thumbnails source button and checkbox are disabled with a hover tooltip reminding you to enable a visual Smart AI model (while preserving your saved rule setting if you enable vision later). When active, scans the cover thumbnail and mid-video keyframes on cards (plus live sampled frames on /watch); when adding a new topic, the AI checks whether any keyword is visual and auto-toggles Thumbnails accordingly. When a topic has non-visual keywords only and Thumbnails is auto-disabled, a small banner appears on the topic editor and topic card in both the Dashboard and Popup.',
           },
           {
             label: 'Captions & Transcript',
@@ -137,7 +141,7 @@ export const DASHBOARD_TAB_GUIDES: Record<DashboardTabKey, TabGuideSpec> = {
         items: [
           {
             label: 'Built-in Rules selector',
-            text: 'Open the dedicated Built-in Rules tab in the left sidebar (or switch to the Built-in Rules tab in the toolbar popup) to toggle maintained presets like Hide Ads in Shorts and Hide NSFW Content without cluttering My Topics.',
+            text: 'Open the dedicated Built-in Rules tab in the left sidebar (or switch to the Built-in Rules tab in the toolbar popup) to toggle maintained presets like Hide Sponsored Videos and Hide NSFW Content without cluttering My Topics.',
           },
           {
             label: 'Mix, Music & Live cards',
@@ -159,7 +163,7 @@ export const DASHBOARD_TAB_GUIDES: Record<DashboardTabKey, TabGuideSpec> = {
           },
           {
             label: 'Per-rule modalities & surfaces',
-            text: 'Toggle individual sources (Title, Category, Desc/Tags, Thumbnails, Captions) directly in the Popup or Dashboard before or after creating any rule, or edit any saved rule in place in the Popup (or in the Dashboard) to restrict target YouTube surfaces.',
+            text: 'Toggle individual sources (Title, Channel, Category, Desc/Tags, Thumbnails, Captions) directly in the Popup or Dashboard before or after creating any rule, or edit any saved rule in place in the Popup (or in the Dashboard) to restrict target YouTube surfaces.',
           },
           {
             label: 'Exact threshold & backups',
@@ -199,18 +203,18 @@ export const DASHBOARD_TAB_GUIDES: Record<DashboardTabKey, TabGuideSpec> = {
       },
       {
         id: 'builtin-hide-shorts-ads',
-        title: 'Hide Ads in Shorts',
+        title: 'Hide Sponsored Videos',
         badge: 'Zero AI',
         badgeTone: 'success',
         defaultOpen: true,
         items: [
           {
             label: 'Overlay & pause only',
-            text: 'Does not block ad network requests or bypass YouTube ad delivery. Detects Sponsored / Ad reels on /shorts directly from page structure with zero AI overhead.',
+            text: 'Does not block ad network requests, alter video player ad playback, or bypass YouTube ad delivery. Detects Sponsored / Ad cards and Shorts directly from page structure across Shorts, Feeds, Search results, and Watch Up Next with zero AI overhead.',
           },
           {
             label: 'Mute, pause & dismissible mask',
-            text: 'Locally pauses, mutes, and covers sponsored Shorts with a dismissible mask overlay (with Reveal anyway) as you scroll, and cleans up immediately if YouTube recycles the DOM slot into an organic Short.',
+            text: 'Locally masks sponsored video cards across Home, Subscriptions, Explore, Search, and Up Next (with Reveal anyway), pauses, mutes, and covers sponsored Shorts (with Reveal / Continue) as you scroll, and cleans up immediately if YouTube recycles a DOM slot into an organic video or Short.',
           },
         ],
       },

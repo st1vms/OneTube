@@ -3,8 +3,8 @@ import { computeRuleSetHash } from './storage';
 import {
   NSFW_RULE_ID,
   NSFW_RULE_NAME,
-  SHORTS_AD_RULE_ID,
-  SHORTS_AD_RULE_NAME,
+  SPONSORED_RULE_ID,
+  SPONSORED_RULE_NAME,
   type ExtensionSettings,
   type Rule,
   type RuleType,
@@ -51,19 +51,19 @@ export function getLocalizedBuiltInRules(
   t: TranslateFn
 ): readonly LocalizedBuiltInRuleDefinition[] {
   return BUILT_IN_RULES.map((def) => {
-    const isShortsAd = def.id === SHORTS_AD_RULE_ID;
+    const isSponsoredRule = def.id === SPONSORED_RULE_ID;
     return {
       ...def,
-      localizedName: t(isShortsAd ? 'builtin.hideShortsAds.name' : 'builtin.hideNsfw.name'),
-      localizedPopupSurfaceLabel: t(isShortsAd ? 'surface.shorts' : 'surface.all'),
+      localizedName: t(isSponsoredRule ? 'builtin.hideShortsAds.name' : 'builtin.hideNsfw.name'),
+      localizedPopupSurfaceLabel: t(isSponsoredRule ? 'surface.cardsAndShorts' : 'surface.all'),
       localizedEngineBadgeLabel: t(
-        isShortsAd ? 'builtin.hideShortsAds.engineBadge' : 'builtin.hideNsfw.engineBadge'
+        isSponsoredRule ? 'builtin.hideShortsAds.engineBadge' : 'builtin.hideNsfw.engineBadge'
       ),
       localizedShortDescription: t(
-        isShortsAd ? 'builtin.hideShortsAds.shortDesc' : 'builtin.hideNsfw.shortDesc'
+        isSponsoredRule ? 'builtin.hideShortsAds.shortDesc' : 'builtin.hideNsfw.shortDesc'
       ),
       localizedDescription: t(
-        isShortsAd ? 'builtin.hideShortsAds.desc' : 'builtin.hideNsfw.desc'
+        isSponsoredRule ? 'builtin.hideShortsAds.desc' : 'builtin.hideNsfw.desc'
       ),
     };
   });
@@ -79,18 +79,18 @@ export const BUILT_IN_RULE_CATEGORIES: ReadonlyArray<{
 
 export const BUILT_IN_RULES: readonly BuiltInRuleDefinition[] = [
   {
-    id: SHORTS_AD_RULE_ID,
+    id: SPONSORED_RULE_ID,
     settingKey: 'hideShortsAds',
-    name: SHORTS_AD_RULE_NAME,
+    name: SPONSORED_RULE_NAME,
     type: 'filter',
     category: 'ads',
     engineKind: 'structural',
-    surfaces: ['shorts'],
-    popupSurfaceLabel: 'Shorts',
+    surfaces: ['feed', 'sidebar', 'shorts'],
+    popupSurfaceLabel: 'Cards & Shorts',
     engineBadgeLabel: 'Zero AI',
-    shortDescription: 'Pause, mute & overlay Sponsored Shorts',
+    shortDescription: 'Mask Sponsored cards & pause/mute Sponsored Shorts',
     description:
-      'Does not block ad network requests. Locally detects Sponsored Shorts in the page and pauses, mutes, and covers them with a dismissible mask overlay (with Reveal anyway) using zero AI overhead.',
+      'Does not block ad network requests or alter video player ad playback. Locally detects Sponsored videos across Feeds, Search results, and Watch Up Next (covering them with a dismissible mask overlay) and pauses, mutes, and masks Sponsored Shorts using zero AI overhead.',
   },
   {
     id: NSFW_RULE_ID,
@@ -242,6 +242,7 @@ export function createNsfwBuiltInRule(): Rule {
     },
     modalities: {
       text: true,
+      channel: true,
       category: false,
       description: true,
       visual: true,
