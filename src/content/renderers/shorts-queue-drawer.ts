@@ -403,6 +403,10 @@ export class ShortsQueueDrawerView {
     }
 
     if (!drawerOpen || !this.listEl) {
+      if (!drawerOpen && this.listEl && this.listEl.childElementCount > 0) {
+        this.listEl.replaceChildren();
+        this.lastRenderSig = '';
+      }
       return;
     }
 

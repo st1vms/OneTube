@@ -20,7 +20,9 @@ import {
   mainWorldState,
   MAX_AUTHORITATIVE_SHORTS_IDS,
   MAX_CACHED_SEQUENCE_BATCHES,
+  MAX_CACHED_WATCH_CAPTIONS,
   postToIsolated,
+  setBoundedMainWorldEntry,
   SKIP_POLYMER_REEL_KEY_RE,
   VALID_YT_VIDEO_ID_RE,
   type RawPlayerResponse,
@@ -354,7 +356,12 @@ export function inspectNextData(
 
   const params = findTranscriptParamsDeep(data);
   if (params) {
-    mainWorldState.transcriptParamsByVideoId.set(videoId, params);
+    setBoundedMainWorldEntry(
+      mainWorldState.transcriptParamsByVideoId,
+      videoId,
+      params,
+      MAX_CACHED_WATCH_CAPTIONS
+    );
   }
 
   const effectiveTitle =
@@ -437,7 +444,12 @@ export function inspectPlayerResponse(resp: unknown): void {
   const tracks = normalizeTracks(rawTracks);
   if (tracks.length === 0) return;
 
-  mainWorldState.tracksByVideoId.set(videoId, tracks);
+  setBoundedMainWorldEntry(
+    mainWorldState.tracksByVideoId,
+    videoId,
+    tracks,
+    MAX_CACHED_WATCH_CAPTIONS
+  );
   postToIsolated({
     channel: MAIN_WORLD_CHANNEL,
     type: 'CAPTION_TRACKS',

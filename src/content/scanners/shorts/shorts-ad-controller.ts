@@ -563,6 +563,10 @@ export class ShortsAdController {
     this.hooks.onPageStatsChanged?.();
 
     if (!this.reportedAdKeys.has(adId)) {
+      if (this.reportedAdKeys.size >= 300) {
+        const oldest = this.reportedAdKeys.values().next().value;
+        if (oldest) this.reportedAdKeys.delete(oldest);
+      }
       this.reportedAdKeys.add(adId);
       const reason =
         this.getReelAdReason(reel, liveOwnId ?? this.hooks.resolveReelVideoId(reel)) ??
@@ -637,6 +641,31 @@ export class ShortsAdController {
       if (this.isReelAd(reel, liveOwnId)) {
         this.applyShortsAdBlock(reel, liveOwnId);
       }
+    }
+  }
+
+  /**
+   * Releases references to detached Shorts ad reel DOM nodes so recycled reels can be garbage-collected.
+   */
+  public pruneDisconnectedReels(onPruned?: (el: HTMLElement) => void): void {
+    for (const reel of [...this.maskedAdReels]) {
+      if (!reel.isConnected) {
+        onPruned?.(reel);
+        this.maskedAdReels.delete(reel);
+      }
+    }
+    if (this.lastObservedPlayerHostReel && !this.lastObservedPlayerHostReel.isConnected) {
+      this.lastObservedPlayerHostReel = null;
+    }
+    if (this.playerAdStateOwnerReel && !this.playerAdStateOwnerReel.isConnected) {
+      this.playerAdStateOwnerReel = null;
+      this.playerAdStateOwnerVideoId = null;
+    }
+    if (this.lastRevealedAdReel && !this.lastRevealedAdReel.isConnected) {
+      this.lastRevealedAdReel = null;
+    }
+    if (this.lastAdReelElement && !this.lastAdReelElement.isConnected) {
+      this.lastAdReelElement = null;
     }
   }
 }

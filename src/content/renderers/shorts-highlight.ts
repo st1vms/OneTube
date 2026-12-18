@@ -16,6 +16,7 @@ export type { QueuedHighlightedShort, ShortsTimelineRelation };
 
 const VALID_SHORT_ID_RE = /^[a-zA-Z0-9_-]{11}$/;
 const MAX_TIMELINE_IDS = 300;
+const MAX_QUEUED_HIGHLIGHTED_SHORTS = 100;
 
 export interface ShortsHighlightNavHint {
   expectedHops?: number;
@@ -274,6 +275,7 @@ export class ShortsHighlightQueueController {
       addedOrder: prev ? prev.addedOrder : this.nextAddedOrder++,
     });
 
+    this.pruneHighlightedItemsIfNeeded();
     this.render();
   }
 
@@ -480,6 +482,27 @@ export class ShortsHighlightQueueController {
     this.clear();
   }
 
+  private pruneHighlightedItemsIfNeeded(): void {
+    if (this.items.size <= MAX_QUEUED_HIGHLIGHTED_SHORTS) return;
+    // Evict oldest passed highlighted items first so upcoming & playing Shorts stay intact
+    const ordered = this.getOrderedItems();
+    for (const item of ordered) {
+      if (this.items.size <= MAX_QUEUED_HIGHLIGHTED_SHORTS) break;
+      if (item.videoId === this.activeVideoId) continue;
+      if (this.getItemRelation(item.videoId) === 'passed') {
+        this.items.delete(item.videoId);
+      }
+    }
+    if (this.items.size > MAX_QUEUED_HIGHLIGHTED_SHORTS) {
+      for (const item of ordered) {
+        if (this.items.size <= MAX_QUEUED_HIGHLIGHTED_SHORTS) break;
+        if (item.videoId === this.activeVideoId) continue;
+        this.items.delete(item.videoId);
+      }
+    }
+    this.pruneTimelineIfNeeded();
+  }
+
   private pruneTimelineIfNeeded(): void {
     if (this.timelineIds.length <= MAX_TIMELINE_IDS) return;
     let i = 0;
@@ -490,6 +513,13 @@ export class ShortsHighlightQueueController {
       } else {
         i++;
       }
+    }
+    // Hard safety cap if highlighted items alone exceed timeline window
+    while (this.timelineIds.length > MAX_TIMELINE_IDS) {
+      const evictIdx = this.timelineIds.findIndex((id) => id !== this.activeVideoId);
+      if (evictIdx === -1) break;
+      const [evictedId] = this.timelineIds.splice(evictIdx, 1);
+      this.items.delete(evictedId);
     }
   }
 

@@ -37,6 +37,7 @@ import {
   makeSwCardKey,
   MAX_SETTLED_CARD_TRACK,
   resetTabStats,
+  setSwWatchCaptionsCache,
   swState,
   updateVideoMetaIndex,
   type QueuedPass2Item,
@@ -355,10 +356,7 @@ export async function handleContentMessage(
     case 'WATCH_CONTEXT': {
       if (msg.context) {
         swState.activeWatchContexts.set(tabId, msg.context);
-        swState.videoMetaIndex.set(msg.context.videoId, {
-          title: msg.context.title,
-          channelName: msg.context.channelName,
-        });
+        updateVideoMetaIndex(msg.context.videoId, msg.context.title, msg.context.channelName);
       } else {
         swState.activeWatchContexts.delete(tabId);
       }
@@ -373,7 +371,7 @@ export async function handleContentMessage(
     case 'WATCH_CAPTIONS_TRACKS': {
       const existing = swState.watchCaptionsCache.get(msg.videoId) ?? {};
       existing.tracks = msg.tracks;
-      swState.watchCaptionsCache.set(msg.videoId, existing);
+      setSwWatchCaptionsCache(msg.videoId, existing);
       await dispatchCachedWatchCaptions(tabId, msg.videoId);
       break;
     }
@@ -382,7 +380,7 @@ export async function handleContentMessage(
       const existing = swState.watchCaptionsCache.get(msg.videoId) ?? {};
       existing.rawPayload = msg.rawPayload;
       existing.format = msg.format;
-      swState.watchCaptionsCache.set(msg.videoId, existing);
+      setSwWatchCaptionsCache(msg.videoId, existing);
       swState.sandboxVideoBundleCache.delete(msg.videoId);
       await dispatchCachedWatchCaptions(tabId, msg.videoId);
       break;
@@ -391,7 +389,7 @@ export async function handleContentMessage(
     case 'WATCH_CAPTIONS_CUES': {
       const existing = swState.watchCaptionsCache.get(msg.videoId) ?? {};
       existing.cues = msg.cues;
-      swState.watchCaptionsCache.set(msg.videoId, existing);
+      setSwWatchCaptionsCache(msg.videoId, existing);
       swState.sandboxVideoBundleCache.delete(msg.videoId);
       await dispatchCachedWatchCaptions(tabId, msg.videoId);
       break;

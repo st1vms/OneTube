@@ -86,6 +86,8 @@ export interface ActiveTabInfo {
 }
 
 export const MAX_SETTLED_CARD_TRACK = 2500;
+export const MAX_VIDEO_META_INDEX = 2500;
+export const MAX_WATCH_CAPTIONS_CACHE = 24;
 export const MAX_IN_FLIGHT_VISUAL_JOBS = 4;
 export const IN_FLIGHT_VISUAL_TIMEOUT_MS = 45000;
 export const MAX_IN_FLIGHT_CAPTION_JOBS = 6;
@@ -247,11 +249,27 @@ export function updateVideoMetaIndex(
     channelUrl?.includes('/@')
       ? channelUrl
       : prev?.channelUrl || channelUrl;
+  if (swState.videoMetaIndex.has(videoId)) {
+    swState.videoMetaIndex.delete(videoId);
+  } else if (swState.videoMetaIndex.size >= MAX_VIDEO_META_INDEX) {
+    const oldest = swState.videoMetaIndex.keys().next().value;
+    if (oldest) swState.videoMetaIndex.delete(oldest);
+  }
   swState.videoMetaIndex.set(videoId, {
     title: nextTitle,
     channelName: nextChannel,
     channelUrl: nextChannelUrl,
   });
+}
+
+export function setSwWatchCaptionsCache(videoId: string, entry: CachedWatchCaptions): void {
+  if (swState.watchCaptionsCache.has(videoId)) {
+    swState.watchCaptionsCache.delete(videoId);
+  } else if (swState.watchCaptionsCache.size >= MAX_WATCH_CAPTIONS_CACHE) {
+    const oldest = swState.watchCaptionsCache.keys().next().value;
+    if (oldest) swState.watchCaptionsCache.delete(oldest);
+  }
+  swState.watchCaptionsCache.set(videoId, entry);
 }
 
 export function removeCardFromPass2VisualQueue(

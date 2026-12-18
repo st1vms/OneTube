@@ -359,6 +359,10 @@ export class SponsoredCardHandler {
       this.maskedSponsoredElements.add(el);
 
       if (!this.reportedSponsoredIds.has(spId)) {
+        if (this.reportedSponsoredIds.size >= 300) {
+          const oldest = this.reportedSponsoredIds.values().next().value;
+          if (oldest) this.reportedSponsoredIds.delete(oldest);
+        }
         this.reportedSponsoredIds.add(spId);
         this.hooks.onSponsoredCardBlocked?.({
           videoId: spId,

@@ -881,6 +881,7 @@ export class PreloadedShortsScanner {
       mountRevealedBlockedShort: (reel, videoId, matchedFilters, isAd) =>
         this.mountRevealedBlockedShort(reel, videoId, matchedFilters, isAd),
       observeReelResize: (el) => this.resizeManager.observeReelResize(el),
+      unobserveReelResize: (el) => this.resizeManager.unobserveReelResize(el),
       syncActiveHighlightQueueState: () => this.sequenceTracker.syncActiveHighlightQueueState(),
       dispatchUpcomingSequenceShorts: () => this.sequenceTracker.dispatchUpcomingSequenceShorts(),
       enforcePausedOnBlockedActive: () => this.playbackGuard.enforcePausedOnBlockedActive(),
@@ -896,6 +897,7 @@ export class PreloadedShortsScanner {
   public scanNow(): void {
     if (!this.active || !this.isAnyRuleExecutionEnabled()) return;
 
+    this.adController.pruneDisconnectedReels((el) => this.resizeManager.unobserveReelResize(el));
     this.adController.syncObservedShortsPlayer();
     const reels = scanShortsReelsNow(this.buildScanContext());
     this.lastDiagSig = emitShortsScanDiagnostic({

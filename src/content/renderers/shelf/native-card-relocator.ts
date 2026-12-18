@@ -122,9 +122,21 @@ export class NativeCardRelocator {
 
     const originalParent = nativeEl.parentNode!;
     const parentShelfWrap = nativeEl.closest<HTMLElement>(PARENT_SHELF_SELECTOR);
-    const fallbackGridContents = nativeEl.closest<HTMLElement>(
+    const rawGridContents = nativeEl.closest<HTMLElement>(
       'ytd-rich-grid-renderer > #contents, ytd-section-list-renderer > #contents, #related #items, ytd-watch-next-secondary-results-renderer #items'
     );
+    // Only retain a fallback container when the card lived inside a collapsible intermediate
+    // `ytd-rich-grid-row` wrapper. When a card is a direct child of `#contents` / `#items`,
+    // detaching `anchor` means YouTube explicitly wiped/replaced the feed or sidebar children —
+    // keeping `#contents`/`#items` as a fallback would retain zombie cards in the shelf or
+    // re-append stale cards from a previous page back into the live feed/sidebar!
+    const isInsideGridRowWrapper =
+      originalParent instanceof Element &&
+      originalParent.tagName.toLowerCase() === 'ytd-rich-grid-row';
+    const fallbackGridContents =
+      isInsideGridRowWrapper && rawGridContents && rawGridContents !== originalParent
+        ? rawGridContents
+        : null;
 
     const slotEl = document.createElement('div');
     slotEl.className = 'ytai-shelf-card ytai-shelf-card--native';
@@ -189,9 +201,13 @@ export class NativeCardRelocator {
     return reloc;
   }
 
-  public restoreNativeCard(videoId: string, options?: { preserveDeduped?: boolean }): void {
+  public restoreNativeCard(
+    videoId: string,
+    options?: { preserveDeduped?: boolean; allowFallbackContainer?: boolean }
+  ): void {
     const reloc = this.relocatedByVideoId.get(videoId);
     if (!reloc) return;
+    const allowFallbackContainer = options?.allowFallbackContainer ?? true;
 
     reloc.el.removeAttribute('data-ytai-relocated');
 
@@ -212,14 +228,18 @@ export class NativeCardRelocator {
     if (stillOwnedOrConnected) {
       if (
         reloc.anchor.parentNode &&
-        (reloc.anchor.isConnected || !reloc.fallbackGridContents?.isConnected)
+        (reloc.anchor.isConnected ||
+          !allowFallbackContainer ||
+          !reloc.fallbackGridContents?.isConnected)
       ) {
-        if (hasOtherLiveElementIn(reloc.anchor.parentNode, true)) {
+        if (!reloc.anchor.isConnected) {
+          reloc.el.remove();
+        } else if (hasOtherLiveElementIn(reloc.anchor.parentNode, true)) {
           reloc.el.remove();
         } else {
           moveDomNode(reloc.anchor.parentNode, reloc.el, reloc.anchor);
         }
-      } else if (reloc.fallbackGridContents?.isConnected) {
+      } else if (allowFallbackContainer && reloc.fallbackGridContents?.isConnected) {
         if (hasOtherLiveElementIn(reloc.fallbackGridContents, false)) {
           reloc.el.remove();
         } else {
@@ -247,9 +267,9 @@ export class NativeCardRelocator {
     }
   }
 
-  public restoreAllRelocatedCards(): void {
+  public restoreAllRelocatedCards(options?: { allowFallbackContainer?: boolean }): void {
     for (const vid of [...this.relocatedByVideoId.keys()]) {
-      this.restoreNativeCard(vid);
+      this.restoreNativeCard(vid, options);
     }
   }
 

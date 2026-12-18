@@ -62,6 +62,22 @@ export const MAX_CACHED_SEQUENCE_BATCHES = 25;
 export const MAX_TRACKED_MUSIC_IDS = 2000;
 export const MAX_TRACKED_CARD_INTERACTION_META = 2000;
 export const MAX_AUTHORITATIVE_SHORTS_IDS = 600;
+export const MAX_CACHED_WATCH_CAPTIONS = 12;
+
+export function setBoundedMainWorldEntry<K, V>(
+  map: Map<K, V>,
+  key: K,
+  value: V,
+  maxSize: number
+): void {
+  if (map.has(key)) {
+    map.delete(key);
+  } else if (map.size >= maxSize) {
+    const oldest = map.keys().next().value;
+    if (oldest !== undefined) map.delete(oldest);
+  }
+  map.set(key, value);
+}
 
 export const mainWorldState = {
   bridgeActivated: false,

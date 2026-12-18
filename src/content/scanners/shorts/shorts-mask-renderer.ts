@@ -190,6 +190,12 @@ export class ShortsMaskResizeManager {
     this.resizeObserver.observe(el);
   }
 
+  public unobserveReelResize(el: Element): void {
+    if (!this.resizeObserver || !this.observedResizeEls.has(el)) return;
+    this.observedResizeEls.delete(el);
+    this.resizeObserver.unobserve(el);
+  }
+
   public stop(): void {
     if (this.resizeSyncRaf !== null && typeof window.cancelAnimationFrame === 'function') {
       window.cancelAnimationFrame(this.resizeSyncRaf);

@@ -341,7 +341,7 @@ export class HighlightShelfController {
     this.dirtyWhileCollapsed = false;
     this.previewController.stopActivePreview();
     this.previewController.clearNativeHoverPreviewClip(true);
-    this.relocator.restoreAllRelocatedCards();
+    this.relocator.restoreAllRelocatedCards({ allowFallbackContainer: false });
     const wraps = new Set<HTMLElement>();
     for (const entry of this.items.values()) {
       for (const el of entry.originalElements) {
@@ -550,7 +550,7 @@ export class HighlightShelfController {
       this.previewController.clearNativeHoverPreviewClip(true);
       hideTagTooltip();
       this.toastController.teardown();
-      this.relocator.restoreAllRelocatedCards();
+      this.relocator.restoreAllRelocatedCards({ allowFallbackContainer: false });
       if (this.shelfEl) {
         this.shelfEl.remove();
         this.shelfEl = null;

@@ -10,6 +10,8 @@ import { isClipCompatibleKeyword } from '../model-loader';
 import type { RuleEmbeddingBundle } from '../scorer';
 import { safeIdb, workerDiag, workerState } from './worker-state';
 
+const MAX_RULE_EMBEDDING_CACHE_KEYS = 64;
+
 export async function ensureRuleEmbeddings(): Promise<void> {
   if (!workerState.engine) return;
   while (workerState.ruleEmbeddingMutex) {
@@ -20,6 +22,7 @@ export async function ensureRuleEmbeddings(): Promise<void> {
     if (!activeEngine) return;
     const modelId = activeEngine.cacheModelId;
     const activeIds = new Set<string>();
+    const activeCacheKeys = new Set<string>();
     // Snapshot rules so concurrent UPDATE_RULES mid-await can't tear iteration
     const rulesSnapshot = [...workerState.currentRules];
     const needVisualRules: Array<{
@@ -50,6 +53,7 @@ export async function ensureRuleEmbeddings(): Promise<void> {
       const cacheKey = isNsfwBuiltIn
         ? `${rule.id}:${kwHash}:${modelId}:nsfw-v1`
         : `${rule.id}:${kwHash}:${modelId}:vis-v1`;
+      activeCacheKeys.add(cacheKey);
       const expectsVisual = Boolean(activeEngine.encodeVisualPrompts);
 
       const inMem = workerState.ruleEmbeddingsByCacheKey.get(cacheKey);
@@ -241,6 +245,14 @@ export async function ensureRuleEmbeddings(): Promise<void> {
     for (const key of workerState.ruleEmbeddingsMemory.keys()) {
       if (!activeIds.has(key)) {
         workerState.ruleEmbeddingsMemory.delete(key);
+      }
+    }
+    if (workerState.ruleEmbeddingsByCacheKey.size > MAX_RULE_EMBEDDING_CACHE_KEYS) {
+      for (const cacheKey of [...workerState.ruleEmbeddingsByCacheKey.keys()]) {
+        if (workerState.ruleEmbeddingsByCacheKey.size <= MAX_RULE_EMBEDDING_CACHE_KEYS) break;
+        if (!activeCacheKeys.has(cacheKey)) {
+          workerState.ruleEmbeddingsByCacheKey.delete(cacheKey);
+        }
       }
     }
   })();

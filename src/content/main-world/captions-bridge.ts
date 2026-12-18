@@ -3,7 +3,9 @@ import type { CaptionCue, CaptionTrackInfo } from '../../shared/types';
 import {
   getCurrentWatchVideoId,
   mainWorldState,
+  MAX_CACHED_WATCH_CAPTIONS,
   postToIsolated,
+  setBoundedMainWorldEntry,
   type RawCaptionTrack,
 } from './bridge-channel';
 
@@ -47,7 +49,12 @@ export function handleTimedtextBody(videoId: string | null, rawBody: string): vo
   else if (trimmed.startsWith('<')) format = 'xml';
   if (!format) return;
 
-  mainWorldState.payloadByVideoId.set(videoId, { rawPayload: trimmed, format });
+  setBoundedMainWorldEntry(
+    mainWorldState.payloadByVideoId,
+    videoId,
+    { rawPayload: trimmed, format },
+    MAX_CACHED_WATCH_CAPTIONS
+  );
   postToIsolated({
     channel: MAIN_WORLD_CHANNEL,
     type: 'CAPTION_PAYLOAD',
@@ -210,7 +217,12 @@ async function fetchTranscriptViaInnertube(videoId: string): Promise<CaptionCue[
       const json = await res.json();
       const cues = extractCuesFromTranscriptResponse(json);
       if (cues.length > 0) {
-        mainWorldState.cuesByVideoId.set(videoId, cues);
+        setBoundedMainWorldEntry(
+          mainWorldState.cuesByVideoId,
+          videoId,
+          cues,
+          MAX_CACHED_WATCH_CAPTIONS
+        );
         postToIsolated({
           channel: MAIN_WORLD_CHANNEL,
           type: 'CAPTION_CUES',

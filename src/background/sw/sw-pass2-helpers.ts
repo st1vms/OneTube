@@ -18,6 +18,7 @@ import {
   makeSwCardKey,
   MAX_SETTLED_CARD_TRACK,
   ruleAppliesToSurface,
+  setSwWatchCaptionsCache,
   swState,
   WATCH_PASSIVE_CAPTION_GRACE_MS,
   type QueuedPass2Item,
@@ -235,7 +236,7 @@ export async function dispatchCachedWatchCaptions(
             if (fallback.rawPayload) entry.rawPayload = fallback.rawPayload;
             if (fallback.format) entry.format = fallback.format;
             if (fallback.cues) entry.cues = fallback.cues;
-            swState.watchCaptionsCache.set(videoId, entry);
+            setSwWatchCaptionsCache(videoId, entry);
           }
         })().finally(() => {
           swState.watchCaptionFallbackInFlight.delete(videoId);

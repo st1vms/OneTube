@@ -110,6 +110,19 @@ export function requestMainWorldShortsNavigate(
   window.postMessage(req, window.location.origin);
 }
 
+const MAX_PENDING_WATCH_CAPTIONS = 12;
+const MAX_PRE_DISPATCHED_EARLY_SHORTS = 200;
+
+function setBoundedCacheEntry<K, V>(map: Map<K, V>, key: K, value: V, maxSize: number): void {
+  if (map.has(key)) {
+    map.delete(key);
+  } else if (map.size >= maxSize) {
+    const oldest = map.keys().next().value;
+    if (oldest !== undefined) map.delete(oldest);
+  }
+  map.set(key, value);
+}
+
 export function handleMainWorldBridgeMessage(
   event: MessageEvent,
   deps: {
@@ -134,16 +147,31 @@ export function handleMainWorldBridgeMessage(
   const { caches, feedScanner, sidebarScanner, shortsScanner, watchMonitor } = deps;
 
   if (data.type === 'CAPTION_TRACKS' && data.videoId && Array.isArray(data.tracks)) {
-    caches.pendingCaptionTracksByVideo.set(data.videoId, data.tracks);
+    setBoundedCacheEntry(
+      caches.pendingCaptionTracksByVideo,
+      data.videoId,
+      data.tracks,
+      MAX_PENDING_WATCH_CAPTIONS
+    );
     watchMonitor.onCaptionTracksReceived(data.videoId, data.tracks);
   } else if (data.type === 'CAPTION_PAYLOAD' && data.videoId && data.rawPayload && data.format) {
-    caches.pendingCaptionPayloadByVideo.set(data.videoId, {
-      rawPayload: data.rawPayload,
-      format: data.format,
-    });
+    setBoundedCacheEntry(
+      caches.pendingCaptionPayloadByVideo,
+      data.videoId,
+      {
+        rawPayload: data.rawPayload,
+        format: data.format,
+      },
+      MAX_PENDING_WATCH_CAPTIONS
+    );
     watchMonitor.onCaptionPayloadReceived(data.videoId, data.rawPayload, data.format);
   } else if (data.type === 'CAPTION_CUES' && data.videoId && Array.isArray(data.cues)) {
-    caches.pendingCaptionCuesByVideo.set(data.videoId, data.cues);
+    setBoundedCacheEntry(
+      caches.pendingCaptionCuesByVideo,
+      data.videoId,
+      data.cues,
+      MAX_PENDING_WATCH_CAPTIONS
+    );
     watchMonitor.onCaptionCuesReceived(data.videoId, data.cues);
   } else if (data.type === 'SHORTS_VIDEO_META' && data.videoId) {
     const prev = caches.pendingVideoMetaByVideo.get(data.videoId);
@@ -189,6 +217,10 @@ export function handleMainWorldBridgeMessage(
     ) {
       const urlShortMatch = /^\/shorts\/([a-zA-Z0-9_-]{11})/.exec(window.location.pathname);
       if (urlShortMatch?.[1] === data.videoId) {
+        if (caches.preDispatchedEarlyShortIds.size >= MAX_PRE_DISPATCHED_EARLY_SHORTS) {
+          const oldest = caches.preDispatchedEarlyShortIds.values().next().value;
+          if (oldest) caches.preDispatchedEarlyShortIds.delete(oldest);
+        }
         caches.preDispatchedEarlyShortIds.add(data.videoId);
         deps.sendVideoBatch([
           {

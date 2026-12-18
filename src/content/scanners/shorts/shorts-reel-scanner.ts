@@ -76,6 +76,7 @@ export interface ShortsReelScanContext {
     isAd: boolean
   ) => void;
   observeReelResize: (el: Element) => void;
+  unobserveReelResize: (el: Element) => void;
   syncActiveHighlightQueueState: () => void;
   dispatchUpcomingSequenceShorts: () => void;
   enforcePausedOnBlockedActive: () => void;
@@ -231,6 +232,20 @@ export function scanShortsReelsNow(ctx: ShortsReelScanContext): HTMLElement[] {
   const activeReel = getActiveReelElement();
   const toEvaluate: VideoCardInput[] = [];
   const domOrderedIds: string[] = [];
+
+  // Prune detached reel DOM elements so recycled/removed Shorts subtrees & overlays can be GC'd
+  // (blocked and highlighted results remain preserved in blockedResultsByVideoId / highlightQueue).
+  let prunedDisconnected = false;
+  for (const [vid, rec] of [...ctx.trackedByVideoId]) {
+    if (!rec.element.isConnected) {
+      ctx.unobserveReelResize(rec.element);
+      ctx.trackedByVideoId.delete(vid);
+      prunedDisconnected = true;
+    }
+  }
+  if (prunedDisconnected) {
+    ctx.onPageStatsChanged?.();
+  }
 
   // First pass: map unique live reel-owned videoIds (ignoring #shorts-player, lagging URL,
   // and any duplicate ID already owned by another connected reel!) and immediately sync

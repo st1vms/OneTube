@@ -47,10 +47,19 @@ export class ShortsRevealStore {
 
   public absorbRevealedAlias(videoId: string | null | undefined, ruleIds?: string[]): void {
     if (!videoId) return;
+    if (this.revealedIds.size >= 500 && !this.revealedIds.has(videoId)) {
+      const oldest = this.revealedIds.values().next().value;
+      if (oldest) this.revealedIds.delete(oldest);
+    }
     this.revealedIds.add(videoId);
     if (ruleIds) {
       for (const ruleId of ruleIds) {
-        this.revealedRuleKeys.add(`${videoId}:${ruleId}`);
+        const key = `${videoId}:${ruleId}`;
+        if (this.revealedRuleKeys.size >= 500 && !this.revealedRuleKeys.has(key)) {
+          const oldestKey = this.revealedRuleKeys.values().next().value;
+          if (oldestKey) this.revealedRuleKeys.delete(oldestKey);
+        }
+        this.revealedRuleKeys.add(key);
       }
     }
   }
