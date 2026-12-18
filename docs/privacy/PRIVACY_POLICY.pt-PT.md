@@ -41,7 +41,7 @@ O Picalu utiliza a informação descrita acima apenas para disponibilizar as fun
 
 Tudo o que o Picalu conserva é guardado no perfil do seu navegador no seu dispositivo:
 
-- chrome.storage.local: as suas regras, definições e contagens acumuladas.
+- chrome.storage.local: as suas regras, definições, contagens acumuladas e—apenas nas regras Ocultar em que ativar expressamente «Memorizar vídeos revelados»—os IDs de vídeos do YouTube revelados manualmente para essa regra (limitados por regra e apagados imediatamente ao desativar a opção ou eliminar a regra).
 - IndexedDB: embeddings em cache dos vídeos que encontrou (guardados com cada ID de vídeo até ao limite que definir, 5.000 vídeos por predefinição), regras, canais e vetores âncora iniciais integrados de IA (mantidos localmente para recarregamentos rápidos); histórico de Atividade (até ao limite que definir, 1.000 entradas por predefinição); registos de diagnóstico (até 4.000 entradas por predefinição); e dados temporários de progresso enquanto um pacote de modelos é transferido.
 - Cache Storage: ficheiros de modelos de IA transferidos.
 - localStorage: estado menor da interface, como a sua preferência de tema Claro/Escuro (`ytai_ui_theme`), preferência de idioma da interface (`ytai_ui_lang`) e se o painel de Guia está recolhido.

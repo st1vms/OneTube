@@ -145,6 +145,7 @@ function PopupAppInner({
   const quickVisualManualRef = useRef(false);
   const quickClassifySeqRef = useRef(0);
   const [quickColor, setQuickColor] = useState(DEFAULT_GLOW_PRESETS[0]);
+  const [quickRememberRevealed, setQuickRememberRevealed] = useState(false);
   const [editDraft, setEditDraft] = useState<InlineEditDraft | null>(null);
   const [draftThresholds, setDraftThresholds] = useState<Record<string, number>>({});
   const draftThresholdsRef = useRef<Record<string, number>>({});
@@ -352,6 +353,7 @@ function PopupAppInner({
         captions: rule.modalities.captions,
       },
       visualAutoDisabled: isRuleVisualAutoDisabled(rule),
+      rememberRevealed: rule.type === 'filter' && rule.rememberRevealed === true,
       glowColor: rule.glowColor || DEFAULT_GLOW_PRESETS[0],
       surfaces: {
         feed: rule.surfaces.feed,
@@ -411,6 +413,9 @@ function PopupAppInner({
       modalities: { ...editDraft.modalities },
       visualAutoDisabled:
         !editDraft.modalities.visual && editDraft.visualAutoDisabled ? true : false,
+      ...(editDraft.type === 'filter' && editDraft.rememberRevealed
+        ? { rememberRevealed: true }
+        : { rememberRevealed: undefined }),
       glowColor: editDraft.glowColor,
       surfaces: resolvedSurfaces,
       updatedAt: Date.now(),
@@ -487,6 +492,7 @@ function PopupAppInner({
       threshold: quickThreshold,
       modalities: resolvedModalities,
       visualAutoDisabled,
+      rememberRevealed: quickType === 'filter' && quickRememberRevealed,
       glowColor: quickColor,
     });
     await addRuleAtomic(rule);
@@ -499,6 +505,7 @@ function PopupAppInner({
     setQuickDuplicateWarning(null);
     setQuickThreshold(DEFAULT_RULE_THRESHOLD);
     setQuickModalities({ ...DEFAULT_MODALITIES });
+    setQuickRememberRevealed(false);
     await refresh();
     setActiveTab('my-rules');
   };
@@ -683,6 +690,7 @@ function PopupAppInner({
         {activeTab === 'my-rules' && (
           <PopupRuleList
             rules={snapshot.rules}
+            rememberedRevealCounts={snapshot.rememberedRevealCounts}
             advancedMode={advancedMode}
             visionAvailable={visionAvailable}
             visionDisabledReason={visionDisabledReason}
@@ -729,6 +737,8 @@ function PopupAppInner({
             quickVisualAutoDisabled={quickVisualAutoDisabled}
             quickColor={quickColor}
             setQuickColor={setQuickColor}
+            quickRememberRevealed={quickRememberRevealed}
+            setQuickRememberRevealed={setQuickRememberRevealed}
             quickDuplicateWarning={quickDuplicateWarning}
             clearQuickDuplicateWarning={() => setQuickDuplicateWarning(null)}
             onPrefillFromCurrentVideo={prefillFromCurrentVideo}

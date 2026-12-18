@@ -41,7 +41,7 @@ Picalu gebruikt de hierboven beschreven gegevens uitsluitend om de functies te l
 
 Alles wat Picalu bewaart wordt opgeslagen in jouw browserprofiel op je apparaat:
 
-- chrome.storage.local: jouw regels, instellingen en cumulatieve tellingen.
+- chrome.storage.local: jouw regels, instellingen, cumulatieve tellingen en—alleen voor Verbergen-regels waarbij je "Onthulde video's onthouden" expliciet inschakelt—de YouTube-video-ID's die je handmatig voor die regel hebt getoond (begrensd per regel en direct gewist zodra je de optie uitzet of de regel verwijdert).
 - IndexedDB: gecachete embeddings voor tegengekomen video's (opgeslagen met elk video-ID tot de door jou ingestelde limiet, standaard 5.000 video's), regels, kanalen en ingebouwde AI-opstartankervectoren (lokaal bewaard voor snel herladen); activiteitsgeschiedenis (tot de door jou ingestelde limiet, standaard 1.000 items); diagnoselogs (standaard tot 4.000 items); en tijdelijke voortgangsgegevens terwijl een modelpakket wordt gedownload.
 - Cache Storage: gedownloade AI-modelbestanden.
 - localStorage: kleine interface-statussen, zoals je voorkeur voor Licht/Donker-thema (`ytai_ui_theme`), voorkeurstaal voor de interface (`ytai_ui_lang`) en of het handleidingpaneel is ingeklapt.

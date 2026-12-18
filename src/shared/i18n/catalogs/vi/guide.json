@@ -12,6 +12,8 @@
   "rules.hide-vs-highlight.item2.text": "Video khớp nhiều quy tắc nổi bật nhất được xếp trước và hiển thị thẻ màu cho từng quy tắc khớp. Tiếp theo là các video khớp quy tắc hiếm nhất của bạn, rồi đến các quy tắc phổ biến hơn, để một video khớp quy tắc cụ thể không bao giờ bị chìm dưới hàng loạt kết quả của quy tắc chung. Di chuột vào thẻ trong bảng nổi bật hoặc trên Short nổi bật để xem lý do khớp.",
   "rules.hide-vs-highlight.item3.label": "Xung đột Ẩn + Nổi bật",
   "rules.hide-vs-highlight.item3.text": "An toàn luôn thắng: một video hoặc Short khớp cả hai sẽ không bao giờ được đưa vào Kệ nổi bật (hoặc hàng đợi Shorts nổi bật) và vẫn bị che ở vị trí gốc. Nếu một video đã nổi bật sau đó khớp một quy tắc Ẩn, nó sẽ được gỡ khỏi Kệ nổi bật và trả về vị trí cũ trong trạng thái bị che (nhấp \"Vẫn hiển thị\" để xem tại đó). Khi các chủ đề Ẩn và Nổi bật đang bật dùng chung cùng một từ khóa, một biểu ngữ cảnh báo nhỏ sẽ xuất hiện trong trình chỉnh sửa chủ đề và trên các thẻ chủ đề xung đột để nhắc rằng quy tắc Ẩn được ưu tiên.",
+  "rules.hide-vs-highlight.item4.label": "Nhớ video đã hiện lại",
+  "rules.hide-vs-highlight.item4.text": "Mặc định tắt. Bật \"Nhớ video đã hiện lại\" trong bất kỳ chủ đề Ẩn nào (ở Popup hoặc Bảng điều khiển) để giữ các video, Shorts và lựa chọn \"Tiếp tục\" trên trang xem đã hiện thủ công cho quy tắc đó luôn hiển thị sau khi tải lại trang (gắn huy hiệu \"Nhớ đã hiện\"). Nhấn nút \"Ẩn\" trên thẻ đã hiện để quên lại, hoặc tắt cài đặt này để xóa ngay bộ nhớ đệm của quy tắc đó.",
   "rules.sensitivity-and-keywords.title": "Từ khóa & Độ nhạy khớp",
   "rules.sensitivity-and-keywords.badge": "Tinh chỉnh",
   "rules.sensitivity-and-keywords.item0.label": "Từ khóa & kênh",

@@ -56,7 +56,12 @@ export interface ShortsResultApplyContext {
   ) => boolean;
   buildSequenceVideoInput: (videoId: string) => VideoCardInput;
   applyShortsAdBlock: (reel: HTMLElement, liveOwnId: string | null) => boolean;
-  clearRevealedStateForReel: (reel: HTMLElement, primaryId: string) => void;
+  clearRevealedStateForReel: (
+    reel: HTMLElement,
+    primaryId: string,
+    matchedRuleIds?: string[]
+  ) => void;
+  onRememberRevealed?: (videoIds: string[], ruleIds: string[]) => void;
   reapplyEvaluationResult: (result: VideoEvaluationResult) => void;
   observeReelResize: (el: Element) => void;
   syncActiveHighlightQueueState: () => void;
@@ -186,7 +191,8 @@ export function mountRevealedBlockedShort(
     allFilterMatches: matchedFilters,
     variant: 'shorts',
     onRehide: () => {
-      ctx.clearRevealedStateForReel(reel, videoId);
+      const matchedRuleIds = matchedFilters.map((f) => f.ruleId);
+      ctx.clearRevealedStateForReel(reel, videoId, isAd ? undefined : matchedRuleIds);
       removeRevealedBlockedState(reel);
       if (isAd) {
         ctx.applyShortsAdBlock(reel, extractReelOwnVideoId(reel));
@@ -454,6 +460,7 @@ export function applyShortEvaluationResult(
         for (const vid of revealIdSet) {
           ctx.revealStore.absorbRevealedAlias(vid, ruleIds);
         }
+        ctx.onRememberRevealed?.([...revealIdSet], ruleIds);
 
         const revealRecord = {
           videoId: result.videoId,

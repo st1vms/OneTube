@@ -187,5 +187,12 @@
   "diagnostics.sensitiveLabel": "Include sensitive data: unredacted YouTube video IDs, titles, channel names, matched excerpts & rule keywords",
   "diagnostics.sensitiveNote": "Optional — enable only when troubleshooting a content-specific false positive or missed video that requires exact titles or keywords to reproduce. Never sent anywhere automatically (applies only to the JSON you export/copy now and resets when you leave this tab). Avoid uploading unredacted files to public issue trackers.",
   "rule.conflict.hidePrecedence": "Same keyword(s) ({keywords}) used in both Hide and Highlight — Hide rule takes precedence.",
-  "rule.visualAutoDisabled": "Non-visual keywords only — Thumbnails source has been auto-disabled."
+  "rule.visualAutoDisabled": "Non-visual keywords only — Thumbnails source has been auto-disabled.",
+  "rule.rememberRevealed.title": "Remember revealed videos",
+  "rule.rememberRevealed.desc": "Keep manually revealed videos & Shorts visible across reloads",
+  "rule.rememberRevealed.badge": "Remember revealed",
+  "rule.rememberRevealed.tooltip": "Manually revealed videos stay visible across reloads!",
+  "rule.rememberRevealed.tooltipWithCount": "Manually revealed videos stay visible across reloads ({count} remembered).",
+  "rule.rememberRevealed.cachedCount": "{count} remembered — turning off clears them",
+  "rule.rememberRevealed.clearOnSave": "Saving will clear {count} remembered video(s)"
 }

@@ -44,6 +44,7 @@ export interface DraftState {
     captions: boolean;
   };
   visualAutoDisabled: boolean;
+  rememberRevealed: boolean;
 }
 
 export function sensitivityLabel(threshold: number, t: TranslateFn): string {
@@ -74,6 +75,7 @@ export function createEmptyDraft(type: RuleType = 'filter'): DraftState {
       captions: true,
     },
     visualAutoDisabled: false,
+    rememberRevealed: false,
   };
 }
 

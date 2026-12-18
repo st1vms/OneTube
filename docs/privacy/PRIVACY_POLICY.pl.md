@@ -41,7 +41,7 @@ Picalu wykorzystuje opisane wyżej informacje wyłącznie w celu zapewnienia fun
 
 Wszystko, co Picalu zachowuje, jest przechowywane w profilu przeglądarki na Twoim urządzeniu:
 
-- chrome.storage.local: Twoje reguły, ustawienia i skumulowane liczniki.
+- chrome.storage.local: Twoje reguły, ustawienia, skumulowane liczniki oraz—wyłącznie dla reguł Ukryj, w których wyraźnie włączysz „Zapamiętuj odkryte filmy”—identyfikatory filmów YouTube odkrytych ręcznie dla danej reguły (z limitem na regułę i natychmiastowym czyszczeniem po wyłączeniu opcji lub usunięciu reguły).
 - IndexedDB: buforowane embeddingi napotkanych filmów (zapisane z każdym ID filmu do ustawionego limitu, domyślnie 5 000 filmów), reguł, kanałów oraz wbudowane wektory kotwiczące uruchomienia AI (przechowywane lokalnie dla szybkiego ponownego ładowania); Historia aktywności (do ustawionego limitu, domyślnie 1 000 wpisów); logi diagnostyczne (domyślnie do 4 000 wpisów); oraz tymczasowe dane postępu podczas pobierania pakietu modeli.
 - Cache Storage: pobrane pliki modeli AI.
 - localStorage: drobny stan interfejsu, taki jak preferencja motywu Jasny/Ciemny (`ytai_ui_theme`), preferencja języka interfejsu (`ytai_ui_lang`) oraz informacja, czy panel przewodnika jest zwinięty.

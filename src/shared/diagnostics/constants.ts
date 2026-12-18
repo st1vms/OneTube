@@ -37,7 +37,7 @@ export const SENSITIVE_ID_KEYS = new Set([
 
 export const SENSITIVE_CHANNEL_KEYS = new Set(['channelName', 'channel', 'sampleChannel', 'author']);
 
-export const SENSITIVE_RULE_KEYS = new Set(['ruleId', 'ruleName', 'rule']);
+export const SENSITIVE_RULE_KEYS = new Set(['ruleId', 'ruleIds', 'ruleName', 'rule']);
 
 export const SENSITIVE_KEYWORD_KEYS = new Set([
   'keyword',

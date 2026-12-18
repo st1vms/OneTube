@@ -187,5 +187,12 @@
   "diagnostics.sensitiveLabel": "Incluir dados sensíveis: IDs de vídeo do YouTube, títulos, nomes de canais, excertos correspondentes e palavras-chave de regras sem anonimização",
   "diagnostics.sensitiveNote": "Opcional — ative apenas ao investigar um falso positivo específico ou vídeo não detetado que exija títulos ou palavras-chave exatos para reproduzir. Nunca é enviado automaticamente para lado nenhum (aplica-se apenas ao JSON que exportar/copiar agora e é reposto ao sair deste separador). Evite carregar ficheiros não anonimizados em sistemas públicos de reporte de erros.",
   "rule.conflict.hidePrecedence": "As mesmas palavras-chave ({keywords}) são usadas em Ocultar e Destacar — a regra Ocultar tem precedência.",
-  "rule.visualAutoDisabled": "Apenas palavras-chave não visuais — a fonte Miniaturas foi desativada automaticamente."
+  "rule.visualAutoDisabled": "Apenas palavras-chave não visuais — a fonte Miniaturas foi desativada automaticamente.",
+  "rule.rememberRevealed.title": "Memorizar vídeos revelados",
+  "rule.rememberRevealed.desc": "Manter visíveis após recarregar os vídeos e Shorts revelados manualmente",
+  "rule.rememberRevealed.badge": "Memorizar revelados",
+  "rule.rememberRevealed.tooltip": "Os vídeos revelados manualmente permanecem visíveis!",
+  "rule.rememberRevealed.tooltipWithCount": "Os vídeos revelados manualmente permanecem visíveis ({count} memorizados).",
+  "rule.rememberRevealed.cachedCount": "{count} memorizados — desativar limpa a cache",
+  "rule.rememberRevealed.clearOnSave": "Guardar irá limpar {count} vídeo(s) memorizado(s)"
 }

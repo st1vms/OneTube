@@ -21,7 +21,7 @@ Because the Picalu extension processes your information on your own device, we d
 
 ## 3. Information Picalu Processes on Your Device
 
-**3.1 Your rules and settings.** Topic labels, keywords, channel names, match thresholds, the YouTube surfaces and sources each rule uses, highlight colors, built-in rule toggles (such as "Hide Sponsored Videos/Shorts" and "Hide NSFW Content"), Smart AI and hardware preferences, network settings (Low-Traffic and Page-Data-Only modes), interface preferences (including Light/Dark theme and interface language preference), and a record that you accepted the first-run notice and when.
+**3.1 Your rules and settings.** Topic labels, keywords, channel names, match thresholds, the YouTube surfaces and sources each rule uses, highlight colors, per-rule preferences (such as optional "Remember revealed videos" on Hide rules, off by default), built-in rule toggles (such as "Hide Sponsored Videos/Shorts" and "Hide NSFW Content"), Smart AI and hardware preferences, network settings (Low-Traffic and Page-Data-Only modes), interface preferences (including Light/Dark theme and interface language preference), and a record that you accepted the first-run notice and when.
 
 **3.2 YouTube page content and video information.** When you browse www.youtube.com, Picalu reads the YouTube pages you open, including the data those pages receive from YouTube, to identify the videos and Shorts displayed. For those videos it processes video IDs, titles, channel names and links, descriptions, tags, categories, structured information (such as game, show, location, and chapters), captions and transcripts, age-restriction and sponsored-content labels, and thumbnails.
 
@@ -41,7 +41,7 @@ Picalu uses the information described above only to provide the features you see
 
 Everything Picalu keeps is stored in your browser profile on your device:
 
-- chrome.storage.local: your rules, settings, and cumulative counts.
+- chrome.storage.local: your rules, settings, cumulative counts, and—only for Hide rules where you explicitly enable "Remember revealed videos"—the YouTube video IDs you manually revealed for each such rule (capped per rule and cleared immediately when you turn the setting off or delete the rule).
 - IndexedDB: cached embeddings for videos you encountered (stored with each video ID up to the limit you set, 5,000 videos by default), rules, channels, and built-in AI startup anchor vectors (kept locally for fast reloads); Activity history (up to the limit you set, 1,000 entries by default); diagnostic logs (up to 4,000 entries by default); and temporary progress data while a model pack downloads.
 - Cache Storage: downloaded AI model files.
 - localStorage: minor interface state, such as your Light/Dark theme preference (`ytai_ui_theme`), interface language preference (`ytai_ui_lang`), and whether the Guide panel is collapsed.

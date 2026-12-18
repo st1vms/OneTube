@@ -31,6 +31,12 @@ export interface CardResultApplyContext {
   trackedByVideoId: Map<string, TrackedCard>;
   recentResultsByKey: Map<string, CachedCardResult>;
   revealedFeedMasks: Set<string>;
+  isRememberedRevealed?: (videoId: string, ruleId: string) => boolean;
+  onRememberRevealed?: (
+    videoId: string,
+    ruleIds: string[],
+    aliasVideoIds?: string[]
+  ) => void;
   shelf: HighlightShelfController;
   deduplicateOriginal: () => boolean;
   scanRootResolver: () => ParentNode | null;
@@ -166,8 +172,21 @@ export function applyTrackedCardEvaluationResult(
       : effectiveResult.topFilter
         ? [effectiveResult.topFilter]
         : [];
+  const aliasVideoIds =
+    rec.input.seedVideoId && rec.input.seedVideoId !== effectiveResult.videoId
+      ? [rec.input.seedVideoId]
+      : [];
+  const candidateRevealIds =
+    aliasVideoIds.length > 0
+      ? [effectiveResult.videoId, ...aliasVideoIds]
+      : [effectiveResult.videoId];
   const unrevealedFilters = activeFilters.filter(
-    (f) => !ctx.revealedFeedMasks.has(`${effectiveResult.videoId}:${f.ruleId}`)
+    (f) =>
+      !candidateRevealIds.some(
+        (vid) =>
+          ctx.revealedFeedMasks.has(`${vid}:${f.ruleId}`) ||
+          Boolean(ctx.isRememberedRevealed?.(vid, f.ruleId))
+      )
   );
 
   const shouldDedup = ctx.deduplicateOriginal();
@@ -213,8 +232,15 @@ export function applyTrackedCardEvaluationResult(
           buttonLabel: 'Reveal anyway',
           onReveal: () => {
             for (const f of activeFilters) {
-              ctx.revealedFeedMasks.add(`${effectiveResult.videoId}:${f.ruleId}`);
+              for (const vid of candidateRevealIds) {
+                ctx.revealedFeedMasks.add(`${vid}:${f.ruleId}`);
+              }
             }
+            ctx.onRememberRevealed?.(
+              effectiveResult.videoId,
+              activeFilters.map((f) => f.ruleId),
+              aliasVideoIds.length > 0 ? aliasVideoIds : undefined
+            );
             const liveEls = [...rec.elements].filter((targetEl) => targetEl.isConnected);
             for (const targetEl of liveEls) {
               removeMaskFromCard(targetEl);

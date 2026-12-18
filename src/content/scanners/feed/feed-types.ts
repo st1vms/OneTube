@@ -69,6 +69,16 @@ export interface CardSurfaceScannerOptions {
     anchorBtn: HTMLElement,
     card: Pick<VideoCardInput, 'videoId' | 'channelName' | 'channelUrl'>
   ) => void;
+  onRememberRevealed?: (
+    videoId: string,
+    ruleIds: string[],
+    aliasVideoIds?: string[]
+  ) => void;
+  onForgetRevealed?: (
+    videoId: string,
+    ruleIds: string[],
+    aliasVideoIds?: string[]
+  ) => void;
   onFilterChipChanged?: () => void;
   onPageStatsChanged?: () => void;
   onDiagnostic?: FeedDiagnosticCallback;

@@ -1,4 +1,5 @@
 import { hasAcceptedConsent } from '../shared/legal';
+import { getRememberedRevealsSerialized } from '../shared/storage';
 import {
   PORT_NAMES,
   type ContentToSwMessage,
@@ -116,6 +117,8 @@ chrome.runtime.onConnect.addListener((port) => {
         await waitForInitialModelStatus(250);
       }
       if (!swState.contentPorts.get(tabId)?.has(port)) return;
+      const rememberedReveals = await getRememberedRevealsSerialized();
+      if (!swState.contentPorts.get(tabId)?.has(port)) return;
       const pausedForModel = isEvaluationPausedForModelLoad();
       if (pausedForModel) {
         swState.tabsPausedForModelBusy = true;
@@ -128,6 +131,7 @@ chrome.runtime.onConnect.addListener((port) => {
           ruleSetHash: swState.currentRuleSetHash,
           reason: pausedForModel ? 'model_loading' : 'init',
           modelLoading: pausedForModel,
+          rememberedReveals,
         } satisfies SwToContentMessage);
       } catch {
         removeContentPort(tabId, port);
@@ -173,7 +177,23 @@ chrome.storage.onChanged.addListener((changes, areaName) => {
 });
 
 chrome.runtime.onMessage.addListener(
-  (msg: UiRequestMessage, _sender, sendResponse: (response: unknown) => void) => {
+  (
+    msg:
+      | UiRequestMessage
+      | Extract<ContentToSwMessage, { type: 'REMEMBER_REVEALED_VIDEOS' | 'FORGET_REVEALED_VIDEOS' }>,
+    sender,
+    sendResponse: (response: unknown) => void
+  ) => {
+    if (
+      msg &&
+      (msg.type === 'REMEMBER_REVEALED_VIDEOS' || msg.type === 'FORGET_REVEALED_VIDEOS')
+    ) {
+      void handleContentMessage(sender.tab?.id ?? -1, msg).then(
+        () => sendResponse({ ok: true }),
+        () => sendResponse({ ok: false })
+      );
+      return true;
+    }
     void handleUiMessage(msg, sendResponse);
     return true;
   }

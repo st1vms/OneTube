@@ -27,6 +27,8 @@ import type {
 } from '../../shared/messages';
 import { detectCachedPacksFromUrls, getModelPack } from '../../shared/model-catalog';
 import {
+  countRememberedRevealsByRule,
+  getRememberedRevealsSerialized,
   getRules,
   getSettings,
   resetPersistedTotals,
@@ -163,16 +165,25 @@ async function handleUiExportDiagnostics(
   await Promise.all([flushActivityLogQueue(), flushPersistedTotals()]);
   pruneStaleInFlightVisualJobs();
   pruneStaleInFlightCaptionJobs();
-  const [rules, settings, cacheStats, recentActivity, events, transformersCache, dnrActive] =
-    await Promise.all([
-      getRules(),
-      getSettings(),
-      getCacheStats(),
-      getActivityLogs(300),
-      getDiagnosticLogs(swState.cachedSettings.maxDiagnosticEntries ?? 4000),
-      inspectTransformersCache(),
-      areYouTubeDnrRulesRegistered(),
-    ]);
+  const [
+    rules,
+    settings,
+    cacheStats,
+    recentActivity,
+    events,
+    transformersCache,
+    dnrActive,
+    rememberedReveals,
+  ] = await Promise.all([
+    getRules(),
+    getSettings(),
+    getCacheStats(),
+    getActivityLogs(300),
+    getDiagnosticLogs(swState.cachedSettings.maxDiagnosticEntries ?? 4000),
+    inspectTransformersCache(),
+    areYouTubeDnrRulesRegistered(),
+    getRememberedRevealsSerialized(),
+  ]);
 
   const activeTabs: NonNullable<DiagnosticRuntimeState['activeTabs']> = [];
   let tabIndex = 1;
@@ -222,6 +233,7 @@ async function handleUiExportDiagnostics(
   const bundle = buildDiagnosticExportBundle({
     redactionMode: msg.redactionMode,
     rules,
+    rememberedRevealCounts: countRememberedRevealsByRule(rememberedReveals),
     recentActivity,
     eventsNewestFirst: events,
     environment: {
@@ -271,15 +283,17 @@ export async function handleUiMessage(
     await loadInitialState();
     switch (msg.type) {
       case 'UI_GET_SNAPSHOT': {
-        const [freshRules, freshSettings, cacheStats, cacheInventory] = await Promise.all([
-          getRules(),
-          getSettings(),
-          getCacheStats(),
-          swState.currentModelStatus.state === 'deleting' ||
-          swState.currentModelStatus.state === 'downloading'
-            ? Promise.resolve(null)
-            : inspectTransformersCache(),
-        ]);
+        const [freshRules, freshSettings, cacheStats, cacheInventory, rememberedReveals] =
+          await Promise.all([
+            getRules(),
+            getSettings(),
+            getCacheStats(),
+            swState.currentModelStatus.state === 'deleting' ||
+            swState.currentModelStatus.state === 'downloading'
+              ? Promise.resolve(null)
+              : inspectTransformersCache(),
+            getRememberedRevealsSerialized(),
+          ]);
         swState.cachedRules = freshRules;
         swState.cachedSettings = freshSettings;
         swState.currentRuleSetHash = computeEffectiveRuleSetHash(freshRules, freshSettings);
@@ -320,6 +334,7 @@ export async function handleUiMessage(
           modelStatus: enrichedModelStatus,
           cacheStats,
           activeWatchContext,
+          rememberedRevealCounts: countRememberedRevealsByRule(rememberedReveals),
         };
         sendResponse(response);
         break;

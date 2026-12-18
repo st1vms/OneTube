@@ -41,7 +41,7 @@ Picalu chỉ sử dụng thông tin mô tả ở trên để cung cấp các tí
 
 Mọi thứ Picalu lưu giữ đều được lưu trong hồ sơ trình duyệt trên thiết bị của bạn:
 
-- chrome.storage.local: quy tắc, cài đặt và các bộ đếm tích lũy của bạn.
+- chrome.storage.local: quy tắc, cài đặt, các bộ đếm tích lũy của bạn và—chỉ đối với các quy tắc Ẩn mà bạn chủ động bật "Nhớ video đã hiện lại"—các ID video YouTube bạn đã hiện thủ công cho quy tắc đó (giới hạn theo từng quy tắc và xóa ngay khi tắt cài đặt hoặc xóa quy tắc).
 - IndexedDB: vector nhúng đã lưu đệm cho các video bạn đã gặp (lưu cùng mỗi ID video tối đa theo giới hạn bạn đặt, mặc định 5.000 video), quy tắc, kênh và các vector neo khởi động AI tích hợp sẵn (giữ cục bộ để nạp lại nhanh); lịch sử Hoạt động (tối đa theo giới hạn bạn đặt, mặc định 1.000 mục); nhật ký chẩn đoán (mặc định tối đa 4.000 mục); và dữ liệu tiến trình tạm thời khi tải xuống một gói mô hình.
 - Cache Storage: các tệp mô hình AI đã tải xuống.
 - localStorage: trạng thái giao diện nhỏ, chẳng hạn như tùy chọn giao diện Sáng/Tối (`ytai_ui_theme`), tùy chọn ngôn ngữ giao diện (`ytai_ui_lang`) và trạng thái bảng Hướng dẫn có đang thu gọn hay không.

@@ -484,6 +484,7 @@ function DashboardAppInner({
         ) : tab === 'rules' ? (
           <RulesView
             rules={snapshot.rules}
+            rememberedRevealCounts={snapshot.rememberedRevealCounts}
             settings={snapshot.settings}
             modelStatus={snapshot.modelStatus}
             advancedMode={advancedMode}

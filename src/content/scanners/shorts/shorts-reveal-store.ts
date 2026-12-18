@@ -1,4 +1,9 @@
-import type { RuleMatch, VideoEvaluationResult } from '../../../shared/types';
+import { isVideoRememberedForRule } from '../../../shared/storage';
+import type {
+  RememberedRevealsByRule,
+  RuleMatch,
+  VideoEvaluationResult,
+} from '../../../shared/types';
 import {
   extractReelOwnVideoId,
   extractShortDomText,
@@ -21,8 +26,32 @@ export class ShortsRevealStore {
   public readonly revealedRuleKeys = new Set<string>();
   public readonly revealedIds = new Set<string>();
   public readonly revealedOnElement = new WeakMap<HTMLElement, RevealedOnElementRecord>();
+  /** Per-rule persisted reveals synced from chrome.storage.local */
+  public rememberedReveals: RememberedRevealsByRule = {};
   /** Outgoing DOM title/channel captured when YouTube recycles a reel element to a new videoId */
   private readonly recycledStaleDomByElement = new WeakMap<HTMLElement, RecycledStaleDomRecord>();
+
+  public isRememberedForRule(videoId: string, ruleId: string): boolean {
+    return isVideoRememberedForRule(this.rememberedReveals, videoId, ruleId);
+  }
+
+  public forgetRememberedLocal(videoIds: readonly string[], ruleIds?: readonly string[]): void {
+    const targetRules = ruleIds && ruleIds.length > 0 ? ruleIds : Object.keys(this.rememberedReveals);
+    for (const ruleId of targetRules) {
+      const bucket = Object.prototype.hasOwnProperty.call(this.rememberedReveals, ruleId)
+        ? this.rememberedReveals[ruleId]
+        : undefined;
+      if (!bucket) continue;
+      for (const vid of videoIds) {
+        if (Object.prototype.hasOwnProperty.call(bucket, vid)) {
+          delete bucket[vid];
+        }
+      }
+      if (Object.keys(bucket).length === 0) {
+        delete this.rememberedReveals[ruleId];
+      }
+    }
+  }
 
   public getUnrevealedFilters(result: VideoEvaluationResult): {
     activeFilters: RuleMatch[];
@@ -34,7 +63,8 @@ export class ShortsRevealStore {
     const unrevealed = activeFilters.filter(
       (f) =>
         !this.revealedIds.has(result.videoId) &&
-        !this.revealedRuleKeys.has(`${result.videoId}:${f.ruleId}`)
+        !this.revealedRuleKeys.has(`${result.videoId}:${f.ruleId}`) &&
+        !this.isRememberedForRule(result.videoId, f.ruleId)
     );
     return { activeFilters, unrevealed };
   }
@@ -119,7 +149,7 @@ export class ShortsRevealStore {
     adKeyByElement: WeakMap<HTMLElement, string>;
     trackedByVideoId: Map<string, TrackedShort>;
     resolvedVideoId: string | null;
-  }): void {
+  }): string[] {
     const {
       reel,
       primaryId,
@@ -154,6 +184,7 @@ export class ShortsRevealStore {
       }
     }
     this.revealedOnElement.delete(reel);
+    return [...ids];
   }
 
   public clearRuleSuffix(ruleId: string): void {

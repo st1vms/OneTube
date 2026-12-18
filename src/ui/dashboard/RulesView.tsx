@@ -34,6 +34,7 @@ import { RuleSandboxPanel } from './rules/RuleSandboxPanel';
 
 interface RulesViewProps {
   rules: Rule[];
+  rememberedRevealCounts?: Record<string, number>;
   settings: ExtensionSettings;
   modelStatus: ModelStatus;
   advancedMode: boolean;
@@ -43,6 +44,7 @@ interface RulesViewProps {
 
 export function RulesView({
   rules,
+  rememberedRevealCounts,
   settings,
   modelStatus,
   advancedMode,
@@ -159,6 +161,7 @@ export function RulesView({
         captions: rule.modalities.captions,
       },
       visualAutoDisabled: isRuleVisualAutoDisabled(rule),
+      rememberRevealed: rule.type === 'filter' && rule.rememberRevealed === true,
     });
     setTestResult(null);
   };
@@ -209,6 +212,9 @@ export function RulesView({
         modalities: draft.modalities,
         visualAutoDisabled:
           !draft.modalities.visual && draft.visualAutoDisabled ? true : false,
+        ...(draft.type === 'filter' && draft.rememberRevealed
+          ? { rememberRevealed: true }
+          : {}),
         createdAt: existing?.createdAt ?? Date.now(),
         updatedAt: Date.now(),
       };
@@ -229,6 +235,7 @@ export function RulesView({
         surfaces: resolvedSurfaces,
         modalities: resolvedModalities,
         visualAutoDisabled,
+        rememberRevealed: draft.type === 'filter' && draft.rememberRevealed,
       });
       await addRuleAtomic(created);
     }
@@ -491,6 +498,7 @@ export function RulesView({
       <div className={advancedMode ? 'grid-2' : ''}>
         <RuleEditorCard
           rules={rules}
+          rememberedRevealCounts={rememberedRevealCounts}
           draft={draft}
           setDraft={setDraft}
           advancedMode={advancedMode}
@@ -554,6 +562,7 @@ export function RulesView({
 
       <RuleListPanel
         rules={rules}
+        rememberedRevealCounts={rememberedRevealCounts}
         advancedMode={advancedMode}
         onToggle={handleToggle}
         onEdit={loadIntoDraft}

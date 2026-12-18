@@ -9,6 +9,10 @@ import type { Rule } from '../../../shared/types';
 import { openDashboardTab } from '../../shared/api';
 import { UiIcon } from '../../shared/Icons';
 import {
+  RememberRevealedBadge,
+  RememberRevealedControl,
+} from '../../shared/RememberRevealedControl';
+import {
   SOURCE_OPTIONS,
   SURFACE_OPTIONS,
   type InlineEditDraft,
@@ -20,6 +24,7 @@ import { ThresholdPicker } from './ThresholdPicker';
 
 export interface PopupRuleListProps {
   rules: Rule[];
+  rememberedRevealCounts?: Record<string, number>;
   advancedMode: boolean;
   visionAvailable: boolean;
   visionDisabledReason: string | null;
@@ -39,6 +44,7 @@ export interface PopupRuleListProps {
 
 export function PopupRuleList({
   rules,
+  rememberedRevealCounts,
   advancedMode,
   visionAvailable,
   visionDisabledReason,
@@ -184,6 +190,7 @@ export function PopupRuleList({
                             ? {
                                 ...prev,
                                 type: 'highlighter',
+                                rememberRevealed: false,
                                 surfaces: { ...prev.surfaces, watch: false },
                               }
                             : prev
@@ -302,6 +309,21 @@ export function PopupRuleList({
                     </div>
                   )}
 
+                  {editDraft.type === 'filter' && (
+                    <RememberRevealedControl
+                      compact
+                      checked={editDraft.rememberRevealed}
+                      rememberedCount={rememberedRevealCounts?.[rule.id] ?? 0}
+                      wasEnabledOnSavedRule={rule.type === 'filter' && rule.rememberRevealed === true}
+                      ariaLabel={`${t('edit.ariaPrefix', { name: rule.name })} — ${t('rule.rememberRevealed.title')}`}
+                      onChange={(checked) =>
+                        setEditDraft((prev) =>
+                          prev ? { ...prev, rememberRevealed: checked } : prev
+                        )
+                      }
+                    />
+                  )}
+
                   {editPrecedenceConflict && (
                     <div className="banner banner-warn rule-conflict-banner" role="status">
                       <UiIcon name="alert-triangle" size={12} />
@@ -343,25 +365,25 @@ export function PopupRuleList({
                 <div className="rule-row-top">
                   <div className="rule-row-info">
                     <div className="rule-row-title">
-                      {rule.type === 'highlighter' && (
-                        <span className="color-dot" style={{ background: rule.glowColor }} />
+                      <span className="rule-row-title-primary">
+                        {rule.type === 'highlighter' && (
+                          <span className="color-dot" style={{ background: rule.glowColor }} />
+                        )}
+                        <span
+                          className={`badge ${
+                            rule.type === 'filter' ? 'badge-hide' : 'badge-highlight'
+                          }`}
+                        >
+                          {rule.type === 'filter' ? t('action.hide') : t('action.highlight')}
+                        </span>
+                        <span className="rule-row-name">{rule.name}</span>
+                      </span>
+                      {rule.type === 'filter' && rule.rememberRevealed && (
+                        <RememberRevealedBadge
+                          compact
+                          rememberedCount={rememberedRevealCounts?.[rule.id] ?? 0}
+                        />
                       )}
-                      <span
-                        className={`badge ${
-                          rule.type === 'filter' ? 'badge-hide' : 'badge-highlight'
-                        }`}
-                      >
-                        {rule.type === 'filter' ? t('action.hide') : t('action.highlight')}
-                      </span>
-                      <span
-                        style={{
-                          overflow: 'hidden',
-                          textOverflow: 'ellipsis',
-                          whiteSpace: 'nowrap',
-                        }}
-                      >
-                        {rule.name}
-                      </span>
                     </div>
                     <div className="rule-row-keywords">{rule.keywords.join(', ')}</div>
                   </div>

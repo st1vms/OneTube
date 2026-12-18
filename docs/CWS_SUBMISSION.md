@@ -60,7 +60,7 @@ Picalu is a source-available YouTube curation extension that filters distraction
 KEY FEATURES
 • Custom Hide & Highlight Rules (100+ Languages): Match topics by title, channel name, YouTube category, structured info (Games, Shows, Podcasts, Courses, Locations), descriptions, tags, spoken captions/transcripts, thumbnails, and optional /watch playback frames (analyzed in memory only and never saved).
 • Highlighted Shelves & Shorts Queue: Pin matching videos into a "Highlighted for you" shelf on Home, Subscriptions, Search, and Watch Up Next, plus a floating Highlighted Shorts navigator on /shorts.
-• Non-Destructive Masking: Hidden videos and Shorts are covered in place with the matched rule, reason, and a "Reveal anyway" button.
+• Non-Destructive Masking: Hidden videos and Shorts are covered in place with the matched rule, reason, and a "Reveal anyway" button (with an optional per-Hide-rule "Remember revealed videos" toggle—off by default—to keep manually revealed items visible across reloads and clear the cache when turned off).
 • Built-in Rules (Optional, Off by Default):
   - Hide NSFW Content: Screens YouTube age-restriction flags, explicit text, and (when visual Smart AI is active) imagery. Not a parental-control tool.
   - Hide Sponsored Videos/Shorts: Does not block ad network requests or alter video player ad playback; locally detects Sponsored videos across Feeds, Search results, and Watch Up Next (covering them with a dismissible mask) and pauses, mutes, and masks Sponsored Shorts ("Reveal / Continue").

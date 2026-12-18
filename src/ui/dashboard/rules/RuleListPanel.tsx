@@ -7,10 +7,12 @@ import {
 } from '../../../shared/storage';
 import { isChannelModalityEnabled, type Rule } from '../../../shared/types';
 import { UiIcon } from '../../shared/Icons';
+import { RememberRevealedBadge } from '../../shared/RememberRevealedControl';
 import { sensitivityLabel } from './rule-helpers';
 
 export interface RuleListPanelProps {
   rules: Rule[];
+  rememberedRevealCounts?: Record<string, number>;
   advancedMode: boolean;
   onToggle: (ruleId: string, enabled: boolean) => Promise<void>;
   onEdit: (rule: Rule) => void;
@@ -19,6 +21,7 @@ export interface RuleListPanelProps {
 
 export function RuleListPanel({
   rules,
+  rememberedRevealCounts,
   advancedMode,
   onToggle,
   onEdit,
@@ -42,22 +45,29 @@ export function RuleListPanel({
               <div key={rule.id} className="rule-row" style={{ padding: '12px 14px' }}>
                 <div className="rule-row-info">
                   <div className="rule-row-title">
-                    {rule.type === 'highlighter' && (
-                      <span className="color-dot" style={{ background: rule.glowColor }} />
-                    )}
-                    <span
-                      className={`badge ${
-                        rule.type === 'filter' ? 'badge-hide' : 'badge-highlight'
-                      }`}
-                    >
-                      {rule.type === 'filter' ? t('action.hide') : t('action.highlight')}
+                    <span className="rule-row-title-primary">
+                      {rule.type === 'highlighter' && (
+                        <span className="color-dot" style={{ background: rule.glowColor }} />
+                      )}
+                      <span
+                        className={`badge ${
+                          rule.type === 'filter' ? 'badge-hide' : 'badge-highlight'
+                        }`}
+                      >
+                        {rule.type === 'filter' ? t('action.hide') : t('action.highlight')}
+                      </span>
+                      <span className="rule-row-name">{rule.name}</span>
                     </span>
-                    <span>{rule.name}</span>
                     <span className="badge badge-neutral">
                       {advancedMode
                         ? `≥ ${Math.round(rule.threshold * 100)}%`
                         : sensitivityLabel(rule.threshold, t)}
                     </span>
+                    {rule.type === 'filter' && rule.rememberRevealed && (
+                      <RememberRevealedBadge
+                        rememberedCount={rememberedRevealCounts?.[rule.id] ?? 0}
+                      />
+                    )}
                   </div>
                   <div className="rule-row-keywords" style={{ whiteSpace: 'normal', marginTop: 4 }}>
                     {rule.keywords.join(', ')}

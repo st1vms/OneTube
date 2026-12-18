@@ -187,5 +187,12 @@
   "diagnostics.sensitiveLabel": "Includi dati sensibili: ID video YouTube, titoli, nomi canali, estratti corrispondenti e parole chiave delle regole non oscurati",
   "diagnostics.sensitiveNote": "Facoltativo — attiva solo quando devi analizzare uno specifico falso positivo o un video mancato che richiede titoli o parole chiave esatti per essere riprodotto. Non viene mai inviato automaticamente (si applica solo al JSON esportato o copiato ora e si azzera quando lasci questa scheda). Evita di caricare file non oscurati su issue tracker pubblici.",
   "rule.conflict.hidePrecedence": "Le stesse parole chiave ({keywords}) sono usate sia per Nascondi che per Evidenzia — la regola Nascondi ha la precedenza.",
-  "rule.visualAutoDisabled": "Solo parole chiave non visive — la fonte Miniature è stata disattivata automaticamente."
+  "rule.visualAutoDisabled": "Solo parole chiave non visive — la fonte Miniature è stata disattivata automaticamente.",
+  "rule.rememberRevealed.title": "Memorizza video rivelati",
+  "rule.rememberRevealed.desc": "Conserva visibili i video e gli Shorts scoperti manualmente",
+  "rule.rememberRevealed.badge": "Ricorda rivelati",
+  "rule.rememberRevealed.tooltip": "I video rivelati manualmente restano visibili!",
+  "rule.rememberRevealed.tooltipWithCount": "I video rivelati manualmente restano visibili ({count} memorizzati).",
+  "rule.rememberRevealed.cachedCount": "{count} memorizzati — disattivando verranno cancellati",
+  "rule.rememberRevealed.clearOnSave": "Salvando verranno cancellati {count} video memorizzati"
 }

@@ -221,8 +221,15 @@ export function cleanRecycledReelsNow(ctx: ShortsReelScanContext): void {
     }
 
     const effectiveId = liveOwnId ?? prevIdOnReel;
-    if (effectiveId && ctx.revealStore.revealedIds.has(effectiveId)) {
-      removeMaskFromCard(reel);
+    if (effectiveId) {
+      const effectiveTracked = ctx.trackedByVideoId.get(effectiveId);
+      if (
+        ctx.revealStore.revealedIds.has(effectiveId) ||
+        (effectiveTracked?.lastResult?.topFilter &&
+          ctx.revealStore.isResultFullyRevealed(effectiveId, effectiveTracked.lastResult))
+      ) {
+        removeMaskFromCard(reel);
+      }
     }
   }
 }
@@ -637,6 +644,14 @@ export function scanShortsReelsNow(ctx: ShortsReelScanContext): HTMLElement[] {
       }
       if (
         elementReplaced &&
+        existing.lastResult?.topFilter &&
+        ctx.revealStore.isResultFullyRevealed(prioritizedInput.videoId, existing.lastResult)
+      ) {
+        ctx.applyEvaluationResult(existing.lastResult);
+        continue;
+      }
+      if (
+        elementReplaced &&
         existing.lastResult &&
         !existing.lastResult.topFilter &&
         existing.lastResult.topHighlighter
@@ -656,6 +671,16 @@ export function scanShortsReelsNow(ctx: ShortsReelScanContext): HTMLElement[] {
             ctx.applyEvaluationResult(existing.blockedResult);
           } else {
             syncBlockedMaskSize(reel);
+          }
+        } else if (
+          existing.lastResult?.topFilter &&
+          ctx.revealStore.isResultFullyRevealed(prioritizedInput.videoId, existing.lastResult)
+        ) {
+          if (
+            reel.getAttribute('data-ytai-masked') === 'true' ||
+            reel.getAttribute('data-ytai-revealed-blocked') !== 'true'
+          ) {
+            ctx.applyEvaluationResult(existing.lastResult);
           }
         } else if (
           existing.lastResult &&

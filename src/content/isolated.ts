@@ -7,10 +7,17 @@ import {
   type RulesUpdateReason,
   type SwToContentMessage,
 } from '../shared/messages';
-import { normalizeRules, STORAGE_KEYS } from '../shared/storage';
+import {
+  forgetRevealedVideosForRules,
+  getRules,
+  normalizeRules,
+  rememberRevealedVideosForRules,
+  STORAGE_KEYS,
+} from '../shared/storage';
 import {
   DEFAULT_SETTINGS,
   type ExtensionSettings,
+  type RememberedRevealsByRule,
   type Rule,
 } from '../shared/types';
 import {
@@ -22,6 +29,10 @@ import {
   requestMainWorldShortsNavigate,
 } from './isolated/main-world-bridge';
 import { PageStatsPublisher } from './isolated/page-stats';
+import {
+  RememberedRevealsSyncState,
+  type ClearedRememberedEntry,
+} from './isolated/remembered-reveals-sync';
 import { SwPortConnection } from './isolated/sw-connection';
 import { CardSurfaceScanner } from './scanners/feed-scanner';
 import { PreloadedShortsScanner } from './scanners/shorts-scanner';
@@ -43,6 +54,8 @@ let currentHref = '';
 let currentRuleSetHash = '';
 let currentUserRules: Rule[] = [];
 let currentEffectiveRules: Rule[] = [];
+const rememberedSync = new RememberedRevealsSyncState();
+let rememberedStorageEpoch = 0;
 let consentAccepted = false;
 let isolatedRuntimeStarted = false;
 let mainWorldListenerAttached = false;
@@ -103,6 +116,10 @@ const feedScanner = new CardSurfaceScanner({
     });
   },
   onOpenNativeMenu: requestMainWorldOpenNativeMenu,
+  onRememberRevealed: (videoId, ruleIds, aliasVideoIds) =>
+    handleRememberRevealed([videoId, ...(aliasVideoIds ?? [])], ruleIds),
+  onForgetRevealed: (videoId, ruleIds, aliasVideoIds) =>
+    handleForgetRevealed([videoId, ...(aliasVideoIds ?? [])], ruleIds),
   onFilterChipChanged: () => {
     pageStatsPublisher.resetInferenceStats();
     swConn.postToSw({ type: 'FEED_VIEW_RESET', surface: 'feed' });
@@ -131,6 +148,10 @@ const sidebarScanner = new CardSurfaceScanner({
     });
   },
   onOpenNativeMenu: requestMainWorldOpenNativeMenu,
+  onRememberRevealed: (videoId, ruleIds, aliasVideoIds) =>
+    handleRememberRevealed([videoId, ...(aliasVideoIds ?? [])], ruleIds),
+  onForgetRevealed: (videoId, ruleIds, aliasVideoIds) =>
+    handleForgetRevealed([videoId, ...(aliasVideoIds ?? [])], ruleIds),
   onPageStatsChanged: () => pageStatsPublisher.schedulePublish(),
   onDiagnostic: (level, event, message, data) => contentDiag.log('dom', level, event, message, data),
 });
@@ -182,6 +203,7 @@ const watchMonitor = new WatchPageMonitor({
   onRecordWatchPause: (videoId, title, channelName, match) => {
     swConn.postToSw({ type: 'RECORD_WATCH_PAUSE', videoId, title, channelName, match });
   },
+  onRememberRevealed: (videoId, ruleId) => handleRememberRevealed([videoId], [ruleId]),
   onPageStatsChanged: () => pageStatsPublisher.schedulePublish(),
   onDiagnostic: (level, event, message, data) => contentDiag.log('dom', level, event, message, data),
 });
@@ -195,6 +217,186 @@ const pageStatsPublisher = new PageStatsPublisher({
   getSidebarCounts: () => sidebarScanner.getLivePageCounts(),
   getShortsCounts: () => shortsScanner.getLivePageCounts(),
   postToSw: (msg) => swConn.postToSw(msg),
+});
+
+function getEnabledRememberRuleIds(rules: readonly Rule[] = currentUserRules): Set<string> {
+  return new Set(
+    rules
+      .filter((r) => r.type === 'filter' && r.rememberRevealed === true)
+      .map((r) => r.id)
+  );
+}
+
+function syncRememberedRevealsToScanners(
+  nextMap: RememberedRevealsByRule,
+  clearedRuleIds: readonly string[] = [],
+  clearedEntries: readonly ClearedRememberedEntry[] = []
+): void {
+  feedScanner.setRememberedReveals(nextMap, clearedRuleIds, clearedEntries);
+  sidebarScanner.setRememberedReveals(nextMap, clearedRuleIds, clearedEntries);
+  shortsScanner.setRememberedReveals(nextMap, clearedRuleIds, clearedEntries);
+  watchMonitor.setRememberedReveals(nextMap, clearedRuleIds, clearedEntries);
+}
+
+function applyAuthoritativeRememberedReveals(
+  rawSnapshot: unknown,
+  opts?: { rawPreviousPersisted?: unknown; bumpEpoch?: boolean; rulesOverride?: readonly Rule[] }
+): void {
+  if (opts?.bumpEpoch !== false) {
+    rememberedStorageEpoch++;
+  }
+  const rulesSource = opts?.rulesOverride ?? currentUserRules;
+  const enabledRememberRuleIds =
+    rulesSource.length > 0 ? getEnabledRememberRuleIds(rulesSource) : undefined;
+  const { effective, clearedRuleIds, clearedEntries } = rememberedSync.applyPersistedSnapshot(
+    rawSnapshot,
+    {
+      rawPreviousPersisted: opts?.rawPreviousPersisted,
+      enabledRememberRuleIds,
+    }
+  );
+  syncRememberedRevealsToScanners(effective, clearedRuleIds, clearedEntries);
+}
+
+function applyRememberedRulesFilter(prevUserRules: readonly Rule[], nextUserRules: readonly Rule[]): void {
+  const nextEnabledRememberIds = getEnabledRememberRuleIds(nextUserRules);
+  const disabledRememberRuleIds = prevUserRules
+    .filter(
+      (r) =>
+        r.type === 'filter' &&
+        r.rememberRevealed === true &&
+        !nextEnabledRememberIds.has(r.id)
+    )
+    .map((r) => r.id);
+  const { effective, clearedRuleIds } = rememberedSync.applyRulesFilter(
+    nextEnabledRememberIds,
+    disabledRememberRuleIds
+  );
+  if (clearedRuleIds.length > 0) {
+    syncRememberedRevealsToScanners(effective, clearedRuleIds);
+  }
+}
+
+function refreshRememberedRevealsFromStorage(): void {
+  if (typeof chrome === 'undefined' || !chrome.storage?.local?.get) return;
+  const startEpoch = rememberedStorageEpoch;
+  void chrome.storage.local
+    .get(STORAGE_KEYS.REMEMBERED_REVEALS)
+    .then((data) => {
+      if (rememberedStorageEpoch !== startEpoch) return;
+      applyAuthoritativeRememberedReveals(data?.[STORAGE_KEYS.REMEMBERED_REVEALS], {
+        bumpEpoch: false,
+      });
+    })
+    .catch(() => {
+      // Ignore storage read errors during unload/teardown
+    });
+}
+
+function persistRememberRevealedViaSw(
+  videoIds: string[],
+  ruleIds: string[],
+  timestamp: number
+): void {
+  const fallbackLocal = () => {
+    void rememberRevealedVideosForRules(
+      videoIds,
+      ruleIds,
+      () =>
+        typeof chrome !== 'undefined' && typeof chrome.storage?.local?.get === 'function'
+          ? getRules()
+          : Promise.resolve(currentUserRules),
+      timestamp
+    );
+  };
+  if (
+    typeof chrome !== 'undefined' &&
+    chrome.runtime?.id &&
+    typeof chrome.runtime.sendMessage === 'function'
+  ) {
+    try {
+      const maybePromise = chrome.runtime.sendMessage({
+        type: 'REMEMBER_REVEALED_VIDEOS',
+        videoIds,
+        ruleIds,
+        timestamp,
+      });
+      if (maybePromise && typeof (maybePromise as Promise<unknown>).catch === 'function') {
+        void (maybePromise as Promise<unknown>).catch(() => {
+          fallbackLocal();
+        });
+      }
+      return;
+    } catch {
+      // Fall back to direct storage write below
+    }
+  }
+  fallbackLocal();
+}
+
+function persistForgetRevealedViaSw(videoIds: string[], ruleIds?: string[]): void {
+  const fallbackLocal = () => {
+    void forgetRevealedVideosForRules(videoIds, ruleIds);
+  };
+  if (
+    typeof chrome !== 'undefined' &&
+    chrome.runtime?.id &&
+    typeof chrome.runtime.sendMessage === 'function'
+  ) {
+    try {
+      const maybePromise = chrome.runtime.sendMessage({
+        type: 'FORGET_REVEALED_VIDEOS',
+        videoIds,
+        ...(ruleIds ? { ruleIds } : {}),
+      });
+      if (maybePromise && typeof (maybePromise as Promise<unknown>).catch === 'function') {
+        void (maybePromise as Promise<unknown>).catch(() => {
+          fallbackLocal();
+        });
+      }
+      return;
+    } catch {
+      // Fall back to direct storage write below
+    }
+  }
+  fallbackLocal();
+}
+
+function handleRememberRevealed(videoIds: readonly string[], ruleIds: readonly string[]): void {
+  const cleanVideos = [...new Set(videoIds.map((v) => v.trim()).filter(Boolean))];
+  const cleanRuleIds = [
+    ...new Set(
+      ruleIds
+        .map((id) => id.trim())
+        .filter((id) => Boolean(id) && !id.startsWith('builtin:'))
+    ),
+  ];
+  if (cleanVideos.length === 0 || cleanRuleIds.length === 0) return;
+  const now = Date.now();
+  const allowedRuleIds = cleanRuleIds.filter((id) =>
+    currentUserRules.some((r) => r.id === id && r.type === 'filter' && r.rememberRevealed === true)
+  );
+  if (allowedRuleIds.length > 0) {
+    const effective = rememberedSync.recordLocalRemember(cleanVideos, allowedRuleIds, now);
+    syncRememberedRevealsToScanners(effective);
+  }
+  persistRememberRevealedViaSw(cleanVideos, cleanRuleIds, now);
+}
+
+function handleForgetRevealed(videoIds: readonly string[], ruleIds?: readonly string[]): void {
+  const cleanVideos = [...new Set(videoIds.map((v) => v.trim()).filter(Boolean))];
+  if (cleanVideos.length === 0) return;
+  const cleanRuleIds = ruleIds
+    ? [...new Set(ruleIds.map((id) => id.trim()).filter(Boolean))]
+    : undefined;
+  const effective = rememberedSync.recordLocalForget(cleanVideos, cleanRuleIds);
+  syncRememberedRevealsToScanners(effective);
+  persistForgetRevealedViaSw(cleanVideos, cleanRuleIds);
+}
+
+shortsScanner.setRememberedRevealHandlers({
+  onRememberRevealed: (videoIds, ruleIds) => handleRememberRevealed(videoIds, ruleIds),
+  onForgetRevealed: (videoIds, ruleIds) => handleForgetRevealed(videoIds, ruleIds),
 });
 
 function refreshActiveScannersForLocale(): void {
@@ -319,8 +521,13 @@ function applyRulesOrSettingsUpdate(
 function handleSwMessage(msg: SwToContentMessage): void {
   switch (msg.type) {
     case 'RULES_OR_SETTINGS_UPDATED': {
+      const prevUserRules = currentUserRules;
       currentEffectiveRules = msg.rules;
       currentUserRules = msg.rules.filter((r) => !r.id.startsWith('builtin:'));
+      if (msg.rememberedReveals !== undefined) {
+        applyAuthoritativeRememberedReveals(msg.rememberedReveals);
+      }
+      applyRememberedRulesFilter(prevUserRules, currentUserRules);
       applyRulesOrSettingsUpdate(msg.ruleSetHash, msg.settings, msg.reason, msg.modelLoading);
       break;
     }
@@ -391,10 +598,12 @@ function activateRoute(force = false): void {
   // Scrolling from one Short to another inside /shorts/* must NOT stop/restart shortsScanner,
   // otherwise pre-evaluated masks, tracked reels, and pause guards get wiped out!
   if (!force && prevRoute === 'shorts' && route === 'shorts') {
+    refreshRememberedRevealsFromStorage();
     shortsScanner.onShortsUrlChanged();
     return;
   }
 
+  refreshRememberedRevealsFromStorage();
   swConn.postToSw({ type: 'PAGE_NAVIGATED', url: href, surface: route });
   pageStatsPublisher.resetInferenceStats();
   const pageType = classifyYouTubePageType(window.location.pathname);
@@ -550,6 +759,7 @@ function startIsolatedRuntime(): void {
       }
     );
     swConn.forceReconnect();
+    refreshRememberedRevealsFromStorage();
     activateRoute(true);
   });
 
@@ -566,6 +776,7 @@ function startIsolatedRuntime(): void {
       if (!swConn.hasPort()) {
         swConn.connect();
       }
+      refreshRememberedRevealsFromStorage();
       rescanActiveRoute();
     }
   });
@@ -624,7 +835,17 @@ if (typeof chrome !== 'undefined' && chrome.storage?.onChanged) {
     if (areaName !== 'local') return;
     const rulesChange = changes[STORAGE_KEYS.RULES];
     const settingsChange = changes[STORAGE_KEYS.SETTINGS];
-    if (!rulesChange && !settingsChange) return;
+    const rememberedChange = changes[STORAGE_KEYS.REMEMBERED_REVEALS];
+    if (!rulesChange && !settingsChange && !rememberedChange) return;
+
+    if (rememberedChange) {
+      const rulesForSync = rulesChange ? normalizeRules(rulesChange.newValue) : currentUserRules;
+      applyAuthoritativeRememberedReveals(rememberedChange.newValue, {
+        rawPreviousPersisted: rememberedChange.oldValue,
+        rulesOverride: rulesForSync,
+      });
+      if (!rulesChange && !settingsChange) return;
+    }
 
     const nextSettings: ExtensionSettings = settingsChange
       ? {
@@ -645,16 +866,21 @@ if (typeof chrome !== 'undefined' && chrome.storage?.onChanged) {
         hasReceivedInitialRules = true;
         contentDiag.setEnabled(nextSettings.diagnosticLoggingEnabled ?? true);
         syncLocalFastPathConfigs();
+        if (!rememberedChange) {
+          refreshRememberedRevealsFromStorage();
+        }
         activateAfterConsent();
       }
       return;
     }
 
+    const prevUserRules = currentUserRules;
     const nextUserRules = rulesChange
       ? normalizeRules(rulesChange.newValue)
       : currentUserRules;
     if (rulesChange) {
       currentUserRules = nextUserRules;
+      applyRememberedRulesFilter(prevUserRules, nextUserRules);
     }
     const nextHash =
       rulesChange ||
@@ -701,8 +927,9 @@ if (typeof chrome !== 'undefined' && chrome.storage?.onChanged) {
 
 // Fail-closed first-run consent check before reading or touching any YouTube page
 if (typeof chrome !== 'undefined' && chrome.storage?.local?.get) {
+  const initialRememberedEpoch = rememberedStorageEpoch;
   void chrome.storage.local
-    .get([STORAGE_KEYS.SETTINGS, STORAGE_KEYS.RULES])
+    .get([STORAGE_KEYS.SETTINGS, STORAGE_KEYS.RULES, STORAGE_KEYS.REMEMBERED_REVEALS])
     .then((data) => {
       const raw = data?.[STORAGE_KEYS.SETTINGS] as Partial<ExtensionSettings> | undefined;
       const loadedSettings: ExtensionSettings = { ...DEFAULT_SETTINGS, ...(raw ?? {}) };
@@ -711,6 +938,11 @@ if (typeof chrome !== 'undefined' && chrome.storage?.local?.get) {
         currentUserRules = normalizeRules(data?.[STORAGE_KEYS.RULES]);
         currentEffectiveRules = getEffectiveRules(currentUserRules, loadedSettings);
         currentRuleSetHash = computeEffectiveRuleSetHash(currentUserRules, loadedSettings);
+        if (rememberedStorageEpoch === initialRememberedEpoch) {
+          applyAuthoritativeRememberedReveals(data?.[STORAGE_KEYS.REMEMBERED_REVEALS], {
+            bumpEpoch: false,
+          });
+        }
         hasReceivedInitialRules = true;
         contentDiag.setEnabled(loadedSettings.diagnosticLoggingEnabled ?? true);
         void swConn.syncContentLocale(loadedSettings.language, refreshActiveScannersForLocale);

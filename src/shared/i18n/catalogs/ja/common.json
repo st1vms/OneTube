@@ -187,5 +187,12 @@
   "diagnostics.sensitiveLabel": "機密データを含める: 匿名化されていない YouTube 動画 ID、タイトル、チャンネル名、一致抜粋、ルールキーワード",
   "diagnostics.sensitiveNote": "任意 — 再現に正確なタイトルやキーワードが必要な特定の誤検知または検出漏れをトラブルシューティングする場合にのみ有効にしてください。どこにも自動送信されません（現在エクスポート/コピーする JSON にのみ適用され、このタブを離れるとリセットされます）。非匿名化ファイルを公開の Issue トラッカーにアップロードしないでください。",
   "rule.conflict.hidePrecedence": "同じキーワード（{keywords}）が非表示とハイライトの両方に使われています — 非表示ルールが優先されます。",
-  "rule.visualAutoDisabled": "視覚的でないキーワードのみ — サムネイルソースは自動的に無効になりました。"
+  "rule.visualAutoDisabled": "視覚的でないキーワードのみ — サムネイルソースは自動的に無効になりました。",
+  "rule.rememberRevealed.title": "表示した動画を記憶",
+  "rule.rememberRevealed.desc": "手動で表示した動画やショートを再読み込み後も表示し続ける",
+  "rule.rememberRevealed.badge": "表示済みを記憶",
+  "rule.rememberRevealed.tooltip": "手動で表示した動画は再読み込み後も表示されます！",
+  "rule.rememberRevealed.tooltipWithCount": "手動で表示した動画は再読み込み後も表示されます（{count}件記憶中）。",
+  "rule.rememberRevealed.cachedCount": "{count}件記憶中 — オフにするとキャッシュを消去",
+  "rule.rememberRevealed.clearOnSave": "保存すると記憶中の{count}件が消去されます"
 }

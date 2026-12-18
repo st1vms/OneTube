@@ -85,10 +85,15 @@ export interface Rule {
   };
   /** True when Thumbnails (`modalities.visual`) was automatically disabled because all rule keywords are non-visual */
   visualAutoDisabled?: boolean;
+  /** When true on a Hide (`filter`) rule, manually revealed video IDs persist across page reloads until toggled off */
+  rememberRevealed?: boolean;
   glowColor: string;
   createdAt: number;
   updatedAt: number;
 }
+
+/** Per-rule map of remembered manually revealed video IDs (`ruleId -> { [videoId]: revealedAtMs }`) */
+export type RememberedRevealsByRule = Record<string, Record<string, number>>;
 
 export function isChannelModalityEnabled(modalities: Rule['modalities']): boolean {
   return modalities.channel ?? Boolean(modalities.text);
@@ -438,6 +443,8 @@ export interface DiagnosticEnvironmentSnapshot {
     name: string;
     type: RuleType;
     enabled: boolean;
+    rememberRevealed?: boolean;
+    rememberedRevealCount?: number;
     threshold: number;
     keywordCount: number;
     keywords?: string[];

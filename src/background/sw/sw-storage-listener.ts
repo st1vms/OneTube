@@ -1,7 +1,12 @@
 import { computeEffectiveRuleSetHash } from '../../shared/builtin-rules';
 import { hasAcceptedConsent } from '../../shared/legal';
 import { getModelPack } from '../../shared/model-catalog';
-import { normalizeRules, STORAGE_KEYS } from '../../shared/storage';
+import {
+  getRememberedRevealsSerialized,
+  normalizeRules,
+  pruneRememberedRevealsToRules,
+  STORAGE_KEYS,
+} from '../../shared/storage';
 import { DEFAULT_SETTINGS, type ExtensionSettings } from '../../shared/types';
 import {
   applyModelStatusUpdate,
@@ -34,6 +39,7 @@ export async function handleStorageChanged(
   await loadInitialState();
 
   let rulesChanged = false;
+  let ruleHashChanged = false;
   let anySettingsChanged = false;
   let modelSettingsChanged = false;
   let engineConfigChanged = false;
@@ -41,17 +47,35 @@ export async function handleStorageChanged(
   let consentNewlyAccepted = false;
 
   if (changes[STORAGE_KEYS.RULES]) {
+    const prevHash = swState.currentRuleSetHash;
     swState.cachedRules = normalizeRules(changes[STORAGE_KEYS.RULES].newValue);
     swState.currentRuleSetHash = computeEffectiveRuleSetHash(
       swState.cachedRules,
       swState.cachedSettings
     );
     rulesChanged = true;
+    ruleHashChanged = swState.currentRuleSetHash !== prevHash;
+    const prunedRuleIds = await pruneRememberedRevealsToRules(swState.cachedRules);
+    if (prunedRuleIds.length > 0) {
+      swDiag.log(
+        'settings',
+        'info',
+        'remembered_reveals_cleared',
+        'Cleared remembered revealed video cache for updated rules',
+        {
+          clearedRuleCount: prunedRuleIds.length,
+          ruleIds: prunedRuleIds,
+        }
+      );
+    }
     swDiag.log('settings', 'info', 'rules_updated', 'Active ruleset updated', {
       ruleCount: swState.cachedRules.length,
       enabledRuleCount: swState.cachedRules.filter((r) => r.enabled).length,
       filterCount: swState.cachedRules.filter((r) => r.enabled && r.type === 'filter').length,
       highlighterCount: swState.cachedRules.filter((r) => r.enabled && r.type === 'highlighter').length,
+      rememberRevealedRuleCount: swState.cachedRules.filter(
+        (r) => r.type === 'filter' && r.rememberRevealed === true
+      ).length,
       ruleSetHash: swState.currentRuleSetHash,
     });
   }
@@ -84,6 +108,7 @@ export async function handleStorageChanged(
         swState.cachedSettings
       );
       rulesChanged = true;
+      ruleHashChanged = true;
     }
     masterToggled =
       consentNewlyAccepted ||
@@ -186,8 +211,8 @@ export async function handleStorageChanged(
       }
     }
     const effectiveRules = getEffectiveActiveRules();
-    // Reset per-tab counters when rules or masterEnabled change so counts recount cleanly
-    if (rulesChanged || masterToggled) {
+    // Reset per-tab counters when effective rules or masterEnabled change so counts recount cleanly
+    if (ruleHashChanged || masterToggled) {
       resetAllTabStats();
       clearAllSwCardProgress();
       clearAllPass2Queue();
@@ -196,13 +221,15 @@ export async function handleStorageChanged(
     if (rulesChanged) {
       if (swState.offscreenPort && swState.offscreenReady) {
         swState.lastOffscreenRuleSetHash = swState.currentRuleSetHash;
-        sendToOffscreen({ type: 'CANCEL_ALL_VIDEO_JOBS' });
+        if (ruleHashChanged) {
+          sendToOffscreen({ type: 'CANCEL_ALL_VIDEO_JOBS' });
+        }
         sendToOffscreen({
           type: 'UPDATE_RULES',
           rules: effectiveRules,
           ruleSetHash: swState.currentRuleSetHash,
         });
-      } else {
+      } else if (ruleHashChanged) {
         // Purge stale queued jobs so a pre-boot queue never cancels newly scheduled jobs
         for (let i = swState.pendingOffscreenQueue.length - 1; i >= 0; i--) {
           const t = swState.pendingOffscreenQueue[i].type;
@@ -232,6 +259,7 @@ export async function handleStorageChanged(
     if (!pausedForModel) {
       swState.tabsPausedForModelBusy = false;
     }
+    const rememberedReveals = rulesChanged ? await getRememberedRevealsSerialized() : undefined;
     broadcastToAllTabs({
       type: 'RULES_OR_SETTINGS_UPDATED',
       rules: effectiveRules,
@@ -239,6 +267,7 @@ export async function handleStorageChanged(
       ruleSetHash: swState.currentRuleSetHash,
       reason: pausedForModel ? 'model_loading' : rulesChanged ? 'rules_changed' : 'settings_changed',
       modelLoading: pausedForModel,
+      ...(rememberedReveals ? { rememberedReveals } : {}),
     });
   }
 }

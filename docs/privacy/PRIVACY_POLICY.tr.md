@@ -41,7 +41,7 @@ Picalu yukarıda açıklanan bilgileri yalnızca uzantıda gördüğünüz özel
 
 Picalu'nun sakladığı her şey cihazınızdaki tarayıcı profilinizde depolanır:
 
-- chrome.storage.local: kurallarınız, ayarlarınız ve kümülatif sayımlar.
+- chrome.storage.local: kurallarınız, ayarlarınız, kümülatif sayımlar ve—yalnızca "Gösterilen videoları hatırla" seçeneğini açıkça etkinleştirdiğiniz Gizle kuralları için—o kuralda elle gösterdiğiniz YouTube video kimlikleri (kural başına sınırlıdır; ayar kapatıldığında veya kural silindiğinde anında silinir).
 - IndexedDB: karşılaştığınız videolar için önbelleğe alınmış gömme vektörleri (belirlediğiniz sınıra kadar her video kimliğiyle saklanır, varsayılan olarak 5.000 video), kurallar, kanallar ve yerleşik yapay zekâ başlangıç çapa vektörleri (hızlı yeniden yüklemeler için yerel olarak tutulur); Etkinlik geçmişi (belirlediğiniz sınıra kadar, varsayılan olarak 1.000 giriş); tanılama günlükleri (varsayılan olarak en fazla 4.000 giriş); ve bir model paketi indirilirken geçici ilerleme verileri.
 - Cache Storage: indirilen yapay zekâ model dosyaları.
 - localStorage: Açık/Koyu tema tercihiniz (`ytai_ui_theme`), arayüz dili tercihiniz (`ytai_ui_lang`) ve Rehber panelinin daraltılmış olup olmadığı gibi küçük arayüz durumları.

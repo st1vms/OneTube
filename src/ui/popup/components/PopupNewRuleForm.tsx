@@ -7,6 +7,7 @@ import {
 } from '../../../shared/storage';
 import type { Rule, RuleType, WatchContext } from '../../../shared/types';
 import { UiIcon } from '../../shared/Icons';
+import { RememberRevealedControl } from '../../shared/RememberRevealedControl';
 import { SOURCE_OPTIONS, type ModalityKey } from '../popup-formatters';
 import { GlowColorPicker } from './GlowColorPicker';
 import { SourcePicker } from './SourcePicker';
@@ -32,6 +33,8 @@ export interface PopupNewRuleFormProps {
   quickVisualAutoDisabled: boolean;
   quickColor: string;
   setQuickColor: (next: string) => void;
+  quickRememberRevealed: boolean;
+  setQuickRememberRevealed: (next: boolean) => void;
   quickDuplicateWarning: string | null;
   clearQuickDuplicateWarning: () => void;
   onPrefillFromCurrentVideo: () => void;
@@ -58,6 +61,8 @@ export function PopupNewRuleForm({
   quickVisualAutoDisabled,
   quickColor,
   setQuickColor,
+  quickRememberRevealed,
+  setQuickRememberRevealed,
   quickDuplicateWarning,
   clearQuickDuplicateWarning,
   onPrefillFromCurrentVideo,
@@ -75,19 +80,18 @@ export function PopupNewRuleForm({
       id="popup-panel-new-rule"
       role="tabpanel"
       aria-labelledby="popup-tab-new-rule"
-      className="popup-tab-panel popup-tab-panel--fill"
+      className="popup-tab-panel"
     >
       <form
         className="card popup-new-rule-form"
         onSubmit={(e) => void onSubmit(e)}
       >
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-          <strong style={{ fontSize: 13 }}>{t('newRule.heading')}</strong>
+        <div className="popup-new-rule-header">
+          <strong className="popup-new-rule-heading">{t('newRule.heading')}</strong>
           {activeWatchContext && (
             <button
               type="button"
-              className="btn btn-sm btn-ghost"
-              style={{ padding: '2px 7px', fontSize: 11 }}
+              className="btn btn-sm btn-ghost popup-new-rule-from-video"
               onClick={onPrefillFromCurrentVideo}
               title={activeWatchContext.title}
             >
@@ -116,6 +120,7 @@ export function PopupNewRuleForm({
             }`}
             onClick={() => {
               clearQuickDuplicateWarning();
+              setQuickRememberRevealed(false);
               setQuickType('highlighter');
             }}
           >
@@ -179,6 +184,15 @@ export function PopupNewRuleForm({
           />
         )}
 
+        {quickType === 'filter' && (
+          <RememberRevealedControl
+            compact
+            checked={quickRememberRevealed}
+            ariaLabel={`${t('newRule.ariaPrefix')} — ${t('rule.rememberRevealed.title')}`}
+            onChange={setQuickRememberRevealed}
+          />
+        )}
+
         {quickDuplicateWarning && (
           <div className="banner banner-warn" role="alert" style={{ fontSize: 11.5 }}>
             <span>{quickDuplicateWarning}</span>
@@ -198,7 +212,9 @@ export function PopupNewRuleForm({
 
         <button
           type="submit"
-          className={`btn btn-sm ${quickType === 'filter' ? 'btn-hide' : 'btn-primary'}`}
+          className={`btn btn-sm popup-new-rule-submit ${
+            quickType === 'filter' ? 'btn-hide' : 'btn-primary'
+          }`}
           disabled={
             !SOURCE_OPTIONS.some(
               (s) => quickModalities[s.key] && (s.key !== 'visual' || visionAvailable)

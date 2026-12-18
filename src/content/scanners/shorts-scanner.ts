@@ -1,5 +1,7 @@
 import type { ShortsSequenceItem } from '../../shared/messages';
+import { cloneRememberedReveals } from '../../shared/storage';
 import type {
+  RememberedRevealsByRule,
   Rule,
   RuleMatch,
   VideoCardInput,
@@ -64,6 +66,8 @@ export class PreloadedShortsScanner {
   private readonly onPageStatsChanged?: () => void;
   private readonly onNavigateToShort?: ShortsNavigateCallback;
   private readonly onDiagnostic?: ShortsDiagnosticCallback;
+  private onRememberRevealed?: (videoIds: string[], ruleIds: string[]) => void;
+  private onForgetRevealed?: (videoIds: string[], ruleIds?: string[]) => void;
 
   private readonly highlightQueue: ShortsHighlightQueueController;
   private readonly trackedByVideoId = new Map<string, TrackedShort>();
@@ -130,6 +134,76 @@ export class PreloadedShortsScanner {
   public setLocalFastPathConfig(rules: Rule[], aiEnabled: boolean): void {
     this.localRules = rules;
     this.localAiEnabled = aiEnabled;
+  }
+
+  public setRememberedRevealHandlers(handlers: {
+    onRememberRevealed?: (videoIds: string[], ruleIds: string[]) => void;
+    onForgetRevealed?: (videoIds: string[], ruleIds?: string[]) => void;
+  }): void {
+    this.onRememberRevealed = handlers.onRememberRevealed;
+    this.onForgetRevealed = handlers.onForgetRevealed;
+  }
+
+  public setRememberedReveals(
+    map: RememberedRevealsByRule,
+    clearedRuleIds: readonly string[] = [],
+    clearedEntries: ReadonlyArray<{ ruleId: string; videoId: string }> = []
+  ): void {
+    const prevMap = this.revealStore.rememberedReveals;
+    this.revealStore.rememberedReveals = cloneRememberedReveals(map);
+    if (clearedRuleIds.length > 0) {
+      const clearedSet = new Set(clearedRuleIds);
+      const clearedVideoIds = new Set<string>();
+      for (const ruleId of clearedRuleIds) {
+        this.revealStore.clearRuleSuffix(ruleId);
+        const prevBucket = Object.prototype.hasOwnProperty.call(prevMap, ruleId)
+          ? prevMap[ruleId]
+          : undefined;
+        if (prevBucket) {
+          for (const vid of Object.keys(prevBucket)) {
+            clearedVideoIds.add(vid);
+          }
+        }
+      }
+      for (const vid of clearedVideoIds) {
+        this.revealStore.revealedIds.delete(vid);
+      }
+      for (const rec of this.trackedByVideoId.values()) {
+        if (!rec.element.isConnected) continue;
+        const rev = this.revealStore.revealedOnElement.get(rec.element);
+        if (rev && rev.ruleIds.some((id) => clearedSet.has(id))) {
+          this.revealStore.revealedOnElement.delete(rec.element);
+        }
+        if (clearedVideoIds.has(rec.videoId)) {
+          this.revealStore.revealedOnElement.delete(rec.element);
+        }
+      }
+    }
+    if (clearedEntries.length > 0) {
+      const forgottenVideos = new Set<string>();
+      for (const { ruleId, videoId } of clearedEntries) {
+        this.revealStore.revealedRuleKeys.delete(`${videoId}:${ruleId}`);
+        this.revealStore.revealedIds.delete(videoId);
+        forgottenVideos.add(videoId);
+      }
+      for (const rec of this.trackedByVideoId.values()) {
+        if (!rec.element.isConnected) continue;
+        if (forgottenVideos.has(rec.videoId)) {
+          this.revealStore.revealedOnElement.delete(rec.element);
+        }
+      }
+    }
+    if (!this.active || !this.masterEnabled) return;
+    for (const rec of this.trackedByVideoId.values()) {
+      if (!rec.element.isConnected || rec.isAdBlock) continue;
+      if (
+        rec.lastResult?.topFilter &&
+        (!this.ruleSetHash || rec.lastResult.ruleSetHash === this.ruleSetHash)
+      ) {
+        this.applyEvaluationResult(rec.lastResult);
+      }
+    }
+    this.playbackGuard.enforcePausedOnBlockedActive();
   }
 
   constructor(
@@ -319,8 +393,12 @@ export class PreloadedShortsScanner {
     return { scannedIds, blockedIds, highlightedIds };
   }
 
-  private clearRevealedStateForReel(reel: HTMLElement, primaryId: string): void {
-    this.revealStore.clearRevealedStateForReel({
+  private clearRevealedStateForReel(
+    reel: HTMLElement,
+    primaryId: string,
+    matchedRuleIds?: string[]
+  ): void {
+    const clearedIds = this.revealStore.clearRevealedStateForReel({
       reel,
       primaryId,
       elementToVideoId: this.elementToVideoId,
@@ -328,6 +406,10 @@ export class PreloadedShortsScanner {
       trackedByVideoId: this.trackedByVideoId,
       resolvedVideoId: this.resolveReelVideoId(reel),
     });
+    if (matchedRuleIds && matchedRuleIds.length > 0 && clearedIds.length > 0) {
+      this.revealStore.forgetRememberedLocal(clearedIds, matchedRuleIds);
+      this.onForgetRevealed?.(clearedIds, matchedRuleIds);
+    }
   }
 
   private mountRevealedBlockedShort(
@@ -341,7 +423,8 @@ export class PreloadedShortsScanner {
         ruleSetHash: this.ruleSetHash,
         trackedByVideoId: this.trackedByVideoId,
         maskedAdReels: this.adController.maskedAdReels,
-        clearRevealedStateForReel: (r, id) => this.clearRevealedStateForReel(r, id),
+        clearRevealedStateForReel: (r, id, matchedRuleIds) =>
+          this.clearRevealedStateForReel(r, id, matchedRuleIds),
         applyShortsAdBlock: (r, liveOwnId) => this.adController.applyShortsAdBlock(r, liveOwnId),
         enforcePausedOnBlockedActive: () => this.playbackGuard.enforcePausedOnBlockedActive(),
         reapplyEvaluationResult: (res) => this.applyEvaluationResult(res),
@@ -649,8 +732,9 @@ export class PreloadedShortsScanner {
       buildSequenceVideoInput: (videoId) => this.sequenceTracker.buildSequenceVideoInput(videoId),
       applyShortsAdBlock: (reel, liveOwnId) =>
         this.adController.applyShortsAdBlock(reel, liveOwnId),
-      clearRevealedStateForReel: (reel, primaryId) =>
-        this.clearRevealedStateForReel(reel, primaryId),
+      clearRevealedStateForReel: (reel, primaryId, matchedRuleIds) =>
+        this.clearRevealedStateForReel(reel, primaryId, matchedRuleIds),
+      onRememberRevealed: (videoIds, ruleIds) => this.onRememberRevealed?.(videoIds, ruleIds),
       reapplyEvaluationResult: (res) => this.applyEvaluationResult(res),
       observeReelResize: (el) => this.resizeManager.observeReelResize(el),
       syncActiveHighlightQueueState: () => this.sequenceTracker.syncActiveHighlightQueueState(),

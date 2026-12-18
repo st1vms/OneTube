@@ -13,6 +13,7 @@ export interface InlineEditDraft {
   threshold: number;
   modalities: Required<Rule['modalities']>;
   visualAutoDisabled: boolean;
+  rememberRevealed: boolean;
   glowColor: string;
   surfaces: Rule['surfaces'];
 }

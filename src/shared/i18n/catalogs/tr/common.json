@@ -187,5 +187,12 @@
   "diagnostics.sensitiveLabel": "Hassas verileri dahil et: sansürlenmemiş YouTube video kimlikleri, başlıklar, kanal adları, eşleşen alıntılar ve kural anahtar kelimeleri",
   "diagnostics.sensitiveNote": "İsteğe bağlı — yalnızca yeniden üretmek için tam başlıklar veya anahtar kelimeler gerektiren içeriğe özgü bir yanlış pozitif veya kaçırılan videoyu giderirken etkinleştirin. Hiçbir yere otomatik olarak gönderilmez (yalnızca şu anda dışa aktardığınız/kopyaladığınız JSON için geçerlidir ve bu sekmeden ayrıldığınızda sıfırlanır). Sansürlenmemiş dosyaları herkese açık sorun izleyicilerine yüklemekten kaçının.",
   "rule.conflict.hidePrecedence": "Aynı anahtar kelimeler ({keywords}) hem Gizle hem de Vurgula içinde kullanılıyor — Gizle kuralı önceliklidir.",
-  "rule.visualAutoDisabled": "Yalnızca görsel olmayan anahtar kelimeler — Küçük Resimler kaynağı otomatik olarak devre dışı bırakıldı."
+  "rule.visualAutoDisabled": "Yalnızca görsel olmayan anahtar kelimeler — Küçük Resimler kaynağı otomatik olarak devre dışı bırakıldı.",
+  "rule.rememberRevealed.title": "Gösterilen videoları hatırla",
+  "rule.rememberRevealed.desc": "Elle gösterilen video ve Shorts'ları yenilemeden sonra görünür tut",
+  "rule.rememberRevealed.badge": "Gösterilenleri hatırla",
+  "rule.rememberRevealed.tooltip": "Elle gösterilen videolar yenilemeden sonra görünür kalır!",
+  "rule.rememberRevealed.tooltipWithCount": "Elle gösterilen videolar görünür kalır ({count} hatırlandı).",
+  "rule.rememberRevealed.cachedCount": "{count} hatırlandı — kapatmak önbelleği temizler",
+  "rule.rememberRevealed.clearOnSave": "Kaydetmek hatırlanan {count} videoyu temizler"
 }

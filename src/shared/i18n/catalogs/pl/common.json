@@ -187,5 +187,12 @@
   "diagnostics.sensitiveLabel": "Uwzględnij dane wrażliwe: niezanonimizowane ID filmów YouTube, tytuły, nazwy kanałów, dopasowane fragmenty i słowa kluczowe reguł",
   "diagnostics.sensitiveNote": "Opcjonalne — włącz wyłącznie podczas diagnozowania konkretnego fałszywego alarmu lub pominiętego filmu wymagającego dokładnych tytułów lub słów kluczowych do odtworzenia błędu. Nigdy nie jest wysyłane automatycznie (dotyczy tylko pliku JSON eksportowanego/kopiowanego teraz i resetuje się po opuszczeniu tej karty). Unikaj przesyłania niezanonimizowanych plików do publicznych systemów zgłoszeń.",
   "rule.conflict.hidePrecedence": "Te same słowa kluczowe ({keywords}) są używane w regułach Ukryj i Wyróżnij — reguła Ukryj ma pierwszeństwo.",
-  "rule.visualAutoDisabled": "Tylko słowa kluczowe niewizualne — źródło Miniatury zostało automatycznie wyłączone."
+  "rule.visualAutoDisabled": "Tylko słowa kluczowe niewizualne — źródło Miniatury zostało automatycznie wyłączone.",
+  "rule.rememberRevealed.title": "Zapamiętuj odkryte filmy",
+  "rule.rememberRevealed.desc": "Zachowaj widoczność ręcznie odkrytych filmów i Shorts po odświeżeniu",
+  "rule.rememberRevealed.badge": "Zapamiętuj odkryte",
+  "rule.rememberRevealed.tooltip": "Ręcznie odkryte filmy pozostają widoczne po odświeżeniu!",
+  "rule.rememberRevealed.tooltipWithCount": "Ręcznie odkryte filmy pozostają widoczne ({count} zapamiętane).",
+  "rule.rememberRevealed.cachedCount": "Zapamiętano: {count} — wyłączenie wyczyści pamięć",
+  "rule.rememberRevealed.clearOnSave": "Zapisanie wyczyści {count} zapamiętanych filmów"
 }

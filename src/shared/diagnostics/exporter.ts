@@ -460,11 +460,19 @@ export function buildDiagnosticExportBundle(params: {
   redactionMode: DiagnosticRedactionMode;
   environment: Omit<DiagnosticEnvironmentSnapshot, 'rules'>;
   rules: Rule[];
+  rememberedRevealCounts?: Record<string, number>;
   recentActivity: ActivityLogEntry[];
   eventsNewestFirst: DiagnosticLogEntry[];
   saltForTests?: string;
 }): DiagnosticExportBundle {
-  const { redactionMode, environment, rules, recentActivity, eventsNewestFirst } = params;
+  const {
+    redactionMode,
+    environment,
+    rules,
+    rememberedRevealCounts,
+    recentActivity,
+    eventsNewestFirst,
+  } = params;
   const isRedacted = redactionMode === 'redacted';
   const redactor = new ExportRedactor(params.saltForTests ?? generateExportSalt(), rules);
 
@@ -574,6 +582,21 @@ export function buildDiagnosticExportBundle(params: {
     name: isRedacted ? redactor.redactRuleName(r.id) : r.name,
     type: r.type,
     enabled: r.enabled,
+    ...(r.type === 'filter'
+      ? {
+          rememberRevealed: Boolean(r.rememberRevealed),
+          ...(rememberedRevealCounts
+            ? {
+                rememberedRevealCount: Object.prototype.hasOwnProperty.call(
+                  rememberedRevealCounts,
+                  r.id
+                )
+                  ? rememberedRevealCounts[r.id]
+                  : 0,
+              }
+            : {}),
+        }
+      : {}),
     threshold: r.threshold,
     keywordCount: r.keywords.length,
     keywords: isRedacted ? r.keywords.map((k) => redactor.redactKeyword(k)) : r.keywords,

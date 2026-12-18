@@ -1,10 +1,12 @@
 import { mergeStructuredVideoInfo } from '../../shared/description-utils';
 import { getModelPack } from '../../shared/model-catalog';
+import { cloneRememberedReveals, isVideoRememberedForRule } from '../../shared/storage';
 import type {
   CaptionCue,
   CaptionTrackInfo,
   DiagnosticLevel,
   ExtensionSettings,
+  RememberedRevealsByRule,
   Rule,
   RuleMatch,
   StructuredVideoInfoItem,
@@ -28,6 +30,7 @@ export interface WatchMonitorCallbacks {
   onLiveCaptionText: (videoId: string, text: string, timestampSec: number) => void;
   onSampleFrame: (videoId: string, timestampSec: number, frameBase64: string) => void;
   onRecordWatchPause: (videoId: string, title: string, channelName: string, match: RuleMatch) => void;
+  onRememberRevealed?: (videoId: string, ruleId: string) => void;
   onPageStatsChanged?: () => void;
   onDiagnostic?: (
     level: DiagnosticLevel,
@@ -64,6 +67,7 @@ export class WatchPageMonitor {
   private metadataEvaluatedForVideo = false;
   private matchedFilterForVideo = false;
   private dismissedRuleIds = new Set<string>();
+  private rememberedReveals: RememberedRevealsByRule = {};
 
   private retryTimers: number[] = [];
   private boundVideoEl: HTMLVideoElement | null = null;
@@ -133,6 +137,77 @@ export class WatchPageMonitor {
     return this.rules.some((r) => r.enabled && r.type === 'filter' && r.surfaces.watch);
   }
 
+  private isRuleDismissedForCurrentVideo(ruleId: string): boolean {
+    return (
+      this.dismissedRuleIds.has(ruleId) ||
+      Boolean(this.videoId && isVideoRememberedForRule(this.rememberedReveals, this.videoId, ruleId))
+    );
+  }
+
+  private getEffectiveDismissedRuleIds(): Set<string> {
+    if (!this.videoId) return this.dismissedRuleIds;
+    const combined = new Set(this.dismissedRuleIds);
+    for (const [ruleId, bucket] of Object.entries(this.rememberedReveals)) {
+      if (bucket && Object.prototype.hasOwnProperty.call(bucket, this.videoId)) {
+        combined.add(ruleId);
+      }
+    }
+    return combined;
+  }
+
+  public setRememberedReveals(
+    map: RememberedRevealsByRule,
+    clearedRuleIds: readonly string[] = [],
+    clearedEntries: ReadonlyArray<{ ruleId: string; videoId: string }> = []
+  ): void {
+    this.rememberedReveals = cloneRememberedReveals(map);
+    let rearmed = false;
+    for (const ruleId of clearedRuleIds) {
+      this.dismissedRuleIds.delete(ruleId);
+      rearmed = true;
+    }
+    if (this.videoId && clearedEntries.length > 0) {
+      for (const { ruleId, videoId } of clearedEntries) {
+        if (videoId === this.videoId) {
+          this.dismissedRuleIds.delete(ruleId);
+          rearmed = true;
+        }
+      }
+    }
+    if (!this.active || !this.videoId || !this.settings?.masterEnabled) return;
+    if (this.overlay.isVisible()) {
+      const activeMatch = this.overlay.getActiveMatch();
+      if (activeMatch && this.isRuleDismissedForCurrentVideo(activeMatch.ruleId)) {
+        this.overlay.hide();
+        if (!this.hasActiveWatchVisualRules()) {
+          this.frameSampler.stop();
+        }
+        if (!this.hasActiveWatchCaptionRules()) {
+          this.captionTracker.disconnectObserver();
+        }
+        const vid =
+          this.boundVideoEl ??
+          document.querySelector<HTMLVideoElement>(YT_SELECTORS.watchVideoElement);
+        if (vid && vid.paused) {
+          void vid.play().catch(() => {});
+        }
+      }
+    }
+    if (rearmed) {
+      this.lastDispatchedMetaSig = '';
+      this.metadataEvaluatedForVideo = false;
+      if (this.hasActiveWatchCaptionRules()) {
+        this.captionTracker.attachLiveCaptionObserver();
+      }
+      this.frameSampler.resetLastSampledVideoTime();
+      this.frameSampler.restart();
+      if (this.hasWatchFilterRules()) {
+        this.evaluateCurrentMetadata();
+      }
+      this.checkCaptionMatches();
+    }
+  }
+
   private hasActiveWatchVisualRules(): boolean {
     if (
       this.settings &&
@@ -150,7 +225,7 @@ export class WatchPageMonitor {
         r.type === 'filter' &&
         r.surfaces.watch &&
         r.modalities.visual &&
-        !this.dismissedRuleIds.has(r.id)
+        !this.isRuleDismissedForCurrentVideo(r.id)
     );
   }
 
@@ -162,7 +237,7 @@ export class WatchPageMonitor {
         r.type === 'filter' &&
         r.surfaces.watch &&
         Boolean(r.modalities.captions) &&
-        !this.dismissedRuleIds.has(r.id)
+        !this.isRuleDismissedForCurrentVideo(r.id)
     );
   }
 
@@ -503,9 +578,17 @@ export class WatchPageMonitor {
     if (!this.settings?.masterEnabled) return;
     if (this.ruleSetHash && result.ruleSetHash && result.ruleSetHash !== this.ruleSetHash) return;
     this.metadataEvaluatedForVideo = true;
-    if (result.topFilter) {
+    const allFilters = result.allMatches.filter((m) => m.ruleType === 'filter');
+    const activeFilters =
+      allFilters.length > 0 ? allFilters : result.topFilter ? [result.topFilter] : [];
+    if (activeFilters.length > 0) {
       this.matchedFilterForVideo = true;
-      this.triggerPauseIntervention(result.topFilter);
+      const unrevealedFilter = activeFilters.find(
+        (m) => !this.isRuleDismissedForCurrentVideo(m.ruleId)
+      );
+      if (unrevealedFilter) {
+        this.triggerPauseIntervention(unrevealedFilter);
+      }
     }
     this.callbacks.onPageStatsChanged?.();
   }
@@ -626,7 +709,7 @@ export class WatchPageMonitor {
 
   private checkCaptionMatches(): void {
     if (!this.active || !this.settings?.masterEnabled) return;
-    const best = this.captionTracker.pickBestMatch(this.dismissedRuleIds);
+    const best = this.captionTracker.pickBestMatch(this.getEffectiveDismissedRuleIds());
     if (best) {
       this.triggerPauseIntervention(best.match);
     }
@@ -638,11 +721,13 @@ export class WatchPageMonitor {
       this.matchedFilterForVideo = true;
       this.callbacks.onPageStatsChanged?.();
     }
-    if (this.dismissedRuleIds.has(match.ruleId)) return;
+    if (this.isRuleDismissedForCurrentVideo(match.ruleId)) return;
 
+    const currentVideoId = this.videoId;
     const handleContinue = (dismissedRuleId: string) => {
       // Per locked spec (3A): Dismiss this rule for the rest of the current video
       this.dismissedRuleIds.add(dismissedRuleId);
+      this.callbacks.onRememberRevealed?.(currentVideoId, dismissedRuleId);
       if (!this.hasActiveWatchVisualRules()) {
         this.frameSampler.stop();
       }

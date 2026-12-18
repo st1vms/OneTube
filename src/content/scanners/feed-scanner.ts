@@ -1,6 +1,12 @@
 import { classifyYouTubePageType } from '../../shared/diagnostics';
 import type { CardInteractionMetaItem } from '../../shared/messages';
-import type { Rule, VideoCardInput, VideoEvaluationResult } from '../../shared/types';
+import { cloneRememberedReveals, isVideoRememberedForRule } from '../../shared/storage';
+import type {
+  RememberedRevealsByRule,
+  Rule,
+  VideoCardInput,
+  VideoEvaluationResult,
+} from '../../shared/types';
 import { HighlightShelfController } from '../renderers/highlight-shelf';
 import {
   removeMaskFromCard,
@@ -45,6 +51,16 @@ export class CardSurfaceScanner {
   private readonly continuationGuard: SearchContinuationGuard;
   private readonly interactionMetaByVideoId = new Map<string, CardInteractionMetaItem>();
   private readonly onRequestEvaluate: (videos: VideoCardInput[]) => void;
+  private readonly onRememberRevealed?: (
+    videoId: string,
+    ruleIds: string[],
+    aliasVideoIds?: string[]
+  ) => void;
+  private readonly onForgetRevealed?: (
+    videoId: string,
+    ruleIds: string[],
+    aliasVideoIds?: string[]
+  ) => void;
   private readonly onFilterChipChanged?: () => void;
   private readonly onPageStatsChanged?: () => void;
   private readonly onDiagnostic?: FeedDiagnosticCallback;
@@ -53,6 +69,7 @@ export class CardSurfaceScanner {
   private readonly trackedByVideoId = new Map<string, TrackedCard>();
   private readonly elementToVideoId = new WeakMap<HTMLElement, string>();
   private readonly revealedFeedMasks = new Set<string>();
+  private rememberedReveals: RememberedRevealsByRule = {};
   private readonly dismissedVideoIds = new Set<string>();
   private readonly dismissedChannelKeys = new Set<string>();
   private readonly recentResultsByKey = new Map<string, CachedCardResult>();
@@ -130,6 +147,59 @@ export class CardSurfaceScanner {
     this.localAiEnabled = aiEnabled;
   }
 
+  public setRememberedReveals(
+    map: RememberedRevealsByRule,
+    clearedRuleIds: readonly string[] = [],
+    clearedEntries: ReadonlyArray<{ ruleId: string; videoId: string }> = []
+  ): void {
+    this.rememberedReveals = cloneRememberedReveals(map);
+    if (clearedRuleIds.length > 0) {
+      const clearedSet = new Set(clearedRuleIds);
+      for (const key of [...this.revealedFeedMasks]) {
+        const sep = key.lastIndexOf(':');
+        if (sep >= 0 && clearedSet.has(key.slice(sep + 1))) {
+          this.revealedFeedMasks.delete(key);
+        }
+      }
+    }
+    if (clearedEntries.length > 0) {
+      for (const { ruleId, videoId } of clearedEntries) {
+        this.revealedFeedMasks.delete(`${videoId}:${ruleId}`);
+      }
+    }
+    if (!this.active || !this.masterEnabled) return;
+    for (const rec of this.trackedByVideoId.values()) {
+      if (
+        rec.lastResult?.topFilter &&
+        (!this.ruleSetHash || rec.lastResult.ruleSetHash === this.ruleSetHash)
+      ) {
+        const isProvisional = Boolean(this.ruleSetHash && rec.lastEvaluatedHash !== this.ruleSetHash);
+        this.applyEvaluationResult(rec.lastResult, true, undefined, isProvisional);
+      }
+    }
+  }
+
+  private isRememberedRevealed(videoId: string, ruleId: string): boolean {
+    return isVideoRememberedForRule(this.rememberedReveals, videoId, ruleId);
+  }
+
+  private forgetRememberedLocal(videoIds: readonly string[], ruleIds: readonly string[]): void {
+    for (const ruleId of ruleIds) {
+      const bucket = Object.prototype.hasOwnProperty.call(this.rememberedReveals, ruleId)
+        ? this.rememberedReveals[ruleId]
+        : undefined;
+      if (!bucket) continue;
+      for (const videoId of videoIds) {
+        if (Object.prototype.hasOwnProperty.call(bucket, videoId)) {
+          delete bucket[videoId];
+        }
+      }
+      if (Object.keys(bucket).length === 0) {
+        delete this.rememberedReveals[ruleId];
+      }
+    }
+  }
+
   constructor(options: CardSurfaceScannerOptions) {
     this.surface = options.surface;
     this.cardSelector = options.cardSelector;
@@ -137,6 +207,8 @@ export class CardSurfaceScanner {
     this.sponsoredScanRootResolver = options.sponsoredScanRootResolver;
     this.deduplicateOriginal = options.deduplicateOriginal ?? (() => true);
     this.onRequestEvaluate = options.onRequestEvaluate;
+    this.onRememberRevealed = options.onRememberRevealed;
+    this.onForgetRevealed = options.onForgetRevealed;
     this.onFilterChipChanged = options.onFilterChipChanged;
     this.onPageStatsChanged = options.onPageStatsChanged;
     this.onDiagnostic = options.onDiagnostic;
@@ -384,8 +456,37 @@ export class CardSurfaceScanner {
   }
 
   private rehideVideo(videoId: string): void {
-    this.clearRevealedForVideo(videoId);
     const rec = this.trackedByVideoId.get(videoId);
+    const matchedFilterRuleIds: string[] = [];
+    if (rec?.lastResult) {
+      const allFilters = rec.lastResult.allMatches.filter((m) => m.ruleType === 'filter');
+      const activeFilters =
+        allFilters.length > 0
+          ? allFilters
+          : rec.lastResult.topFilter
+            ? [rec.lastResult.topFilter]
+            : [];
+      for (const f of activeFilters) {
+        matchedFilterRuleIds.push(f.ruleId);
+      }
+    }
+    const aliasVideoIds =
+      rec?.input.seedVideoId && rec.input.seedVideoId !== videoId
+        ? [rec.input.seedVideoId]
+        : [];
+    const targetVideoIds =
+      aliasVideoIds.length > 0 ? [videoId, ...aliasVideoIds] : [videoId];
+    for (const vid of targetVideoIds) {
+      this.clearRevealedForVideo(vid);
+    }
+    if (matchedFilterRuleIds.length > 0) {
+      this.forgetRememberedLocal(targetVideoIds, matchedFilterRuleIds);
+      this.onForgetRevealed?.(
+        videoId,
+        matchedFilterRuleIds,
+        aliasVideoIds.length > 0 ? aliasVideoIds : undefined
+      );
+    }
     if (!rec) return;
     for (const targetEl of rec.elements) {
       if (targetEl.isConnected) {
@@ -393,7 +494,8 @@ export class CardSurfaceScanner {
       }
     }
     if (rec.lastResult && (!this.ruleSetHash || rec.lastResult.ruleSetHash === this.ruleSetHash)) {
-      this.applyEvaluationResult(rec.lastResult, true);
+      const isProvisional = Boolean(this.ruleSetHash && rec.lastEvaluatedHash !== this.ruleSetHash);
+      this.applyEvaluationResult(rec.lastResult, true, undefined, isProvisional);
     }
   }
 
@@ -742,6 +844,9 @@ export class CardSurfaceScanner {
         trackedByVideoId: this.trackedByVideoId,
         recentResultsByKey: this.recentResultsByKey,
         revealedFeedMasks: this.revealedFeedMasks,
+        isRememberedRevealed: (videoId, ruleId) => this.isRememberedRevealed(videoId, ruleId),
+        onRememberRevealed: (videoId, ruleIds, aliasVideoIds) =>
+          this.onRememberRevealed?.(videoId, ruleIds, aliasVideoIds),
         shelf: this.shelf,
         deduplicateOriginal: this.deduplicateOriginal,
         scanRootResolver: this.scanRootResolver,

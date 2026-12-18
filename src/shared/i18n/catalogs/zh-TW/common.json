@@ -187,5 +187,12 @@
   "diagnostics.sensitiveLabel": "包含敏感資料：未去識別化的 YouTube 影片 ID、標題、頻道名稱、符合摘錄與規則關鍵字",
   "diagnostics.sensitiveNote": "選用 — 僅在排解需要確切標題或關鍵字才能重現的特定誤判或漏判影片時才啟用。絕不會自動傳送至任何地方（僅套用至您目前匯出/複製的 JSON，離開此分頁後即會重設）。請避免將未去識別化檔案上傳至公開 Issue 追蹤器。",
   "rule.conflict.hidePrecedence": "相同關鍵字（{keywords}）同時用於隱藏與醒目顯示 — 隱藏規則優先。",
-  "rule.visualAutoDisabled": "僅包含非視覺關鍵字 — 縮圖來源已自動停用。"
+  "rule.visualAutoDisabled": "僅包含非視覺關鍵字 — 縮圖來源已自動停用。",
+  "rule.rememberRevealed.title": "記住已顯示的影片",
+  "rule.rememberRevealed.desc": "重新整理後仍保持手動顯示的影片與 Shorts 可見",
+  "rule.rememberRevealed.badge": "記住已顯示",
+  "rule.rememberRevealed.tooltip": "手動顯示的影片在重新整理後仍會保持可見！",
+  "rule.rememberRevealed.tooltipWithCount": "手動顯示的影片在重新整理後仍保持可見（已記住 {count} 部）。",
+  "rule.rememberRevealed.cachedCount": "已記住 {count} 部 — 關閉將清除快取",
+  "rule.rememberRevealed.clearOnSave": "儲存將清除 {count} 部已記住的影片"
 }

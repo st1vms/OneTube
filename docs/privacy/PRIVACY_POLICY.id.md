@@ -41,7 +41,7 @@ Picalu menggunakan informasi yang dijelaskan di atas hanya untuk menyediakan fit
 
 Semua yang disimpan Picalu berada di profil browser pada perangkat Anda:
 
-- chrome.storage.local: aturan, pengaturan, dan hitungan kumulatif Anda.
+- chrome.storage.local: aturan, pengaturan, hitungan kumulatif Anda, dan—hanya untuk aturan Sembunyikan yang secara eksplisit mengaktifkan "Ingat video yang ditampilkan"—ID video YouTube yang Anda tampilkan secara manual untuk aturan tersebut (dibatasi per aturan dan langsung dihapus saat pengaturan dimatikan atau aturan dihapus).
 - IndexedDB: embedding yang di-cache untuk video yang Anda temui (disimpan bersama setiap ID video hingga batas yang Anda tetapkan, 5.000 video secara bawaan), aturan, channel, dan vektor jangkar awal AI bawaan (disimpan secara lokal agar muat ulang lebih cepat); riwayat Aktivitas (hingga batas yang Anda tetapkan, 1.000 entri secara bawaan); log diagnostik (hingga 4.000 entri secara bawaan); serta data progres sementara saat paket model sedang diunduh.
 - Cache Storage: file model AI yang diunduh.
 - localStorage: status antarmuka ringan, seperti preferensi tema Terang/Gelap (`ytai_ui_theme`), preferensi bahasa antarmuka (`ytai_ui_lang`), dan apakah panel Panduan diciutkan.

@@ -2,6 +2,11 @@ import { isRichStructuredInfoCategory } from '../../shared/description-utils';
 import { classifyYouTubePageType } from '../../shared/diagnostics';
 import { hasAcceptedConsent } from '../../shared/legal';
 import type { ContentToSwMessage } from '../../shared/messages';
+import {
+  forgetRevealedVideosForRules,
+  getRules,
+  rememberRevealedVideosForRules,
+} from '../../shared/storage';
 import { SHORTS_AD_RULE_ID, SHORTS_AD_RULE_NAME } from '../../shared/types';
 import {
   getCachedCardMetadata,
@@ -298,6 +303,42 @@ export async function handleContentMessage(
   tabId: number,
   msg: ContentToSwMessage
 ): Promise<void> {
+  // Enqueue remembered-reveal mutations synchronously before awaiting loadInitialState() so an
+  // immediate tab reload's `init` handshake (`getRememberedRevealsSerialized`) strictly observes
+  // this write even on a cold Service Worker boot.
+  if (msg.type === 'REMEMBER_REVEALED_VIDEOS') {
+    const videoIds = Array.isArray(msg.videoIds)
+      ? msg.videoIds.filter((v): v is string => typeof v === 'string')
+      : [];
+    const ruleIds = Array.isArray(msg.ruleIds)
+      ? msg.ruleIds.filter((r): r is string => typeof r === 'string')
+      : [];
+    await rememberRevealedVideosForRules(
+      videoIds,
+      ruleIds,
+      async () => {
+        await loadInitialState();
+        if (!hasAcceptedConsent(swState.cachedSettings)) return null;
+        return getRules();
+      },
+      msg.timestamp
+    );
+    return;
+  }
+  if (msg.type === 'FORGET_REVEALED_VIDEOS') {
+    const videoIds = Array.isArray(msg.videoIds)
+      ? msg.videoIds.filter((v): v is string => typeof v === 'string')
+      : [];
+    const ruleIds = Array.isArray(msg.ruleIds)
+      ? msg.ruleIds.filter((r): r is string => typeof r === 'string')
+      : undefined;
+    await forgetRevealedVideosForRules(videoIds, ruleIds, async () => {
+      await loadInitialState();
+      return hasAcceptedConsent(swState.cachedSettings);
+    });
+    return;
+  }
+
   await loadInitialState();
   if (!hasAcceptedConsent(swState.cachedSettings)) return;
 

@@ -187,5 +187,12 @@
   "diagnostics.sensitiveLabel": "Sensible Daten einschließen: ungeschwärzte YouTube-Video-IDs, Titel, Kanalnamen, Trefferausschnitte & Regelstichwörter",
   "diagnostics.sensitiveNote": "Optional — nur aktivieren, wenn Sie einen inhaltsspezifischen Fehlalarm oder ein verpasstes Video untersuchen, für das exakte Titel oder Stichwörter zur Reproduktion nötig sind. Wird niemals automatisch gesendet (gilt nur für das JSON, das Sie jetzt exportieren/kopieren, und setzt sich beim Verlassen dieses Tabs zurück). Vermeiden Sie das Hochladen ungeschwärzter Dateien in öffentliche Issue-Tracker.",
   "rule.conflict.hidePrecedence": "Dieselben Stichwörter ({keywords}) werden sowohl für Ausblenden als auch für Hervorheben verwendet — die Ausblenden-Regel hat Vorrang.",
-  "rule.visualAutoDisabled": "Nur nicht-visuelle Stichwörter — Vorschaubilder-Quelle wurde automatisch deaktiviert."
+  "rule.visualAutoDisabled": "Nur nicht-visuelle Stichwörter — Vorschaubilder-Quelle wurde automatisch deaktiviert.",
+  "rule.rememberRevealed.title": "Aufgedeckte Videos merken",
+  "rule.rememberRevealed.desc": "Manuell aufgedeckte Videos & Shorts beim Neuladen sichtbar halten",
+  "rule.rememberRevealed.badge": "Aufgedeckte merken",
+  "rule.rememberRevealed.tooltip": "Manuell aufgedeckte Videos bleiben beim Neuladen sichtbar!",
+  "rule.rememberRevealed.tooltipWithCount": "Manuell aufgedeckte Videos bleiben beim Neuladen sichtbar ({count} gemerkt).",
+  "rule.rememberRevealed.cachedCount": "{count} gemerkt — Ausschalten leert den Cache",
+  "rule.rememberRevealed.clearOnSave": "Beim Speichern werden {count} gemerkte Videos gelöscht"
 }

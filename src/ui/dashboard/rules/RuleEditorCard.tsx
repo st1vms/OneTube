@@ -12,10 +12,12 @@ import {
   type Rule,
 } from '../../../shared/types';
 import { UiIcon } from '../../shared/Icons';
+import { RememberRevealedControl } from '../../shared/RememberRevealedControl';
 import { SENSITIVITY_ICONS, type DraftState } from './rule-helpers';
 
 export interface RuleEditorCardProps {
   rules: Rule[];
+  rememberedRevealCounts?: Record<string, number>;
   draft: DraftState;
   setDraft: React.Dispatch<React.SetStateAction<DraftState>>;
   advancedMode: boolean;
@@ -33,6 +35,7 @@ export interface RuleEditorCardProps {
 
 export function RuleEditorCard({
   rules,
+  rememberedRevealCounts,
   draft,
   setDraft,
   advancedMode,
@@ -104,6 +107,7 @@ export function RuleEditorCard({
             setDraft({
               ...draft,
               type: 'highlighter',
+              rememberRevealed: false,
               surfaces: { ...draft.surfaces, watch: false },
             });
           }}
@@ -394,6 +398,22 @@ export function RuleEditorCard({
             )}
           </div>
         </div>
+      )}
+
+      {draft.type === 'filter' && (
+        <RememberRevealedControl
+          checked={draft.rememberRevealed}
+          rememberedCount={draft.id ? (rememberedRevealCounts?.[draft.id] ?? 0) : 0}
+          wasEnabledOnSavedRule={
+            Boolean(existingDraftRule && existingDraftRule.type === 'filter' && existingDraftRule.rememberRevealed)
+          }
+          onChange={(checked) =>
+            setDraft((prev) => ({
+              ...prev,
+              rememberRevealed: checked,
+            }))
+          }
+        />
       )}
 
       {duplicateWarning && (
