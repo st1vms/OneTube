@@ -281,11 +281,14 @@ describe('First-Run Disclosure, Consent Gate & Legal Compliance', () => {
       'NOTICE',
       'docs/CWS_SUBMISSION.md',
       'src/ui/dashboard/App.tsx',
+      'src/ui/dashboard/PrivacyLegalModal.tsx',
       'src/ui/dashboard/BuiltInRulesView.tsx',
       'src/ui/dashboard/ModelsView.tsx',
+      'src/ui/dashboard/models/ModelPackSelector.tsx',
       'src/ui/dashboard/guide-content.ts',
       'src/ui/shared/ConsentGate.tsx',
       'src/shared/diagnostics.ts',
+      'src/shared/diagnostics/constants.ts',
     ];
     for (const rel of checkedFiles) {
       const text = fs.readFileSync(path.resolve(rel), 'utf8');
@@ -357,11 +360,11 @@ describe('First-Run Disclosure, Consent Gate & Legal Compliance', () => {
     expect(cwsDoc).toContain('209 to 796 MB');
     expect(cwsDoc).toContain('Origin');
 
-    // Unified Hide Sponsored Videos disclosures aligned across Policy, Terms, CWS kit, and README
+    // Unified Hide Sponsored Videos/Shorts disclosures aligned across Policy, Terms, CWS kit, and README
     const privacyPolicy = fs.readFileSync(path.resolve('PRIVACY_POLICY.md'), 'utf8');
     const termsOfUse = fs.readFileSync(path.resolve('TERMS_OF_USE.md'), 'utf8');
     for (const doc of [privacyPolicy, termsOfUse, cwsDoc, readme]) {
-      expect(doc).toContain('Hide Sponsored Videos');
+      expect(doc).toContain('Hide Sponsored Videos/Shorts');
       expect(doc).not.toContain('Hide Ads in Shorts');
     }
     expect(termsOfUse).toContain('Shorts, Feeds');

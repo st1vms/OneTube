@@ -14,6 +14,7 @@ export type UiIconName =
   | 'copy'
   | 'download'
   | 'eraser'
+  | 'eye'
   | 'eye-off'
   | 'file-text'
   | 'github'
@@ -143,6 +144,13 @@ function renderIconGeometry(name: UiIconName): React.ReactNode {
           <path d="m7 21-4.3-4.3c-1-1-1-2.5 0-3.4l9.6-9.6c1-1 2.5-1 3.4 0l5.6 5.6c1 1 1 2.5 0 3.4L13 21" />
           <path d="M22 21H7" />
           <path d="m5 11 9 9" />
+        </>
+      );
+    case 'eye':
+      return (
+        <>
+          <path d="M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0" />
+          <circle cx="12" cy="12" r="3" />
         </>
       );
     case 'eye-off':

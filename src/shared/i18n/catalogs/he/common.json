@@ -75,7 +75,7 @@
   "builtin.cat.all": "הכול",
   "builtin.cat.ads": "פרסומות והסחות",
   "builtin.cat.safety": "בטיחות",
-  "builtin.hideShortsAds.name": "הסתרת סרטונים ממומנים",
+  "builtin.hideShortsAds.name": "הסתרת סרטונים/Shorts ממומנים",
   "builtin.hideShortsAds.engineBadge": "ללא AI",
   "builtin.hideShortsAds.shortDesc": "כיסוי כרטיסים ממומנים והשהיית/השתקת Shorts ממומנים",
   "builtin.hideShortsAds.desc": "אינו חוסם בקשות רשת של פרסומות ואינו משנה ניגון פרסומות בנגן. מזהה מקומית סרטונים ממומנים בפידים, בתוצאות חיפוש וב\"הבא בתור\" (עם שכבת כיסוי הניתנת להסרה) ומשהה, משתיק ומכסה Shorts ממומנים ללא שימוש ב-AI.",
@@ -187,5 +187,12 @@
   "diagnostics.sensitiveLabel": "כלול נתונים רגישים: מזהי סרטוני YouTube, כותרות, שמות ערוצים, קטעים תואמים ומילות מפתח של כללים ללא השחרה",
   "diagnostics.sensitiveNote": "אופציונלי — הפעילו רק בעת איתור תקלה של זיהוי שגוי תלוי-תוכן או סרטון שהוחמץ הדורש כותרות או מילות מפתח מדויקות לשחזור. אינו נשלח אוטומטית לשום מקום לעולם (חל רק על ה-JSON שאתם מייצאים/מעתיקים כעת ומתאפס בעזיבת לשונית זו). הימנעו מהעלאת קבצים לא מושחרים למערכות מעקב תקלות ציבוריות.",
   "rule.conflict.hidePrecedence": "אותן מילות מפתח ({keywords}) משמשות גם להסתרה וגם להדגשה — כלל ההסתרה קודם.",
-  "rule.visualAutoDisabled": "מילות מפתח לא חזותיות בלבד — מקור תמונות ממוזערות הושבת אוטומטית."
+  "rule.visualAutoDisabled": "מילות מפתח לא חזותיות בלבד — מקור תמונות ממוזערות הושבת אוטומטית.",
+  "rule.rememberRevealed.title": "זכור סרטונים שנחשפו",
+  "rule.rememberRevealed.desc": "שמור סרטונים ו-Shorts שנחשפו ידנית גלויים גם לאחר רענון",
+  "rule.rememberRevealed.badge": "זכור חשופים",
+  "rule.rememberRevealed.tooltip": "סרטונים שנחשפו ידנית נשארים גלויים לאחר רענון!",
+  "rule.rememberRevealed.tooltipWithCount": "סרטונים שנחשפו ידנית נשארים גלויים ({count} שמורים).",
+  "rule.rememberRevealed.cachedCount": "{count} שמורים — כיבוי ינקה את המטמון",
+  "rule.rememberRevealed.clearOnSave": "שמירה תנקה {count} סרטונים שמורים"
 }

@@ -75,7 +75,7 @@
   "builtin.cat.all": "Alle",
   "builtin.cat.ads": "Reclame & ruis",
   "builtin.cat.safety": "Veiligheid",
-  "builtin.hideShortsAds.name": "Gesponsorde video's verbergen",
+  "builtin.hideShortsAds.name": "Gesponsorde video's/Shorts verbergen",
   "builtin.hideShortsAds.engineBadge": "Zonder AI",
   "builtin.hideShortsAds.shortDesc": "Gesponsorde kaarten bedekken & Shorts-ads pauzeren",
   "builtin.hideShortsAds.desc": "Blokkeert geen advertentienetwerkverzoeken en wijzigt geen advertentieweergave in de videospeler. Detecteert gesponsorde video's lokaal in Feeds, Zoekresultaten en Volgende (met een verwijderbare overlay) en pauzeert, dempt en bedekt gesponsorde Shorts zonder AI-belasting.",
@@ -187,5 +187,12 @@
   "diagnostics.sensitiveLabel": "Gevoelige gegevens opnemen: ongecensureerde YouTube-video-ID's, titels, kanaalnamen, gematchte fragmenten & regeltrefwoorden",
   "diagnostics.sensitiveNote": "Optioneel — schakel dit alleen in bij het oplossen van een inhoudsspecifieke fout-positieve melding of gemiste video waarvoor exacte titels of trefwoorden nodig zijn om te reproduceren. Wordt nooit automatisch verzonden (geldt alleen voor de JSON die je nu exporteert/kopieert en wordt gereset wanneer je dit tabblad verlaat). Upload geen ongecensureerde bestanden naar openbare issue trackers.",
   "rule.conflict.hidePrecedence": "Dezelfde trefwoorden ({keywords}) worden gebruikt voor Verbergen en Uitlichten — de regel Verbergen heeft voorrang.",
-  "rule.visualAutoDisabled": "Alleen niet-visuele trefwoorden — de bron Miniaturen is automatisch uitgeschakeld."
+  "rule.visualAutoDisabled": "Alleen niet-visuele trefwoorden — de bron Miniaturen is automatisch uitgeschakeld.",
+  "rule.rememberRevealed.title": "Onthulde video's onthouden",
+  "rule.rememberRevealed.desc": "Houd handmatig getoonde video's & Shorts zichtbaar na herladen",
+  "rule.rememberRevealed.badge": "Onthulde onthouden",
+  "rule.rememberRevealed.tooltip": "Handmatig getoonde video's blijven zichtbaar na herladen!",
+  "rule.rememberRevealed.tooltipWithCount": "Handmatig getoonde video's blijven zichtbaar ({count} onthouden).",
+  "rule.rememberRevealed.cachedCount": "{count} onthouden — uitschakelen wist de cache",
+  "rule.rememberRevealed.clearOnSave": "Opslaan wist {count} onthouden video('s)"
 }

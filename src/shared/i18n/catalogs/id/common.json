@@ -75,7 +75,7 @@
   "builtin.cat.all": "Semua",
   "builtin.cat.ads": "Iklan & Gangguan",
   "builtin.cat.safety": "Keamanan",
-  "builtin.hideShortsAds.name": "Sembunyikan Video Bersponsor",
+  "builtin.hideShortsAds.name": "Sembunyikan Video/Shorts Bersponsor",
   "builtin.hideShortsAds.engineBadge": "Tanpa AI",
   "builtin.hideShortsAds.shortDesc": "Tutupi kartu Bersponsor & jeda/bisukan Shorts iklan",
   "builtin.hideShortsAds.desc": "Tidak memblokir permintaan jaringan iklan atau mengubah pemutaran iklan pemutar video. Mendeteksi secara lokal video Bersponsor di Beranda, hasil Pencarian, dan Berikutnya (menutupinya dengan overlay yang dapat dibuka) serta menjeda, membisukan, dan menutupi Shorts Bersponsor tanpa beban AI.",
@@ -187,5 +187,12 @@
   "diagnostics.sensitiveLabel": "Sertakan data sensitif: ID video YouTube, judul, nama channel, cuplikan yang cocok & kata kunci aturan tanpa penyamaran",
   "diagnostics.sensitiveNote": "Opsional — aktifkan hanya saat memecahkan masalah positif palsu spesifik konten atau video yang terlewat yang memerlukan judul atau kata kunci persis untuk direproduksi. Tidak pernah dikirim ke mana pun secara otomatis (hanya berlaku untuk JSON yang Anda ekspor/salin sekarang dan disetel ulang saat Anda meninggalkan tab ini). Hindari mengunggah file tanpa penyamaran ke pelacak masalah publik.",
   "rule.conflict.hidePrecedence": "Kata kunci yang sama ({keywords}) digunakan di Sembunyikan dan Sorot — aturan Sembunyikan diprioritaskan.",
-  "rule.visualAutoDisabled": "Hanya kata kunci non-visual — sumber Thumbnail telah dinonaktifkan otomatis."
+  "rule.visualAutoDisabled": "Hanya kata kunci non-visual — sumber Thumbnail telah dinonaktifkan otomatis.",
+  "rule.rememberRevealed.title": "Ingat video yang ditampilkan",
+  "rule.rememberRevealed.desc": "Biarkan video & Shorts yang dibuka manual tetap terlihat saat dimuat ulang",
+  "rule.rememberRevealed.badge": "Ingat ditampilkan",
+  "rule.rememberRevealed.tooltip": "Video yang ditampilkan secara manual tetap terlihat!",
+  "rule.rememberRevealed.tooltipWithCount": "Video yang ditampilkan secara manual tetap terlihat ({count} diingat).",
+  "rule.rememberRevealed.cachedCount": "{count} diingat — mematikan akan menghapus cache",
+  "rule.rememberRevealed.clearOnSave": "Menyimpan akan menghapus {count} video yang diingat"
 }

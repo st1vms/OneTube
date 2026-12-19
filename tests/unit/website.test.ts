@@ -21,6 +21,30 @@ function readWorkspaceFile(relPath: string): string {
   return fs.readFileSync(path.resolve(process.cwd(), relPath), 'utf8');
 }
 
+function collectWebsiteSourceFiles(relDir: string): string[] {
+  const absDir = path.resolve(process.cwd(), relDir);
+  const files: string[] = [];
+  for (const entry of fs.readdirSync(absDir, { withFileTypes: true })) {
+    const childRel = path.posix.join(relDir, entry.name);
+    if (entry.isDirectory()) {
+      files.push(...collectWebsiteSourceFiles(childRel));
+    } else if (entry.isFile() && /\.(ts|tsx)$/.test(entry.name)) {
+      files.push(childRel);
+    }
+  }
+  return files;
+}
+
+function readResolvedCss(relPath: string): string {
+  const absPath = path.resolve(process.cwd(), relPath);
+  const content = fs.readFileSync(absPath, 'utf8');
+  return content.replace(/@import\s+['"]([^'"]+)['"]\s*;/g, (_match, importRel: string) => {
+    const resolvedAbs = path.resolve(path.dirname(absPath), importRel);
+    const resolvedRel = path.relative(process.cwd(), resolvedAbs);
+    return readResolvedCss(resolvedRel);
+  });
+}
+
 describe('Picalu Landing Page & Gated Deployment', () => {
   let container: HTMLDivElement;
   let root: Root | null = null;
@@ -241,7 +265,7 @@ describe('Picalu Landing Page & Gated Deployment', () => {
     expect(container.textContent).toContain('Highlighted Shorts');
     expect(container.textContent).toContain('#1/2 · 2 Highlighted · 1 ahead');
 
-    // Slide to Reel 2 (Sponsored Short masked by Hide Sponsored Videos), verify "You are here", Reveal / Continue & Hide again
+    // Slide to Reel 2 (Sponsored Short masked by Hide Sponsored Videos/Shorts), verify "You are here", Reveal / Continue & Hide again
     const nextReelBtn = container.querySelector(
       '#demo button[aria-label="Next Short"]'
     ) as HTMLButtonElement;
@@ -251,7 +275,7 @@ describe('Picalu Landing Page & Gated Deployment', () => {
     });
     expect(container.textContent).toContain('Desktop YouTube /shorts · Reel 2 of 5');
     expect(container.textContent).toContain('You are here');
-    expect(container.textContent).toContain('Blocked by rule: Hide Sponsored Videos');
+    expect(container.textContent).toContain('Blocked by rule: Hide Sponsored Videos/Shorts');
 
     const shortRevealBtn = Array.from(container.querySelectorAll('#demo .reveal-btn')).find(
       (b) => b.textContent === 'Reveal / Continue'
@@ -380,7 +404,7 @@ describe('Picalu Landing Page & Gated Deployment', () => {
 
     const text = container.textContent ?? '';
     expect(text).toContain('Picalu Privacy Policy');
-    expect(text).toContain('December 17, 2026');
+    expect(text).toContain('December 18, 2026');
     expect(text).toContain('1. Summary');
     expect(text).toContain('10. The Picalu Website (picalu.app)');
     expect(text).toContain('11. International Data Transfers');
@@ -406,14 +430,8 @@ describe('Picalu Landing Page & Gated Deployment', () => {
     expect(hrefs).toContain(TERMS_OF_USE_URL);
 
     // Ensure no unsafe DOM injection primitives exist in website/src
-    const websiteFiles = [
-      'website/src/LandingApp.tsx',
-      'website/src/components/PrivacyPage.tsx',
-      'website/src/components/InteractiveSimulator.tsx',
-      'website/src/components/HeroSection.tsx',
-      'website/src/components/InstallSection.tsx',
-      'website/src/components/Footer.tsx',
-    ];
+    const websiteFiles = collectWebsiteSourceFiles('website/src');
+    expect(websiteFiles.length).toBeGreaterThanOrEqual(6);
     for (const file of websiteFiles) {
       const source = readWorkspaceFile(file);
       expect(source).not.toContain('dangerouslySetInnerHTML');
@@ -444,7 +462,7 @@ describe('Picalu Landing Page & Gated Deployment', () => {
   });
 
   it('enforces mobile-safe responsive CSS invariants without horizontal overflow or overlay clipping', () => {
-    const css = readWorkspaceFile('website/src/styles/landing.css');
+    const css = readResolvedCss('website/src/styles/landing.css');
 
     // Single-column @media grids use minmax(0, 1fr) instead of bare 1fr to prevent track blowout
     const mediaSection = css.slice(css.indexOf('@media (max-width: 1024px)'));
@@ -466,6 +484,51 @@ describe('Picalu Landing Page & Gated Deployment', () => {
     const heroIconRule = css.match(/\.hero-brand-icon\s*\{[^}]*\}/)?.[0] ?? '';
     expect(heroIconRule).toContain('display: inline-block;');
     expect(heroIconRule).not.toContain('box-shadow');
+
+    // Eyebrow chips keep dot inline with wrapped text and explicit line-height on all viewports
+    const eyebrowRule = css.match(/\.eyebrow\s*\{[^}]*\}/)?.[0] ?? '';
+    expect(eyebrowRule).toContain('flex-wrap: nowrap;');
+    expect(eyebrowRule).toContain('line-height:');
+    const mobile480Section = css.slice(css.indexOf('@media (max-width: 480px)'));
+    const mobileEyebrowRule = mobile480Section.match(/\.eyebrow\s*\{[^}]*\}/)?.[0] ?? '';
+    expect(mobileEyebrowRule).not.toContain('flex-wrap: wrap');
+
+    const eyebrowTextRule = css.match(/\.eyebrow-text\s*\{[^}]*\}/)?.[0] ?? '';
+    expect(eyebrowTextRule).toContain('min-width: 0;');
+    expect(eyebrowTextRule).toContain('overflow-wrap: break-word;');
+
+    // Pills and rule chips wrap safely without stretching inside column flex cards
+    const pillRule = css.match(/\.pill\s*\{[^}]*\}/)?.[0] ?? '';
+    expect(pillRule).toContain('width: fit-content;');
+    expect(pillRule).toContain('max-width: 100%;');
+    expect(pillRule).toContain('justify-content: center;');
+    expect(pillRule).toContain('overflow-wrap: break-word;');
+
+    const ruleChipItemRule = css.match(/\.rule-chip-item\s*\{[^}]*\}/)?.[0] ?? '';
+    expect(ruleChipItemRule).toContain('max-width: 100%;');
+
+    const ruleChipRule = css.match(/\.rule-chip\s*\{[^}]*\}/)?.[0] ?? '';
+    expect(ruleChipRule).toContain('max-width: 100%;');
+    expect(ruleChipRule).toContain('line-height:');
+    expect(ruleChipRule).toContain('overflow-wrap: break-word;');
+  });
+
+  it('renders every eyebrow chip with a decorative dot and dedicated text wrapper', async () => {
+    root = createRoot(container);
+    await act(async () => {
+      root?.render(React.createElement(LandingApp, { theme: 'dark', onToggleTheme: () => {} }));
+    });
+
+    const eyebrows = Array.from(container.querySelectorAll('.eyebrow'));
+    expect(eyebrows.length).toBeGreaterThanOrEqual(6);
+    for (const eyebrow of eyebrows) {
+      const dot = eyebrow.querySelector('.eyebrow-dot');
+      const textWrap = eyebrow.querySelector('.eyebrow-text');
+      expect(dot).not.toBeNull();
+      expect(dot?.getAttribute('aria-hidden')).toBe('true');
+      expect(textWrap).not.toBeNull();
+      expect(textWrap?.textContent?.trim().length).toBeGreaterThan(0);
+    }
   });
 
   it('uses package.json as the single source of truth for version across website, build scripts, and docs', () => {
@@ -498,5 +561,60 @@ describe('Picalu Landing Page & Gated Deployment', () => {
         /picalu-[a-z-]+-v\d+_\d+_\d+/i
       );
     }
+  });
+
+  it('ships a valid multi-resolution root favicon.ico linked across website HTML and localized builds', () => {
+    const faviconPath = path.resolve(process.cwd(), 'website/public/favicon.ico');
+    expect(fs.existsSync(faviconPath)).toBe(true);
+
+    const ico = fs.readFileSync(faviconPath);
+    expect(ico.length).toBeGreaterThan(6 + 16 * 3);
+    expect(ico.readUInt16LE(0)).toBe(0); // idReserved
+    expect(ico.readUInt16LE(2)).toBe(1); // idType = ICO
+    const frameCount = ico.readUInt16LE(4);
+    expect(frameCount).toBe(3);
+
+    const sizes: number[] = [];
+    for (let i = 0; i < frameCount; i++) {
+      const dirOffset = 6 + i * 16;
+      const width = ico.readUInt8(dirOffset) || 256;
+      const height = ico.readUInt8(dirOffset + 1) || 256;
+      const bitCount = ico.readUInt16LE(dirOffset + 6);
+      const bytesInRes = ico.readUInt32LE(dirOffset + 8);
+      const imgOffset = ico.readUInt32LE(dirOffset + 12);
+
+      expect(width).toBe(height);
+      expect(bitCount).toBe(32);
+      expect(imgOffset + bytesInRes).toBeLessThanOrEqual(ico.length);
+
+      // Verify embedded 32-bit BGRA BITMAPINFOHEADER
+      expect(ico.readUInt32LE(imgOffset)).toBe(40); // biSize
+      expect(ico.readInt32LE(imgOffset + 4)).toBe(width);
+      expect(ico.readInt32LE(imgOffset + 8)).toBe(height * 2);
+      expect(ico.readUInt16LE(imgOffset + 12)).toBe(1); // biPlanes
+      expect(ico.readUInt16LE(imgOffset + 14)).toBe(32); // biBitCount
+      expect(ico.readUInt32LE(imgOffset + 16)).toBe(0); // BI_RGB
+
+      // Verify transparent corner (bottom-left in bottom-up DIB) and opaque center artwork
+      const xorOffset = imgOffset + 40;
+      expect(ico[xorOffset + 3]).toBe(0);
+      const midRow = Math.floor(height / 2);
+      const midCol = Math.floor(width / 2);
+      expect(ico[xorOffset + (midRow * width + midCol) * 4 + 3]).toBe(255);
+
+      sizes.push(width);
+    }
+
+    expect(sizes).toEqual([16, 32, 48]);
+
+    for (const htmlFile of ['website/index.html', 'website/privacy.html']) {
+      const html = readWorkspaceFile(htmlFile);
+      expect(html).toContain('<link rel="icon" href="./favicon.ico" sizes="16x16 32x32 48x48" />');
+      expect(html).toContain('<link rel="apple-touch-icon" href="./assets/icon128.png" />');
+    }
+
+    const buildWebsiteScript = readWorkspaceFile('scripts/build-website.mjs');
+    expect(buildWebsiteScript).toContain(".replaceAll('href=\"./favicon.ico\"', 'href=\"../favicon.ico\"')");
+    expect(buildWebsiteScript).toContain("path.join(OUT_DIR, 'favicon.ico')");
   });
 });

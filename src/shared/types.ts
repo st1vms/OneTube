@@ -39,7 +39,7 @@ export interface StructuredVideoInfoItem {
 }
 
 export const SPONSORED_RULE_ID = 'builtin:hide-shorts-ads';
-export const SPONSORED_RULE_NAME = 'Hide Sponsored Videos';
+export const SPONSORED_RULE_NAME = 'Hide Sponsored Videos/Shorts';
 export const SHORTS_AD_RULE_ID = SPONSORED_RULE_ID;
 export const SHORTS_AD_RULE_NAME = SPONSORED_RULE_NAME;
 export const NSFW_RULE_ID = 'builtin:hide-nsfw';
@@ -85,10 +85,15 @@ export interface Rule {
   };
   /** True when Thumbnails (`modalities.visual`) was automatically disabled because all rule keywords are non-visual */
   visualAutoDisabled?: boolean;
+  /** When true on a Hide (`filter`) rule, manually revealed video IDs persist across page reloads until toggled off */
+  rememberRevealed?: boolean;
   glowColor: string;
   createdAt: number;
   updatedAt: number;
 }
+
+/** Per-rule map of remembered manually revealed video IDs (`ruleId -> { [videoId]: revealedAtMs }`) */
+export type RememberedRevealsByRule = Record<string, Record<string, number>>;
 
 export function isChannelModalityEnabled(modalities: Rule['modalities']): boolean {
   return modalities.channel ?? Boolean(modalities.text);
@@ -438,6 +443,8 @@ export interface DiagnosticEnvironmentSnapshot {
     name: string;
     type: RuleType;
     enabled: boolean;
+    rememberRevealed?: boolean;
+    rememberedRevealCount?: number;
     threshold: number;
     keywordCount: number;
     keywords?: string[];

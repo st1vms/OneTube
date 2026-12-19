@@ -1,7 +1,7 @@
 # Política de privacidad de Picalu
 
-**Fecha de entrada en vigor:** 17 de diciembre de 2026  
-**Última actualización:** 17 de diciembre de 2026  
+**Fecha de entrada en vigor:** 18 de diciembre de 2026  
+**Última actualización:** 18 de diciembre de 2026  
 **Editor y responsable del tratamiento:** Stefano Raneri (establecido en Italia)  
 **Contacto:** stefano.maria.salvatore@gmail.com  
 
@@ -21,7 +21,7 @@ Dado que la extensión Picalu procesa tu información en tu propio dispositivo, 
 
 ## 3. Información que Picalu procesa en tu dispositivo
 
-**3.1 Tus reglas y ajustes.** Etiquetas de temas, palabras clave, nombres de canales, umbrales de coincidencia, las superficies y fuentes de YouTube que usa cada regla, colores de resaltado, interruptores de reglas integradas (como «Ocultar vídeos patrocinados» y «Ocultar contenido NSFW»), preferencias de IA inteligente y de hardware, ajustes de red (modos de bajo tráfico y solo datos de página), preferencias de interfaz (incluido el tema claro/oscuro y la preferencia de idioma de la interfaz) y un registro de que aceptaste el aviso inicial y cuándo.
+**3.1 Tus reglas y ajustes.** Etiquetas de temas, palabras clave, nombres de canales, umbrales de coincidencia, las superficies y fuentes de YouTube que usa cada regla, colores de resaltado, interruptores de reglas integradas (como «Ocultar vídeos/Shorts patrocinados» y «Ocultar contenido NSFW»), preferencias de IA inteligente y de hardware, ajustes de red (modos de bajo tráfico y solo datos de página), preferencias de interfaz (incluido el tema claro/oscuro y la preferencia de idioma de la interfaz) y un registro de que aceptaste el aviso inicial y cuándo.
 
 **3.2 Contenido de páginas de YouTube e información de vídeos.** Cuando navegas por www.youtube.com, Picalu lee las páginas de YouTube que abres, incluidos los datos que esas páginas reciben de YouTube, para identificar los vídeos y Shorts mostrados. Para esos vídeos procesa identificadores de vídeo, títulos, nombres y enlaces de canales, descripciones, etiquetas, categorías, información estructurada (como juego, programa, ubicación y capítulos), subtítulos y transcripciones, etiquetas de restricción de edad y contenido patrocinado, y miniaturas.
 
@@ -41,7 +41,7 @@ Picalu utiliza la información descrita anteriormente únicamente para ofrecer l
 
 Todo lo que Picalu conserva se almacena en tu perfil del navegador en tu dispositivo:
 
-- chrome.storage.local: tus reglas, ajustes y recuentos acumulados.
+- chrome.storage.local: tus reglas, ajustes, recuentos acumulados y—solo en las reglas de Ocultar donde actives expresamente «Recordar vídeos revelados»—los ID de vídeo de YouTube que reveles manualmente para esa regla (con límite por regla y borrados al desactivar la opción o eliminar la regla).
 - IndexedDB: embeddings en caché de los vídeos que encontraste (guardados con cada ID de vídeo hasta el límite que configures, 5.000 vídeos por defecto), reglas, canales y vectores de anclaje iniciales integrados de IA (guardados localmente para recargas rápidas); historial de actividad (hasta el límite que configures, 1.000 entradas por defecto); registros de diagnóstico (hasta 4.000 entradas por defecto); y datos temporales de progreso mientras se descarga un paquete de modelos.
 - Cache Storage: archivos de modelos de IA descargados.
 - localStorage: estado menor de la interfaz, como tu preferencia de tema claro/oscuro (`ytai_ui_theme`), tu preferencia de idioma de interfaz (`ytai_ui_lang`) y si el panel de Guía está contraído.

@@ -111,7 +111,8 @@ function injectSeoTags(templateHtml, { siteUrl, localeMeta, page, builtLocales, 
   if (isSubdir) {
     html = html
       .replaceAll('href="./assets/', 'href="../assets/')
-      .replaceAll('src="./assets/', 'src="../assets/');
+      .replaceAll('src="./assets/', 'src="../assets/')
+      .replaceAll('href="./favicon.ico"', 'href="../favicon.ico"');
   }
 
   const alternateOgLocales = builtLocales
@@ -208,6 +209,11 @@ for (const [srcRel, destName] of staticAssets) {
     throw new Error(`[build:website] Missing required brand asset: ${srcRel}`);
   }
   fs.copyFileSync(srcPath, path.join(assetsOutDir, destName));
+}
+
+const rootFaviconPath = path.join(OUT_DIR, 'favicon.ico');
+if (!fs.existsSync(rootFaviconPath)) {
+  throw new Error('[build:website] Missing required root favicon.ico in dist/website/');
 }
 
 // Discover which locales currently have website.json catalogs so we can emit

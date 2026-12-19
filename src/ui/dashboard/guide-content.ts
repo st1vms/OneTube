@@ -68,6 +68,10 @@ export const DASHBOARD_TAB_GUIDES: Record<DashboardTabKey, TabGuideSpec> = {
             label: 'Hide + Highlight conflicts',
             text: 'Safety wins: a video or Short matching both is never placed in the Highlighted Shelf (or Highlighted Shorts queue) and stays masked in its original position. If an already-highlighted video later matches a Hide rule, it is removed from the Highlighted Shelf and returned to where it was, masked in place (click "Reveal anyway" to inspect it there). When active Hide and Highlight topics share the same keyword(s), a small warning banner appears in the topic editor and on the conflicting topic cards reminding you that the Hide rule takes precedence.',
           },
+          {
+            label: 'Remember revealed videos',
+            text: 'Disabled by default. Turn on "Remember revealed videos" inside any Hide topic (in the Popup or Dashboard) to keep videos, Shorts, and Watch "Continue" overrides manually revealed for that rule visible across page reloads (marked with a "Remember revealed" badge on the topic card). Click the "Hide" chip on any revealed card to forget it again, or toggle the setting off to immediately clear that topic\'s remembered cache.',
+          },
         ],
       },
       {
@@ -141,7 +145,7 @@ export const DASHBOARD_TAB_GUIDES: Record<DashboardTabKey, TabGuideSpec> = {
         items: [
           {
             label: 'Built-in Rules selector',
-            text: 'Open the dedicated Built-in Rules tab in the left sidebar (or switch to the Built-in Rules tab in the toolbar popup) to toggle maintained presets like Hide Sponsored Videos and Hide NSFW Content without cluttering My Topics.',
+            text: 'Open the dedicated Built-in Rules tab in the left sidebar (or switch to the Built-in Rules tab in the toolbar popup) to toggle maintained presets like Hide Sponsored Videos/Shorts and Hide NSFW Content without cluttering My Topics.',
           },
           {
             label: 'Mix, Music & Live cards',
@@ -203,7 +207,7 @@ export const DASHBOARD_TAB_GUIDES: Record<DashboardTabKey, TabGuideSpec> = {
       },
       {
         id: 'builtin-hide-shorts-ads',
-        title: 'Hide Sponsored Videos',
+        title: 'Hide Sponsored Videos/Shorts',
         badge: 'Zero AI',
         badgeTone: 'success',
         defaultOpen: true,

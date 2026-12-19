@@ -1,0 +1,53 @@
+/* Picalu — Scoped On-Page Styles */
+
+:root {
+  --ytai-bg: #f1f5f9;
+  --ytai-thumb-bg: #e2e8f0;
+  --ytai-thumb-border: rgba(15, 23, 42, 0.12);
+  --ytai-avatar-bg: rgba(15, 23, 42, 0.08);
+  --ytai-surface: #ffffff;
+  --ytai-border: rgba(15, 23, 42, 0.12);
+  --ytai-text: #0f172a;
+  --ytai-text-muted: #475569;
+  --ytai-btn-bg: #ffffff;
+  --ytai-btn-hover: #e2e8f0;
+  --ytai-btn-border: rgba(15, 23, 42, 0.18);
+  --ytai-accent: #0284c7;
+  --ytai-hide-glow: #e11d48;
+}
+
+html[dark] {
+  --ytai-bg: #161b26;
+  --ytai-thumb-bg: #1e2430;
+  --ytai-thumb-border: rgba(255, 255, 255, 0.12);
+  --ytai-avatar-bg: rgba(255, 255, 255, 0.09);
+  --ytai-surface: #18181b;
+  --ytai-border: rgba(255, 255, 255, 0.14);
+  --ytai-text: #f8fafc;
+  --ytai-text-muted: #94a3b8;
+  --ytai-btn-bg: #2a3242;
+  --ytai-btn-hover: #3b465c;
+  --ytai-btn-border: rgba(255, 255, 255, 0.18);
+  --ytai-accent: #38bdf8;
+  --ytai-hide-glow: #fb7185;
+}
+
+/* Deduplicate highlighted original cards without mutating Polymer DOM tree */
+[data-ytai-deduped="true"],
+[data-ytai-empty-shelf="true"],
+[data-ytai-continuation-paused="true"],
+[data-ytai-stale-continuation="true"] {
+  display: none !important;
+}
+
+.ytai-search-load-more-wrap {
+  display: flex;
+  justify-content: center;
+  padding: 16px 0 24px;
+}
+
+.ytai-search-load-more {
+  padding: 9px 18px;
+  font-size: 13px;
+}
+

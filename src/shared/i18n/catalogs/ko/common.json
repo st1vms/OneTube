@@ -75,7 +75,7 @@
   "builtin.cat.all": "전체",
   "builtin.cat.ads": "광고 및 방해 요소",
   "builtin.cat.safety": "안전",
-  "builtin.hideShortsAds.name": "스폰서 동영상 숨기기",
+  "builtin.hideShortsAds.name": "스폰서 동영상/Shorts 숨기기",
   "builtin.hideShortsAds.engineBadge": "AI 미사용",
   "builtin.hideShortsAds.shortDesc": "스폰서 카드 가리기 및 Shorts 광고 일시정지/음소거",
   "builtin.hideShortsAds.desc": "광고 네트워크 요청을 차단하거나 동영상 플레이어 광고 재생을 변경하지 않습니다. AI 부담 없이 피드, 검색 결과, 다음 동영상 사이드바에서 스폰서 동영상을 로컬 감지해 해제 가능한 마스크로 덮고, 스폰서 Shorts를 일시정지·음소거·마스크 처리합니다.",
@@ -187,5 +187,12 @@
   "diagnostics.sensitiveLabel": "민감한 데이터 포함: 익명화되지 않은 YouTube 동영상 ID, 제목, 채널 이름, 일치 발췌 및 규칙 키워드",
   "diagnostics.sensitiveNote": "선택 사항 — 재현을 위해 정확한 제목이나 키워드가 필요한 특정 오탐 또는 누락 동영상을 해결할 때만 활성화하세요. 어디에도 자동 전송되지 않습니다(지금 내보내거나 복사하는 JSON에만 적용되며 이 탭을 떠나면 초기화됩니다). 비익명화 파일을 공개 이슈 트래커에 업로드하지 마세요.",
   "rule.conflict.hidePrecedence": "동일한 키워드({keywords})가 숨기기와 강조 표시에 모두 사용되었습니다 — 숨기기 규칙이 우선 적용됩니다.",
-  "rule.visualAutoDisabled": "비시각적 키워드만 포함됨 — 썸네일 소스가 자동으로 비활성화되었습니다."
+  "rule.visualAutoDisabled": "비시각적 키워드만 포함됨 — 썸네일 소스가 자동으로 비활성화되었습니다.",
+  "rule.rememberRevealed.title": "표시한 동영상 기억",
+  "rule.rememberRevealed.desc": "직접 표시한 동영상 및 Shorts를 새로고침 후에도 계속 표시",
+  "rule.rememberRevealed.badge": "표시 항목 기억",
+  "rule.rememberRevealed.tooltip": "직접 표시한 동영상은 새로고침 후에도 계속 표시됩니다!",
+  "rule.rememberRevealed.tooltipWithCount": "직접 표시한 동영상은 새로고침 후에도 계속 표시됩니다 ({count}개 기억됨).",
+  "rule.rememberRevealed.cachedCount": "{count}개 기억됨 — 끄면 캐시가 삭제됩니다",
+  "rule.rememberRevealed.clearOnSave": "저장하면 기억된 {count}개 항목이 삭제됩니다"
 }

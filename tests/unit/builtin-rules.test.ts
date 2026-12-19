@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -93,10 +95,10 @@ function createMockPopupChrome(
 }
 
 describe('Built-in Rules Registry & Hide NSFW Content Scoring', () => {
-  it('registers Hide Sponsored Videos and Hide NSFW Content and synthesizes effective rules without mutating user rules', () => {
+  it('registers Hide Sponsored Videos/Shorts and Hide NSFW Content and synthesizes effective rules without mutating user rules', () => {
     expect(BUILT_IN_RULES.map((r) => r.id)).toEqual([SHORTS_AD_RULE_ID, NSFW_RULE_ID]);
     const sponsoredDef = BUILT_IN_RULES.find((r) => r.id === SHORTS_AD_RULE_ID)!;
-    expect(sponsoredDef.name).toBe('Hide Sponsored Videos');
+    expect(sponsoredDef.name).toBe('Hide Sponsored Videos/Shorts');
     expect(sponsoredDef.surfaces).toEqual(['feed', 'sidebar', 'shorts']);
     expect(sponsoredDef.description).toContain('Does not block ad network requests');
 
@@ -278,7 +280,7 @@ describe('Popup Built-in Rules Tab', () => {
     vi.restoreAllMocks();
   });
 
-  it('places Built-in Rules in its dedicated Popup tab supporting Hide Sponsored Videos and Hide NSFW Content', async () => {
+  it('places Built-in Rules in its dedicated Popup tab supporting Hide Sponsored Videos/Shorts and Hide NSFW Content', async () => {
     const { store } = createMockPopupChrome(
       { hideShortsAds: false, hideNsfwContent: false },
       { state: 'not_downloaded', visionReady: false }
@@ -309,12 +311,30 @@ describe('Popup Built-in Rules Tab', () => {
     const body = container.querySelector('#popup-builtin-rules')!;
     expect(body).not.toBeNull();
     expect(panel.textContent).toContain('0/2 active');
-    expect(body.textContent).toContain('Hide Sponsored Videos');
+    expect(body.textContent).toContain('Hide Sponsored Videos/Shorts');
     expect(body.textContent).toContain('Hide NSFW Content');
 
-    // Toggle Hide Sponsored Videos ON -> persists hideShortsAds=true & updates panel badge to 1/2 active
+    // Each card separates the badge+switch top bar from full-width title & description for clean alignment
+    const cards = Array.from(body.querySelectorAll('.popup-builtin-card'));
+    expect(cards).toHaveLength(2);
+    for (const card of cards) {
+      const topBar = card.querySelector('.builtin-item-top');
+      const badgesWrap = topBar?.querySelector('.builtin-item-badges');
+      const badges = badgesWrap?.querySelectorAll('.badge') ?? [];
+      const surfaceBadge = badgesWrap?.querySelector('.builtin-surface-badge');
+      const title = card.querySelector('.builtin-item-body .builtin-item-title');
+      const desc = card.querySelector('.builtin-item-body .builtin-item-desc');
+      expect(topBar).not.toBeNull();
+      expect(badgesWrap).not.toBeNull();
+      expect(badges.length).toBe(2);
+      expect(surfaceBadge).not.toBeNull();
+      expect(title?.textContent?.trim().length).toBeGreaterThan(0);
+      expect(desc?.textContent?.trim().length).toBeGreaterThan(0);
+    }
+
+    // Toggle Hide Sponsored Videos/Shorts ON -> persists hideShortsAds=true & updates panel badge to 1/2 active
     const shortsToggle = body.querySelector<HTMLInputElement>(
-      'input[aria-label="Hide Sponsored Videos"]'
+      'input[aria-label="Hide Sponsored Videos/Shorts"]'
     )!;
     const nsfwToggle = body.querySelector<HTMLInputElement>(
       'input[aria-label="Hide NSFW Content"]'
@@ -339,5 +359,59 @@ describe('Popup Built-in Rules Tab', () => {
     expect((store[STORAGE_KEYS.SETTINGS] as ExtensionSettings).hideNsfwContent).toBe(true);
     expect(panel.textContent).toContain('2/2 active');
     expect(body.textContent).toContain('18+ flags & text active now');
+  });
+
+  it('keeps built-in chip text centered without wrapping and clarifies Videos/Shorts in every locale', () => {
+    const tokensCss = fs.readFileSync(
+      path.resolve('src/ui/shared/styles/tokens-and-base.css'),
+      'utf8'
+    );
+    const popupCss = fs.readFileSync(path.resolve('src/ui/shared/styles/popup.css'), 'utf8');
+    const builtInCss = fs.readFileSync(
+      path.resolve('src/ui/shared/styles/builtin-and-dashboard.css'),
+      'utf8'
+    );
+
+    const badgeRule = tokensCss.match(/\.badge\s*\{[^}]*\}/)?.[0] ?? '';
+    expect(badgeRule).toContain('justify-content: center;');
+    expect(badgeRule).toContain('text-align: center;');
+    expect(badgeRule).toContain('line-height:');
+
+    const surfaceBadgeRule = builtInCss.match(/\.builtin-surface-badge\s*\{[^}]*\}/)?.[0] ?? '';
+    expect(surfaceBadgeRule).toContain('white-space: nowrap;');
+    expect(surfaceBadgeRule).toContain('flex-shrink: 0;');
+
+    const itemBadgesRule = builtInCss.match(/\.builtin-item-badges\s*\{[^}]*\}/)?.[0] ?? '';
+    expect(itemBadgesRule).toContain('display: flex;');
+    expect(itemBadgesRule).toContain('align-items: center;');
+    expect(itemBadgesRule).toContain('flex-wrap: wrap;');
+
+    const itemBadgesChipRule =
+      builtInCss.match(/\.builtin-item-badges \.badge\s*\{[^}]*\}/)?.[0] ?? '';
+    expect(itemBadgesChipRule).toContain('white-space: nowrap;');
+    expect(itemBadgesChipRule).toContain('flex-shrink: 0;');
+
+    const titleRule = builtInCss.match(/\.builtin-item-title\s*\{[^}]*\}/)?.[0] ?? '';
+    expect(titleRule).toContain('overflow-wrap: break-word;');
+
+    const rowTitleBadgeRule = popupCss.match(/\.rule-row-title \.badge\s*\{[^}]*\}/)?.[0] ?? '';
+    expect(rowTitleBadgeRule).toContain('white-space: nowrap;');
+    expect(rowTitleBadgeRule).toContain('flex-shrink: 0;');
+
+    // Every localized catalog states both Videos and Shorts in the built-in sponsored rule title
+    const catalogsDir = path.resolve('src/shared/i18n/catalogs');
+    const locales = fs.readdirSync(catalogsDir).sort();
+    expect(locales.length).toBeGreaterThanOrEqual(21);
+    for (const loc of locales) {
+      const common = JSON.parse(
+        fs.readFileSync(path.join(catalogsDir, loc, 'common.json'), 'utf8')
+      ) as Record<string, string>;
+      const title = common['builtin.hideShortsAds.name'];
+      expect(title, `${loc} builtin.hideShortsAds.name`).toContain('/');
+      expect(
+        title.includes('Shorts') || title.includes('ショート'),
+        `${loc} title "${title}" must explicitly include Shorts`
+      ).toBe(true);
+    }
   });
 });

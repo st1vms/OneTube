@@ -13,8 +13,8 @@ export function PrivacySection(): React.JSX.Element {
       <div className="container">
         <div className="section-header">
           <span className="eyebrow">
-            <span className="eyebrow-dot" />
-            {t('privacySec.eyebrow')}
+            <span className="eyebrow-dot" aria-hidden="true" />
+            <span className="eyebrow-text">{t('privacySec.eyebrow')}</span>
           </span>
           <h2 className="section-title">{t('privacySec.title')}</h2>
           <p className="section-subtitle">{t('privacySec.subtitle')}</p>

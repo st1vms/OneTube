@@ -1,10 +1,15 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { parseYouTubeWatchHtml } from '../../src/background/fetcher';
+import { upgradeCustomCardChannelLink } from '../../src/content/renderers/shelf/custom-card-renderer';
 import { parseXmlCaptions } from '../../src/offscreen/caption-parser';
 import { readBuildMeta } from '../../src/offscreen/model-loader';
 import { extractVerifiedMusicCategoryFromInitialData } from '../../src/shared/description-utils';
 import { getEnglishNamespace, loadNamespace, type I18nNamespace } from '../../src/shared/i18n/loader';
 import { normalizeSupportedLocale, type SupportedLocale } from '../../src/shared/i18n/locales';
+import {
+  sanitizeYouTubeMediaUrl,
+  sanitizeYouTubeNavigationUrl,
+} from '../../src/shared/url-safety';
 import { detectInitialSiteLocale } from '../../website/src/useSiteLocale';
 
 describe('Security Hardening Regressions', () => {
@@ -156,6 +161,63 @@ describe('Security Hardening Regressions', () => {
       } finally {
         window.history.replaceState(null, '', originalHref);
       }
+    });
+  });
+
+  describe('Shelf & bridge YouTube URL sanitization (anti-XSS / open redirect)', () => {
+    it('allows only HTTPS YouTube hosts and relative YouTube paths for navigation links', () => {
+      expect(sanitizeYouTubeNavigationUrl('https://www.youtube.com/@creator')).toBe(
+        'https://www.youtube.com/@creator'
+      );
+      expect(sanitizeYouTubeNavigationUrl('/@creator')).toBe('https://www.youtube.com/@creator');
+      expect(sanitizeYouTubeNavigationUrl('https://music.youtube.com/watch?v=abc12345678')).toBe(
+        'https://music.youtube.com/watch?v=abc12345678'
+      );
+
+      expect(sanitizeYouTubeNavigationUrl('javascript:alert(1)')).toBeNull();
+      expect(sanitizeYouTubeNavigationUrl('JAVASCRIPT:alert(1)')).toBeNull();
+      expect(sanitizeYouTubeNavigationUrl('data:text/html,<script>alert(1)</script>')).toBeNull();
+      expect(sanitizeYouTubeNavigationUrl('http://www.youtube.com/@creator')).toBeNull();
+      expect(sanitizeYouTubeNavigationUrl('https://evil.example/@creator')).toBeNull();
+      expect(sanitizeYouTubeNavigationUrl('https://www.youtube.com.evil.example/@creator')).toBeNull();
+      expect(sanitizeYouTubeNavigationUrl('//evil.example/@creator')).toBeNull();
+      expect(sanitizeYouTubeNavigationUrl('/\\evil.example/@creator')).toBeNull();
+    });
+
+    it('allows only HTTPS YouTube CDN hosts for media preview URLs', () => {
+      expect(
+        sanitizeYouTubeMediaUrl('https://i.ytimg.com/an_webp/abc12345678/mqdefault_6s.webp')
+      ).toBe('https://i.ytimg.com/an_webp/abc12345678/mqdefault_6s.webp');
+      expect(sanitizeYouTubeMediaUrl('https://yt3.ggpht.com/avatar=s88')).toBe(
+        'https://yt3.ggpht.com/avatar=s88'
+      );
+
+      expect(sanitizeYouTubeMediaUrl('javascript:alert(1)')).toBeNull();
+      expect(sanitizeYouTubeMediaUrl('http://i.ytimg.com/vi/abc/hqdefault.jpg')).toBeNull();
+      expect(sanitizeYouTubeMediaUrl('https://evil.example/preview.webp')).toBeNull();
+      expect(sanitizeYouTubeMediaUrl('https://i.ytimg.com.evil.example/preview.webp')).toBeNull();
+    });
+
+    it('refuses to apply unsafe URLs when upgrading custom shelf card channel links', () => {
+      const cardEl = document.createElement('div');
+      const channelDiv = document.createElement('div');
+      channelDiv.className = 'ytai-shelf-channel';
+      channelDiv.textContent = 'Creator';
+      cardEl.appendChild(channelDiv);
+
+      upgradeCustomCardChannelLink(cardEl, 'Creator', 'javascript:alert(1)');
+      expect(cardEl.querySelector('a')).toBeNull();
+
+      upgradeCustomCardChannelLink(cardEl, 'Creator', 'https://evil.example/@phish');
+      expect(cardEl.querySelector('a')).toBeNull();
+
+      upgradeCustomCardChannelLink(cardEl, 'Creator', '/@Creator');
+      const link = cardEl.querySelector<HTMLAnchorElement>('a.ytai-shelf-channel--link');
+      expect(link).not.toBeNull();
+      expect(link?.getAttribute('href')).toBe('https://www.youtube.com/@Creator');
+
+      upgradeCustomCardChannelLink(cardEl, 'Creator', 'javascript:alert(2)');
+      expect(link?.getAttribute('href')).toBe('https://www.youtube.com/@Creator');
     });
   });
 });

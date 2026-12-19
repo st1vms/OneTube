@@ -1,17 +1,17 @@
-*tmp*
+/*tmp*/
 node_modules/
 dist/
 dist-cws/
 dist-cws-*/
 dist-bundled/
 dist-bundled-*/
-models/
+/models/
 *.zip
 *.crx
 .DS_Store
 /*.json
 /*.png
-CHANGELOG.md
+/CHANGELOG.md
 
 # vite.gitignore
 
@@ -35,14 +35,14 @@ node_modules
 !**/fixtures/config/native-compat/json-named-import-bare/node_modules
 !**/fixtures/config/native-compat/json-named-import-ok/node_modules
 playground-temp-*
-temp
+/temp
 TODOs.md
 .eslintcache
 
 # Node.gitignore
 
 # Logs
-logs
+/logs
 *.log
 npm-debug.log*
 yarn-debug.log*
@@ -119,7 +119,7 @@ web_modules/
 
 # Next.js build output
 .next
-out
+/out
 
 # Nuxt.js build / generate output
 .nuxt

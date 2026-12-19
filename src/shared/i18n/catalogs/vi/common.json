@@ -75,7 +75,7 @@
   "builtin.cat.all": "Tất cả",
   "builtin.cat.ads": "Quảng cáo & Rác",
   "builtin.cat.safety": "An toàn",
-  "builtin.hideShortsAds.name": "Ẩn video được tài trợ",
+  "builtin.hideShortsAds.name": "Ẩn video/Shorts được tài trợ",
   "builtin.hideShortsAds.engineBadge": "Không AI",
   "builtin.hideShortsAds.shortDesc": "Che thẻ được tài trợ & tạm dừng/tắt tiếng Shorts QC",
   "builtin.hideShortsAds.desc": "Không chặn yêu cầu mạng quảng cáo hay thay đổi việc phát quảng cáo của trình phát video. Cục bộ phát hiện video được tài trợ trên Bảng tin, Kết quả tìm kiếm và Tiếp theo (che bằng lớp phủ có thể bỏ qua), đồng thời tạm dừng, tắt tiếng và che Shorts được tài trợ với mức tải AI bằng 0.",
@@ -187,5 +187,12 @@
   "diagnostics.sensitiveLabel": "Bao gồm dữ liệu nhạy cảm: ID video YouTube, tiêu đề, tên kênh, đoạn trích khớp & từ khóa quy tắc chưa ẩn danh",
   "diagnostics.sensitiveNote": "Tùy chọn — chỉ bật khi xử lý sự cố dương tính giả hoặc video bị bỏ sót cụ thể cần đúng tiêu đề hoặc từ khóa để tái hiện. Không bao giờ tự động gửi đi đâu (chỉ áp dụng cho JSON bạn xuất/sao chép ngay lúc này và tự đặt lại khi bạn rời khỏi thẻ này). Tránh tải tệp chưa ẩn danh lên trình theo dõi lỗi công khai.",
   "rule.conflict.hidePrecedence": "Cùng từ khóa ({keywords}) được dùng cho cả Ẩn và Nổi bật — quy tắc Ẩn được ưu tiên.",
-  "rule.visualAutoDisabled": "Chỉ có từ khóa phi hình ảnh — nguồn Hình thu nhỏ đã được tự động tắt."
+  "rule.visualAutoDisabled": "Chỉ có từ khóa phi hình ảnh — nguồn Hình thu nhỏ đã được tự động tắt.",
+  "rule.rememberRevealed.title": "Nhớ video đã hiện lại",
+  "rule.rememberRevealed.desc": "Giữ các video và Shorts đã hiện thủ công luôn hiển thị sau khi tải lại",
+  "rule.rememberRevealed.badge": "Nhớ đã hiện",
+  "rule.rememberRevealed.tooltip": "Video đã hiện thủ công sẽ vẫn hiển thị sau khi tải lại!",
+  "rule.rememberRevealed.tooltipWithCount": "Video đã hiện thủ công vẫn hiển thị ({count} đã nhớ).",
+  "rule.rememberRevealed.cachedCount": "Đã nhớ {count} — tắt sẽ xóa bộ nhớ đệm",
+  "rule.rememberRevealed.clearOnSave": "Lưu sẽ xóa {count} video đã nhớ"
 }

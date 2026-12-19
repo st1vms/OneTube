@@ -1,7 +1,7 @@
 # Picalu Gizlilik Politikası
 
-**Yürürlük tarihi:** 17 Aralık 2026  
-**Son güncelleme:** 17 Aralık 2026  
+**Yürürlük tarihi:** 18 Aralık 2026  
+**Son güncelleme:** 18 Aralık 2026  
 **Yayıncı ve veri sorumlusu:** Stefano Raneri (İtalya'da yerleşik)  
 **İletişim:** stefano.maria.salvatore@gmail.com  
 
@@ -21,7 +21,7 @@ Picalu uzantısı bilgilerinizi kendi cihazınızda işlediğinden, bu bilgileri
 
 ## 3. Picalu'nun Cihazınızda İşlediği Bilgiler
 
-**3.1 Kurallarınız ve ayarlarınız.** Konu etiketleri, anahtar kelimeler, kanal adları, eşleşme eşikleri, her kuralın kullandığı YouTube alanları ve kaynakları, vurgu renkleri, yerleşik kural anahtarları ("Sponsorlu Videoları Gizle" ve "NSFW İçeriği Gizle" gibi), Akıllı Yapay Zekâ ve donanım tercihleri, ağ ayarları (Düşük Trafik ve Yalnızca Sayfa Verisi modları), arayüz tercihleri (Açık/Koyu tema ve arayüz dili tercihi dahil) ve ilk çalıştırma bildirimini kabul ettiğinize ve ne zaman ettiğinize dair bir kayıt.
+**3.1 Kurallarınız ve ayarlarınız.** Konu etiketleri, anahtar kelimeler, kanal adları, eşleşme eşikleri, her kuralın kullandığı YouTube alanları ve kaynakları, vurgu renkleri, yerleşik kural anahtarları ("Sponsorlu Video/Shorts'ları Gizle" ve "NSFW İçeriği Gizle" gibi), Akıllı Yapay Zekâ ve donanım tercihleri, ağ ayarları (Düşük Trafik ve Yalnızca Sayfa Verisi modları), arayüz tercihleri (Açık/Koyu tema ve arayüz dili tercihi dahil) ve ilk çalıştırma bildirimini kabul ettiğinize ve ne zaman ettiğinize dair bir kayıt.
 
 **3.2 YouTube sayfa içeriği ve video bilgileri.** www.youtube.com adresinde gezindiğinizde Picalu, görüntülenen videoları ve Shorts'ları belirlemek için bu sayfaların YouTube'dan aldığı veriler dahil olmak üzere açtığınız YouTube sayfalarını okur. Bu videolar için video kimliklerini, başlıkları, kanal adlarını ve bağlantılarını, açıklamaları, etiketleri, kategorileri, yapılandırılmış bilgileri (oyun, dizi, konum ve bölümler gibi), altyazıları ve konuşma dökümlerini, yaş kısıtlaması ve sponsorlu içerik etiketlerini ve küçük resimleri işler.
 
@@ -41,7 +41,7 @@ Picalu yukarıda açıklanan bilgileri yalnızca uzantıda gördüğünüz özel
 
 Picalu'nun sakladığı her şey cihazınızdaki tarayıcı profilinizde depolanır:
 
-- chrome.storage.local: kurallarınız, ayarlarınız ve kümülatif sayımlar.
+- chrome.storage.local: kurallarınız, ayarlarınız, kümülatif sayımlar ve—yalnızca "Gösterilen videoları hatırla" seçeneğini açıkça etkinleştirdiğiniz Gizle kuralları için—o kuralda elle gösterdiğiniz YouTube video kimlikleri (kural başına sınırlıdır; ayar kapatıldığında veya kural silindiğinde anında silinir).
 - IndexedDB: karşılaştığınız videolar için önbelleğe alınmış gömme vektörleri (belirlediğiniz sınıra kadar her video kimliğiyle saklanır, varsayılan olarak 5.000 video), kurallar, kanallar ve yerleşik yapay zekâ başlangıç çapa vektörleri (hızlı yeniden yüklemeler için yerel olarak tutulur); Etkinlik geçmişi (belirlediğiniz sınıra kadar, varsayılan olarak 1.000 giriş); tanılama günlükleri (varsayılan olarak en fazla 4.000 giriş); ve bir model paketi indirilirken geçici ilerleme verileri.
 - Cache Storage: indirilen yapay zekâ model dosyaları.
 - localStorage: Açık/Koyu tema tercihiniz (`ytai_ui_theme`), arayüz dili tercihiniz (`ytai_ui_lang`) ve Rehber panelinin daraltılmış olup olmadığı gibi küçük arayüz durumları.

@@ -75,7 +75,7 @@
   "builtin.cat.all": "Todas",
   "builtin.cat.ads": "Anúncios e Ruído",
   "builtin.cat.safety": "Segurança",
-  "builtin.hideShortsAds.name": "Ocultar Vídeos Patrocinados",
+  "builtin.hideShortsAds.name": "Ocultar Vídeos/Shorts Patrocinados",
   "builtin.hideShortsAds.engineBadge": "Sem IA",
   "builtin.hideShortsAds.shortDesc": "Tapar cartões patrocinados e pausar/silenciar Shorts",
   "builtin.hideShortsAds.desc": "Não bloqueia pedidos de rede de anúncios nem altera a reprodução de anúncios do leitor. Deteta localmente vídeos patrocinados em Feeds, Pesquisa e Seguintes (cobrindo-os com uma máscara dispensável) e pausa, silencia e cobre Shorts patrocinados sem usar IA.",
@@ -187,5 +187,12 @@
   "diagnostics.sensitiveLabel": "Incluir dados sensíveis: IDs de vídeo do YouTube, títulos, nomes de canais, excertos correspondentes e palavras-chave de regras sem anonimização",
   "diagnostics.sensitiveNote": "Opcional — ative apenas ao investigar um falso positivo específico ou vídeo não detetado que exija títulos ou palavras-chave exatos para reproduzir. Nunca é enviado automaticamente para lado nenhum (aplica-se apenas ao JSON que exportar/copiar agora e é reposto ao sair deste separador). Evite carregar ficheiros não anonimizados em sistemas públicos de reporte de erros.",
   "rule.conflict.hidePrecedence": "As mesmas palavras-chave ({keywords}) são usadas em Ocultar e Destacar — a regra Ocultar tem precedência.",
-  "rule.visualAutoDisabled": "Apenas palavras-chave não visuais — a fonte Miniaturas foi desativada automaticamente."
+  "rule.visualAutoDisabled": "Apenas palavras-chave não visuais — a fonte Miniaturas foi desativada automaticamente.",
+  "rule.rememberRevealed.title": "Memorizar vídeos revelados",
+  "rule.rememberRevealed.desc": "Manter visíveis após recarregar os vídeos e Shorts revelados manualmente",
+  "rule.rememberRevealed.badge": "Memorizar revelados",
+  "rule.rememberRevealed.tooltip": "Os vídeos revelados manualmente permanecem visíveis!",
+  "rule.rememberRevealed.tooltipWithCount": "Os vídeos revelados manualmente permanecem visíveis ({count} memorizados).",
+  "rule.rememberRevealed.cachedCount": "{count} memorizados — desativar limpa a cache",
+  "rule.rememberRevealed.clearOnSave": "Guardar irá limpar {count} vídeo(s) memorizado(s)"
 }

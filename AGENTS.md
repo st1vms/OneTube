@@ -12,7 +12,7 @@ Whenever you add, rename, remove, or change any of the following, review and upd
 1. **Dashboard tabs or controls** (`src/ui/dashboard/*`): new tabs, buttons, toggles, presets, Advanced mode features, Sandbox capabilities, or import/export options.
 2. **Popup controls** (`src/ui/popup/*`): quick toggles, built-in rules, or sensitivity pickers referenced in quick tips.
 3. **Rule behavior, thresholds, or scoring** (`src/offscreen/scorer.ts`, `src/shared/text-matcher.ts`, `src/shared/description-utils.ts`): sensitivity preset values (e.g., Strict / Balanced / Broad), modality weights, SEO tag / description / category handling, conflict behavior, or ranking logic.
-4. **YouTube surfaces & on-page UI** (`src/content/*`): Feed / Search / Sidebar / Shorts / Watch behavior, Highlighted Shelf layout, multi-rule badges/tooltips, masks, or built-in rules (such as Hide Sponsored Videos).
+4. **YouTube surfaces & on-page UI** (`src/content/*`): Feed / Search / Sidebar / Shorts / Watch behavior, Highlighted Shelf layout, multi-rule badges/tooltips, masks, or built-in rules (such as Hide Sponsored Videos/Shorts).
 5. **Smart AI packs, backends, caching, or diagnostics** (`src/shared/model-catalog.ts`, `src/offscreen/*`, `src/shared/diagnostics.ts`): model pack options, WebGPU/WASM behavior, FPS sampling, cache controls, or redaction rules.
 
 ### Maintenance Checklist
@@ -58,7 +58,7 @@ Review and update the affected legal, licensing, and CWS submission files (plus 
 2. **AI models, download URLs/CDNs, or model licenses** (`src/shared/model-catalog.ts`, `scripts/fetch-models.mjs`): update `NOTICE`, `THIRD_PARTY_LICENSES.txt`, `PRIVACY_POLICY.md`, `TERMS_OF_USE.md`, `docs/CWS_SUBMISSION.md`, `src/ui/dashboard/ModelsView.tsx`, and `src/ui/dashboard/App.tsx`.
 3. **Bundled runtime dependencies or their licenses** (`package.json`): audit runtime dependency licenses and update `THIRD_PARTY_LICENSES.txt`, `NOTICE`, and the in-app **Privacy & Legal** modal.
 4. **Data handling, storage keys/stores, diagnostic export fields, or external requests** (`src/background/fetcher.ts`, `src/shared/diagnostics.ts`, `src/shared/storage.ts`, `src/shared/idb.ts`): update `PRIVACY_POLICY.md`, `docs/CWS_SUBMISSION.md`, and the in-app **Privacy & Legal** modal.
-5. **Built-in rules, YouTube DOM overlays, or user-facing feature disclosures** (`src/shared/builtin-rules.ts`, `src/content/*`): keep `TERMS_OF_USE.md`, `docs/CWS_SUBMISSION.md`, `README.md`, and `src/ui/dashboard/App.tsx` accurate (including preserving the explicit disclosure that `Hide Sponsored Videos` does not block ad network requests).
+5. **Built-in rules, YouTube DOM overlays, or user-facing feature disclosures** (`src/shared/builtin-rules.ts`, `src/content/*`): keep `TERMS_OF_USE.md`, `docs/CWS_SUBMISSION.md`, `README.md`, and `src/ui/dashboard/App.tsx` accurate (including preserving the explicit disclosure that `Hide Sponsored Videos/Shorts` does not block ad network requests).
 6. **Branding, copyright ownership, monetization, or distribution terms**: update `LICENSE.md`, `CONTRIBUTING.md`, `NOTICE`, `PRIVACY_POLICY.md`, `TERMS_OF_USE.md`, and `docs/CWS_SUBMISSION.md`.
 
 ### Maintenance Checklist
@@ -79,24 +79,27 @@ Picalu enforces a zero-vulnerability policy (`low` and above) and a clean verifi
    - Resolve advisories using `npm audit fix`, targeted package updates, or `package.json` `overrides` (updating `package-lock.json` accordingly).
    - If any bundled runtime dependency (`dependencies` in `package.json`) changes during remediation, audit its license and update `THIRD_PARTY_LICENSES.txt`, `NOTICE`, and the in-app **Privacy & Legal** modal (`src/ui/dashboard/App.tsx`), then rebuild `dist/picalu-cws-v<version_slug>` and `dist/picalu-bundled-v<version_slug>`.
    - If an upstream advisory has no available fix, stop and report the unpatched advisory to the user rather than suppressing it.
-3. **Verify the full test suite passes after fixes:**
-   - Run `npm run typecheck` and `npm test` after any code or dependency change and confirm all checks pass before committing.
+3. **Verify the full CI verification suite and git tracking after fixes:**
+   - Run `npm run typecheck`, `node scripts/validate-i18n.mjs`, `npm run build:cws`, `npm run build:website`, and `npm test` after any code or dependency change and confirm all checks pass before committing (mirroring `.github/workflows/ci-checks.yml`).
+   - Confirm no source, test, website, script, or asset files are silently hidden by `.gitignore` (`git status --ignored -s src/ tests/ website/ scripts/ public/ assets/ docs/`, also enforced by `tests/unit/git-tracking-guard.test.ts`).
 4. **Preserve strict CI security gates:**
    - Keep `--audit-level=low`, `fail-on-severity: low`, and `CODEQL_ACTION_DIFF_INFORMED_QUERIES: 'false'` intact in `.github/workflows/ci-checks.yml`; do not weaken severity thresholds, re-enable diff-informed PR pruning, or bypass workflow checks.
 
 ## Run Local Full CodeQL Static Analysis When CodeQL CLI Is Installed
 
-As part of post-task checks after editing source code, scripts, or website files (before finishing or committing), check whether the `codeql` CLI is installed (`command -v codeql`, or the VS Code CodeQL extension's managed CLI at `~/.config/Code/User/globalStorage/github.vscode-codeql/distribution*/codeql/codeql`):
+As part of post-task checks after editing source code, scripts, or website files (before finishing or committing), check whether a `codeql` binary is already present in `PATH` (`command -v codeql`).
 
-1. **When `codeql` is installed:**
+> **Sandboxed environments:** User-installed `codeql` binaries (for example under `~/.config/...`, `~/.local/...`, or custom user `PATH` entries) and local CodeQL pack caches (`~/.codeql`) are often hidden or blocked inside a restricted terminal sandbox. If `command -v codeql` fails inside the sandbox, re-check outside the sandbox (e.g., `BypassSandbox: true`) before concluding that `codeql` is not installed, and run the `codeql` CLI commands outside the sandbox as needed (keeping inspection, test, and build steps sandboxed).
+
+1. **When `codeql` is found in `PATH` (including on the host outside the sandbox):**
    - Build a fresh temporary JavaScript/TypeScript CodeQL database outside the repository (e.g., `/tmp/picalu-codeql-db`):
      - `codeql database create /tmp/picalu-codeql-db --language=javascript-typescript --overwrite --source-root=.`
    - Run a full `security-extended` analysis matching `.github/workflows/ci-checks.yml` (include `--download` if the query pack is not cached locally yet):
      - `codeql database analyze /tmp/picalu-codeql-db codeql/javascript-queries:codeql-suites/javascript-security-extended.qls --download --format=sarif-latest --output=/tmp/picalu-codeql.sarif`
    - Inspect `/tmp/picalu-codeql.sarif` for any reported findings, fix any alerts introduced or surfaced in the changed code (adding regression coverage in `tests/unit/security-hardening.test.ts` or the relevant unit test file), and re-run the local CodeQL scan along with `npm run typecheck`, `npm test`, and applicable builds (`npm run build:cws && npm run build:bundled`, `npm run build:website`) until clean.
    - Clean up temporary `/tmp/picalu-codeql-db` and `/tmp/picalu-codeql.sarif` files after inspection; never commit CodeQL databases or SARIF files to the repository.
-2. **When `codeql` is not installed:**
-   - Skip the local CodeQL scan and note in the verification summary that `codeql` CLI is not installed locally.
+2. **When `codeql` is not found in `PATH` (even outside the sandbox):**
+   - Skip the local CodeQL scan and note in the verification summary that `codeql` CLI is not found in `PATH`.
 
 ## Include a Short Commit Message and Update `CHANGELOG.md` on Completion
 

@@ -1,7 +1,7 @@
 # Kebijakan Privasi Picalu
 
-**Tanggal berlaku:** 17 Desember 2026  
-**Terakhir diperbarui:** 17 Desember 2026  
+**Tanggal berlaku:** 18 Desember 2026  
+**Terakhir diperbarui:** 18 Desember 2026  
 **Penerbit dan pengendali:** Stefano Raneri (berdomisili di Italia)  
 **Kontak:** stefano.maria.salvatore@gmail.com  
 
@@ -21,7 +21,7 @@ Karena ekstensi Picalu memproses informasi Anda di perangkat Anda sendiri, kami 
 
 ## 3. Informasi yang Diproses Picalu di Perangkat Anda
 
-**3.1 Aturan dan pengaturan Anda.** Label topik, kata kunci, nama channel, ambang batas kecocokan, permukaan dan sumber YouTube yang digunakan setiap aturan, warna sorotan, pengaturan aturan bawaan (seperti "Sembunyikan Video Bersponsor" dan "Sembunyikan Konten NSFW"), preferensi AI Cerdas dan perangkat keras, pengaturan jaringan (mode Lalu Lintas Rendah dan Data Halaman Saja), preferensi antarmuka (termasuk tema Terang/Gelap dan preferensi bahasa antarmuka), serta catatan bahwa Anda menyetujui pemberitahuan pertama dan waktunya.
+**3.1 Aturan dan pengaturan Anda.** Label topik, kata kunci, nama channel, ambang batas kecocokan, permukaan dan sumber YouTube yang digunakan setiap aturan, warna sorotan, pengaturan aturan bawaan (seperti "Sembunyikan Video/Shorts Bersponsor" dan "Sembunyikan Konten NSFW"), preferensi AI Cerdas dan perangkat keras, pengaturan jaringan (mode Lalu Lintas Rendah dan Data Halaman Saja), preferensi antarmuka (termasuk tema Terang/Gelap dan preferensi bahasa antarmuka), serta catatan bahwa Anda menyetujui pemberitahuan pertama dan waktunya.
 
 **3.2 Konten halaman YouTube dan informasi video.** Saat Anda menjelajahi www.youtube.com, Picalu membaca halaman YouTube yang Anda buka, termasuk data yang diterima halaman tersebut dari YouTube, untuk mengidentifikasi video dan Shorts yang ditampilkan. Untuk video tersebut, Picalu memproses ID video, judul, nama dan tautan channel, deskripsi, tag, kategori, informasi terstruktur (seperti game, acara, lokasi, dan bab), subtitel dan transkrip, label pembatasan usia dan konten bersponsor, serta thumbnail.
 
@@ -41,7 +41,7 @@ Picalu menggunakan informasi yang dijelaskan di atas hanya untuk menyediakan fit
 
 Semua yang disimpan Picalu berada di profil browser pada perangkat Anda:
 
-- chrome.storage.local: aturan, pengaturan, dan hitungan kumulatif Anda.
+- chrome.storage.local: aturan, pengaturan, hitungan kumulatif Anda, dan—hanya untuk aturan Sembunyikan yang secara eksplisit mengaktifkan "Ingat video yang ditampilkan"—ID video YouTube yang Anda tampilkan secara manual untuk aturan tersebut (dibatasi per aturan dan langsung dihapus saat pengaturan dimatikan atau aturan dihapus).
 - IndexedDB: embedding yang di-cache untuk video yang Anda temui (disimpan bersama setiap ID video hingga batas yang Anda tetapkan, 5.000 video secara bawaan), aturan, channel, dan vektor jangkar awal AI bawaan (disimpan secara lokal agar muat ulang lebih cepat); riwayat Aktivitas (hingga batas yang Anda tetapkan, 1.000 entri secara bawaan); log diagnostik (hingga 4.000 entri secara bawaan); serta data progres sementara saat paket model sedang diunduh.
 - Cache Storage: file model AI yang diunduh.
 - localStorage: status antarmuka ringan, seperti preferensi tema Terang/Gelap (`ytai_ui_theme`), preferensi bahasa antarmuka (`ytai_ui_lang`), dan apakah panel Panduan diciutkan.

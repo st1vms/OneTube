@@ -1,7 +1,7 @@
 # Polityka prywatności Picalu
 
-**Data wejścia w życie:** 17 grudnia 2026  
-**Ostatnia aktualizacja:** 17 grudnia 2026  
+**Data wejścia w życie:** 18 grudnia 2026  
+**Ostatnia aktualizacja:** 18 grudnia 2026  
 **Wydawca i administrator danych:** Stefano Raneri (z siedzibą we Włoszech)  
 **Kontakt:** stefano.maria.salvatore@gmail.com  
 
@@ -21,7 +21,7 @@ Ponieważ rozszerzenie Picalu przetwarza Twoje informacje na Twoim własnym urz�
 
 ## 3. Informacje przetwarzane przez Picalu na Twoim urządzeniu
 
-**3.1 Twoje reguły i ustawienia.** Etykiety tematów, słowa kluczowe, nazwy kanałów, progi dopasowania, powierzchnie i źródła YouTube wykorzystywane przez każdą regułę, kolory wyróżnienia, przełączniki wbudowanych reguł (takich jak «Ukrywaj sponsorowane filmy» i «Ukrywaj treści NSFW»), preferencje Inteligentnej AI i sprzętu, ustawienia sieciowe (tryb niskiego ruchu i tryb tylko danych strony), preferencje interfejsu (w tym motyw Jasny/Ciemny i preferowany język interfejsu) oraz zapis potwierdzający zaakceptowanie informacji przy pierwszym uruchomieniu i jego datę.
+**3.1 Twoje reguły i ustawienia.** Etykiety tematów, słowa kluczowe, nazwy kanałów, progi dopasowania, powierzchnie i źródła YouTube wykorzystywane przez każdą regułę, kolory wyróżnienia, przełączniki wbudowanych reguł (takich jak «Ukrywaj sponsorowane filmy/Shorts» i «Ukrywaj treści NSFW»), preferencje Inteligentnej AI i sprzętu, ustawienia sieciowe (tryb niskiego ruchu i tryb tylko danych strony), preferencje interfejsu (w tym motyw Jasny/Ciemny i preferowany język interfejsu) oraz zapis potwierdzający zaakceptowanie informacji przy pierwszym uruchomieniu i jego datę.
 
 **3.2 Zawartość stron YouTube i informacje o filmach.** Gdy przeglądasz www.youtube.com, Picalu odczytuje otwierane przez Ciebie strony YouTube, w tym dane otrzymywane przez te strony z YouTube, aby zidentyfikować wyświetlane filmy i Shorts. Dla tych filmów przetwarza identyfikatory filmów, tytuły, nazwy i linki kanałów, opisy, tagi, kategorie, informacje ustrukturyzowane (takie jak gra, program, lokalizacja i rozdziały), napisy i transkrypcje, oznaczenia ograniczeń wiekowych i treści sponsorowanych oraz miniatury.
 
@@ -41,7 +41,7 @@ Picalu wykorzystuje opisane wyżej informacje wyłącznie w celu zapewnienia fun
 
 Wszystko, co Picalu zachowuje, jest przechowywane w profilu przeglądarki na Twoim urządzeniu:
 
-- chrome.storage.local: Twoje reguły, ustawienia i skumulowane liczniki.
+- chrome.storage.local: Twoje reguły, ustawienia, skumulowane liczniki oraz—wyłącznie dla reguł Ukryj, w których wyraźnie włączysz „Zapamiętuj odkryte filmy”—identyfikatory filmów YouTube odkrytych ręcznie dla danej reguły (z limitem na regułę i natychmiastowym czyszczeniem po wyłączeniu opcji lub usunięciu reguły).
 - IndexedDB: buforowane embeddingi napotkanych filmów (zapisane z każdym ID filmu do ustawionego limitu, domyślnie 5 000 filmów), reguł, kanałów oraz wbudowane wektory kotwiczące uruchomienia AI (przechowywane lokalnie dla szybkiego ponownego ładowania); Historia aktywności (do ustawionego limitu, domyślnie 1 000 wpisów); logi diagnostyczne (domyślnie do 4 000 wpisów); oraz tymczasowe dane postępu podczas pobierania pakietu modeli.
 - Cache Storage: pobrane pliki modeli AI.
 - localStorage: drobny stan interfejsu, taki jak preferencja motywu Jasny/Ciemny (`ytai_ui_theme`), preferencja języka interfejsu (`ytai_ui_lang`) oraz informacja, czy panel przewodnika jest zwinięty.

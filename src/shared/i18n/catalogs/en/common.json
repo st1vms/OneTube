@@ -75,7 +75,7 @@
   "builtin.cat.all": "All",
   "builtin.cat.ads": "Ads & Clutter",
   "builtin.cat.safety": "Safety",
-  "builtin.hideShortsAds.name": "Hide Sponsored Videos",
+  "builtin.hideShortsAds.name": "Hide Sponsored Videos/Shorts",
   "builtin.hideShortsAds.engineBadge": "Zero AI",
   "builtin.hideShortsAds.shortDesc": "Mask Sponsored cards & pause/mute Sponsored Shorts",
   "builtin.hideShortsAds.desc": "Does not block ad network requests or alter video player ad playback. Locally detects Sponsored videos across Feeds, Search results, and Watch Up Next (covering them with a dismissible mask overlay) and pauses, mutes, and masks Sponsored Shorts using zero AI overhead.",
@@ -187,5 +187,12 @@
   "diagnostics.sensitiveLabel": "Include sensitive data: unredacted YouTube video IDs, titles, channel names, matched excerpts & rule keywords",
   "diagnostics.sensitiveNote": "Optional — enable only when troubleshooting a content-specific false positive or missed video that requires exact titles or keywords to reproduce. Never sent anywhere automatically (applies only to the JSON you export/copy now and resets when you leave this tab). Avoid uploading unredacted files to public issue trackers.",
   "rule.conflict.hidePrecedence": "Same keyword(s) ({keywords}) used in both Hide and Highlight — Hide rule takes precedence.",
-  "rule.visualAutoDisabled": "Non-visual keywords only — Thumbnails source has been auto-disabled."
+  "rule.visualAutoDisabled": "Non-visual keywords only — Thumbnails source has been auto-disabled.",
+  "rule.rememberRevealed.title": "Remember revealed videos",
+  "rule.rememberRevealed.desc": "Keep manually revealed videos & Shorts visible across reloads",
+  "rule.rememberRevealed.badge": "Remember revealed",
+  "rule.rememberRevealed.tooltip": "Manually revealed videos stay visible across reloads!",
+  "rule.rememberRevealed.tooltipWithCount": "Manually revealed videos stay visible across reloads ({count} remembered).",
+  "rule.rememberRevealed.cachedCount": "{count} remembered — turning off clears them",
+  "rule.rememberRevealed.clearOnSave": "Saving will clear {count} remembered video(s)"
 }

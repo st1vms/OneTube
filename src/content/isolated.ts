@@ -1,35 +1,39 @@
 import { computeEffectiveRuleSetHash, getEffectiveRules } from '../shared/builtin-rules';
-import { mergeStructuredVideoInfo } from '../shared/description-utils';
 import { classifyYouTubePageType, DiagnosticBuffer } from '../shared/diagnostics';
-import {
-  getContentLocale,
-  setContentLocaleBundle,
-  type ContentLocaleBundle,
-} from '../shared/i18n/content-runtime';
-import { resolveLocalePreference, type LocalePreference } from '../shared/i18n/locales';
 import { hasAcceptedConsent } from '../shared/legal';
 import {
   MAIN_WORLD_CHANNEL,
-  PORT_NAMES,
-  type CardInteractionMetaItem,
-  type ContentToSwMessage,
-  type MainWorldBridgePayload,
   type MainWorldRequestPayload,
   type RulesUpdateReason,
-  type ShortsSequenceItem,
   type SwToContentMessage,
 } from '../shared/messages';
-import { normalizeRules, STORAGE_KEYS } from '../shared/storage';
+import {
+  forgetRevealedVideosForRules,
+  getRules,
+  normalizeRules,
+  rememberRevealedVideosForRules,
+  STORAGE_KEYS,
+} from '../shared/storage';
 import {
   DEFAULT_SETTINGS,
-  type CaptionCue,
-  type CaptionTrackInfo,
   type ExtensionSettings,
-  type PageStats,
+  type RememberedRevealsByRule,
   type Rule,
-  type StructuredVideoInfoItem,
-  type VideoCardInput,
 } from '../shared/types';
+import {
+  createMainWorldBridgeCaches,
+  handleMainWorldBridgeMessage,
+  requestMainWorldCaptions,
+  requestMainWorldOpenNativeMenu,
+  requestMainWorldShortsControl,
+  requestMainWorldShortsNavigate,
+} from './isolated/main-world-bridge';
+import { PageStatsPublisher } from './isolated/page-stats';
+import {
+  RememberedRevealsSyncState,
+  type ClearedRememberedEntry,
+} from './isolated/remembered-reveals-sync';
+import { SwPortConnection } from './isolated/sw-connection';
 import { CardSurfaceScanner } from './scanners/feed-scanner';
 import { PreloadedShortsScanner } from './scanners/shorts-scanner';
 import { WatchPageMonitor } from './scanners/watch-monitor';
@@ -38,19 +42,20 @@ import {
   findFeedScanRoot,
   findFeedShelfMountPoint,
   findSidebarScanRoot,
-  findSidebarSponsoredScanRoot,
   findSidebarShelfMountTarget,
+  findSidebarSponsoredScanRoot,
   isSearchResultsPage,
   YT_SELECTORS,
   type PageRoute,
 } from './selectors';
 
-let port: chrome.runtime.Port | null = null;
 let currentRoute: PageRoute = 'other';
 let currentHref = '';
 let currentRuleSetHash = '';
 let currentUserRules: Rule[] = [];
 let currentEffectiveRules: Rule[] = [];
+const rememberedSync = new RememberedRevealsSyncState();
+let rememberedStorageEpoch = 0;
 let consentAccepted = false;
 let isolatedRuntimeStarted = false;
 let mainWorldListenerAttached = false;
@@ -58,65 +63,10 @@ let mainWorldActivationRequested = false;
 let hasReceivedInitialRules = false;
 let modelLoading = false;
 let currentSettings: ExtensionSettings = { ...DEFAULT_SETTINGS };
-const preDispatchedEarlyShortIds = new Set<string>();
-let contentLocaleSyncSeq = 0;
+let storageFallbackTimer: number | null = null;
+let spaNavTimer: number | null = null;
 
-function refreshActiveScannersForLocale(): void {
-  if (!hasReceivedInitialRules || !consentAccepted) return;
-  const effectiveEnabled = isScannerExecutionEnabled();
-  const sponsoredEnabled = isSponsoredRuleEnabled();
-  feedScanner.onRulesOrSettingsUpdated(
-    currentRuleSetHash,
-    effectiveEnabled,
-    sponsoredEnabled
-  );
-  sidebarScanner.onRulesOrSettingsUpdated(
-    currentRuleSetHash,
-    effectiveEnabled,
-    sponsoredEnabled
-  );
-  shortsScanner.onRulesOrSettingsUpdated(
-    currentRuleSetHash,
-    effectiveEnabled,
-    sponsoredEnabled
-  );
-  watchMonitor.onRulesOrSettingsUpdated(
-    { ...currentSettings, masterEnabled: effectiveEnabled },
-    currentRuleSetHash,
-    currentEffectiveRules
-  );
-}
-
-async function syncContentLocale(preference: LocalePreference | undefined): Promise<void> {
-  const target = resolveLocalePreference(preference);
-  if (target === getContentLocale()) return;
-  const seq = ++contentLocaleSyncSeq;
-  if (target === 'en') {
-    setContentLocaleBundle('en', null);
-    refreshActiveScannersForLocale();
-    return;
-  }
-  try {
-    if (typeof chrome !== 'undefined' && typeof chrome.runtime?.sendMessage === 'function') {
-      const resp = (await chrome.runtime.sendMessage({
-        type: 'GET_CONTENT_LOCALE_BUNDLE',
-        locale: target,
-      })) as { locale?: string; bundle?: ContentLocaleBundle | null } | undefined;
-      if (seq !== contentLocaleSyncSeq) return;
-      if (resp && resp.bundle) {
-        setContentLocaleBundle(target, resp.bundle);
-        refreshActiveScannersForLocale();
-        return;
-      }
-    }
-  } catch {
-    // Fall back to English bundle if service worker is unavailable
-  }
-  if (seq === contentLocaleSyncSeq) {
-    setContentLocaleBundle(target, null);
-    refreshActiveScannersForLocale();
-  }
-}
+const bridgeCaches = createMainWorldBridgeCaches();
 
 function isScannerExecutionEnabled(): boolean {
   return (
@@ -137,197 +87,15 @@ function isSponsoredRuleEnabled(): boolean {
     currentSettings.hideShortsAds
   );
 }
-let pageInferences = 0;
-let pageInferenceMsTotal = 0;
-let pageStatsPublishTimer: number | null = null;
-let lastPublishedPageStatsSig = '';
 
-// Cache intercepted caption & video metadata in case MAIN world fires before route handler finishes
-const pendingCaptionTracksByVideo = new Map<string, CaptionTrackInfo[]>();
-const pendingCaptionPayloadByVideo = new Map<
-  string,
-  { rawPayload: string; format: 'json3' | 'xml' }
->();
-const pendingCaptionCuesByVideo = new Map<string, CaptionCue[]>();
-let pendingShortsSequenceItems: ShortsSequenceItem[] = [];
-const pendingVideoMetaByVideo = new Map<
-  string,
-  {
-    title?: string;
-    channelName?: string;
-    description?: string;
-    tags?: string[];
-    category?: string;
-    structuredInfo?: StructuredVideoInfoItem[];
-    isLive?: boolean;
-    isAd?: boolean;
-    isAgeRestricted?: boolean;
-    metadataFromPage?: boolean;
-  }
->();
-
-const pendingCardInteractionMetaByVideo = new Map<string, CardInteractionMetaItem>();
-let nativeMenuRequestSeq = 0;
-
-function requestMainWorldOpenNativeMenu(
-  sourceCard: HTMLElement,
-  anchorBtn: HTMLElement,
-  card?: { videoId?: string; channelName?: string; channelUrl?: string }
-): void {
-  if (!sourceCard.isConnected || !anchorBtn.isConnected) return;
-  const requestId = `menu-${++nativeMenuRequestSeq}-${Date.now().toString(36)}`;
-  sourceCard.setAttribute('data-ytai-menu-source', requestId);
-  anchorBtn.setAttribute('data-ytai-menu-anchor', requestId);
-  const req: MainWorldRequestPayload = {
-    channel: MAIN_WORLD_CHANNEL,
-    type: 'OPEN_NATIVE_CARD_MENU',
-    requestId,
-    videoId: card?.videoId,
-    channelName: card?.channelName,
-    channelUrl: card?.channelUrl,
-  };
-  window.postMessage(req, window.location.origin);
-}
-
-function requestMainWorldCaptions(videoId: string): void {
-  const req: MainWorldRequestPayload = {
-    channel: MAIN_WORLD_CHANNEL,
-    type: 'REQUEST_WATCH_CAPTIONS',
-    videoId,
-  };
-  window.postMessage(req, window.location.origin);
-}
-
-function requestMainWorldShortsControl(action: 'pause' | 'play'): void {
-  const req: MainWorldRequestPayload = {
-    channel: MAIN_WORLD_CHANNEL,
-    type: 'SHORTS_PLAYER_CONTROL',
-    action,
-  };
-  window.postMessage(req, window.location.origin);
-}
-
-function requestMainWorldShortsNavigate(
-  videoId: string,
-  direction: 'prev' | 'next',
-  hint?: { expectedHops?: number; beyondTargetIds?: string[] }
-): void {
-  const req: MainWorldRequestPayload = {
-    channel: MAIN_WORLD_CHANNEL,
-    type: 'SHORTS_NAVIGATE_TO_VIDEO',
-    videoId,
-    direction,
-    expectedHops: hint?.expectedHops,
-    beyondTargetIds: hint?.beyondTargetIds,
-  };
-  window.postMessage(req, window.location.origin);
-}
-
-function getActivePort(): chrome.runtime.Port | null {
-  if (!port) {
-    connectPort();
-  }
-  return port;
-}
-
-function postToSw(msg: ContentToSwMessage): void {
-  const firstPort = getActivePort();
-  try {
-    firstPort?.postMessage(msg);
-  } catch {
-    port = null;
-    const retryPort = getActivePort();
-    try {
-      retryPort?.postMessage(msg);
-    } catch {
-      // Extension context may have reloaded
-    }
-  }
-}
-
-function sendVideoBatch(videos: VideoCardInput[]): void {
-  if (videos.length === 0) return;
-  postToSw({
-    type: 'EVALUATE_VIDEOS',
-    requestId: crypto.randomUUID(),
-    videos,
-  });
-}
+const swConn = new SwPortConnection((msg) => handleSwMessage(msg));
 
 const contentDiag = new DiagnosticBuffer({
   source: 'content',
-  onFlush: (entries) => postToSw({ type: 'DIAGNOSTIC_LOG_BATCH', entries }),
+  onFlush: (entries) => swConn.postToSw({ type: 'DIAGNOSTIC_LOG_BATCH', entries }),
   flushIntervalMs: 600,
   maxBatchSize: 20,
 });
-
-function resetPageInferenceStats(): void {
-  pageInferences = 0;
-  pageInferenceMsTotal = 0;
-}
-
-function collectLivePageStats(): PageStats {
-  const pageType = classifyYouTubePageType(window.location.pathname);
-  const scannedIds = new Set<string>();
-  const blockedIds = new Set<string>();
-  const highlightedIds = new Set<string>();
-
-  const mergeCounts = (counts: {
-    scannedIds: Set<string>;
-    blockedIds: Set<string>;
-    highlightedIds: Set<string>;
-  }) => {
-    for (const id of counts.scannedIds) scannedIds.add(id);
-    for (const id of counts.blockedIds) blockedIds.add(id);
-    for (const id of counts.highlightedIds) highlightedIds.add(id);
-  };
-
-  if (isScannerExecutionEnabled() || isSponsoredRuleEnabled()) {
-    if (currentRoute === 'feed') {
-      mergeCounts(feedScanner.getLivePageCounts());
-    } else if (currentRoute === 'watch') {
-      mergeCounts(watchMonitor.getLivePageCounts());
-      mergeCounts(sidebarScanner.getLivePageCounts());
-    } else if (currentRoute === 'shorts') {
-      mergeCounts(shortsScanner.getLivePageCounts());
-    }
-  }
-
-  // Ensure Hide takes precedence over Highlight if a video appeared in both Watch & Sidebar
-  for (const id of blockedIds) {
-    highlightedIds.delete(id);
-  }
-
-  return {
-    route: currentRoute,
-    pageType,
-    videosBlocked: blockedIds.size,
-    videosHighlighted: highlightedIds.size,
-    videosScanned: scannedIds.size,
-    avgInferenceMs: pageInferences > 0 ? Math.round(pageInferenceMsTotal / pageInferences) : 0,
-    ruleSetHash: currentRuleSetHash,
-  };
-}
-
-function publishLivePageStatsNow(force = false): void {
-  if (pageStatsPublishTimer !== null) {
-    window.clearTimeout(pageStatsPublishTimer);
-    pageStatsPublishTimer = null;
-  }
-  const stats = collectLivePageStats();
-  const sig = `${stats.route}|${stats.pageType}|${stats.videosBlocked}|${stats.videosHighlighted}|${stats.videosScanned}|${stats.avgInferenceMs}|${stats.ruleSetHash}`;
-  if (!force && sig === lastPublishedPageStatsSig) return;
-  lastPublishedPageStatsSig = sig;
-  postToSw({ type: 'PAGE_STATS_UPDATED', stats });
-}
-
-function schedulePublishLivePageStats(): void {
-  if (pageStatsPublishTimer !== null) return;
-  pageStatsPublishTimer = window.setTimeout(() => {
-    pageStatsPublishTimer = null;
-    publishLivePageStatsNow(false);
-  }, 80);
-}
 
 const feedScanner = new CardSurfaceScanner({
   surface: 'feed',
@@ -336,9 +104,9 @@ const feedScanner = new CardSurfaceScanner({
   scanRootResolver: findFeedScanRoot,
   mountResolver: findFeedShelfMountPoint,
   deduplicateOriginal: () => !isSearchResultsPage(),
-  onRequestEvaluate: sendVideoBatch,
+  onRequestEvaluate: (videos) => swConn.sendVideoBatch(videos),
   onSponsoredCardBlocked: (adInfo) => {
-    postToSw({
+    swConn.postToSw({
       type: 'RECORD_SHORTS_AD_BLOCKED',
       videoId: adInfo.videoId,
       title: adInfo.title,
@@ -348,12 +116,16 @@ const feedScanner = new CardSurfaceScanner({
     });
   },
   onOpenNativeMenu: requestMainWorldOpenNativeMenu,
+  onRememberRevealed: (videoId, ruleIds, aliasVideoIds) =>
+    handleRememberRevealed([videoId, ...(aliasVideoIds ?? [])], ruleIds),
+  onForgetRevealed: (videoId, ruleIds, aliasVideoIds) =>
+    handleForgetRevealed([videoId, ...(aliasVideoIds ?? [])], ruleIds),
   onFilterChipChanged: () => {
-    resetPageInferenceStats();
-    postToSw({ type: 'FEED_VIEW_RESET', surface: 'feed' });
-    schedulePublishLivePageStats();
+    pageStatsPublisher.resetInferenceStats();
+    swConn.postToSw({ type: 'FEED_VIEW_RESET', surface: 'feed' });
+    pageStatsPublisher.schedulePublish();
   },
-  onPageStatsChanged: () => schedulePublishLivePageStats(),
+  onPageStatsChanged: () => pageStatsPublisher.schedulePublish(),
   onDiagnostic: (level, event, message, data) => contentDiag.log('dom', level, event, message, data),
 });
 
@@ -364,9 +136,9 @@ const sidebarScanner = new CardSurfaceScanner({
   scanRootResolver: findSidebarScanRoot,
   sponsoredScanRootResolver: findSidebarSponsoredScanRoot,
   mountResolver: findSidebarShelfMountTarget,
-  onRequestEvaluate: sendVideoBatch,
+  onRequestEvaluate: (videos) => swConn.sendVideoBatch(videos),
   onSponsoredCardBlocked: (adInfo) => {
-    postToSw({
+    swConn.postToSw({
       type: 'RECORD_SHORTS_AD_BLOCKED',
       videoId: adInfo.videoId,
       title: adInfo.title,
@@ -376,15 +148,19 @@ const sidebarScanner = new CardSurfaceScanner({
     });
   },
   onOpenNativeMenu: requestMainWorldOpenNativeMenu,
-  onPageStatsChanged: () => schedulePublishLivePageStats(),
+  onRememberRevealed: (videoId, ruleIds, aliasVideoIds) =>
+    handleRememberRevealed([videoId, ...(aliasVideoIds ?? [])], ruleIds),
+  onForgetRevealed: (videoId, ruleIds, aliasVideoIds) =>
+    handleForgetRevealed([videoId, ...(aliasVideoIds ?? [])], ruleIds),
+  onPageStatsChanged: () => pageStatsPublisher.schedulePublish(),
   onDiagnostic: (level, event, message, data) => contentDiag.log('dom', level, event, message, data),
 });
 
 const shortsScanner = new PreloadedShortsScanner(
-  sendVideoBatch,
+  (videos) => swConn.sendVideoBatch(videos),
   requestMainWorldShortsControl,
   (adInfo) => {
-    postToSw({
+    swConn.postToSw({
       type: 'RECORD_SHORTS_AD_BLOCKED',
       videoId: adInfo.videoId,
       title: adInfo.title,
@@ -393,53 +169,248 @@ const shortsScanner = new PreloadedShortsScanner(
       isCow: adInfo.isCow,
     });
   },
-  () => schedulePublishLivePageStats(),
+  () => pageStatsPublisher.schedulePublish(),
   requestMainWorldShortsNavigate,
   (level, event, message, data) => contentDiag.log('dom', level, event, message, data)
 );
 
 const watchMonitor = new WatchPageMonitor({
   onWatchContext: (context) => {
-    postToSw({ type: 'WATCH_CONTEXT', context });
+    swConn.postToSw({ type: 'WATCH_CONTEXT', context });
   },
   onEvaluateMetadata: (video) => {
-    sendVideoBatch([video]);
+    swConn.sendVideoBatch([video]);
   },
   onCaptionTracks: (videoId, tracks) => {
-    postToSw({ type: 'WATCH_CAPTIONS_TRACKS', videoId, tracks });
+    swConn.postToSw({ type: 'WATCH_CAPTIONS_TRACKS', videoId, tracks });
   },
   onCaptionPayload: (videoId, rawPayload, format) => {
-    postToSw({ type: 'WATCH_CAPTIONS_PAYLOAD', videoId, rawPayload, format });
+    swConn.postToSw({ type: 'WATCH_CAPTIONS_PAYLOAD', videoId, rawPayload, format });
   },
   onCaptionCues: (videoId, cues) => {
-    postToSw({ type: 'WATCH_CAPTIONS_CUES', videoId, cues });
+    swConn.postToSw({ type: 'WATCH_CAPTIONS_CUES', videoId, cues });
   },
   onRecheckCaptions: (videoId) => {
-    postToSw({ type: 'WATCH_RECHECK_CAPTIONS', videoId });
+    swConn.postToSw({ type: 'WATCH_RECHECK_CAPTIONS', videoId });
     requestMainWorldCaptions(videoId);
   },
   onLiveCaptionText: (videoId, text, timestampSec) => {
-    postToSw({ type: 'WATCH_LIVE_CAPTION', videoId, text, timestampSec });
+    swConn.postToSw({ type: 'WATCH_LIVE_CAPTION', videoId, text, timestampSec });
   },
   onSampleFrame: (videoId, timestampSec, frameBase64) => {
-    postToSw({ type: 'WATCH_FRAME', videoId, timestampSec, frameBase64 });
+    swConn.postToSw({ type: 'WATCH_FRAME', videoId, timestampSec, frameBase64 });
   },
   onRecordWatchPause: (videoId, title, channelName, match) => {
-    postToSw({ type: 'RECORD_WATCH_PAUSE', videoId, title, channelName, match });
+    swConn.postToSw({ type: 'RECORD_WATCH_PAUSE', videoId, title, channelName, match });
   },
-  onPageStatsChanged: () => schedulePublishLivePageStats(),
+  onRememberRevealed: (videoId, ruleId) => handleRememberRevealed([videoId], [ruleId]),
+  onPageStatsChanged: () => pageStatsPublisher.schedulePublish(),
   onDiagnostic: (level, event, message, data) => contentDiag.log('dom', level, event, message, data),
 });
 
-let reconnectTimer: number | null = null;
-let storageFallbackTimer: number | null = null;
-let spaNavTimer: number | null = null;
+const pageStatsPublisher = new PageStatsPublisher({
+  getCurrentRoute: () => currentRoute,
+  getCurrentRuleSetHash: () => currentRuleSetHash,
+  isAnyScannerActive: () => isScannerExecutionEnabled() || isSponsoredRuleEnabled(),
+  getFeedCounts: () => feedScanner.getLivePageCounts(),
+  getWatchCounts: () => watchMonitor.getLivePageCounts(),
+  getSidebarCounts: () => sidebarScanner.getLivePageCounts(),
+  getShortsCounts: () => shortsScanner.getLivePageCounts(),
+  postToSw: (msg) => swConn.postToSw(msg),
+});
 
-function clearReconnectTimer(): void {
-  if (reconnectTimer !== null) {
-    window.clearTimeout(reconnectTimer);
-    reconnectTimer = null;
+function getEnabledRememberRuleIds(rules: readonly Rule[] = currentUserRules): Set<string> {
+  return new Set(
+    rules
+      .filter((r) => r.type === 'filter' && r.rememberRevealed === true)
+      .map((r) => r.id)
+  );
+}
+
+function syncRememberedRevealsToScanners(
+  nextMap: RememberedRevealsByRule,
+  clearedRuleIds: readonly string[] = [],
+  clearedEntries: readonly ClearedRememberedEntry[] = []
+): void {
+  feedScanner.setRememberedReveals(nextMap, clearedRuleIds, clearedEntries);
+  sidebarScanner.setRememberedReveals(nextMap, clearedRuleIds, clearedEntries);
+  shortsScanner.setRememberedReveals(nextMap, clearedRuleIds, clearedEntries);
+  watchMonitor.setRememberedReveals(nextMap, clearedRuleIds, clearedEntries);
+}
+
+function applyAuthoritativeRememberedReveals(
+  rawSnapshot: unknown,
+  opts?: { rawPreviousPersisted?: unknown; bumpEpoch?: boolean; rulesOverride?: readonly Rule[] }
+): void {
+  if (opts?.bumpEpoch !== false) {
+    rememberedStorageEpoch++;
   }
+  const rulesSource = opts?.rulesOverride ?? currentUserRules;
+  const enabledRememberRuleIds =
+    rulesSource.length > 0 ? getEnabledRememberRuleIds(rulesSource) : undefined;
+  const { effective, clearedRuleIds, clearedEntries } = rememberedSync.applyPersistedSnapshot(
+    rawSnapshot,
+    {
+      rawPreviousPersisted: opts?.rawPreviousPersisted,
+      enabledRememberRuleIds,
+    }
+  );
+  syncRememberedRevealsToScanners(effective, clearedRuleIds, clearedEntries);
+}
+
+function applyRememberedRulesFilter(prevUserRules: readonly Rule[], nextUserRules: readonly Rule[]): void {
+  const nextEnabledRememberIds = getEnabledRememberRuleIds(nextUserRules);
+  const disabledRememberRuleIds = prevUserRules
+    .filter(
+      (r) =>
+        r.type === 'filter' &&
+        r.rememberRevealed === true &&
+        !nextEnabledRememberIds.has(r.id)
+    )
+    .map((r) => r.id);
+  const { effective, clearedRuleIds } = rememberedSync.applyRulesFilter(
+    nextEnabledRememberIds,
+    disabledRememberRuleIds
+  );
+  if (clearedRuleIds.length > 0) {
+    syncRememberedRevealsToScanners(effective, clearedRuleIds);
+  }
+}
+
+function refreshRememberedRevealsFromStorage(): void {
+  if (typeof chrome === 'undefined' || !chrome.storage?.local?.get) return;
+  const startEpoch = rememberedStorageEpoch;
+  void chrome.storage.local
+    .get(STORAGE_KEYS.REMEMBERED_REVEALS)
+    .then((data) => {
+      if (rememberedStorageEpoch !== startEpoch) return;
+      applyAuthoritativeRememberedReveals(data?.[STORAGE_KEYS.REMEMBERED_REVEALS], {
+        bumpEpoch: false,
+      });
+    })
+    .catch(() => {
+      // Ignore storage read errors during unload/teardown
+    });
+}
+
+function persistRememberRevealedViaSw(
+  videoIds: string[],
+  ruleIds: string[],
+  timestamp: number
+): void {
+  const fallbackLocal = () => {
+    void rememberRevealedVideosForRules(
+      videoIds,
+      ruleIds,
+      () =>
+        typeof chrome !== 'undefined' && typeof chrome.storage?.local?.get === 'function'
+          ? getRules()
+          : Promise.resolve(currentUserRules),
+      timestamp
+    );
+  };
+  if (
+    typeof chrome !== 'undefined' &&
+    chrome.runtime?.id &&
+    typeof chrome.runtime.sendMessage === 'function'
+  ) {
+    try {
+      const maybePromise = chrome.runtime.sendMessage({
+        type: 'REMEMBER_REVEALED_VIDEOS',
+        videoIds,
+        ruleIds,
+        timestamp,
+      });
+      if (maybePromise && typeof (maybePromise as Promise<unknown>).catch === 'function') {
+        void (maybePromise as Promise<unknown>).catch(() => {
+          fallbackLocal();
+        });
+      }
+      return;
+    } catch {
+      // Fall back to direct storage write below
+    }
+  }
+  fallbackLocal();
+}
+
+function persistForgetRevealedViaSw(videoIds: string[], ruleIds?: string[]): void {
+  const fallbackLocal = () => {
+    void forgetRevealedVideosForRules(videoIds, ruleIds);
+  };
+  if (
+    typeof chrome !== 'undefined' &&
+    chrome.runtime?.id &&
+    typeof chrome.runtime.sendMessage === 'function'
+  ) {
+    try {
+      const maybePromise = chrome.runtime.sendMessage({
+        type: 'FORGET_REVEALED_VIDEOS',
+        videoIds,
+        ...(ruleIds ? { ruleIds } : {}),
+      });
+      if (maybePromise && typeof (maybePromise as Promise<unknown>).catch === 'function') {
+        void (maybePromise as Promise<unknown>).catch(() => {
+          fallbackLocal();
+        });
+      }
+      return;
+    } catch {
+      // Fall back to direct storage write below
+    }
+  }
+  fallbackLocal();
+}
+
+function handleRememberRevealed(videoIds: readonly string[], ruleIds: readonly string[]): void {
+  const cleanVideos = [...new Set(videoIds.map((v) => v.trim()).filter(Boolean))];
+  const cleanRuleIds = [
+    ...new Set(
+      ruleIds
+        .map((id) => id.trim())
+        .filter((id) => Boolean(id) && !id.startsWith('builtin:'))
+    ),
+  ];
+  if (cleanVideos.length === 0 || cleanRuleIds.length === 0) return;
+  const now = Date.now();
+  const allowedRuleIds = cleanRuleIds.filter((id) =>
+    currentUserRules.some((r) => r.id === id && r.type === 'filter' && r.rememberRevealed === true)
+  );
+  if (allowedRuleIds.length > 0) {
+    const effective = rememberedSync.recordLocalRemember(cleanVideos, allowedRuleIds, now);
+    syncRememberedRevealsToScanners(effective);
+  }
+  persistRememberRevealedViaSw(cleanVideos, cleanRuleIds, now);
+}
+
+function handleForgetRevealed(videoIds: readonly string[], ruleIds?: readonly string[]): void {
+  const cleanVideos = [...new Set(videoIds.map((v) => v.trim()).filter(Boolean))];
+  if (cleanVideos.length === 0) return;
+  const cleanRuleIds = ruleIds
+    ? [...new Set(ruleIds.map((id) => id.trim()).filter(Boolean))]
+    : undefined;
+  const effective = rememberedSync.recordLocalForget(cleanVideos, cleanRuleIds);
+  syncRememberedRevealsToScanners(effective);
+  persistForgetRevealedViaSw(cleanVideos, cleanRuleIds);
+}
+
+shortsScanner.setRememberedRevealHandlers({
+  onRememberRevealed: (videoIds, ruleIds) => handleRememberRevealed(videoIds, ruleIds),
+  onForgetRevealed: (videoIds, ruleIds) => handleForgetRevealed(videoIds, ruleIds),
+});
+
+function refreshActiveScannersForLocale(): void {
+  if (!hasReceivedInitialRules || !consentAccepted) return;
+  const effectiveEnabled = isScannerExecutionEnabled();
+  const sponsoredEnabled = isSponsoredRuleEnabled();
+  feedScanner.onRulesOrSettingsUpdated(currentRuleSetHash, effectiveEnabled, sponsoredEnabled);
+  sidebarScanner.onRulesOrSettingsUpdated(currentRuleSetHash, effectiveEnabled, sponsoredEnabled);
+  shortsScanner.onRulesOrSettingsUpdated(currentRuleSetHash, effectiveEnabled, sponsoredEnabled);
+  watchMonitor.onRulesOrSettingsUpdated(
+    { ...currentSettings, masterEnabled: effectiveEnabled },
+    currentRuleSetHash,
+    currentEffectiveRules
+  );
 }
 
 function clearSpaNavTimer(): void {
@@ -449,8 +420,16 @@ function clearSpaNavTimer(): void {
   }
 }
 
+function clearStorageFallbackTimer(): void {
+  if (storageFallbackTimer !== null) {
+    window.clearTimeout(storageFallbackTimer);
+    storageFallbackTimer = null;
+  }
+}
+
 function syncLocalFastPathConfigs(effectiveEnabled = isScannerExecutionEnabled()): void {
-  const activeRules = effectiveEnabled && hasAcceptedConsent(currentSettings) ? currentEffectiveRules : [];
+  const activeRules =
+    effectiveEnabled && hasAcceptedConsent(currentSettings) ? currentEffectiveRules : [];
   const aiEnabled = Boolean(effectiveEnabled && currentSettings.aiEnabled);
   feedScanner.setLocalFastPathConfig(activeRules, aiEnabled);
   sidebarScanner.setLocalFastPathConfig(activeRules, aiEnabled);
@@ -460,14 +439,21 @@ function syncLocalFastPathConfigs(effectiveEnabled = isScannerExecutionEnabled()
 function attachMainWorldMessageListener(): void {
   if (mainWorldListenerAttached) return;
   mainWorldListenerAttached = true;
-  window.addEventListener('message', handleMainWorldMessage);
-}
-
-function clearStorageFallbackTimer(): void {
-  if (storageFallbackTimer !== null) {
-    window.clearTimeout(storageFallbackTimer);
-    storageFallbackTimer = null;
-  }
+  window.addEventListener('message', (event: MessageEvent) => {
+    handleMainWorldBridgeMessage(event, {
+      caches: bridgeCaches,
+      isConsentAccepted: () => consentAccepted,
+      isIsolatedRuntimeStarted: () => isolatedRuntimeStarted,
+      isScannerExecutionEnabled,
+      getCurrentRoute: () => currentRoute,
+      feedScanner,
+      sidebarScanner,
+      shortsScanner,
+      watchMonitor,
+      postToSw: (msg) => swConn.postToSw(msg),
+      sendVideoBatch: (videos) => swConn.sendVideoBatch(videos),
+    });
+  });
 }
 
 function applyRulesOrSettingsUpdate(
@@ -504,16 +490,13 @@ function applyRulesOrSettingsUpdate(
   currentSettings = nextSettings;
   currentRuleSetHash = nextRuleSetHash;
   contentDiag.setEnabled(nextConsented && (currentSettings.diagnosticLoggingEnabled ?? true));
-  void syncContentLocale(currentSettings.language);
+  void swConn.syncContentLocale(currentSettings.language, refreshActiveScannersForLocale);
 
   const scannerEnabled = isScannerExecutionEnabled();
   syncLocalFastPathConfigs(scannerEnabled);
   if (isReconnectNoop) {
-    // Port reconnected after MV3 service worker idle sleep with unchanged rules/settings:
-    // avoid resetting already-evaluated masks/shelves (prevents periodic unhide flicker),
-    // re-push live current-page stats to the freshly woken SW, and scan any newly hydrated cards.
     if (nextConsented) {
-      publishLivePageStatsNow(true);
+      pageStatsPublisher.publishNow(true);
       rescanActiveRoute();
     }
     return;
@@ -521,37 +504,30 @@ function applyRulesOrSettingsUpdate(
 
   const effectiveEnabled = scannerEnabled;
   const sponsoredEnabled = isSponsoredRuleEnabled();
-  resetPageInferenceStats();
-  feedScanner.onRulesOrSettingsUpdated(
-    currentRuleSetHash,
-    effectiveEnabled,
-    sponsoredEnabled
-  );
-  sidebarScanner.onRulesOrSettingsUpdated(
-    currentRuleSetHash,
-    effectiveEnabled,
-    sponsoredEnabled
-  );
-  shortsScanner.onRulesOrSettingsUpdated(
-    currentRuleSetHash,
-    effectiveEnabled,
-    sponsoredEnabled
-  );
+  pageStatsPublisher.resetInferenceStats();
+  feedScanner.onRulesOrSettingsUpdated(currentRuleSetHash, effectiveEnabled, sponsoredEnabled);
+  sidebarScanner.onRulesOrSettingsUpdated(currentRuleSetHash, effectiveEnabled, sponsoredEnabled);
+  shortsScanner.onRulesOrSettingsUpdated(currentRuleSetHash, effectiveEnabled, sponsoredEnabled);
   watchMonitor.onRulesOrSettingsUpdated(
     { ...currentSettings, masterEnabled: effectiveEnabled },
     currentRuleSetHash,
     hasReceivedInitialRules && nextConsented ? currentEffectiveRules : []
   );
   if (nextConsented) {
-    publishLivePageStatsNow(true);
+    pageStatsPublisher.publishNow(true);
   }
 }
 
 function handleSwMessage(msg: SwToContentMessage): void {
   switch (msg.type) {
     case 'RULES_OR_SETTINGS_UPDATED': {
+      const prevUserRules = currentUserRules;
       currentEffectiveRules = msg.rules;
       currentUserRules = msg.rules.filter((r) => !r.id.startsWith('builtin:'));
+      if (msg.rememberedReveals !== undefined) {
+        applyAuthoritativeRememberedReveals(msg.rememberedReveals);
+      }
+      applyRememberedRulesFilter(prevUserRules, currentUserRules);
       applyRulesOrSettingsUpdate(msg.ruleSetHash, msg.settings, msg.reason, msg.modelLoading);
       break;
     }
@@ -560,10 +536,7 @@ function handleSwMessage(msg: SwToContentMessage): void {
       if (modelLoading) break;
       const { result } = msg;
       if (!currentRuleSetHash || !result.ruleSetHash || result.ruleSetHash === currentRuleSetHash) {
-        if (result.inferenceMs >= 0) {
-          pageInferences++;
-          pageInferenceMsTotal += result.inferenceMs;
-        }
+        pageStatsPublisher.recordInference(result.inferenceMs);
       }
       if (result.surface === 'feed') {
         feedScanner.applyEvaluationResult(result, false, msg.meta);
@@ -601,39 +574,6 @@ function handleSwMessage(msg: SwToContentMessage): void {
   }
 }
 
-function scheduleReconnect(delayMs = 1000): void {
-  if (reconnectTimer !== null) return;
-  if (!chrome.runtime?.id) return;
-  reconnectTimer = window.setTimeout(() => {
-    reconnectTimer = null;
-    connectPort();
-  }, delayMs);
-}
-
-function connectPort(): void {
-  if (port) return;
-  if (!chrome.runtime?.id) return;
-  clearReconnectTimer();
-  try {
-    const nextPort = chrome.runtime.connect({ name: PORT_NAMES.CONTENT });
-    port = nextPort;
-    nextPort.onMessage.addListener((msg: SwToContentMessage) => {
-      handleSwMessage(msg);
-    });
-    nextPort.onDisconnect.addListener(() => {
-      // Guard against an older port's delayed disconnect clobbering a freshly reconnected port.
-      // Leave idle/suspended MV3 ports closed until this tab becomes visible or sends a message,
-      // preventing an endless 30s SW wake/sleep refresh loop.
-      if (port === nextPort) {
-        port = null;
-      }
-    });
-  } catch {
-    port = null;
-    scheduleReconnect(1500);
-  }
-}
-
 function rescanActiveRoute(): void {
   if (!isScannerExecutionEnabled() && !isSponsoredRuleEnabled()) return;
   if (currentRoute === 'feed') {
@@ -658,12 +598,14 @@ function activateRoute(force = false): void {
   // Scrolling from one Short to another inside /shorts/* must NOT stop/restart shortsScanner,
   // otherwise pre-evaluated masks, tracked reels, and pause guards get wiped out!
   if (!force && prevRoute === 'shorts' && route === 'shorts') {
+    refreshRememberedRevealsFromStorage();
     shortsScanner.onShortsUrlChanged();
     return;
   }
 
-  postToSw({ type: 'PAGE_NAVIGATED', url: href, surface: route });
-  resetPageInferenceStats();
+  refreshRememberedRevealsFromStorage();
+  swConn.postToSw({ type: 'PAGE_NAVIGATED', url: href, surface: route });
+  pageStatsPublisher.resetInferenceStats();
   const pageType = classifyYouTubePageType(window.location.pathname);
   contentDiag.log('dom', 'info', 'route_activated', `Activated YouTube route "${route}" (${pageType})`, {
     route,
@@ -676,20 +618,16 @@ function activateRoute(force = false): void {
   shortsScanner.stop();
   watchMonitor.stop();
   if (prevRoute === 'shorts' && route !== 'shorts') {
-    pendingShortsSequenceItems = [];
+    bridgeCaches.pendingShortsSequenceItems = [];
   }
 
   const scannerEnabled = isScannerExecutionEnabled();
   const sponsoredEnabled = isSponsoredRuleEnabled();
   syncLocalFastPathConfigs(scannerEnabled);
   if (route === 'feed') {
-    feedScanner.start(
-      currentRuleSetHash,
-      scannerEnabled,
-      sponsoredEnabled
-    );
-    if (pendingCardInteractionMetaByVideo.size > 0) {
-      feedScanner.ingestCardInteractionMeta([...pendingCardInteractionMetaByVideo.values()]);
+    feedScanner.start(currentRuleSetHash, scannerEnabled, sponsoredEnabled);
+    if (bridgeCaches.pendingCardInteractionMetaByVideo.size > 0) {
+      feedScanner.ingestCardInteractionMeta([...bridgeCaches.pendingCardInteractionMetaByVideo.values()]);
     }
   } else if (route === 'watch') {
     watchMonitor.start(
@@ -697,206 +635,41 @@ function activateRoute(force = false): void {
       currentRuleSetHash,
       hasReceivedInitialRules ? currentEffectiveRules : []
     );
-    sidebarScanner.start(
-      currentRuleSetHash,
-      scannerEnabled,
-      sponsoredEnabled
-    );
-    if (pendingCardInteractionMetaByVideo.size > 0) {
-      sidebarScanner.ingestCardInteractionMeta([...pendingCardInteractionMetaByVideo.values()]);
+    sidebarScanner.start(currentRuleSetHash, scannerEnabled, sponsoredEnabled);
+    if (bridgeCaches.pendingCardInteractionMetaByVideo.size > 0) {
+      sidebarScanner.ingestCardInteractionMeta([
+        ...bridgeCaches.pendingCardInteractionMetaByVideo.values(),
+      ]);
     }
-    // Replay any caption & video metadata that MAIN world intercepted slightly earlier
-    for (const [videoId, meta] of pendingVideoMetaByVideo) {
+    for (const [videoId, meta] of bridgeCaches.pendingVideoMetaByVideo) {
       watchMonitor.ingestVideoMeta(videoId, meta);
     }
-    for (const [videoId, payload] of pendingCaptionPayloadByVideo) {
+    for (const [videoId, payload] of bridgeCaches.pendingCaptionPayloadByVideo) {
       watchMonitor.onCaptionPayloadReceived(videoId, payload.rawPayload, payload.format);
     }
-    for (const [videoId, cues] of pendingCaptionCuesByVideo) {
+    for (const [videoId, cues] of bridgeCaches.pendingCaptionCuesByVideo) {
       watchMonitor.onCaptionCuesReceived(videoId, cues);
     }
-    for (const [videoId, tracks] of pendingCaptionTracksByVideo) {
+    for (const [videoId, tracks] of bridgeCaches.pendingCaptionTracksByVideo) {
       watchMonitor.onCaptionTracksReceived(videoId, tracks);
     }
   } else if (route === 'shorts') {
-    for (const [videoId, meta] of pendingVideoMetaByVideo) {
+    for (const [videoId, meta] of bridgeCaches.pendingVideoMetaByVideo) {
       shortsScanner.ingestVideoMeta(videoId, meta);
     }
-    shortsScanner.start(
-      currentRuleSetHash,
-      scannerEnabled,
-      sponsoredEnabled
-    );
-    if (pendingShortsSequenceItems.length > 0) {
-      shortsScanner.ingestSequenceShorts(pendingShortsSequenceItems);
+    shortsScanner.start(currentRuleSetHash, scannerEnabled, sponsoredEnabled);
+    if (bridgeCaches.pendingShortsSequenceItems.length > 0) {
+      shortsScanner.ingestSequenceShorts(bridgeCaches.pendingShortsSequenceItems);
     }
   }
-  publishLivePageStatsNow(true);
+  pageStatsPublisher.publishNow(true);
 }
 
-function handleMainWorldMessage(event: MessageEvent): void {
-  if (!consentAccepted) return;
-  if (event.source !== window || event.origin !== window.location.origin) return;
-  const data = event.data as Partial<MainWorldBridgePayload> | null;
-  if (!data || data.channel !== MAIN_WORLD_CHANNEL) return;
-  if (data.type === 'CAPTION_TRACKS' && data.videoId && Array.isArray(data.tracks)) {
-    pendingCaptionTracksByVideo.set(data.videoId, data.tracks);
-    watchMonitor.onCaptionTracksReceived(data.videoId, data.tracks);
-  } else if (data.type === 'CAPTION_PAYLOAD' && data.videoId && data.rawPayload && data.format) {
-    pendingCaptionPayloadByVideo.set(data.videoId, {
-      rawPayload: data.rawPayload,
-      format: data.format,
-    });
-    watchMonitor.onCaptionPayloadReceived(data.videoId, data.rawPayload, data.format);
-  } else if (data.type === 'CAPTION_CUES' && data.videoId && Array.isArray(data.cues)) {
-    pendingCaptionCuesByVideo.set(data.videoId, data.cues);
-    watchMonitor.onCaptionCuesReceived(data.videoId, data.cues);
-  } else if (data.type === 'SHORTS_VIDEO_META' && data.videoId) {
-    const prev = pendingVideoMetaByVideo.get(data.videoId);
-    const mergedTags = (() => {
-      const out = [...(prev?.tags ?? [])];
-      for (const t of data.tags ?? []) {
-        const clean = t.trim();
-        if (clean && !out.some((x) => x.toLocaleLowerCase() === clean.toLocaleLowerCase())) {
-          out.push(clean);
-        }
-      }
-      return out.length > 0 ? out.slice(0, 40) : undefined;
-    })();
-    const mergedStructured = mergeStructuredVideoInfo(prev?.structuredInfo, data.structuredInfo);
-    const mergedMeta = {
-      title: data.title || prev?.title,
-      channelName: data.channelName || prev?.channelName,
-      description:
-        (data.description?.length ?? 0) >= (prev?.description?.length ?? 0)
-          ? data.description || prev?.description
-          : prev?.description,
-      tags: mergedTags,
-      category: data.category || prev?.category,
-      structuredInfo: mergedStructured.length > 0 ? mergedStructured : undefined,
-      isLive: Boolean(data.isLive || prev?.isLive) || undefined,
-      isAd: data.isAd !== undefined ? Boolean(data.isAd) : Boolean(prev?.isAd),
-      isAgeRestricted: Boolean(data.isAgeRestricted || prev?.isAgeRestricted) || undefined,
-      metadataFromPage: Boolean(data.metadataFromPage || prev?.metadataFromPage) || undefined,
-    };
-    if (pendingVideoMetaByVideo.size >= 250 && !pendingVideoMetaByVideo.has(data.videoId)) {
-      const oldest = pendingVideoMetaByVideo.keys().next().value;
-      if (oldest) pendingVideoMetaByVideo.delete(oldest);
-    }
-    pendingVideoMetaByVideo.set(data.videoId, mergedMeta);
-    shortsScanner.ingestVideoMeta(data.videoId, mergedMeta);
-    watchMonitor.ingestVideoMeta(data.videoId, mergedMeta);
-    if (
-      !isolatedRuntimeStarted &&
-      isScannerExecutionEnabled() &&
-      classifyYouTubeRoute(window.location.pathname) === 'shorts' &&
-      !mergedMeta.isAd &&
-      !preDispatchedEarlyShortIds.has(data.videoId)
-    ) {
-      const urlShortMatch = /^\/shorts\/([a-zA-Z0-9_-]{11})/.exec(window.location.pathname);
-      if (urlShortMatch?.[1] === data.videoId) {
-        preDispatchedEarlyShortIds.add(data.videoId);
-        sendVideoBatch([
-          {
-            videoId: data.videoId,
-            surface: 'shorts',
-            title: mergedMeta.title || '',
-            channelName: mergedMeta.channelName || '',
-            description: mergedMeta.description,
-            tags: mergedMeta.tags,
-            category: mergedMeta.category,
-            structuredInfo: mergedMeta.structuredInfo,
-            isLive: mergedMeta.isLive,
-            isAgeRestricted: mergedMeta.isAgeRestricted,
-            metadataFromPage: mergedMeta.metadataFromPage,
-            thumbnailUrl: `https://i.ytimg.com/vi/${data.videoId}/hqdefault.jpg`,
-            videoUrl: `https://www.youtube.com/shorts/${data.videoId}`,
-            priority: 0,
-            visualOrder: 0,
-            scanGen: 0,
-          },
-        ]);
-      }
-    }
-  } else if (data.type === 'SHORTS_SEQUENCE_ITEMS' && Array.isArray(data.items)) {
-    const byId = new Map(pendingShortsSequenceItems.map((it) => [it.videoId, it]));
-    for (const item of data.items) {
-      if (!item?.videoId) continue;
-      const existing = byId.get(item.videoId);
-      if (existing) {
-        existing.title = item.title || existing.title;
-        existing.channelName = item.channelName || existing.channelName;
-        existing.thumbnailUrl = item.thumbnailUrl || existing.thumbnailUrl;
-      } else {
-        const copy = { ...item };
-        byId.set(item.videoId, copy);
-        pendingShortsSequenceItems.push(copy);
-      }
-    }
-    if (pendingShortsSequenceItems.length > 150) {
-      pendingShortsSequenceItems = pendingShortsSequenceItems.slice(-150);
-    }
-    if (currentRoute === 'shorts') {
-      shortsScanner.ingestSequenceShorts(data.items);
-    }
-  } else if (data.type === 'SHORTS_NAVIGATE_DONE' && data.videoId) {
-    shortsScanner.onShortsNavigateDone(data.videoId, Boolean(data.found));
-  } else if (data.type === 'YT_INNERTUBE_CONFIG' && (data.apiKey || data.clientVersion)) {
-    postToSw({
-      type: 'YT_INNERTUBE_CONFIG',
-      apiKey: data.apiKey,
-      clientVersion: data.clientVersion,
-    });
-  } else if (data.type === 'CARD_INTERACTION_META' && Array.isArray(data.items)) {
-    for (const item of data.items) {
-      if (!item?.videoId) continue;
-      const prev = pendingCardInteractionMetaByVideo.get(item.videoId);
-      const merged: CardInteractionMetaItem = {
-        videoId: item.videoId,
-        channelUrl:
-          item.channelUrl?.includes('/@')
-            ? item.channelUrl
-            : prev?.channelUrl || item.channelUrl,
-        animatedPreviewUrl: item.animatedPreviewUrl || prev?.animatedPreviewUrl,
-        descriptionSnippet:
-          (item.descriptionSnippet?.length ?? 0) > (prev?.descriptionSnippet?.length ?? 0)
-            ? item.descriptionSnippet
-            : prev?.descriptionSnippet,
-        isLive: Boolean(prev?.isLive || item.isLive) || undefined,
-        isAgeRestricted: Boolean(prev?.isAgeRestricted || item.isAgeRestricted) || undefined,
-      };
-      if (
-        pendingCardInteractionMetaByVideo.size >= 1500 &&
-        !pendingCardInteractionMetaByVideo.has(item.videoId)
-      ) {
-        const oldest = pendingCardInteractionMetaByVideo.keys().next().value;
-        if (oldest) pendingCardInteractionMetaByVideo.delete(oldest);
-      }
-      pendingCardInteractionMetaByVideo.set(item.videoId, merged);
-    }
-    feedScanner.ingestCardInteractionMeta(data.items);
-    sidebarScanner.ingestCardInteractionMeta(data.items);
-  } else if (data.type === 'CARD_DISMISSED' && data.videoId && (data.scope === 'video' || data.scope === 'channel')) {
-    const dismissal = {
-      videoId: data.videoId,
-      scope: data.scope,
-      channelName: data.channelName,
-      channelUrl: data.channelUrl,
-    };
-    feedScanner.dismissVideoOrChannel(dismissal);
-    sidebarScanner.dismissVideoOrChannel(dismissal);
-  }
-}
-
-// Listen for YouTube SPA navigation lifecycle (including Back/Forward history transitions)
 function handleSpaNavigation(triggerRescanIfUnchanged = false, delayMs = 30): void {
   if (!consentAccepted) return;
-  // Inside /shorts/*, react synchronously (0ms) so Shorts scroll transitions are silky smooth
   if (currentRoute === 'shorts' && classifyYouTubeRoute(window.location.pathname) === 'shorts') {
     const prevHref = currentHref;
     activateRoute();
-    // If history.pushState updated URL before YouTube finished mounting <ytd-shorts> on SPA entry,
-    // still trigger a rescan when yt-navigate-finish / yt-page-data-updated arrives!
     if (triggerRescanIfUnchanged && currentHref === prevHref) {
       rescanActiveRoute();
     }
@@ -906,9 +679,6 @@ function handleSpaNavigation(triggerRescanIfUnchanged = false, delayMs = 30): vo
     const prevHref = currentHref;
     const prevRoute = currentRoute;
     activateRoute();
-    // On Back/Forward (`popstate` / 250ms poll), `currentHref` often updates BEFORE YouTube's
-    // Polymer router unhides the destination page; when `yt-navigate-finish` or
-    // `yt-page-data-updated` fires next, force an immediate rescan of the now-visible page!
     if (triggerRescanIfUnchanged && currentHref === prevHref && currentRoute === prevRoute) {
       rescanActiveRoute();
     }
@@ -940,7 +710,6 @@ function startIsolatedRuntime(): void {
   if (isolatedRuntimeStarted || !consentAccepted) return;
   isolatedRuntimeStarted = true;
 
-  // Ensure MAIN-world listener is attached (may already be listening from document_start)
   attachMainWorldMessageListener();
 
   window.addEventListener('yt-navigate-start', (event) => {
@@ -971,32 +740,29 @@ function startIsolatedRuntime(): void {
   window.addEventListener('yt-page-data-updated', () => handleSpaNavigation(true, 0));
   window.addEventListener('popstate', () => handleSpaNavigation(true, 0));
 
-  // Handle Chrome BFCache (Back/Forward Cache) restore when navigating Back/Forward across pages
   window.addEventListener('pagehide', () => {
-    clearReconnectTimer();
+    swConn.clearReconnectTimer();
     clearSpaNavTimer();
   });
 
   window.addEventListener('pageshow', (event: PageTransitionEvent) => {
     if (!event.persisted || !consentAccepted) return;
     const pageType = classifyYouTubePageType(window.location.pathname);
-    contentDiag.log('dom', 'info', 'bfcache_pageshow', `Page restored from BFCache (${pageType}); reconnecting port & reactivating route`, {
-      pageType,
-      pathname: window.location.pathname,
-    });
-    // Force a fresh runtime Port because Chrome disconnects ports upon entering BFCache
-    const stalePort = port;
-    port = null;
-    try {
-      stalePort?.disconnect();
-    } catch {
-      // Ignore already-disconnected port
-    }
-    connectPort();
+    contentDiag.log(
+      'dom',
+      'info',
+      'bfcache_pageshow',
+      `Page restored from BFCache (${pageType}); reconnecting port & reactivating route`,
+      {
+        pageType,
+        pathname: window.location.pathname,
+      }
+    );
+    swConn.forceReconnect();
+    refreshRememberedRevealsFromStorage();
     activateRoute(true);
   });
 
-  // Lightweight URL change guard in case YouTube updates history silently
   window.setInterval(() => {
     if (!consentAccepted) return;
     if (window.location.href !== currentHref) {
@@ -1007,9 +773,10 @@ function startIsolatedRuntime(): void {
   document.addEventListener('visibilitychange', () => {
     if (!consentAccepted) return;
     if (!document.hidden) {
-      if (!port) {
-        connectPort();
+      if (!swConn.hasPort()) {
+        swConn.connect();
       }
+      refreshRememberedRevealsFromStorage();
       rescanActiveRoute();
     }
   });
@@ -1022,13 +789,13 @@ function startIsolatedRuntime(): void {
         sendResponse: (res: unknown) => void
       ) => {
         if (msg?.type === 'YTAI_GET_PAGE_STATS') {
-          sendResponse(consentAccepted ? collectLivePageStats() : null);
+          sendResponse(consentAccepted ? pageStatsPublisher.collect() : null);
           return false;
         }
         if (msg?.type === 'YTAI_SW_BROADCAST' && msg.message) {
           handleSwMessage(msg.message);
-          if (!document.hidden && !port) {
-            connectPort();
+          if (!document.hidden && !swConn.hasPort()) {
+            swConn.connect();
           }
           return false;
         }
@@ -1037,10 +804,8 @@ function startIsolatedRuntime(): void {
     );
   }
 
-  connectPort();
+  swConn.connect();
   activateRoute();
-  // Ask MAIN world to replay any Shorts sequence, video metadata, captions, or Innertube config
-  // intercepted after BRIDGE_ACTIVATE while waiting for DOM readiness.
   window.postMessage(
     {
       channel: MAIN_WORLD_CHANNEL,
@@ -1052,11 +817,9 @@ function startIsolatedRuntime(): void {
 
 function activateAfterConsent(): void {
   consentAccepted = true;
-  // Attach listener, activate MAIN-world bridge, and pre-warm SW/offscreen port at document_start
-  // so SW initialization & early metadata capture run in parallel with YouTube HTML parsing.
   attachMainWorldMessageListener();
   requestMainWorldActivate();
-  connectPort();
+  swConn.connect();
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', () => startIsolatedRuntime(), { once: true });
   } else {
@@ -1067,15 +830,22 @@ function activateAfterConsent(): void {
 // Keep diagnostic buffer disabled until consent is confirmed from chrome.storage.local
 contentDiag.setEnabled(false);
 
-// Direct chrome.storage.onChanged listener:
-// - Before consent: waits passively with zero DOM/YouTube activity until consentAccepted becomes true.
-// - After consent: provides MV3 service-worker wake resilience so rule/setting edits apply live.
 if (typeof chrome !== 'undefined' && chrome.storage?.onChanged) {
   chrome.storage.onChanged.addListener((changes, areaName) => {
     if (areaName !== 'local') return;
     const rulesChange = changes[STORAGE_KEYS.RULES];
     const settingsChange = changes[STORAGE_KEYS.SETTINGS];
-    if (!rulesChange && !settingsChange) return;
+    const rememberedChange = changes[STORAGE_KEYS.REMEMBERED_REVEALS];
+    if (!rulesChange && !settingsChange && !rememberedChange) return;
+
+    if (rememberedChange) {
+      const rulesForSync = rulesChange ? normalizeRules(rulesChange.newValue) : currentUserRules;
+      applyAuthoritativeRememberedReveals(rememberedChange.newValue, {
+        rawPreviousPersisted: rememberedChange.oldValue,
+        rulesOverride: rulesForSync,
+      });
+      if (!rulesChange && !settingsChange) return;
+    }
 
     const nextSettings: ExtensionSettings = settingsChange
       ? {
@@ -1096,16 +866,21 @@ if (typeof chrome !== 'undefined' && chrome.storage?.onChanged) {
         hasReceivedInitialRules = true;
         contentDiag.setEnabled(nextSettings.diagnosticLoggingEnabled ?? true);
         syncLocalFastPathConfigs();
+        if (!rememberedChange) {
+          refreshRememberedRevealsFromStorage();
+        }
         activateAfterConsent();
       }
       return;
     }
 
+    const prevUserRules = currentUserRules;
     const nextUserRules = rulesChange
       ? normalizeRules(rulesChange.newValue)
       : currentUserRules;
     if (rulesChange) {
       currentUserRules = nextUserRules;
+      applyRememberedRulesFilter(prevUserRules, nextUserRules);
     }
     const nextHash =
       rulesChange ||
@@ -1113,8 +888,8 @@ if (typeof chrome !== 'undefined' && chrome.storage?.onChanged) {
         ? computeEffectiveRuleSetHash(nextUserRules, nextSettings)
         : currentRuleSetHash;
 
-    if (nextConsented && !port) {
-      connectPort();
+    if (nextConsented && !swConn.hasPort()) {
+      swConn.connect();
     }
 
     clearStorageFallbackTimer();
@@ -1152,8 +927,9 @@ if (typeof chrome !== 'undefined' && chrome.storage?.onChanged) {
 
 // Fail-closed first-run consent check before reading or touching any YouTube page
 if (typeof chrome !== 'undefined' && chrome.storage?.local?.get) {
+  const initialRememberedEpoch = rememberedStorageEpoch;
   void chrome.storage.local
-    .get([STORAGE_KEYS.SETTINGS, STORAGE_KEYS.RULES])
+    .get([STORAGE_KEYS.SETTINGS, STORAGE_KEYS.RULES, STORAGE_KEYS.REMEMBERED_REVEALS])
     .then((data) => {
       const raw = data?.[STORAGE_KEYS.SETTINGS] as Partial<ExtensionSettings> | undefined;
       const loadedSettings: ExtensionSettings = { ...DEFAULT_SETTINGS, ...(raw ?? {}) };
@@ -1162,9 +938,14 @@ if (typeof chrome !== 'undefined' && chrome.storage?.local?.get) {
         currentUserRules = normalizeRules(data?.[STORAGE_KEYS.RULES]);
         currentEffectiveRules = getEffectiveRules(currentUserRules, loadedSettings);
         currentRuleSetHash = computeEffectiveRuleSetHash(currentUserRules, loadedSettings);
+        if (rememberedStorageEpoch === initialRememberedEpoch) {
+          applyAuthoritativeRememberedReveals(data?.[STORAGE_KEYS.REMEMBERED_REVEALS], {
+            bumpEpoch: false,
+          });
+        }
         hasReceivedInitialRules = true;
         contentDiag.setEnabled(loadedSettings.diagnosticLoggingEnabled ?? true);
-        void syncContentLocale(loadedSettings.language);
+        void swConn.syncContentLocale(loadedSettings.language, refreshActiveScannersForLocale);
         syncLocalFastPathConfigs();
         activateAfterConsent();
       }

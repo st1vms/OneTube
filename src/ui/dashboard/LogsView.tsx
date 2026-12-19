@@ -1,10 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import {
-  computeDiagnosticHints,
-  getLocalizedDiagnosticUiCopy,
-} from '../../shared/diagnostics';
+import { computeDiagnosticHints } from '../../shared/diagnostics';
 import { useI18n } from '../../shared/i18n/react';
-import { formatMatchReason } from '../../shared/match-reason';
 import { saveSettings } from '../../shared/storage';
 import type {
   ActivityLogEntry,
@@ -28,6 +24,13 @@ import {
   requestExportDiagnostics,
 } from '../shared/api';
 import { UiIcon } from '../shared/Icons';
+import {
+  DashboardToastStack,
+  useDashboardToast,
+  type ShowDashboardToastFn,
+} from './DashboardToast';
+import { ActivityHistoryPanel } from './logs/ActivityHistoryPanel';
+import { DiagnosticsPanel } from './logs/DiagnosticsPanel';
 
 interface LogsViewProps {
   stats: SessionStats;
@@ -37,83 +40,7 @@ interface LogsViewProps {
   cacheStats: CacheStats;
   advancedMode: boolean;
   onRefreshSnapshot: () => Promise<void>;
-}
-
-function formatActivityMatchSummary(
-  entry: ActivityLogEntry,
-  t: (k: string, p?: Record<string, string | number>) => string
-): {
-  heading: string;
-  detail?: string;
-} {
-  const formatted = formatMatchReason(
-    {
-      ruleId: entry.ruleId,
-      ruleName: entry.ruleName,
-      ruleType: entry.action === 'highlighted' ? 'highlighter' : 'filter',
-      score: entry.score,
-      modality: entry.modality,
-      matchSource: entry.matchSource,
-      matchedExcerpt: entry.matchedExcerpt,
-      matchDetail: entry.matchDetail,
-    },
-    t
-  );
-  return { heading: formatted.heading, detail: formatted.detail };
-}
-
-function buildActivityVideoHref(
-  videoId: string,
-  surface: ActivityLogEntry['surface']
-): string | null {
-  const clean = videoId.trim();
-  if (!clean || /^ytai-ad-\d+$/.test(clean)) return null;
-  const mixMatch = /^mix:RD([A-Za-z0-9_-]{11})$/.exec(clean);
-  if (mixMatch) {
-    const seed = mixMatch[1];
-    return `https://www.youtube.com/watch?v=${seed}&list=RD${seed}&start_radio=1`;
-  }
-  if (/^mix:/.test(clean)) return null;
-  if (surface === 'shorts' && /^[A-Za-z0-9_-]{11}$/.test(clean)) {
-    return `https://www.youtube.com/shorts/${clean}`;
-  }
-  return `https://www.youtube.com/watch?v=${encodeURIComponent(clean)}`;
-}
-
-function friendlyActionLabel(
-  action: ActivityLogEntry['action'],
-  t: (k: string) => string
-): string {
-  switch (action) {
-    case 'blocked':
-      return t('logs.action.blocked');
-    case 'highlighted':
-      return t('logs.action.highlighted');
-    case 'watch_paused':
-      return t('logs.action.watch_paused');
-  }
-}
-
-function levelBadgeClass(level: DiagnosticLevel): string {
-  switch (level) {
-    case 'error':
-      return 'badge-hide';
-    case 'warn':
-      return 'badge-warn';
-    case 'info':
-      return 'badge-highlight';
-    default:
-      return 'badge-neutral';
-  }
-}
-
-function formatDiagTime(ts: number): string {
-  const d = new Date(ts);
-  const pad = (n: number, len = 2) => String(n).padStart(len, '0');
-  return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}.${pad(
-    d.getMilliseconds(),
-    3
-  )}`;
+  onShowToast?: ShowDashboardToastFn;
 }
 
 export function LogsView({
@@ -124,9 +51,11 @@ export function LogsView({
   cacheStats,
   advancedMode,
   onRefreshSnapshot,
+  onShowToast,
 }: LogsViewProps): React.JSX.Element {
-  const { t, formatDateTime } = useI18n();
-  const diagUiCopy = getLocalizedDiagnosticUiCopy(t);
+  const { t } = useI18n();
+  const localToast = useDashboardToast();
+  const notifyToast = onShowToast ?? localToast.showToast;
   const [logs, setLogs] = useState<ActivityLogEntry[]>([]);
   const [query, setQuery] = useState('');
   const [actionFilter, setActionFilter] = useState<'all' | ActivityLogEntry['action']>('all');
@@ -141,7 +70,6 @@ export function LogsView({
   const [includeUnredacted, setIncludeUnredacted] = useState(false);
   const [expandedDiagKeys, setExpandedDiagKeys] = useState<Set<string>>(() => new Set());
   const [exportBusy, setExportBusy] = useState(false);
-  const [exportFeedback, setExportFeedback] = useState<string | null>(null);
 
   const loadLogs = useCallback(async () => {
     const res = await fetchActivityLogs(300);
@@ -212,10 +140,26 @@ export function LogsView({
     });
   };
 
+  const handleRefreshAll = async () => {
+    await loadLogs();
+    if (advancedMode) {
+      await loadDiagLogs();
+    }
+    notifyToast(t('logs.refreshed'), 'info');
+  };
+
+  const handleRefreshDiag = async () => {
+    await loadDiagLogs();
+    notifyToast(t('logs.diag.refreshed'), 'info');
+  };
+
   const handleClear = async () => {
-    await requestClearLogs();
+    const res = await requestClearLogs();
     await loadLogs();
     await onRefreshSnapshot();
+    if (res?.ok !== false) {
+      notifyToast(t('logs.historyCleared'), 'success');
+    }
   };
 
   const handleToggleDiagLogging = async (enabled: boolean) => {
@@ -224,16 +168,17 @@ export function LogsView({
   };
 
   const handleClearDiagLogs = async () => {
-    await requestClearDiagnosticLogs();
+    const res = await requestClearDiagnosticLogs();
     setExpandedDiagKeys(new Set());
     await loadDiagLogs();
     await onRefreshSnapshot();
-    setExportFeedback(t('logs.diag.cleared'));
+    if (res?.ok !== false) {
+      notifyToast(t('logs.diag.cleared'), 'success');
+    }
   };
 
   const handleExportDiagnostics = async (mode: 'download' | 'copy') => {
     setExportBusy(true);
-    setExportFeedback(null);
     try {
       const redactionMode: DiagnosticRedactionMode = includeUnredacted ? 'full' : 'redacted';
       const exported = await requestExportDiagnostics(redactionMode);
@@ -247,11 +192,12 @@ export function LogsView({
 
       if (mode === 'copy') {
         await navigator.clipboard.writeText(jsonText);
-        setExportFeedback(
+        notifyToast(
           t('logs.diag.copied', {
             count: bundle.summary.totalEvents,
             mode: modeLabel,
-          })
+          }),
+          'success'
         );
       } else {
         const blob = new Blob([jsonText], { type: 'application/json' });
@@ -261,19 +207,21 @@ export function LogsView({
         a.download = filename;
         a.click();
         URL.revokeObjectURL(url);
-        setExportFeedback(
+        notifyToast(
           t('logs.diag.exported', {
             filename,
             count: bundle.summary.totalEvents,
             mode: modeLabel,
-          })
+          }),
+          'success'
         );
       }
     } catch (err) {
-      setExportFeedback(
+      notifyToast(
         t('logs.diag.exportFailed', {
           error: err instanceof Error ? err.message : String(err),
-        })
+        }),
+        'warn'
       );
     } finally {
       setExportBusy(false);
@@ -322,10 +270,7 @@ export function LogsView({
             <button
               type="button"
               className="btn btn-sm"
-              onClick={() => {
-                void loadLogs();
-                if (advancedMode) void loadDiagLogs();
-              }}
+              onClick={() => void handleRefreshAll()}
             >
               <UiIcon name="refresh-cw" size={13} />
               <span>{t('action.refresh')}</span>
@@ -404,385 +349,41 @@ export function LogsView({
       </div>
 
       {advancedMode && (
-        <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-          <div
-            style={{
-              display: 'flex',
-              justifyContent: 'space-between',
-              alignItems: 'center',
-              flexWrap: 'wrap',
-              gap: 10,
-            }}
-          >
-            <div>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                <strong>{t('logs.diag.title')}</strong>
-                <span className="badge badge-neutral">{t('guide.advancedBadge')}</span>
-                <span className={`badge ${diagEnabled ? 'badge-success' : 'badge-neutral'}`}>
-                  {diagEnabled
-                    ? t('logs.diag.recording', { count: diagTotal })
-                    : t('logs.diag.paused')}
-                </span>
-              </div>
-              <div className="muted" style={{ fontSize: 12, marginTop: 3 }}>
-                {t('logs.diag.desc')}
-              </div>
-            </div>
-
-            <label className="switch" title={t('logs.diag.toggleTitle')}>
-              <input
-                type="checkbox"
-                checked={diagEnabled}
-                onChange={(e) => void handleToggleDiagLogging(e.target.checked)}
-              />
-              <span className="switch-track" />
-            </label>
-          </div>
-
-          <div
-            className={`banner ${includeUnredacted ? 'banner-warn' : 'banner-soft'}`}
-            style={{ flexDirection: 'column', alignItems: 'flex-start', gap: 8, fontSize: 12 }}
-          >
-            <strong>
-              {includeUnredacted ? t('logs.diag.warningTitle') : t('logs.diag.redactedTitle')}
-            </strong>
-            <div style={{ lineHeight: 1.45 }}>
-              {includeUnredacted ? diagUiCopy.disclaimerFull : diagUiCopy.disclaimerRedacted}
-            </div>
-            <div
-              style={{
-                width: '100%',
-                borderTop: '1px solid var(--border)',
-                paddingTop: 8,
-                marginTop: 2,
-                display: 'flex',
-                flexDirection: 'column',
-                gap: 4,
-              }}
-            >
-              <label
-                className="checkbox-item"
-                style={{ fontSize: 12, fontWeight: 600, alignItems: 'flex-start' }}
-              >
-                <input
-                  type="checkbox"
-                  checked={includeUnredacted}
-                  onChange={(e) => setIncludeUnredacted(e.target.checked)}
-                  style={{ marginTop: 2 }}
-                />
-                <span>{diagUiCopy.sensitiveCheckboxLabel}</span>
-              </label>
-              <div
-                className={includeUnredacted ? undefined : 'muted'}
-                style={{ paddingInlineStart: 22, fontSize: 11.5, lineHeight: 1.4 }}
-              >
-                {diagUiCopy.sensitiveCheckboxNote}
-              </div>
-            </div>
-          </div>
-
-          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
-            <button
-              type="button"
-              className="btn btn-sm btn-primary"
-              disabled={exportBusy}
-              onClick={() => void handleExportDiagnostics('download')}
-            >
-              <UiIcon name={exportBusy ? 'loader' : 'download'} size={13} spin={exportBusy} />
-              <span>
-                {exportBusy
-                  ? t('logs.diag.preparing')
-                  : includeUnredacted
-                    ? t('logs.diag.exportUnredacted')
-                    : t('logs.diag.exportRedacted')}
-              </span>
-            </button>
-            <button
-              type="button"
-              className="btn btn-sm"
-              disabled={exportBusy}
-              onClick={() => void handleExportDiagnostics('copy')}
-            >
-              <UiIcon name="copy" size={13} />
-              <span>
-                {includeUnredacted ? t('logs.diag.copyUnredacted') : t('logs.diag.copyRedacted')}
-              </span>
-            </button>
-            <button type="button" className="btn btn-sm" onClick={() => void loadDiagLogs()}>
-              <UiIcon name="refresh-cw" size={13} />
-              <span>{t('logs.diag.refreshEvents')}</span>
-            </button>
-            <button
-              type="button"
-              className="btn btn-sm btn-hide"
-              onClick={() => void handleClearDiagLogs()}
-            >
-              <UiIcon name="trash" size={13} />
-              <span>{t('logs.diag.clearLogs')}</span>
-            </button>
-            {exportFeedback && (
-              <span className="muted" style={{ fontSize: 12 }}>
-                {exportFeedback}
-              </span>
-            )}
-          </div>
-
-          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-            <input
-              className="input"
-              style={{ flex: 1, minWidth: 200 }}
-              placeholder={t('logs.diag.filterPlaceholder')}
-              value={diagQuery}
-              onChange={(e) => setDiagQuery(e.target.value)}
-            />
-            <select
-              className="select"
-              style={{ width: 120 }}
-              value={diagLevel}
-              onChange={(e) => setDiagLevel(e.target.value as typeof diagLevel)}
-            >
-              <option value="all">{t('logs.diag.allLevels')}</option>
-              <option value="error">{t('logs.diag.errors')}</option>
-              <option value="warn">{t('logs.diag.warnings')}</option>
-              <option value="info">{t('logs.diag.info')}</option>
-              <option value="debug">{t('logs.diag.debug')}</option>
-            </select>
-            <select
-              className="select"
-              style={{ width: 130 }}
-              value={diagCategory}
-              onChange={(e) => setDiagCategory(e.target.value as typeof diagCategory)}
-            >
-              <option value="all">{t('logs.diag.allCategories')}</option>
-              <option value="model">{t('logs.diag.catModel')}</option>
-              <option value="eval">{t('logs.diag.catEval')}</option>
-              <option value="network">{t('logs.diag.catNetwork')}</option>
-              <option value="dom">{t('logs.diag.catDom')}</option>
-              <option value="lifecycle">{t('logs.diag.catLifecycle')}</option>
-              <option value="settings">{t('logs.diag.catSettings')}</option>
-            </select>
-            <select
-              className="select"
-              style={{ width: 140 }}
-              value={diagSource}
-              onChange={(e) => setDiagSource(e.target.value as typeof diagSource)}
-            >
-              <option value="all">{t('logs.diag.allSources')}</option>
-              <option value="worker">{t('logs.diag.srcWorker')}</option>
-              <option value="sw">{t('logs.diag.srcSw')}</option>
-              <option value="offscreen">{t('logs.diag.srcOffscreen')}</option>
-              <option value="content">{t('logs.diag.srcContent')}</option>
-              <option value="ui">{t('logs.diag.srcUi')}</option>
-            </select>
-          </div>
-
-          {filteredDiag.length === 0 ? (
-            <div className="muted" style={{ padding: '16px 0', textAlign: 'center', fontSize: 12 }}>
-              {t('logs.diag.empty')}
-            </div>
-          ) : (
-            <div style={{ overflowX: 'auto', maxHeight: 380, overflowY: 'auto' }}>
-              <table className="log-table">
-                <thead>
-                  <tr>
-                    <th>{t('logs.diag.colTime')}</th>
-                    <th>{t('logs.diag.colLevel')}</th>
-                    <th>{t('logs.diag.colSourceCat')}</th>
-                    <th>{t('logs.diag.colEventMsg')}</th>
-                    <th>{t('logs.diag.colData')}</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {filteredDiag.slice(0, 200).map((item, idx) => {
-                    const rowKey = String(item.id ?? `${item.timestamp}-${item.event}-${idx}`);
-                    const isExpanded = expandedDiagKeys.has(rowKey);
-                    return (
-                      <tr key={rowKey}>
-                        <td
-                          className="muted"
-                          style={{ whiteSpace: 'nowrap', fontFamily: 'monospace', fontSize: 11 }}
-                        >
-                          {formatDiagTime(item.timestamp)}
-                        </td>
-                        <td>
-                          <span className={`badge ${levelBadgeClass(item.level)}`}>{item.level}</span>
-                        </td>
-                        <td className="muted" style={{ whiteSpace: 'nowrap', fontSize: 11 }}>
-                          <code>{item.source}</code> · {item.category}
-                        </td>
-                        <td style={{ fontSize: 12 }}>
-                          <div>
-                            <code>{item.event}</code>
-                          </div>
-                          <div className="muted" style={{ fontSize: 11 }}>
-                            {item.message}
-                          </div>
-                        </td>
-                        <td style={{ maxWidth: 360, fontSize: 11 }}>
-                          {item.data ? (
-                            <code
-                              role="button"
-                              tabIndex={0}
-                              onClick={() => toggleDiagRowExpanded(rowKey)}
-                              onKeyDown={(e) => {
-                                if (e.key === 'Enter' || e.key === ' ') {
-                                  e.preventDefault();
-                                  toggleDiagRowExpanded(rowKey);
-                                }
-                              }}
-                              style={
-                                isExpanded
-                                  ? {
-                                      display: 'block',
-                                      whiteSpace: 'pre-wrap',
-                                      wordBreak: 'break-word',
-                                      cursor: 'pointer',
-                                    }
-                                  : {
-                                      display: 'block',
-                                      whiteSpace: 'nowrap',
-                                      overflow: 'hidden',
-                                      textOverflow: 'ellipsis',
-                                      cursor: 'pointer',
-                                    }
-                              }
-                              title={
-                                isExpanded
-                                  ? t('logs.diag.collapseJson')
-                                  : t('logs.diag.expandJson')
-                              }
-                            >
-                              {isExpanded
-                                ? JSON.stringify(item.data, null, 2)
-                                : JSON.stringify(item.data)}
-                            </code>
-                          ) : (
-                            <span className="muted">—</span>
-                          )}
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </div>
+        <DiagnosticsPanel
+          diagEnabled={diagEnabled}
+          diagTotal={diagTotal}
+          filteredDiag={filteredDiag}
+          diagQuery={diagQuery}
+          diagLevel={diagLevel}
+          diagCategory={diagCategory}
+          diagSource={diagSource}
+          includeUnredacted={includeUnredacted}
+          expandedDiagKeys={expandedDiagKeys}
+          exportBusy={exportBusy}
+          onToggleDiagLogging={handleToggleDiagLogging}
+          onIncludeUnredactedChange={setIncludeUnredacted}
+          onExportDiagnostics={handleExportDiagnostics}
+          onRefreshDiag={handleRefreshDiag}
+          onClearDiagLogs={handleClearDiagLogs}
+          onDiagQueryChange={setDiagQuery}
+          onDiagLevelChange={setDiagLevel}
+          onDiagCategoryChange={setDiagCategory}
+          onDiagSourceChange={setDiagSource}
+          onToggleDiagRowExpanded={toggleDiagRowExpanded}
+        />
       )}
 
-      <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-        <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
-          <input
-            className="input"
-            style={{ flex: 1, minWidth: 220 }}
-            placeholder={t('logs.activity.searchPlaceholder')}
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-          />
-          <select
-            className="select"
-            style={{ width: 170 }}
-            value={actionFilter}
-            onChange={(e) => setActionFilter(e.target.value as typeof actionFilter)}
-          >
-            <option value="all">{t('logs.activity.everything')}</option>
-            <option value="blocked">{t('logs.action.blocked')}</option>
-            <option value="highlighted">{t('logs.action.highlighted')}</option>
-            <option value="watch_paused">{t('logs.action.watch_paused')}</option>
-          </select>
-        </div>
-
-        {filtered.length === 0 ? (
-          <div className="muted" style={{ padding: '20px 0', textAlign: 'center', fontSize: 13 }}>
-            {t('logs.activity.empty')}
-          </div>
-        ) : (
-          <div style={{ overflowX: 'auto' }}>
-            <table className="log-table">
-              <thead>
-                <tr>
-                  <th>{t('logs.activity.colTime')}</th>
-                  <th>{t('logs.activity.colAction')}</th>
-                  <th>{t('logs.activity.colVideo')}</th>
-                  <th>{t('logs.activity.colTopic')}</th>
-                  <th>{t('logs.activity.colMatchedBy')}</th>
-                  {advancedMode && <th>{t('logs.activity.colScore')}</th>}
-                </tr>
-              </thead>
-              <tbody>
-                {filtered.map((item) => {
-                  const href = buildActivityVideoHref(item.videoId, item.surface);
-                  const reason = formatActivityMatchSummary(item, t);
-                  const extraRuleCount =
-                    item.matchedRuleCount && item.matchedRuleCount > 1
-                      ? item.matchedRuleCount - 1
-                      : 0;
-                  return (
-                    <tr key={item.id ?? `${item.timestamp}-${item.videoId}`}>
-                      <td className="muted" style={{ whiteSpace: 'nowrap' }}>
-                        {formatDateTime(item.timestamp, {
-                          hour: '2-digit',
-                          minute: '2-digit',
-                        })}
-                      </td>
-                      <td>
-                        <span
-                          className={`badge ${
-                            item.action === 'highlighted'
-                              ? 'badge-highlight'
-                              : item.action === 'watch_paused'
-                                ? 'badge-warn'
-                                : 'badge-hide'
-                          }`}
-                        >
-                          {friendlyActionLabel(item.action, t)}
-                        </span>
-                      </td>
-                      <td>
-                        {href ? (
-                          <a href={href} target="_blank" rel="noreferrer">
-                            {item.title}
-                          </a>
-                        ) : (
-                          <span>{item.title}</span>
-                        )}
-                        {item.channelName && (
-                          <div className="muted" style={{ fontSize: 11 }}>
-                            {item.channelName}
-                          </div>
-                        )}
-                      </td>
-                      <td>
-                        <span>{item.ruleName}</span>
-                        {extraRuleCount > 0 && (
-                          <span
-                            className="badge badge-neutral"
-                            style={{ marginInlineStart: 6, fontSize: 10 }}
-                            title={t('logs.activity.extraRulesTitle', {
-                              count: item.matchedRuleCount ?? 0,
-                            })}
-                          >
-                            {t('logs.activity.extraRulesMore', { count: extraRuleCount })}
-                          </span>
-                        )}
-                      </td>
-                      <td className="muted" style={{ fontSize: 12 }}>
-                        <div>
-                          {advancedMode ? `${item.surface} · ${reason.heading}` : reason.heading}
-                        </div>
-                        {reason.detail && (
-                          <div style={{ fontSize: 11, opacity: 0.85 }}>{reason.detail}</div>
-                        )}
-                      </td>
-                      {advancedMode && <td>{Math.round(item.score * 100)}%</td>}
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </div>
+      <ActivityHistoryPanel
+        entries={filtered}
+        query={query}
+        actionFilter={actionFilter}
+        advancedMode={advancedMode}
+        onQueryChange={setQuery}
+        onActionFilterChange={setActionFilter}
+      />
+      {!onShowToast && (
+        <DashboardToastStack toasts={localToast.toasts} onDismiss={localToast.dismissToast} />
+      )}
     </>
   );
 }

@@ -1,0 +1,194 @@
+/* Off-screen "new highlighted results" floating toast */
+@keyframes ytai-toast-in {
+  from {
+    opacity: 0;
+    transform: translateY(12px) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.ytai-highlight-toast {
+  position: fixed;
+  inset-inline-end: 24px;
+  bottom: 24px;
+  z-index: 2200;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding-block: 4px;
+  padding-inline: 4px 6px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--ytai-surface) 94%, transparent);
+  border: 1px solid var(--ytai-border);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.28);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  color: var(--ytai-text);
+  font-family: "Roboto", "Arial", system-ui, sans-serif;
+  animation: ytai-toast-in 0.18s ease-out;
+  max-width: calc(100vw - 32px);
+  box-sizing: border-box;
+}
+
+html[dark] .ytai-highlight-toast {
+  background: rgba(24, 24, 27, 0.94);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.55);
+}
+
+.ytai-highlight-toast-main {
+  all: unset;
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+  max-width: calc(100vw - 80px);
+  padding: 6px 10px 6px 12px;
+  border-radius: 999px;
+  cursor: pointer;
+  color: var(--ytai-text);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.25;
+  white-space: nowrap;
+  transition: background-color 0.15s ease;
+}
+
+.ytai-highlight-toast-main:hover {
+  background-color: var(--ytai-avatar-bg);
+}
+
+.ytai-highlight-toast-main:focus-visible,
+.ytai-highlight-toast-close:focus-visible {
+  outline: 2px solid var(--ytai-accent);
+  outline-offset: 2px;
+}
+
+.ytai-highlight-toast-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: var(--ytai-glow-color, var(--ytai-accent));
+  box-shadow: 0 0 10px color-mix(in srgb, var(--ytai-glow-color, var(--ytai-accent)) 80%, transparent);
+}
+
+.ytai-highlight-toast-label {
+  color: var(--ytai-text);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ytai-highlight-toast-action {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex-shrink: 0;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--ytai-accent);
+  padding-inline-start: 2px;
+}
+
+.ytai-highlight-toast-close {
+  all: unset;
+  box-sizing: border-box;
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  color: var(--ytai-text-muted);
+  font-size: 16px;
+  line-height: 1;
+  transition: background-color 0.15s ease, color 0.15s ease;
+}
+
+.ytai-highlight-toast-close:hover {
+  background-color: var(--ytai-avatar-bg);
+  color: var(--ytai-text);
+}
+
+/* Floating match-reason tooltip for hovered highlight rule tags */
+@keyframes ytai-tooltip-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.ytai-tag-tooltip {
+  position: fixed;
+  z-index: 2300;
+  pointer-events: none;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  max-width: min(300px, calc(100vw - 20px));
+  padding: 8px 11px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--ytai-surface) 97%, transparent);
+  border: 1px solid var(--ytai-border);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.28);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  color: var(--ytai-text);
+  font-family: "Roboto", "Arial", system-ui, sans-serif;
+  box-sizing: border-box;
+  animation: ytai-tooltip-in 0.12s ease-out;
+}
+
+html[dark] .ytai-tag-tooltip {
+  background: rgba(15, 23, 42, 0.96);
+  border-color: rgba(255, 255, 255, 0.16);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.58);
+}
+
+.ytai-tag-tooltip-header {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--ytai-text-muted);
+  line-height: 1.2;
+}
+
+.ytai-tag-tooltip-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.ytai-tag-tooltip-rule {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ytai-tag-tooltip-heading {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--ytai-text);
+  line-height: 1.3;
+}
+
+.ytai-tag-tooltip-detail {
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--ytai-text-muted);
+  line-height: 1.35;
+  word-break: break-word;
+}
+

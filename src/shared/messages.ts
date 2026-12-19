@@ -12,6 +12,7 @@ import type {
   ModelPackId,
   ModelStatus,
   PageStats,
+  RememberedRevealsByRule,
   Rule,
   RuleMatch,
   SessionStats,
@@ -78,6 +79,17 @@ export type ContentToSwMessage =
       stats: PageStats;
     }
   | {
+      type: 'REMEMBER_REVEALED_VIDEOS';
+      videoIds: string[];
+      ruleIds: string[];
+      timestamp?: number;
+    }
+  | {
+      type: 'FORGET_REVEALED_VIDEOS';
+      videoIds: string[];
+      ruleIds?: string[];
+    }
+  | {
       type: 'DIAGNOSTIC_LOG_BATCH';
       entries: Array<Omit<DiagnosticLogEntry, 'id'>>;
     };
@@ -114,6 +126,7 @@ export type SwToContentMessage =
       ruleSetHash: string;
       reason?: RulesUpdateReason;
       modelLoading?: boolean;
+      rememberedReveals?: RememberedRevealsByRule;
     };
 
 // Messages from Service Worker -> Offscreen Document (over Port)
@@ -371,6 +384,8 @@ export interface UiSnapshotResponse {
   modelStatus: ModelStatus;
   cacheStats: CacheStats;
   activeWatchContext: WatchContext | null;
+  /** Per-rule count of remembered manually revealed videos (counts only, never video IDs) */
+  rememberedRevealCounts?: Record<string, number>;
 }
 
 export type UiLogsResponse = {

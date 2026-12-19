@@ -1,7 +1,7 @@
 # Picalu-privacybeleid
 
-**Ingangsdatum:** 17 december 2026  
-**Laatst bijgewerkt:** 17 december 2026  
+**Ingangsdatum:** 18 december 2026  
+**Laatst bijgewerkt:** 18 december 2026  
 **Uitgever en verwerkingsverantwoordelijke:** Stefano Raneri (gevestigd in Italië)  
 **Contact:** stefano.maria.salvatore@gmail.com  
 
@@ -21,7 +21,7 @@ Omdat de extensie Picalu jouw gegevens op je eigen apparaat verwerkt, verzamelen
 
 ## 3. Gegevens die Picalu op jouw apparaat verwerkt
 
-**3.1 Jouw regels en instellingen.** Onderwerplabels, trefwoorden, kanaalnamen, matchdrempels, de YouTube-oppervlakken en -bronnen die elke regel gebruikt, uitlichtkleuren, schakelaars van ingebouwde regels (zoals «Gesponsorde video's verbergen» en «NSFW-inhoud verbergen»), voorkeuren voor Slimme AI en hardware, netwerkinstellingen (modus voor laag dataverkeer en modus voor alleen paginagegevens), interfacevoorkeuren (waaronder Licht/Donker-thema en voorkeurstaal) en een vastlegging dat en wanneer je de melding bij de eerste start hebt geaccepteerd.
+**3.1 Jouw regels en instellingen.** Onderwerplabels, trefwoorden, kanaalnamen, matchdrempels, de YouTube-oppervlakken en -bronnen die elke regel gebruikt, uitlichtkleuren, schakelaars van ingebouwde regels (zoals «Gesponsorde video's/Shorts verbergen» en «NSFW-inhoud verbergen»), voorkeuren voor Slimme AI en hardware, netwerkinstellingen (modus voor laag dataverkeer en modus voor alleen paginagegevens), interfacevoorkeuren (waaronder Licht/Donker-thema en voorkeurstaal) en een vastlegging dat en wanneer je de melding bij de eerste start hebt geaccepteerd.
 
 **3.2 Inhoud van YouTube-pagina's en video-informatie.** Wanneer je www.youtube.com bezoekt, leest Picalu de YouTube-pagina's die je opent, inclusief de gegevens die die pagina's van YouTube ontvangen, om de weergegeven video's en Shorts te identificeren. Voor die video's verwerkt het video-ID's, titels, kanaalnamen en -links, beschrijvingen, tags, categorieën, gestructureerde informatie (zoals game, show, locatie en hoofdstukken), ondertitels en transcripten, labels voor leeftijdsbeperking en gesponsorde inhoud, en miniaturen.
 
@@ -41,7 +41,7 @@ Picalu gebruikt de hierboven beschreven gegevens uitsluitend om de functies te l
 
 Alles wat Picalu bewaart wordt opgeslagen in jouw browserprofiel op je apparaat:
 
-- chrome.storage.local: jouw regels, instellingen en cumulatieve tellingen.
+- chrome.storage.local: jouw regels, instellingen, cumulatieve tellingen en—alleen voor Verbergen-regels waarbij je "Onthulde video's onthouden" expliciet inschakelt—de YouTube-video-ID's die je handmatig voor die regel hebt getoond (begrensd per regel en direct gewist zodra je de optie uitzet of de regel verwijdert).
 - IndexedDB: gecachete embeddings voor tegengekomen video's (opgeslagen met elk video-ID tot de door jou ingestelde limiet, standaard 5.000 video's), regels, kanalen en ingebouwde AI-opstartankervectoren (lokaal bewaard voor snel herladen); activiteitsgeschiedenis (tot de door jou ingestelde limiet, standaard 1.000 items); diagnoselogs (standaard tot 4.000 items); en tijdelijke voortgangsgegevens terwijl een modelpakket wordt gedownload.
 - Cache Storage: gedownloade AI-modelbestanden.
 - localStorage: kleine interface-statussen, zoals je voorkeur voor Licht/Donker-thema (`ytai_ui_theme`), voorkeurstaal voor de interface (`ytai_ui_lang`) en of het handleidingpaneel is ingeklapt.
