@@ -562,4 +562,59 @@ describe('Picalu Landing Page & Gated Deployment', () => {
       );
     }
   });
+
+  it('ships a valid multi-resolution root favicon.ico linked across website HTML and localized builds', () => {
+    const faviconPath = path.resolve(process.cwd(), 'website/public/favicon.ico');
+    expect(fs.existsSync(faviconPath)).toBe(true);
+
+    const ico = fs.readFileSync(faviconPath);
+    expect(ico.length).toBeGreaterThan(6 + 16 * 3);
+    expect(ico.readUInt16LE(0)).toBe(0); // idReserved
+    expect(ico.readUInt16LE(2)).toBe(1); // idType = ICO
+    const frameCount = ico.readUInt16LE(4);
+    expect(frameCount).toBe(3);
+
+    const sizes: number[] = [];
+    for (let i = 0; i < frameCount; i++) {
+      const dirOffset = 6 + i * 16;
+      const width = ico.readUInt8(dirOffset) || 256;
+      const height = ico.readUInt8(dirOffset + 1) || 256;
+      const bitCount = ico.readUInt16LE(dirOffset + 6);
+      const bytesInRes = ico.readUInt32LE(dirOffset + 8);
+      const imgOffset = ico.readUInt32LE(dirOffset + 12);
+
+      expect(width).toBe(height);
+      expect(bitCount).toBe(32);
+      expect(imgOffset + bytesInRes).toBeLessThanOrEqual(ico.length);
+
+      // Verify embedded 32-bit BGRA BITMAPINFOHEADER
+      expect(ico.readUInt32LE(imgOffset)).toBe(40); // biSize
+      expect(ico.readInt32LE(imgOffset + 4)).toBe(width);
+      expect(ico.readInt32LE(imgOffset + 8)).toBe(height * 2);
+      expect(ico.readUInt16LE(imgOffset + 12)).toBe(1); // biPlanes
+      expect(ico.readUInt16LE(imgOffset + 14)).toBe(32); // biBitCount
+      expect(ico.readUInt32LE(imgOffset + 16)).toBe(0); // BI_RGB
+
+      // Verify transparent corner (bottom-left in bottom-up DIB) and opaque center artwork
+      const xorOffset = imgOffset + 40;
+      expect(ico[xorOffset + 3]).toBe(0);
+      const midRow = Math.floor(height / 2);
+      const midCol = Math.floor(width / 2);
+      expect(ico[xorOffset + (midRow * width + midCol) * 4 + 3]).toBe(255);
+
+      sizes.push(width);
+    }
+
+    expect(sizes).toEqual([16, 32, 48]);
+
+    for (const htmlFile of ['website/index.html', 'website/privacy.html']) {
+      const html = readWorkspaceFile(htmlFile);
+      expect(html).toContain('<link rel="icon" href="./favicon.ico" sizes="16x16 32x32 48x48" />');
+      expect(html).toContain('<link rel="apple-touch-icon" href="./assets/icon128.png" />');
+    }
+
+    const buildWebsiteScript = readWorkspaceFile('scripts/build-website.mjs');
+    expect(buildWebsiteScript).toContain(".replaceAll('href=\"./favicon.ico\"', 'href=\"../favicon.ico\"')");
+    expect(buildWebsiteScript).toContain("path.join(OUT_DIR, 'favicon.ico')");
+  });
 });
