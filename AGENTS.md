@@ -79,8 +79,9 @@ Picalu enforces a zero-vulnerability policy (`low` and above) and a clean verifi
    - Resolve advisories using `npm audit fix`, targeted package updates, or `package.json` `overrides` (updating `package-lock.json` accordingly).
    - If any bundled runtime dependency (`dependencies` in `package.json`) changes during remediation, audit its license and update `THIRD_PARTY_LICENSES.txt`, `NOTICE`, and the in-app **Privacy & Legal** modal (`src/ui/dashboard/App.tsx`), then rebuild `dist/picalu-cws-v<version_slug>` and `dist/picalu-bundled-v<version_slug>`.
    - If an upstream advisory has no available fix, stop and report the unpatched advisory to the user rather than suppressing it.
-3. **Verify the full test suite passes after fixes:**
-   - Run `npm run typecheck` and `npm test` after any code or dependency change and confirm all checks pass before committing.
+3. **Verify the full CI verification suite and git tracking after fixes:**
+   - Run `npm run typecheck`, `node scripts/validate-i18n.mjs`, `npm run build:cws`, `npm run build:website`, and `npm test` after any code or dependency change and confirm all checks pass before committing (mirroring `.github/workflows/ci-checks.yml`).
+   - Confirm no source, test, website, script, or asset files are silently hidden by `.gitignore` (`git status --ignored -s src/ tests/ website/ scripts/ public/ assets/ docs/`, also enforced by `tests/unit/git-tracking-guard.test.ts`).
 4. **Preserve strict CI security gates:**
    - Keep `--audit-level=low`, `fail-on-severity: low`, and `CODEQL_ACTION_DIFF_INFORMED_QUERIES: 'false'` intact in `.github/workflows/ci-checks.yml`; do not weaken severity thresholds, re-enable diff-informed PR pruning, or bypass workflow checks.
 
