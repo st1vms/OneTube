@@ -4,6 +4,9 @@
   "private": true,
   "license": "PolyForm-Noncommercial-1.0.0",
   "type": "module",
+  "engines": {
+    "node": ">=22.0.0"
+  },
   "description": "Picalu — Privacy-first on-device AI filter and highlighter for YouTube (Chromium MV3)",
   "scripts": {
     "typecheck": "tsc --noEmit",

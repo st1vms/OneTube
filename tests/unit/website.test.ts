@@ -617,4 +617,57 @@ describe('Picalu Landing Page & Gated Deployment', () => {
     expect(buildWebsiteScript).toContain(".replaceAll('href=\"./favicon.ico\"', 'href=\"../favicon.ico\"')");
     expect(buildWebsiteScript).toContain("path.join(OUT_DIR, 'favicon.ico')");
   });
+
+  it('renders user-friendly installation requirements, 5 steps, and source build commands without npm run icons', async () => {
+    root = createRoot(container);
+    await act(async () => {
+      root?.render(React.createElement(LandingApp, { theme: 'dark', onToggleTheme: () => {} }));
+    });
+
+    const installSection = container.querySelector('#install');
+    expect(installSection).not.toBeNull();
+
+    const reqItems = Array.from(installSection!.querySelectorAll('.install-req-item'));
+    expect(reqItems).toHaveLength(3);
+    const reqText = reqItems.map((el) => el.textContent ?? '').join(' ');
+    expect(reqText).toContain('Chromium 116+');
+    expect(reqText).toContain('209–796 MB');
+    expect(reqText).toContain('Node.js 22+');
+
+    const steps = Array.from(installSection!.querySelectorAll('.step-list li'));
+    expect(steps).toHaveLength(5);
+    const stepsText = steps.map((el) => el.textContent ?? '').join(' ');
+    expect(stepsText).toContain('manifest.json');
+    expect(stepsText).toContain('Agree and continue');
+    expect(installSection!.textContent ?? '').not.toContain('**');
+    expect(installSection!.textContent ?? '').not.toContain('`');
+    expect(installSection!.querySelectorAll('.step-list strong').length).toBeGreaterThanOrEqual(3);
+    expect(installSection!.querySelectorAll('.step-list code').length).toBeGreaterThanOrEqual(6);
+
+    const slimSnippet = installSection!.querySelector('.code-pre')?.textContent ?? '';
+    expect(slimSnippet).not.toContain('npm run icons');
+    expect(slimSnippet).toContain('npm run build:cws');
+
+    const bundledTab = Array.from(installSection!.querySelectorAll<HTMLButtonElement>('[role="tab"]')).find(
+      (btn) => btn.textContent?.includes('Bundled')
+    );
+    expect(bundledTab).toBeDefined();
+    await act(async () => {
+      bundledTab!.click();
+    });
+    const bundledSnippet = installSection!.querySelector('.code-pre')?.textContent ?? '';
+    expect(bundledSnippet).not.toContain('npm run icons');
+    expect(bundledSnippet).toContain('npm run fetch-models');
+    expect(bundledSnippet).toContain('npm run build:bundled');
+
+    const readme = readWorkspaceFile('README.md');
+    expect(readme).toContain('## Requirements');
+    expect(readme).toContain('Chromium');
+    expect(readme).toContain('Node.js');
+    expect(readme).toContain('manifest.json');
+    expect(readme).toContain('Agree and continue');
+    expect(readme).not.toContain('npm run icons');
+
+    expect((packageJson as { engines?: { node?: string } }).engines?.node).toBe('>=22.0.0');
+  });
 });

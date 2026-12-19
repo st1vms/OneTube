@@ -47,43 +47,53 @@
 * **Manual exports only:** Rule JSON exports and diagnostic reports (pseudonymized by default; optional unredacted checkbox off by default) are created only when you click Export or Copy and are never sent anywhere automatically.
 * See [PRIVACY_POLICY.md](PRIVACY_POLICY.md) and [TERMS_OF_USE.md](TERMS_OF_USE.md) for full details.
 
-## Build & Installation
+## Requirements
 
-> **Prebuilt Releases:** Prebuilt `picalu-cws-v<version_slug>` and `picalu-bundled-v<version_slug>` archives can also be downloaded directly in `.zip` or `.tar.gz` format from the [GitHub Releases](https://github.com/st1vms/Picalu/releases) page. Extract the downloaded archive and load the unpacked folder using [Step 4](#4-load-in-any-chromium-browser).
+* **Browser:** Desktop Chromium **116+** (Chrome, Edge, Brave, Vivaldi, Opera). Mobile browsers are not supported.
+* **Basic Mode (default):** Works immediately with **0 MB** extra download.
+* **Optional Smart AI:** ~209–796 MB of local browser storage depending on the pack. A WebGPU-capable GPU is recommended for faster scanning (automatic CPU fallback included).
+* **Building from source (optional):** [Git](https://git-scm.com/) and [Node.js](https://nodejs.org/) **22+**.
 
-### 1. Install Dependencies
+## Installation
+
+### Option 1: Install a Prebuilt Release (Recommended)
+
+Download a ready-to-use package from [GitHub Releases](https://github.com/st1vms/Picalu/releases):
+
+* **`picalu-cws` (Recommended):** Small download. Starts in Basic keyword mode; you can download Smart AI packs later inside Picalu.
+* **`picalu-bundled` (Offline AI):** Larger download with Smart AI models already built in (no Hugging Face downloads).
+
+**Steps:**
+
+1. Download the latest `.zip` (or `.tar.gz`) archive from [GitHub Releases](https://github.com/st1vms/Picalu/releases) and extract it to a folder you will keep *(do not delete or move this folder after loading)*.
+2. Open `chrome://extensions` (or `edge://extensions`, `brave://extensions`, `vivaldi://extensions`).
+3. Turn on **Developer mode** (top-right corner).
+4. Click **Load unpacked** and select the extracted folder containing `manifest.json`.
+5. Click **Agree and continue** on the welcome screen that opens, then open YouTube.
+
+### Option 2: Build from Source (Developers)
+
+Requires **Git** and **Node.js 22+**.
 
 ```bash
+git clone https://github.com/st1vms/Picalu.git
+cd Picalu
 npm install
-npm run icons
 ```
 
-### 2. Chrome Web Store Slim Build (`dist/picalu-cws-v<version_slug>/`) & Release Zip
+Then build the flavor you want:
 
-Creates a compact package bundling the local ONNX Runtime WASM binaries and instant multilingual keyword matcher. After accepting the first-run notice, you can stay in Basic keyword mode or download a quantized Smart AI model pack from Hugging Face into local browser storage.
+* **Standard / Slim build** (outputs `dist/picalu-cws-v<version>/`):
+  ```bash
+  npm run build:cws
+  ```
+* **Bundled offline-AI build** (downloads AI models into `./models/` and outputs `dist/picalu-bundled-v<version>/`):
+  ```bash
+  npm run fetch-models
+  npm run build:bundled
+  ```
 
-```bash
-npm run build:cws
-# Or build + create dist/picalu-cws-v<version_slug>.zip (derived from package.json version):
-npm run package:cws
-```
-
-### 3. Bundled Local-Models Build (`dist/picalu-bundled-v<version_slug>/`)
-
-Downloads the quantized multilingual ONNX model weights into `./models/` and embeds them directly into `dist/picalu-bundled-v<version_slug>/` (along with a full copy of the Gemma Terms of Use in `GEMMA_TERMS_OF_USE.txt`) so Smart AI works without downloading models from Hugging Face and with no Hugging Face host permissions.
-
-```bash
-npm run fetch-models
-npm run build:bundled
-# Or build + create dist/picalu-bundled-v<version_slug>.zip:
-npm run package:bundled
-```
-
-### 4. Load in Any Chromium Browser
-
-1. Open `chrome://extensions` (or `edge://extensions`, `brave://extensions`, `vivaldi://extensions`).
-2. Enable **Developer mode**.
-3. Click **Load unpacked** and select `dist/picalu-cws-v<version_slug>` (or `dist/picalu-bundled-v<version_slug>`, or the folder extracted from a [GitHub Releases](https://github.com/st1vms/Picalu/releases) `.zip` / `.tar.gz` archive).
+Load the generated folder from `dist/` using Steps 2–5 above. *(Maintainers on macOS/Linux with `zip` installed can run `npm run package:cws` or `npm run package:bundled` to also produce `.zip` archives.)*
 
 ## Testing & Verification
 

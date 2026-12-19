@@ -6,15 +6,38 @@ import { GetForChromeButton } from './GetForChromeButton';
 const SLIM_BUILD_CMD = `git clone ${REPO_URL}.git
 cd Picalu
 npm install
-npm run icons
 npm run build:cws`;
 
 const BUNDLED_BUILD_CMD = `git clone ${REPO_URL}.git
 cd Picalu
 npm install
-npm run icons
 npm run fetch-models
 npm run build:bundled`;
+
+const INLINE_MARKUP_RE = /\*\*([^*]+)\*\*|`([^`]+)`/g;
+
+function renderInlineMarkup(text: string): React.ReactNode[] {
+  const nodes: React.ReactNode[] = [];
+  let lastIndex = 0;
+  let match: RegExpExecArray | null;
+  let key = 0;
+  INLINE_MARKUP_RE.lastIndex = 0;
+  while ((match = INLINE_MARKUP_RE.exec(text)) !== null) {
+    if (match.index > lastIndex) {
+      nodes.push(text.slice(lastIndex, match.index));
+    }
+    if (match[1] !== undefined) {
+      nodes.push(<strong key={`b-${key++}`}>{match[1]}</strong>);
+    } else if (match[2] !== undefined) {
+      nodes.push(<code key={`c-${key++}`}>{match[2]}</code>);
+    }
+    lastIndex = match.index + match[0].length;
+  }
+  if (lastIndex < text.length) {
+    nodes.push(text.slice(lastIndex));
+  }
+  return nodes;
+}
 
 export function InstallSection(): React.JSX.Element {
   const { t } = useWebsiteI18n();
@@ -47,33 +70,37 @@ export function InstallSection(): React.JSX.Element {
           <p className="section-subtitle">{t('install.subtitle')}</p>
         </div>
 
+        <div className="install-requirements" role="list">
+          <div className="install-req-item" role="listitem">
+            <span className="install-req-label">{t('install.reqBrowserTitle')}</span>
+            <p className="install-req-text">{t('install.reqBrowserBody')}</p>
+          </div>
+          <div className="install-req-item" role="listitem">
+            <span className="install-req-label">{t('install.reqAiTitle')}</span>
+            <p className="install-req-text">{t('install.reqAiBody')}</p>
+          </div>
+          <div className="install-req-item" role="listitem">
+            <span className="install-req-label">{t('install.reqBuildTitle')}</span>
+            <p className="install-req-text">{t('install.reqBuildBody')}</p>
+          </div>
+        </div>
+
         <div className="install-grid">
           <article className="install-card">
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
               <h3 className="bento-title">{t('install.releasesTitle')}</h3>
               <span className="pill pill-accent">{t('install.releasesPill')}</span>
             </div>
-            <p className="bento-desc">
-              {t('install.releasesDescPre')} <code>picalu-cws</code> {t('install.releasesDescMid')}{' '}
-              <code>picalu-bundled</code> {t('install.releasesDescPost')}
-            </p>
+            <ul className="install-choice-list">
+              <li>{renderInlineMarkup(t('install.choiceSlim'))}</li>
+              <li>{renderInlineMarkup(t('install.choiceBundled'))}</li>
+            </ul>
             <ol className="step-list">
-              <li>
-                {t('install.step1Pre')} <code>.zip</code> {t('install.step1Mid')}{' '}
-                <code>.tar.gz</code> {t('install.step1Post')}
-              </li>
-              <li>
-                {t('install.step2Pre')} <code>chrome://extensions</code> {t('install.step2Or')}{' '}
-                <code>edge://extensions</code>, <code>brave://extensions</code>).
-              </li>
-              <li>
-                {t('install.step3Pre')} <strong>{t('install.step3Bold')}</strong>{' '}
-                {t('install.step3Post')}
-              </li>
-              <li>
-                {t('install.step4Pre')} <strong>{t('install.step4Bold')}</strong>{' '}
-                {t('install.step4Post')}
-              </li>
+              <li>{renderInlineMarkup(t('install.step1'))}</li>
+              <li>{renderInlineMarkup(t('install.step2'))}</li>
+              <li>{renderInlineMarkup(t('install.step3'))}</li>
+              <li>{renderInlineMarkup(t('install.step4'))}</li>
+              <li>{renderInlineMarkup(t('install.step5'))}</li>
             </ol>
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10, marginTop: 'auto' }}>
               <GetForChromeButton className="btn btn-primary btn-sm" iconSize={16} />
@@ -121,8 +148,10 @@ export function InstallSection(): React.JSX.Element {
               </div>
             </div>
 
+            <p className="install-prereq">{renderInlineMarkup(t('install.buildPrereq'))}</p>
+
             <p className="bento-desc">
-              {buildTab === 'cws' ? t('install.slimDesc') : t('install.bundledDesc')}
+              {renderInlineMarkup(buildTab === 'cws' ? t('install.slimDesc') : t('install.bundledDesc'))}
             </p>
 
             <div className="code-block-wrap">
@@ -136,6 +165,8 @@ export function InstallSection(): React.JSX.Element {
                 <code>{activeSnippet}</code>
               </pre>
             </div>
+
+            <p className="install-card-note">{renderInlineMarkup(t('install.buildNextStep'))}</p>
           </article>
         </div>
       </div>

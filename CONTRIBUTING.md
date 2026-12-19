@@ -4,6 +4,8 @@ Thank you for reviewing and contributing to **Picalu**! This repository is **sou
 
 ## How to Inspect, Build, and Test
 
+Requires **Git** and **Node.js 22+**.
+
 1. Install dependencies:
    ```bash
    npm install
